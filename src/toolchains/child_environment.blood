@@ -1,5 +1,13 @@
 namespace pulse
 
+// Windows runtimes including Node 22 need a verified SystemRoot even in an isolated child.
+priv fn isolated_child_env() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if !pulse_windows() { return [] }
+    let system = pulse_windows_root()
+    if system.is_empty() { return [] }
+    ["SystemRoot=$system"]
+}
+
 // Compare keys without case so inherited settings cannot duplicate a Windows override.
 priv fn append_inherited_env(mut env: Vec<str>, blocked: Vec<str>, block_git: bool) needs { std.sys.Env } {
     for (key, value) in std.sys.Env.vars() {

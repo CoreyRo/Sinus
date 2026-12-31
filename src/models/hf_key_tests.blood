@@ -10,7 +10,7 @@ test "Hugging Face credentials resolve environment vault and CLI precedence with
         let lookup = std.sys.command(node)
         lookup.cwd = temp.path().clone()
         lookup.args = ["-e", "process.stdout.write('hf_fixtureVault')"]
-        lookup.env = .Some(hf_system_env())
+        lookup.env = .Some(isolated_child_env())
         provide { std.sys.Env.Test } {
             std.sys.Env.Test.set("HF_TOKEN_PATH", file)
             std.sys.Env.Test.set("HF_TOKEN", "hf_fixtureEnv")
@@ -111,14 +111,14 @@ test "Hugging Face credentials restrict Secret Service to a single local bus" {
     }
 }
 
-priv fn hf_test_adapter(node: str, folder: str, action: str) -> std.sys.Command needs { std.sys.Env } {
+priv fn hf_test_adapter(node: str, folder: str, action: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
     let cmd = hf_linux_vault(action, "unix:abstract=sinus-fixture", "")
     let args: Vec<str> = ["fixture.cjs"]
     for item in cmd.args { args.push(item.clone()) }
     cmd.args = move args
     cmd.program = node.clone()
     cmd.cwd = folder.clone()
-    cmd.env = .Some([])
+    cmd.env = .Some(isolated_child_env())
     cmd
 }
 

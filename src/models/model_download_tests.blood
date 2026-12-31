@@ -7,7 +7,7 @@ test "model download cancels the matching operation after measured progress" {
         defer folder.close_quiet()
         let cmd = std.sys.command(node)
         cmd.cwd = folder.path().clone()
-        cmd.env = .Some(hf_system_env())
+        cmd.env = .Some(isolated_child_env())
         cmd.args = ["-e", "require('fs').writeFileSync('model.gguf','part');setTimeout(()=>{},10000)"]
         cmd.timeout_ns = 5000000000
         let stops = std.sync.Channel.unbounded<u64>()

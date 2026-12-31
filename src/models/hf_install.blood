@@ -38,18 +38,11 @@ priv fn hf_download_config(url: str, token: str) -> str {
     config
 }
 
-priv fn hf_system_env() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
-    if !pulse_windows() { return [] }
-    let system = pulse_windows_root()
-    if system.is_empty() { return [] }
-    ["SystemRoot=$system"]
-}
-
 priv fn hf_transfer_command(curl: str, stage: str, size: u64) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
     let cmd = std.sys.command(curl)
     cmd.cwd = stage.clone()
     cmd.timeout_ns = 7205000000000
-    cmd.env = .Some(hf_system_env())
+    cmd.env = .Some(isolated_child_env())
     cmd.args = ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https",
         "--connect-timeout", "15", "--max-time", "7200", "--max-filesize", "${size}",
         "--output", "model.gguf", "--write-out", r"%{http_code}\n%{redirect_url}", "--config", "-"]
@@ -94,7 +87,7 @@ priv fn hf_hash_matches(bytes: [u8], digest: str) -> bool {
 
 priv fn hf_hash_command(stage: str, hasher: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
     let cmd = std.sys.command(hasher)
-    cmd.env = .Some(hf_system_env())
+    cmd.env = .Some(isolated_child_env())
     cmd.args = if pulse_windows() { ["-hashfile", "model.gguf", "SHA256"] } else { ["--", "model.gguf"] }
     cmd.cwd = stage.clone()
     cmd.timeout_ns = 3600000000000

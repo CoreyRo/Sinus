@@ -1,5 +1,18 @@
 namespace pulse
 
+test "isolated child environment allows only the verified Windows system root" {
+    provide { std.sys.Host } {
+        let env = isolated_child_env()
+        if pulse_windows() {
+            let root = pulse_windows_root()
+            assert !root.is_empty()
+            assert env.len() == 1 && env[0] == "SystemRoot=$root"
+        } else {
+            assert env.is_empty()
+        }
+    }
+}
+
 test "child environment keeps local Git offline without replacing unrelated Git settings" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("Git_Allow_Protocol", "https")

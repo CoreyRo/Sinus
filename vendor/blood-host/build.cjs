@@ -123,6 +123,13 @@ function prepare(base) {
   write(manifest, text(manifest).replaceAll(', source: .Blood', '').replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', ''));
   write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.28", members: ' + JSON.stringify(members) + ' }\n');
   const env = { ...process.env, BLOOD_CACHE_DIR: path.join(base, 'cache'), AORTA_NO_UPDATE_CHECK: '1' };
+  if (process.platform === 'win32') {
+    // GetTempPath can return a short profile alias. Keep Blood and Node on
+    // the same canonical path without relaxing closed-file identity checks.
+    const temp = path.join(base, 'tmp');
+    fs.mkdirSync(temp);
+    env.TMP = env.TEMP = fs.realpathSync.native(temp);
+  }
   const options = { cwd: checkout, env, stdio: 'inherit' };
   execFileSync(blood, ['pkg', 'lock', '--offline'], { ...options, stdio: ['ignore', 'ignore', 'inherit'] });
   return options;

@@ -279,19 +279,20 @@ test "GitHub workflow requests recheck run status and report asynchronous accept
         let calls = temp.join("calls")?
         std.sys.Fs.write_atomic(script, r#"const fs=require('node:fs');const [op,id,flag,repo,...rest]=process.argv.slice(2);if(id!=='524'||flag!=='--repo'||repo!=='github.com/unit/private')process.exit(1);if(op==='view'&&rest.join(' ')==='--json status --jq .status')console.log(fs.readFileSync('status','utf8'));else if(op==='cancel')fs.writeFileSync('calls',op);else if(op==='rerun'){console.error('HTTP 403 secret-fixture');process.exitCode=1;}else process.exit(1);"#)?
         let r = GitHubWriteRequest { kind: "run", action: "Cancel run", number: "524", repo: "unit/private" }
+        let env = isolated_child_env()
         for status in ["completed", "unrecognized"] {
             std.sys.Fs.write_atomic(state, status)?
-            assert github_write_run(node, temp.path(), r, []).contains("no longer supports")
+            assert github_write_run(node, temp.path(), r, env).contains("no longer supports")
             assert !std.sys.Fs.exists(calls)?
         }
         for status in ["queued", "requested", "waiting", "pending", "in_progress"] { assert github_run_actions(status) == ["Cancel run"] }
         std.sys.Fs.write_atomic(state, "in_progress")?
-        assert github_write_run(node, temp.path(), r, []).starts_with("Requested:")
+        assert github_write_run(node, temp.path(), r, env).starts_with("Requested:")
         assert std.sys.Fs.read_text(calls)? == "cancel"
         r.action = "Rerun"
-        assert github_write_run(node, temp.path(), r, []).contains("no longer supports")
+        assert github_write_run(node, temp.path(), r, env).contains("no longer supports")
         std.sys.Fs.write_atomic(state, "completed")?
-        let denied = github_write_run(node, temp.path(), r, [])
+        let denied = github_write_run(node, temp.path(), r, env)
         assert denied.contains("Actions write permission") && !denied.contains("secret-fixture")
     }
 }

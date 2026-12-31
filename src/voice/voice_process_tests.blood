@@ -21,7 +21,7 @@ test "Dictation cancellation reaps active recorders and transcribers and deletes
             let active = std.path.join(folder, "active.pid")
             let next = temp.join("unexpected-recognition")?
             let record = std.sys.command(node)
-            record.env = .Some([])
+            record.env = .Some(isolated_child_env())
             record.cwd = folder.clone()
             record.timeout_ns = 15000000000
             let setup = "require('fs').writeFileSync('audio.wav',Buffer.from('${dictation_test_wav()}','hex'));"
@@ -58,7 +58,7 @@ test "Cloud dictation stops an in-flight upload on shutdown after its stdin clos
         defer std.r#test.TempDir.close_quiet(move temp)
         let marker = temp.join("received")?
         let cmd = std.sys.command(node)
-        cmd.env = .Some([])
+        cmd.env = .Some(isolated_child_env())
         cmd.cwd = temp.path().clone()
         cmd.args = ["-e", "process.stdin.resume();process.stdin.on('end',()=>{const fs=require('fs');fs.writeFileSync('ready.tmp','ready');fs.renameSync('ready.tmp','received');setTimeout(()=>{},20000)})"]
         cmd.timeout_ns = 15000000000
@@ -81,7 +81,7 @@ test "Dictation process requires a resolved executable bounded runtime and struc
         defer std.sync.Channel.release(move stops)
         let cmd = std.sys.command(node)
         cmd.args = ["-e", "process.stdout.write('fixture')"]
-        cmd.env = .Some([])
+        cmd.env = .Some(isolated_child_env())
         assert voice_process(cmd, "", "invalid", 1, stops).failed
         cmd.timeout_ns = 65000000001
         assert voice_process(cmd, "", "invalid", 1, stops).failed

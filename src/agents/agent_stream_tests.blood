@@ -125,7 +125,7 @@ test "agent stream verbose transcript recovers the final answer session and actu
     provide { std.sys.Host } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let cmd = std.sys.command(node)
-        cmd.env = .Some([])
+        cmd.env = .Some(isolated_child_env())
         cmd.timeout_ns = 25000000000
         cmd.args = ["-e", """
             const write = o => console.log(JSON.stringify(o));
@@ -161,7 +161,7 @@ test "agent stream concurrent tool and assistant events stay bound to each run" 
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let codex = std.sys.command(node)
-        codex.env = .Some([])
+        codex.env = .Some(isolated_child_env())
         codex.timeout_ns = 8000000000
         codex.args = ["-e", "console.log(JSON.stringify({type:'item.started',item:{type:'web_search',query:'private'}}));setInterval(()=>{},1000)"]
         let pi = codex.clone()
