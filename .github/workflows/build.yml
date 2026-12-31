@@ -90,6 +90,8 @@ jobs:
       - name: Test runner safeguards with offline fixtures
         run: ./scripts/runners/test-runner.ps1
       - name: Verify with Aorta and package in the x64 developer shell
+        env:
+          BLOOD_WRITING_TIMEOUT: '3600'
         run: |
           $ErrorActionPreference = 'Stop'
           $PSNativeCommandUseErrorActionPreference = $true
