@@ -1,0 +1,37 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct SinusRelease {
+    tag_name: str
+    draft: bool
+    prerelease: bool
+}
+
+priv fn sinus_version() -> str { "0.2.0" }
+
+priv fn release_status(raw: str) -> str {
+    let invalid = "Invalid release information from GitHub."
+    let .Ok(release) = try std.json.decode<SinusRelease>(raw) else { return invalid }
+    if release.draft || release.prerelease { return invalid }
+    let tag = release.tag_name
+    let numeric = if tag.starts_with("v") { tag[1..tag.len()].clone() } else { tag.clone() }
+    let parts = numeric.split(".")
+    if parts.len() != 3 { return invalid }
+    let version = sinus_version()
+    let current = version.split(".")
+    let newer = false
+    let decided = false
+    for i in 0..3 {
+        let parsed: Option<u64> = try std.num.parse_u64(parts[i])
+        let .Some(value) = parsed else { return invalid }
+        if "$value" != parts[i] { return invalid }
+        let installed = std.num.parse_u64(current[i]) ?? 0
+        if !decided && value != installed {
+            newer = value > installed
+            decided = true
+        }
+    }
+    if newer { return "Update available: Sinus $tag. You have $version. Choose Open releases to upgrade manually." }
+    if decided { return "Sinus $version is newer than the public release $tag." }
+    "Sinus $version is up to date."
+}

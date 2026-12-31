@@ -1,0 +1,9 @@
+namespace pulse
+
+priv fn source_field_inks(line: str, paints: Vec<SyntaxPaint>, mut v: ui.View<Event>) {
+    let spans: Vec<ui.FieldColorRun> = []
+    for paint in paints {
+        spans.push(ui.FieldColorRun { start: paint.run.start, end: paint.run.end, style: paint.style })
+    }
+    v.field_inks(line, spans)
+}

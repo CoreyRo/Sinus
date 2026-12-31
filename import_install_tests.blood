@@ -1,0 +1,62 @@
+namespace pulse
+
+test "converted installation writes only a reloadable manifest under a generated folder" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/extensions")?
+        let pkg = PlasmaPackage { name: "../Tools", version: "1", commands: [
+            PlasmaCommand { title: "Todo", action: "insert", text: "TODO\n" }
+        ] }
+        assert install_converted("/extensions/", pkg).is_empty()
+        let entries = project_list("/extensions", "/extensions")
+        assert entries.len() == 1 && entries[0].dir && entries[0].name.starts_with("import-")
+        let files = project_list("/extensions", entries[0].path)
+        assert files.len() == 1 && files[0].name == "plasma.json"
+        let items = plasma_packages("/extensions")
+        assert items.len() == 1 && items[0].name == pkg.name
+        assert items[0].commands[0].text == "TODO\n"
+        let duplicate = pkg.clone()
+        duplicate.name = "../tools"
+        assert install_converted("/extensions", duplicate).contains("already installed")
+        assert std.sys.Fs.list("/extensions")?.len() == 1
+    }
+}
+
+test "converted installation rejects unsafe roots and occupied destinations" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let pkg = PlasmaPackage { name: "Tools", version: "1", commands: [PlasmaCommand { title: "Save", action: "save" }] }
+        std.sys.Fs.make_dir_all("/ext")?
+        std.sys.Fs.symlink("/ext", "/alias")?
+        assert !install_converted("/alias", pkg).is_empty()
+        assert !install_converted("ext", pkg).is_empty()
+        assert !install_converted("/missing", pkg).is_empty()
+        assert std.sys.Fs.list("/ext")?.is_empty()
+        let dir = "/ext/import-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic("$dir/plasma.json", "keep")?
+        assert !install_converted("/ext", pkg).is_empty()
+        assert std.sys.Fs.read_text("$dir/plasma.json")? == "keep"
+    }
+}
+
+test "converted installation enforces manifest validation size and package capacity before writing" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/ext")?
+        let pkg = PlasmaPackage { name: "Tools", version: "1" }
+        assert !install_converted("/ext", pkg).is_empty()
+        let text = Vec.filled<u8>(8192, 65).to_str()?
+        for i in 0..8 {
+            pkg.commands.push(PlasmaCommand { title: "Add $i", action: "insert", text: text.clone() })
+        }
+        assert install_converted("/ext", pkg).contains("65,536")
+        assert std.sys.Fs.list("/ext")?.is_empty()
+        pkg.commands = [PlasmaCommand { title: "Save", action: "save" }]
+        for i in 0..64 {
+            std.sys.Fs.make_dir_all("/ext/$i")?
+            let old = pkg.clone()
+            old.name = "Tools $i"
+            std.sys.Fs.write_atomic("/ext/$i/plasma.json", std.json.encode(old))?
+        }
+        assert install_converted("/ext", pkg).contains("64 extensions")
+        assert std.sys.Fs.list("/ext")?.len() == 64
+    }
+}

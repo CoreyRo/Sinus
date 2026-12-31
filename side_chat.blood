@@ -1,0 +1,99 @@
+namespace pulse
+
+@derive(Copy)
+pub struct SideChat { id: u64 = 0, choosing: bool = false }
+priv enum SideChatAction { Choose, Open(u64), New, Draft(u64, str), Send(u64) }
+
+// Thread indices shift on deletion. A queued composer event belongs only to its original room.
+priv fn side_room(s: State) -> Option<u64> {
+    for i in 0..s.history.rooms.len() {
+        if i != s.current && s.history.rooms[i].id == s.side_chat.id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn side_chat_update(mut s: State, move action: SideChatAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs, std.sys.Random } {
+    match action {
+        .Choose => { s.side_chat.choosing = !s.side_chat.choosing; return }
+        .Open(id) => {
+            if s.history.rooms[s.current].id == id { return }
+            for i in 0..s.history.rooms.len() {
+                if s.history.rooms[i].id == id {
+                    s.side_chat = SideChat { id }
+                    s.history.rooms[i].unread = false
+                    break
+                }
+            }
+        }
+        .New => {
+            let .Some(room) = related_room(s.history, s.current) else { s.warning = "Could not allocate a fresh worktree ID."; return }
+            s.side_chat = SideChat { id: room.id }
+            s.history.next = room.id + 1
+            s.history.rooms.push(move room)
+        }
+        .Draft(id, text) => {
+            let .Some(i) = side_room(s) else { return }
+            if id != s.side_chat.id || s.side_chat.choosing { return }
+            s.history.rooms[i].draft = move text
+            return
+        }
+        .Send(id) => {
+            let .Some(i) = side_room(s) else { return }
+            if id != s.side_chat.id || s.side_chat.choosing || s.path.is_empty() { return }
+            s.warning = ""
+            let primary = s.current
+            s.current = i
+            submit_context(mut s, jobs)
+            s.current = primary
+            if !s.warning.is_empty() { return }
+        }
+    }
+    save(mut s)
+    if s.warning.is_empty() { side_layout_save(mut s) }
+}
+
+priv fn side_chat(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let index = side_room(s)
+    let choosing = s.side_chat.choosing || index.is_none()
+    v.col("side-chat", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        v.row("threads", ui.Box.row(6.0)) { mut v =>
+            if index.is_some() {
+                button(pa, mut v, "choose-side", if choosing { "Back" } else { "Switch thread" }, pa.control, pa.text, .SideChat(.Choose))
+            }
+            button(pa, mut v, "new-side", "New side chat", pa.selected, pa.accent, .SideChat(.New))
+        }
+        if choosing {
+            if s.history.rooms.len() == 1 {
+                caption(pa, mut v, "empty", "Start a separate conversation with this project and agent selection.", 14.0, pa.muted)
+            }
+            v.scroll("other-threads", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+                for i in 0..s.history.rooms.len() {
+                    if i == s.current { continue }
+                    let room = s.history.rooms[i]
+                    let mark = if s.pending.contains(room.id) { "○ " } else if room.unread { "● " } else { "" }
+                    button(pa, mut v, "side-${room.id}", "$mark${room.title} · ${room.target}", pa.control, pa.text, .SideChat(.Open(room.id)))
+                }
+            }
+        } else if index is .Some(i) {
+            let room = s.history.rooms[i]
+            let id = room.id
+            caption(pa, mut v, "title", room.title, 17.0, pa.title)
+            let mode = if room.workspace.trim().is_empty() { "Demo" } else if room.tree.is_empty() { "Local" } else { "Worktrees" }
+            caption(pa, mut v, "destination", "${room.target} · $mode  ${room.workspace}", 13.0, tint(pa, room.target))
+            pulse_transcript(pa, room, s.history.preferences.compact, mut v)
+            if !s.warning.is_empty() { caption(pa, mut v, "warning", s.warning, 13.0, pa.warning) }
+            if s.pending.contains(id) {
+                caption(pa, mut v, "waiting", "Waiting for ${room.target}…", 14.0, pa.muted)
+            }
+            let blocked = composer_block(s, room)
+            let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+                radius: 9.0, pad: ui.Insets.xy(10.0, 7.0), font: ui.Font.sized(14.0, pa.face) })
+            v.row("compose-$id", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                v.field("side-draft-$id", "Ask ${room.target}…", room.draft, ui.FieldSpec { style, h: .Fixed { pt: 40.0 } },
+                    { move value => Event.SideChat(.Draft(id, move value)) })
+                if blocked.is_empty() { v.on_key(.Enter, ui.Mods {}, .SideChat(.Send(id))) }
+                composer_send(pa, mut v, blocked, true, .SideChat(.Send(id)), "side-send")
+            }
+        }
+    }
+}

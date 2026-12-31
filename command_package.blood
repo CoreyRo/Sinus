@@ -1,0 +1,49 @@
+namespace pulse
+
+@derive(Eq)
+priv struct CommandPackageEntry { path: str, directory: bool, bytes: Vec<u8> = [] }
+
+@derive(Eq)
+priv struct CommandPackage { root_id: str, entries: Vec<CommandPackageEntry> = [] }
+
+// Use the same file/count/total ceilings as Open VSX extraction. Compare raw
+// bytes of every file, including bundled helpers, without invoking package code.
+priv fn command_package(folder: str) -> Option<CommandPackage> needs { std.sys.Fs } {
+    let root = project_path(folder)
+    if !project_allowed(root, root, true) { return .None }
+    let snapshot = CommandPackage { root_id: context_link_id(root) }
+    let directories: Vec<str> = [root.clone()]
+    let count: u64 = 0
+    let total: u64 = 0
+    while !directories.is_empty() {
+        let .Ok(dir) = try directories.pop() else { return .None }
+        let .Ok(entries) = try std.sys.Fs.list(dir) else { return .None }
+        for entry in entries {
+            count += 1
+            if count > 8192 || !project_file_name(entry.name) { return .None }
+            let path = std.path.join(dir, entry.name)
+            let directory = entry.kind == .Dir
+            if (!directory && entry.kind != .File) || !project_allowed(root, path, directory) { return .None }
+            let record = CommandPackageEntry { path: project_path(path), directory }
+            if directory { directories.push(record.path.clone()) }
+            else {
+                let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, std.num.min(16777216, 134217728-total)) else { return .None }
+                total += bytes.len()
+                record.bytes = bytes.into_vec()
+            }
+            snapshot.entries.push(move record)
+        }
+    }
+    snapshot.entries.sort_by({ a, b => std.text.cmp(a.path, b.path) })
+    .Some(move snapshot)
+}
+
+priv fn checked_command_run(node: str, host: str, workspace: str, request: CompatRequest, reviewed: Option<CommandPackage>, reviewed_peer: Option<CommandPackage> = .None) -> FormatResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if reviewed.is_none() || command_package(request.folder) != reviewed {
+        return compat_failure(request.text, "The extension package changed. Review it again.")
+    }
+    if !request.peer_folder.is_empty() && (reviewed_peer.is_none() || command_package(request.peer_folder) != reviewed_peer) {
+        return compat_failure(request.text, "The approved peer package changed. Review it again.")
+    }
+    compat_run(node, host, workspace, request)
+}

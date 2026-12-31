@@ -1,0 +1,75 @@
+namespace pulse
+
+test "Find paints imported keyword and string faces on both hits in an editable row" {
+    let s = layout_fixture()
+    let raw = r##"{"colors":{"editor.background":"#000000","editor.foreground":"#ffffff","editor.findMatchBackground":"#ffffff","editor.findMatchForeground":"#000000"},
+        "tokenColors":[{"scope":"keyword","settings":{"fontStyle":"bold"}},{"scope":"string","settings":{"fontStyle":"italic"}}]}"##
+    let assert .Some(theme) = vscode_theme(raw, "Find faces", "Fixture")
+    use_theme(mut s.history.appearance, theme)
+    s.studio.open = true
+    s.studio.tool = "Find"
+    s.studio.find = "let"
+    s.studio.tabs[s.studio.active] = source_buffer("file.rs", "let x = \"let\"")
+    let scene = layout_scene(s, 1200.0)
+    let source = editor_group_scope(false).child("source-area")
+    let key = source_field_id(source, s.studio.tabs[s.studio.active], 0)
+    let assert .Some(node) = scene.slab.v.decl.find(key)
+    let frame = ui.engine.FrameBuffers.new()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut frame)
+    let start = scene.slab.v.decl.text_at[node.to_u64()]
+    let first = false
+    let second = false
+    for run in frame.runs {
+        if run.byte_off == start && run.byte_len == 3 && run.face == 20 { first = true }
+        if run.byte_off == start+9 && run.byte_len == 3 && run.face == 21 { second = true }
+    }
+    assert first && second
+    let hits: Vec<u32> = []
+    for span in scene.slab.v.decl.field_inks {
+        if span.node == node && span.bg.is_some() {
+            assert span.fg == .Some(ink(0x000000)) && span.bg == .Some(ink(0xffffff))
+            hits.push(span.start)
+        }
+    }
+    assert hits == [0,9]
+}
+
+test "provider semantics resolves exact typed modifiers per property and preserves unclassified lexical style" {
+    let raw = r##"{"colors":{"editor.background":"#000000"},"semanticTokenColors":{
+        "*.readonly":{"italic":true},"variable.readonly:rust":{"foreground":"#aaffcc","bold":true},"variable":"#aaaaff"}}"##
+    let assert .Some(theme) = vscode_theme(raw, "Provider", "Fixture")
+    let pa = syntax_language_palette(palette(theme, false), "main.rs")
+    let token = LspSemanticToken { row: 0, first: 4, last: 9, kind: "variable", modifiers: ["readonly"] }
+    assert vscode_semantic_visual(pa, "rust", token, 0xffffff, 18) == (0xaaffcc,22)
+    assert vscode_semantic_visual(pa, "python", token, 0xffffff, 18) == (0xaaaaff,21)
+    let unknown = LspSemanticToken { row: 0, first: 0, last: 1, kind: "custom" }
+    assert vscode_semantic_visual(pa, "rust", unknown, 0xffaaee, 20) == (0xffaaee,20)
+}
+test "provider semantics paints decoded UTF16 ranges and retires stale native field ink" {
+    let s = layout_fixture()
+    let raw = r##"{"colors":{"editor.background":"#000000","editor.foreground":"#ffffff"},
+        "semanticTokenColors":{"variable.readonly:rust":{"foreground":"#aaffcc","italic":true}}}"##
+    let assert .Some(theme) = vscode_theme(raw, "Live ranges", "Fixture")
+    use_theme(mut s.history.appearance, theme)
+    s.studio.open = true
+    s.history.preferences.language_services = true
+    s.history.preferences.semantic_root = s.studio.root.clone()
+    let line = "let 🐈name = 1;"
+    let b = source_buffer("main.rs", line)
+    let assert .Some(tokens) = lsp_semantic_tokens(r#"{"result":{"data":[0,6,4,0,1]}}"#, line, ["variable"], ["readonly"])
+    b.semantic_source = line.clone()
+    b.semantic_tokens = move tokens
+    s.studio.tabs[s.studio.active] = move b
+    let key = source_field_id(editor_group_scope(false).child("source-area"), s.studio.tabs[s.studio.active], 0)
+    for fresh in [true, false] {
+        if !fresh { s.studio.tabs[s.studio.active].lines[0].set("let 🐈name = 2;") }
+        let scene = layout_scene(s, 1200.0)
+        let assert .Some(node) = scene.slab.v.decl.find(key)
+        let painted = false
+        for span in scene.slab.v.decl.field_inks {
+            if span.node == node && span.start == 8 && span.end == 12 && span.face == 21 && span.fg == .Some(ink(0xaaffcc)) { painted = true }
+        }
+        assert painted == fresh
+    }
+}

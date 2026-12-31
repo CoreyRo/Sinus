@@ -1,0 +1,137 @@
+namespace pulse
+
+pub struct PaneSelection { anchor: u64 = 0, caret: u64 = 0 }
+
+// A split of one document keeps only the inactive view's position and selections.
+pub struct PanePosition {
+    page: u64 = 0
+    caret: u64 = 0
+    anchor: u64 = 0
+    located: bool = false
+    selections: Map<u64, PaneSelection> = Map.new<u64, PaneSelection>()
+}
+
+priv fn pane_position(b: Buffer) -> PanePosition {
+    let pos = PanePosition { page: b.page, caret: b.caret, anchor: b.anchor, located: b.located }
+    for i in 0..b.lines.len() {
+        let sel = b.lines[i].selection
+        if sel.caret != 0 || sel.anchor != 0 { let _ = pos.selections.insert(i, PaneSelection { anchor: sel.anchor, caret: sel.caret }) }
+    }
+    move pos
+}
+
+priv fn restore_pane_position(mut b: Buffer, pos: PanePosition) {
+    let last = b.lines.len() - 1
+    b.caret = std.num.min(pos.caret, last)
+    b.page = std.num.min(pos.page, last / 100)
+    b.anchor = std.num.min(pos.anchor, last)
+    b.located = pos.located
+    for i in 0..b.lines.len() {
+        let sel = pos.selections.lookup(i) ?? PaneSelection {}
+        if sel.anchor != b.lines[i].selection.anchor || sel.caret != b.lines[i].selection.caret {
+            b.lines[i].select(sel.anchor, sel.caret)
+        }
+    }
+}
+
+priv fn split_peer_index(ed: Studio) -> Option<u64> {
+    if !ed.split_peer.is_empty() {
+        for i in 0..ed.tabs.len() {
+            if ed.tabs[i].path == ed.split_peer { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn clear_split_view(mut ed: Studio) {
+    ed.split_peer = ""
+    ed.split_right = false
+    ed.split_view = PanePosition {}
+}
+
+priv fn split_same_file(mut ed: Studio) {
+    if ed.active >= ed.tabs.len() { return }
+    ed.split_peer = ed.tabs[ed.active].path.clone()
+    ed.split_view = pane_position(ed.tabs[ed.active])
+    ed.peer_map_first = ed.map_first
+    ed.peer_map_end = ed.map_end
+}
+
+priv fn toggle_split_view(mut ed: Studio) {
+    if !ed.split_peer.is_empty() { clear_split_view(mut ed); return }
+    if ed.tabs.len() < 2 { split_same_file(mut ed); return }
+    let peer = (ed.active + 1) % ed.tabs.len()
+    ed.split_peer = ed.tabs[peer].path.clone()
+    ed.split_right = false
+}
+
+priv fn activate_split_side(mut ed: Studio, right: bool) {
+    if right == ed.split_right { return }
+    let .Some(index) = split_peer_index(ed) else { return }
+    if index == ed.active {
+        let old = pane_position(ed.tabs[index])
+        restore_pane_position(mut ed.tabs[index], ed.split_view)
+        ed.split_view = move old
+    } else {
+        ed.split_peer = ed.tabs[ed.active].path.clone()
+        ed.active = index
+    }
+    ed.split_right = right
+    let top = ed.map_first
+    let end = ed.map_end
+    ed.map_first = ed.peer_map_first
+    ed.map_end = ed.peer_map_end
+    ed.peer_map_first = top
+    ed.peer_map_end = end
+    ed.preview = false
+    ed.changes = false
+}
+
+priv fn select_editor_tab(mut ed: Studio, index: u64) {
+    if index >= ed.tabs.len() || index == ed.active { return }
+    if split_peer_index(ed) is .Some(peer) {
+        if peer == index { activate_split_side(mut ed, !ed.split_right); return }
+        if peer == ed.active { restore_pane_position(mut ed.tabs[peer], ed.split_view) }
+    }
+    ed.active = index
+}
+
+priv fn focus_split_pane(mut ed: Studio, path: str, scope: ui.Id, mut cmds: ui.Cmds<Event>) {
+    if ed.split_peer != path { return }
+    activate_split_side(mut ed, !ed.split_right)
+    let b = ed.tabs[ed.active]
+    let (first, end) = code_range(b)
+    let line = if b.caret >= first && b.caret < end { b.caret } else { first }
+    cmds.focus(source_field_id(scope.child("source-area"), b, line))
+}
+
+priv fn source_field_id(scope: ui.Id, b: Buffer, line: u64) -> ui.Id {
+    let (first, _) = code_range(b)
+    scope.child("source-${b.path}-$first").child("row-$line").child("line").child("code")
+}
+
+priv fn split_pane_key(right: bool) -> str {
+    if right { "pane-right" } else { "pane-left" }
+}
+
+priv fn split_edit_event(side: Option<bool>, move action: EditAction) -> Event {
+    if side is .Some(right) { return .PaneEdit(right, move action) }
+    .Edit(move action)
+}
+
+priv fn split_editor(pa: Palette, ed: Studio, peer: u64, p: Preferences, side_by_side: bool, width: f32, mut v: ui.View<Event>) {
+    for right in [false, true] {
+        if right { shell_divider(pa, mut v, "split-edge", side_by_side) }
+        let current = right == ed.split_right
+        let b = ed.tabs[if current { ed.active } else { peer }]
+        v.col(split_pane_key(right), ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            let scope = v.scope_id()
+            v.row("heading", ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 4.0 }) { mut v =>
+                if !current { action_icon(pa, mut v, "activate", "\u{e70f}", "Edit ${b.name} in this pane", false, .Edit(.FocusPane(b.path.clone(), scope))) }
+                caption(pa, mut v, "name", if b.dirty { "●  ${b.name}" } else { b.name.clone() }, 13.0, if current { pa.accent } else { pa.muted })
+            }
+            if current && ed.changes { changes_view(pa, b, mut v) }
+            else { code_view(pa, b, ed, p, width, mut v, .Some(right)) }
+        }
+    }
+}

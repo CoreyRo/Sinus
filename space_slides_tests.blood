@@ -1,0 +1,160 @@
+namespace pulse
+
+priv fn space_deck_dispatch(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    provide { std.sys.MemFs } {
+        match move event {
+            .Review(action) => review_update(mut s, move action)
+            .SpaceDoc(action) => space_doc_update(mut s, move action, mut cmds)
+            _ => {}
+        }
+    }
+    move cmds
+}
+
+priv fn space_deck_click(mut scene: ui.Scene<Event>, mut s: State, key: ui.Id) -> bool {
+    let .Some(r) = scene.rect_of(key) else { return false }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene.input_with(mut s, .Down { x, y }, draw, space_deck_dispatch)
+    scene.input_with(mut s, .Up { x, y }, draw, space_deck_dispatch)
+    true
+}
+
+test "Space deck comment controls post a reply resolve reopen and return to the correct page" {
+    let s = layout_fixture()
+    s.panel = "Space"
+    s.space.selected = 7
+    s.history.spaces.items = [SpaceItem { id: 7, title: "Launch", kind: "Slides", body: "Overview\n---\nDetails" }]
+    let scene = layout_scene(s, 1100.0)
+    let window = ui.Window.headless(.Dark)
+    let parent = ui.key("workspace").child("screen").child("panel").child("space-doc-7")
+    let discussion = parent.child("document-and-comments")
+    let comments = discussion.child("review-7-1")
+    assert space_deck_click(mut scene, mut s, parent.child("slides").child("next"))
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert space_deck_click(mut scene, mut s, discussion.child("detail-1").child("line-0").child("comment"))
+    assert s.review.page == 1 && s.review.area.is_some()
+    provide { std.sys.MemFs } { review_update(mut s, .Draft(7, 1, "Shorten the heading")) }
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert space_deck_click(mut scene, mut s, comments.child("post"))
+    assert s.review.thread == .Some(0)
+    provide { std.sys.MemFs } { review_update(mut s, .Draft(7, 1, "Done")) }
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert space_deck_click(mut scene, mut s, comments.child("post"))
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    let resolve = comments.child("status").child("resolve")
+    assert space_deck_click(mut scene, mut s, resolve)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.history.spaces.items[0].threads[0].resolved && scene.rect_of(comments.child("post")).is_none()
+    assert space_deck_click(mut scene, mut s, resolve)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert scene.rect_of(comments.child("post")).is_some() && !s.history.spaces.items[0].threads[0].resolved
+    assert s.history.spaces.items[0].threads[0].comments == ["Shorten the heading", "Done"]
+    assert space_deck_click(mut scene, mut s, parent.child("slides").child("previous"))
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert scene.rect_of(comments).is_none() && s.space_doc.page == 0
+    assert !s.history.spaces.items[0].threads.is_empty() && s.history.spaces.items[0].threads[0].page == 1
+}
+
+test "Space deck presenter buttons arrows and Escape work through the native scene" {
+    let s = layout_fixture()
+    s.panel = "Space"
+    s.space.selected = 7
+    s.history.spaces.items = [SpaceItem { id: 7, title: "Launch", kind: "Slides", body: "Overview\n---\nDetails" }]
+    let scene = layout_scene(s, 1100.0)
+    let window = ui.Window.headless(.Dark)
+    let parent = ui.key("workspace").child("screen").child("panel").child("space-doc-7")
+    let controls = parent.child("slides")
+    let comments = parent.child("document-and-comments").child("review-7-0")
+    assert scene.rect_of(comments).is_some()
+    assert space_deck_click(mut scene, mut s, controls.child("present"))
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.space_doc.presenting && scene.rect_of(comments).is_none()
+    assert scene.rect_of(controls.child("add")).is_none() && scene.rect_of(parent.child("header").child("edit")).is_none()
+    scene.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, draw, space_doc_input)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.space_doc.page == 1
+    scene.input_with(mut s, .Key { key: .Right, mods: ui.Mods {} }, draw, space_doc_input)
+    assert s.space_doc.page == 1
+    scene.input_with(mut s, .Key { key: .Left, mods: ui.Mods {} }, draw, space_doc_input)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.space_doc.page == 0
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, space_doc_input)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert !s.space_doc.presenting && scene.rect_of(comments).is_some()
+    assert space_deck_click(mut scene, mut s, parent.child("organize").child("duplicate"))
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.space_doc.editing && buffer_text(s.space_doc.draft) == "Overview"
+    assert space_deck_click(mut scene, mut s, parent.child("edit-actions").child("cancel"))
+    assert !s.space_doc.editing && s.space_doc.page == 0 && space_slides(s.history.spaces.items[0].body).len() == 2
+}
+
+test "Space deck replies stay anchored across duplicate save resolve reopen and reload" {
+    provide { std.sys.MemFs } {
+        let deck: Vec<SpaceSlide> = [SpaceSlide { text: "Agenda" }, SpaceSlide { text: "Growth", image: "chart.png" }]
+        let s = State { path: "review-deck.json", history: History { spaces: SpaceLibrary {
+            next: 8, items: [SpaceItem { id: 7, title: "Launch", kind: "Slides", body: std.json.encode(deck), project: "/src" }]
+        } }, space: SpaceState { selected: 7 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Page(1), mut cmds)
+        review_update(mut s, .TextRegion(7, 1, 0, 0, 10000, 10000))
+        review_update(mut s, .Draft(7, 1, "Check the values"))
+        review_update(mut s, .Post(7, 1))
+        space_doc_update(mut s, .CopySlide, mut cmds)
+        assert s.space_doc.page == 2 && s.space_doc.image == "chart.png" && buffer_text(s.space_doc.draft) == "Growth"
+        review_update(mut s, .Resolve(7, 1, 0))
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert s.space_doc.page == 1 && s.review.thread == .Some(0) && !s.history.spaces.items[0].threads[0].resolved
+        space_doc_update(mut s, .CopySlide, mut cmds)
+        s.space_doc.draft.lines[0].value = "Forecast"
+        space_doc_update(mut s, .Save, mut cmds)
+        assert s.space_doc.page == 2 && s.history.spaces.items[0].threads.len() == 1
+        review_update(mut s, .Resolve(7, 2, 0))
+        review_update(mut s, .Draft(7, 1, "stale reply"))
+        review_update(mut s, .Post(7, 1))
+        assert !s.history.spaces.items[0].threads[0].resolved && s.history.spaces.items[0].threads[0].comments.len() == 1
+        space_doc_update(mut s, .Page(1), mut cmds)
+        review_update(mut s, .Open(7, 1, 0))
+        review_update(mut s, .Draft(7, 1, "Numbers confirmed"))
+        review_update(mut s, .Post(7, 1))
+        review_update(mut s, .Resolve(7, 1, 0))
+        review_update(mut s, .Draft(7, 1, "Late reply"))
+        review_update(mut s, .Post(7, 1))
+        let stored = std.json.decode<History>(std.sys.Fs.read_text(s.path)?)?
+        let item = stored.spaces.items[0]
+        assert item.threads[0].resolved && item.threads[0].page == 1 && item.threads[0].comments == ["Check the values", "Numbers confirmed"]
+        let prompt = review_prompt(item, item.threads[0])
+        assert prompt.contains("Growth") && prompt.contains("chart.png") && prompt.contains("Numbers confirmed")
+        assert !prompt.contains("Forecast") && !prompt.contains("Agenda")
+        let slides = space_slides(item.body)
+        assert slides.len() == 3 && slides[2].image == "chart.png" && slides[2].text == "Forecast"
+        review_update(mut s, .Resolve(7, 1, 0))
+        assert !std.json.decode<History>(std.sys.Fs.read_text(s.path)?)?.spaces.items[0].threads[0].resolved
+    }
+}
+
+test "Space deck creates the first slide without a phantom page and cancels blank additions" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "decks.json", history: History {}, panel: "Space" }
+        let cmds = ui.Cmds.new<Event>()
+        space_update(mut s, .Create("Slides"))
+        space_update(mut s, .Title("Launch"))
+        space_update(mut s, .Commit)
+        assert s.space.selected == 1 && s.history.spaces.items[0].kind == "Slides"
+        let created = std.sys.Fs.read_text(s.path)?
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        assert s.space_doc.editing && s.space_doc.page == 0
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert std.sys.Fs.read_text(s.path)? == created && s.history.spaces.items[0].body.is_empty()
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        s.space_doc.draft.lines[0].value = "Welcome"
+        space_doc_update(mut s, .Save, mut cmds)
+        let deck = space_slides(s.history.spaces.items[0].body)
+        assert deck.len() == 1 && deck[0].text == "Welcome"
+        let saved = std.sys.Fs.read_text(s.path)?
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        assert s.space_doc.page == 1 && buffer_text(s.space_doc.draft).is_empty()
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert s.space_doc.page == 0 && std.sys.Fs.read_text(s.path)? == saved
+    }
+}

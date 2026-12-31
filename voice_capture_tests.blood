@@ -1,0 +1,42 @@
+namespace pulse
+
+test "Cloud dictation rejects unknown providers and mismatched credentials before recording" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let missing = cloud_dictation("OpenAI", 1, stops)
+        assert missing.failed && missing.author == "Dictation" && missing.target.is_empty() && !missing.demo
+        assert missing.text.contains("OPENAI_API_KEY")
+        std.sys.Env.Test.set("OPENAI_API_KEY", "fixture")
+        assert cloud_dictation("OpenCode", 1, stops).text.contains("OPENCODE_API_KEY")
+        assert cloud_dictation("Grok", 1, stops).text.contains("XAI_API_KEY")
+        std.sys.Env.Test.set("XAI_API_KEY", "invalid key")
+        assert cloud_dictation("Grok", 1, stops).text.contains("XAI_API_KEY")
+        assert cloud_dictation("Other", 1, stops).text.contains("provider")
+        let unavailable = cloud_dictation("OpenAI", 1, stops)
+        assert unavailable.failed && unavailable.text.contains("curl") && !unavailable.text.contains("fixture")
+    }
+}
+
+test "Cloud dictation bounds Windows WAV capture and keeps paths outside PowerShell source" {
+    let folder = r"C:/private/it's $() & safe"
+    let cmd = windows_voice_record("C:/Windows/System32/WindowsPowerShell/v1.0/powershell.exe", folder)
+    assert cmd.cwd == folder && cmd.timeout_ns == 15000000000
+    assert cmd.args[1] == "-NoProfile" && cmd.args[2] == "-NonInteractive"
+    let script = cmd.args[4]
+    assert !script.contains(folder) && script.contains("mciSendString")
+    assert script.contains("channels 1") && script.contains("samplespersec 16000")
+    assert script.contains("record voice to 6000 wait") && script.contains("save voice voice.wav")
+    assert script.contains("finally") && script.contains("close voice")
+}
+
+test "Cloud dictation removes its private folder when no audio was recorded" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        std.sys.Fs.make_dir_all("/tmp")?
+        let result = capture_voice("Grok", "/tmp", "fixture", 1, stops)
+        assert result.failed && result.text.contains("microphone")
+        assert std.sys.Fs.list("/tmp")?.is_empty()
+    }
+}

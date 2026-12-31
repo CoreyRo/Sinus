@@ -1,0 +1,245 @@
+namespace pulse
+
+test "context pins require explicit selection and refresh their content per send" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/docs")?
+        std.sys.Fs.write_atomic("/src/docs/help.md", "First draft")?
+        std.sys.Fs.write_atomic("/src/notes.md", "Unpinned")?
+        let s = State { history: History {}, path: "history.json" }
+        s.history.rooms[0].workspace = "/src"
+        context_update(mut s, .Refresh)
+        assert s.context_browser.rows.len() == 2
+        assert s.context_browser.rows[0].file.dir
+        context_update(mut s, .Folder("/src/docs"))
+        context_update(mut s, .Search("HELP"))
+        assert s.context_browser.query == "HELP"
+        context_update(mut s, .Preview("/src/docs/help.md"))
+        assert s.context_browser.preview == "First draft"
+        assert context_prompt(s.history.rooms[0]).is_empty()
+        context_update(mut s, .Pin)
+        context_update(mut s, .Pin)
+        context_update(mut s, .Instructions("Use active voice"))
+        save(mut s)
+        let restored = load("history.json")
+        assert restored.history.rooms[0].context.pins.len() == 1
+        std.sys.Fs.write_atomic("/src/docs/help.md", "Revised")?
+        assert context_prompt(restored.history.rooms[0]) == "Thread instructions:\nUse active voice\n\nPinned file: docs/help.md\nRevised\n\n"
+        context_update(mut s, .Remove("/src/docs/help.md"))
+        assert s.history.rooms[0].context.pins.is_empty()
+    }
+}
+
+test "context checks each pinned path again for project containment secrets and safe text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/.ssh")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.write_atomic("/outside/data.txt", "external")?
+        std.sys.Fs.symlink("/outside", "/src/link")?
+        std.sys.Fs.write_atomic("/src/.env.production", "hidden")?
+        std.sys.Fs.write_atomic("/src/.ssh/config", "hidden")?
+        std.sys.Fs.write_atomic("/src/credentials.json", "hidden")?
+        std.sys.Fs.write_atomic("/src/certificate.txt", "-----BEGIN PRIVATE KEY-----")?
+        std.sys.Fs.write("/src/binary.txt", [65, 0, 66])?
+        std.sys.Fs.write("/src/large.txt", Vec.filled<u8>(65537, 65))?
+        for path in ["/outside/data.txt", "/src/link/data.txt", "/src/../outside/data.txt", "/src/.env.production", "/src/.ssh/config", "/src/credentials.json", "/src/certificate.txt", "/src/binary.txt", "/src/large.txt"] {
+            assert context_excerpt("/src", path).is_none()
+        }
+        let room = Room { id: 1, workspace: "/outside", context: RoomContext { pins: ["/src/notes.txt"] } }
+        assert context_prompt(room).is_empty()
+    }
+}
+
+test "context bounds excerpts at character boundaries and sorts newest files first" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        let bytes = Vec.filled<u8>(2047, 65)
+        bytes.push(195)
+        bytes.push(169)
+        std.sys.Fs.write("/src/b.txt", bytes)?
+        let text = context_excerpt("/src", "/src/b.txt") ?? ""
+        assert text.ends_with("A\n[Excerpt ends here]")
+        let a = ContextRow { file: serum.ProjectFile { name: "a", path: "/src/a", dir: false }, modified: 1 }
+        let b = ContextRow { file: serum.ProjectFile { name: "b", path: "/src/b", dir: false }, modified: 2 }
+        assert context_modified_order(a, b) == .Greater
+    }
+}
+
+test "context pins cannot be inherited by a parent project or revived after switching back" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project/child")?
+        std.sys.Fs.write_atomic("/project/child/plan.txt", "child only")?
+        let s = State { history: History {}, path: "" }
+        context_set_workspace(mut s.history.rooms[0], "/project/child")
+        context_update(mut s, .Preview("/project/child/plan.txt"))
+        context_update(mut s, .Pin)
+        context_update(mut s, .Instructions("Keep it brief"))
+        context_set_workspace(mut s.history.rooms[0], "/project/child/")
+        assert context_prompt(s.history.rooms[0]).contains("child only")
+        let copied = s.history.rooms[0].clone()
+        copied.workspace = "/project"
+        assert !context_prompt(copied).contains("child only")
+        context_set_workspace(mut s.history.rooms[0], "/project")
+        context_set_workspace(mut s.history.rooms[0], "/project/child")
+        assert s.history.rooms[0].context.pins.is_empty()
+        assert context_prompt(s.history.rooms[0]) == "Thread instructions:\nKeep it brief\n\n"
+    }
+}
+
+test "context direct pins validate paths and report changes per send" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/docs")?
+        std.sys.Fs.make_dir_all("/src-other")?
+        std.sys.Fs.write_atomic("/src-other/a.txt", "external")?
+        std.sys.Fs.write_atomic("/src/docs/a.txt", "abc")?
+        std.sys.Fs.write_atomic("/src/b.txt", "b")?
+        let s = State { history: History {}, path: "" }
+        context_set_workspace(mut s.history.rooms[0], "/src")
+        for path in ["/src-other/a.txt", "/src/docs/../../src-other/a.txt", "/src/docs", "/src/.env"] {
+            context_update(mut s, .PinPath(path.clone()))
+            assert s.history.rooms[0].context.pins.is_empty()
+            assert !s.context_browser.notice.is_empty()
+        }
+        context_update(mut s, .PinPath("/src/docs/a.txt"))
+        context_update(mut s, .PinPath("/src/docs/a.txt"))
+        context_update(mut s, .PinPath("/src/b.txt"))
+        assert s.history.rooms[0].context.pins.len() == 2
+        std.sys.Fs.write_atomic("/src/docs/a.txt", "x".repeat(2049))?
+        std.sys.Fs.write("/src/b.txt", [65, 0])?
+        let prefix = context_submission(mut s)
+        assert prefix.contains("[Excerpt ends here]") && !prefix.contains("Pinned file: b.txt")
+        assert s.context_browser.statuses[0].contains("Truncated")
+        assert s.context_browser.statuses[1].contains("Skipped")
+        std.sys.Fs.write_atomic("/src/b.txt", "Recovered")?
+        context_update(mut s, .Refresh)
+        assert s.context_browser.statuses[1].is_empty()
+        assert context_submission(mut s).contains("Recovered")
+    }
+}
+
+test "context worktree delivery uses only checkout files and preserves subfolder scope" {
+    provide { std.sys.MemFs } {
+        let key = "12345678-1234-1234-1234-123456789abc"
+        let tree = "/src.pulse-12345678-1234-1234-1234-123456789abc-Codex"
+        std.sys.Fs.make_dir_all("/src/docs")?
+        std.sys.Fs.make_dir_all("$tree/docs")?
+        std.sys.Fs.write_atomic("/src/docs/a.txt", "local only")?
+        std.sys.Fs.write_atomic("$tree/a.txt", "wrong scope")?
+        std.sys.Fs.write_atomic("$tree/docs/a.txt", "agent copy")?
+        std.sys.Fs.symlink("/src/docs", "$tree/docs/link")?
+        let s = State { history: History {}, path: "" }
+        let pins = RoomContext { instructions: "Brief", pin_root: "/src/docs", pins: ["/src/docs/a.txt", "/src/docs/link/a.txt", "/src/docs/../a.txt"] }
+        s.history.rooms[0].workspace = "/src/docs"
+        s.history.rooms[0].tree = key.clone()
+        s.history.rooms[0].context = pins.clone()
+        let queued = context_submission(mut s)
+        assert queued.contains("Brief") && !queued.contains("local only")
+        let delivery = context_worktree_prompt(pins, "/src/docs", tree, key, "Codex")
+        assert delivery.prompt == "Pinned file: a.txt\nagent copy\n\n"
+        assert delivery.notice.contains("Skipped")
+        assert context_worktree_prompt(pins, "/src/docs", tree, key, "Claude").prompt.is_empty()
+        assert context_worktree_prompt(pins, "/src", tree, key, "Codex").prompt.is_empty()
+    }
+}
+
+test "context drag pin requires a completed horizontal drag and paste accepts one quoted path" {
+    assert context_pin_gesture(.End, 48.0, -24.0)
+    assert !context_pin_gesture(.Cancel, 55.0, 0.0)
+    assert !context_pin_gesture(.Move, 65.0, 2.0)
+    assert !context_pin_gesture(.End, 47.0, 0.0)
+    assert !context_pin_gesture(.End, 65.0, -55.0)
+    assert context_input(" \"/Shared notes/intro.md\"\r\n") == "/Shared notes/intro.md"
+    assert context_input("/Shared notes/a.md\n/Shared notes/b.md").is_empty()
+}
+
+test "context linked folder requires approval on restore switch and fork" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/Shared notes")?
+        std.sys.Fs.write_atomic("/Shared notes/intro.md", "Approved reference")?
+        let s = State { history: History {}, path: "context.json" }
+        context_set_workspace(mut s.history.rooms[0], "/src")
+        context_update(mut s, .PinPath("/Shared notes/intro.md"))
+        assert s.history.rooms[0].context.pins.is_empty()
+        context_update(mut s, .Input("\"/Shared notes\""))
+        assert s.context_browser.rows.is_empty() && s.context_browser.linked.is_empty()
+        context_update(mut s, .Approve("/Shared notes"))
+        assert s.context_browser.rows.len() == 1
+        context_update(mut s, .PinPath("\"/Shared notes/intro.md\""))
+        assert context_submission(mut s).contains("Approved reference")
+        let checkout = "/src.pulse-12345678-1234-1234-1234-123456789abc-Codex"
+        std.sys.Fs.make_dir_all(checkout)?
+        let approved = context_worktree_prompt(context_authorized(s), "/src", checkout, "12345678-1234-1234-1234-123456789abc", "Codex")
+        assert approved.prompt.contains("Linked/intro.md") && approved.prompt.contains("Approved reference")
+        save(mut s)
+        let restored = load("context.json")
+        assert !context_submission(mut restored).contains("Approved reference")
+        assert restored.history.rooms[0].context.pins.len() == 1
+        assert context_worktree_prompt(context_authorized(restored), "/src", checkout, "12345678-1234-1234-1234-123456789abc", "Codex").prompt.is_empty()
+        let child = s.history.rooms[0].clone()
+        child.id = 77
+        s.history.rooms.push(move child)
+        s.current = 1
+        assert !context_submission(mut s).contains("Approved reference")
+        context_revoke_stale(mut s)
+        s.current = 0
+        assert !context_submission(mut s).contains("Approved reference")
+        context_update(mut s, .Input("/Shared notes"))
+        context_update(mut s, .Approve("/Shared notes"))
+        assert context_submission(mut s).contains("Approved reference")
+        context_update(mut s, .Revoke)
+        assert !context_submission(mut s).contains("Approved reference")
+    }
+}
+
+test "context approval rejects replacement directories at the approved path before preview refresh and delivery" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/linked")?
+        std.sys.Fs.make_dir_all("/replacement")?
+        std.sys.Fs.write_atomic("/linked/notes.md", "approved copy")?
+        std.sys.Fs.write_atomic("/replacement/notes.md", "new folder")?
+        let s = State { history: History {}, path: "" }
+        context_set_workspace(mut s.history.rooms[0], "/src")
+        context_update(mut s, .Input("/linked"))
+        context_update(mut s, .Approve("/linked"))
+        context_update(mut s, .PinPath("/linked/notes.md"))
+        assert context_submission(mut s).contains("approved copy")
+        let snapshot = context_authorized(s)
+        std.sys.Fs.rename("/linked", "/saved")?
+        std.sys.Fs.rename("/replacement", "/linked")?
+        assert context_submission(mut s).is_empty()
+        assert context_deliver(snapshot, "/src", "/src", snapshot.linked_root, snapshot.linked_id).prompt.is_empty()
+        context_update(mut s, .Preview("/linked/notes.md"))
+        assert s.context_browser.linked.is_empty() && s.context_browser.preview.is_empty()
+        assert !s.context_browser.notice.is_empty()
+        context_update(mut s, .Refresh)
+        assert s.context_browser.rows.is_empty()
+        assert context_submission(mut s).is_empty()
+    }
+}
+
+test "context approval rejects stale paths symlinks parent folders and worktree escapes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/sub")?
+        std.sys.Fs.make_dir_all("/ref")?
+        std.sys.Fs.make_dir_all("/ref-other")?
+        std.sys.Fs.write_atomic("/ref-other/info.txt", "outside")?
+        std.sys.Fs.write_atomic("/ref/.env", "private")?
+        std.sys.Fs.symlink("/ref-other", "/ref/alias")?
+        let s = State { history: History {}, path: "" }
+        context_set_workspace(mut s.history.rooms[0], "/src/sub")
+        for path in ["/", "/src", "/ref/alias", "/ref/../ref", "//host/data", "/ref/.env"] {
+            context_update(mut s, .Input(path.clone()))
+            context_update(mut s, .Approve(path.clone()))
+            assert s.context_browser.linked.is_empty()
+        }
+        context_update(mut s, .Input("/ref"))
+        context_update(mut s, .Approve("/ref-other"))
+        assert s.context_browser.linked.is_empty()
+        context_update(mut s, .Approve("/ref"))
+        for path in ["/ref/alias/info.txt", "/ref-other/info.txt", "/ref/../ref-other/info.txt", "/ref/.env"] {
+            context_update(mut s, .PinPath(path.clone()))
+            assert s.history.rooms[0].context.pins.is_empty()
+        }
+    }
+}

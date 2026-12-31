@@ -1,0 +1,88 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct AgentTopic {
+    id: str
+    title: str
+    tags: Vec<str>
+    steps: Vec<str>
+    verify: Vec<str>
+    errors: Vec<str>
+}
+
+@derive(std.Json)
+pub struct AgentGuide {
+    schema: str = ""
+    topics: Vec<AgentTopic> = []
+    @std.Json(omit_empty)
+    error: str = ""
+}
+
+priv fn load_agent_guide(path: str) -> AgentGuide needs { std.sys.Fs } {
+    let content: Option<str> = try std.sys.Fs.read_text(path)
+    let .Some(raw) = content else {
+        return AgentGuide { error: "Could not read $path. Restore agent-help.json from the Sinus package." }
+    }
+    let .Ok(guide) = try std.json.decode<AgentGuide>(raw) else {
+        return AgentGuide { error: "Invalid agent help in $path. Expected pulse.help.v1 JSON." }
+    }
+    if guide.schema != "pulse.help.v1" || guide.topics.is_empty() || !guide.error.is_empty() {
+        return AgentGuide { error: "Expected pulse.help.v1 with at least one topic in $path." }
+    }
+    move guide
+}
+
+priv fn agent_topics(guide: AgentGuide, query: str) -> AgentGuide {
+    let needle = std.text.ascii_lower_str(query.trim())
+    if needle.is_empty() || !guide.error.is_empty() { return guide.clone() }
+    let words = needle.split(" ")
+    let result = AgentGuide { schema: guide.schema.clone() }
+    for topic in guide.topics {
+        let text = std.text.ascii_lower_str(std.text.join([
+            topic.id.clone(), topic.title.clone(), std.text.join(topic.tags, " "),
+            std.text.join(topic.steps, " "), std.text.join(topic.verify, " "), std.text.join(topic.errors, " ")
+        ], " "))
+        let matched = for word in words {
+            if !word.is_empty() && !text.contains(word) { break false }
+        } else { true }
+        if matched { result.topics.push(topic.clone()) }
+    }
+    move result
+}
+
+priv fn agent_help_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let card = panel(pa, mut v, pa.surface, 10.0)
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    let search = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font.sized(15.0, pa.face) })
+    let query = s.help_query.trim()
+    let guide = agent_topics(s.agent_guide, query)
+    v.row("agent-lookup", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        v.field("agent-search", "Search tasks, checks and errors", s.help_query, ui.FieldSpec { style: search, h: .Fixed { pt: 38.0 } }, { move value => Event.HelpQuery(move value) })
+        if !s.help_query.is_empty() { v.button_box("clear", "Clear", .Hug, .Fixed { pt: 32.0 }, chip, .HelpQuery("")) }
+    }
+    v.scroll("agent-results-$query", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if !guide.error.is_empty() {
+            caption(pa, mut v, "error", guide.error, 15.0, pa.orange)
+        } else if guide.topics.is_empty() {
+            caption(pa, mut v, "none", "No matching tasks. Clear the search to see all topics.", 15.0, pa.muted)
+        }
+        for topic in guide.topics {
+            v.col(topic.id, ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+                caption(pa, mut v, "title", topic.title, 17.0, pa.title)
+                caption(pa, mut v, "id", topic.id, 13.0, pa.muted)
+                for i in 0..topic.steps.len() {
+                    caption(pa, mut v, "step-$i", "${i + 1}. ${topic.steps[i]}", 14.0, pa.text)
+                }
+                if !topic.verify.is_empty() { caption(pa, mut v, "checks", "Verify", 14.0, pa.accent) }
+                for i in 0..topic.verify.len() {
+                    caption(pa, mut v, "check-$i", topic.verify[i], 14.0, pa.text)
+                }
+                if !topic.errors.is_empty() { caption(pa, mut v, "issues", "Troubleshooting", 14.0, pa.orange) }
+                for i in 0..topic.errors.len() {
+                    caption(pa, mut v, "error-$i", topic.errors[i], 14.0, pa.text)
+                }
+            }
+        }
+    }
+}

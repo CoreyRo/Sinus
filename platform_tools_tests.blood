@@ -1,0 +1,44 @@
+namespace pulse
+
+test "model process system tool resolution ignores project PATH and rejects executable names outside the allowlist" {
+    provide { std.sys.Host } {
+        assert pulse_system_tool("../curl").is_empty()
+        assert pulse_system_tool("cmd").is_empty()
+        let curl = pulse_system_tool("curl")
+        assert !curl.is_empty() && std.path.OsPath.from_str(curl).is_absolute()
+        if pulse_windows() {
+            let root = pulse_windows_root()
+            assert !root.is_empty()
+            assert project_path(curl) == project_path(std.path.join(root, "System32/curl.exe"))
+        } else { assert curl == "/usr/bin/curl" }
+    }
+}
+
+test "model process system paths ignore an injected executable directory and system root" {
+    provide { std.sys.Host } {
+        let expected = pulse_system_tool("curl")
+        let root = pulse_windows_root()
+        let scratch = std.r#test.TempDir.with_prefix("sinus-system-tool")?
+        defer scratch.close_quiet()
+        let system = std.path.join(scratch.path(), "System32")
+        std.sys.Fs.make_dir_all(system)?
+        std.sys.Fs.write_atomic(std.path.join(system, pulse_program("curl")), "fixture")?
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("PATH", system)
+            std.sys.Env.Test.set("SystemRoot", scratch.path())
+            let resolved = pulse_system_tool("curl")
+            assert !resolved.is_empty() && std.sys.Fs.stat(resolved)?.file_id() == std.sys.Fs.stat(expected)?.file_id()
+            if pulse_windows() { assert harness_equal(pulse_windows_root(), root) && !root.is_empty() }
+        }
+    }
+}
+
+test "model process Ollama discovery ignores PATH-only project executables" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        std.sys.Env.Test.set("PATH", "/work/bin")
+        std.sys.Env.Test.set("LOCALAPPDATA", "relative")
+        std.sys.Fs.make_dir_all("/work/bin")?
+        std.sys.Fs.write_atomic(std.path.join("/work/bin", pulse_program("ollama")), "fixture")?
+        assert ollama_tool().is_empty()
+    }
+}

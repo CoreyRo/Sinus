@@ -1,0 +1,7 @@
+namespace pulse
+
+priv fn shell_divider(pa: Palette, mut v: ui.View<Event>, key: str, vertical: bool = false) {
+    let edge = v.style(ui.Style { bg: .Some(ink(pa.line)) })
+    let thin: ui.Sizing = .Fixed { pt: 1.0 }
+    v.col(key, ui.Box { style: edge, w: if vertical { thin } else { .Fill }, h: if vertical { .Fill } else { thin } }) { mut _v => () }
+}

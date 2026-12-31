@@ -1,0 +1,476 @@
+diff --git a/file_drop.blood b/file_drop.blood
+new file mode 100644
+index 0000000..f4cd5bc
+--- /dev/null
++++ b/file_drop.blood
+@@ -0,0 +1,19 @@
++namespace ui
++
++/// Local native drop receiver. Only armed windows accept a transfer. Changing the
++/// scope disposes of unconsumed data belonging to the preceding receiver.
++pub extern service FileDropHost {
++    fn arm(host: u64, scope: u64) -> u64 = "blood_ui_file_drop_arm"
++    fn read(host: u64, scope: u64, mut out: [u8]) -> u64 = "blood_ui_file_drop_read"
++}
++
++pub fn take_file_drop(host: u64, scope: u64) -> Option<str> needs { ui.FileDropHost } {
++    let probe: buf<u8> = std.buf.filled<u8>(0, 0)
++    let empty: [u8] = std.buf.slice_u8_mut(mut probe, 0, 0)
++    let n = ui.FileDropHost.read(host, scope, mut empty)
++    if n == 0 || n > 32768 { return .None }
++    let raw: buf<u8> = std.buf.filled<u8>(n, 0)
++    let out: [u8] = std.buf.slice_u8_mut(mut raw, 0, n)
++    if ui.FileDropHost.read(host, scope, mut out) != n { return .None }
++    (try std.text.from_utf8_slice(out)).ok()
++}
+diff --git a/file_drop.h b/file_drop.h
+new file mode 100644
+index 0000000..d9b6c20
+--- /dev/null
++++ b/file_drop.h
+@@ -0,0 +1,23 @@
++#ifndef BLOOD_UI_FILE_DROP_H
++#define BLOOD_UI_FILE_DROP_H
++#include <stdint.h>
++#include <string.h>
++
++// One complete transfer per window. Never expose a truncated pathname or replace a pending drop.
++#define UI_DROP_CAP 32768u
++typedef struct {
++    uint64_t scope;
++    uint32_t len;
++    uint8_t data[UI_DROP_CAP];
++} UiFileDrop;
++
++static inline uint64_t ui_drop_read(UiFileDrop *drop, uint64_t scope, uint8_t *out, uint64_t cap) {
++    if (!scope || drop->scope != scope || !drop->len) return 0;
++    uint32_t len = drop->len;
++    if (!cap) return len;
++    if (!out || cap < len) return 0;
++    memcpy(out, drop->data, len);
++    drop->len = 0;
++    return len;
++}
++#endif
+diff --git a/linux/file_drop_x11.h b/linux/file_drop_x11.h
+new file mode 100644
+index 0000000..48c3b7b
+--- /dev/null
++++ b/linux/file_drop_x11.h
+@@ -0,0 +1,94 @@
++// Xdnd v3–5 target for one local URI-list transfer. The source retains ownership.
++UI_LINUX_INTERNAL void x11_drop_arm(LinuxShell *s, bool active) {
++    if (!s->xwin || !s->xcb) return;
++    if (!s->xdnd.aware) {
++        s->xdnd.aware = intern(s->xcb, "XdndAware");
++        s->xdnd.enter = intern(s->xcb, "XdndEnter");
++        s->xdnd.leave = intern(s->xcb, "XdndLeave");
++        s->xdnd.position = intern(s->xcb, "XdndPosition");
++        s->xdnd.status = intern(s->xcb, "XdndStatus");
++        s->xdnd.drop = intern(s->xcb, "XdndDrop");
++        s->xdnd.finished = intern(s->xcb, "XdndFinished");
++        s->xdnd.copy = intern(s->xcb, "XdndActionCopy");
++        s->xdnd.selection = intern(s->xcb, "XdndSelection");
++        s->xdnd.types = intern(s->xcb, "XdndTypeList");
++        s->xdnd.uri = intern(s->xcb, "text/uri-list");
++        s->xdnd.property = intern(s->xcb, "_SINUS_DROPPED_URIS");
++    }
++    s->xdnd.source = XCB_WINDOW_NONE;
++    s->xdnd.awaiting = false;
++    uint32_t version = 5;
++    if (active) xcb_change_property(s->xcb, XCB_PROP_MODE_REPLACE, s->xwin, s->xdnd.aware, XCB_ATOM_ATOM, 32, 1, &version);
++    else xcb_delete_property(s->xcb, s->xwin, s->xdnd.aware);
++    xcb_delete_property(s->xcb, s->xwin, s->xdnd.property);
++    xcb_flush(s->xcb);
++}
++
++static bool x11_drop_types(const xcb_atom_t *types, size_t n, xcb_atom_t wanted) {
++    for (size_t i = 0; i < n; ++i) if (types[i] == wanted) return true;
++    return false;
++}
++
++static void x11_drop_reply(LinuxShell *s, xcb_atom_t type, bool accepted) {
++    xcb_client_message_event_t msg = { .response_type = XCB_CLIENT_MESSAGE, .format = 32,
++        .window = s->xdnd.source, .type = type };
++    msg.data.data32[0] = s->xwin;
++    msg.data.data32[1] = accepted ? 1u : 0u;
++    msg.data.data32[type == s->xdnd.status ? 4 : 2] = accepted ? s->xdnd.copy : XCB_ATOM_NONE;
++    xcb_send_event(s->xcb, 0, s->xdnd.source, XCB_EVENT_MASK_NO_EVENT, (const char *)&msg);
++    xcb_flush(s->xcb);
++}
++
++static void x11_drop_message(LinuxShell *s, const xcb_client_message_event_t *msg) {
++    if (!s->drop.scope || msg->format != 32 || msg->window != s->xwin) return;
++    const uint32_t *data = msg->data.data32;
++    if (msg->type == s->xdnd.enter) {
++        s->xdnd.source = data[0];
++        s->xdnd.awaiting = false;
++        s->xdnd.offered = false;
++        if (!data[0] || (data[1] >> 24) < 3) return;
++        if (!(data[1] & 1)) s->xdnd.offered = x11_drop_types(data + 2, 3, s->xdnd.uri);
++        else {
++            xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 0,
++                data[0], s->xdnd.types, XCB_ATOM_ATOM, 0, 256), NULL);
++            if (r && r->format == 32 && r->type == XCB_ATOM_ATOM && !r->bytes_after)
++                s->xdnd.offered = x11_drop_types(xcb_get_property_value(r), r->value_len, s->xdnd.uri);
++            free(r);
++        }
++    } else if (s->xdnd.source && data[0] == s->xdnd.source) {
++        if (msg->type == s->xdnd.leave) { s->xdnd.source = 0; s->xdnd.awaiting = false; }
++        else if (msg->type == s->xdnd.position) x11_drop_reply(s, s->xdnd.status, s->xdnd.offered && !s->drop.len);
++        else if (msg->type == s->xdnd.drop && !s->xdnd.awaiting) {
++            if (!s->xdnd.offered || s->drop.len) { x11_drop_reply(s, s->xdnd.finished, false); return; }
++            xcb_get_selection_owner_reply_t *r = xcb_get_selection_owner_reply(s->xcb,
++                xcb_get_selection_owner(s->xcb, s->xdnd.selection), NULL);
++            bool owner = r && r->owner == s->xdnd.source;
++            free(r);
++            if (!owner) { x11_drop_reply(s, s->xdnd.finished, false); return; }
++            s->xdnd.awaiting = true;
++            s->xdnd.time = data[2];
++            xcb_convert_selection(s->xcb, s->xwin, s->xdnd.selection, s->xdnd.uri, s->xdnd.property, data[2]);
++            xcb_flush(s->xcb);
++        }
++    }
++}
++
++static void x11_drop_selection(LinuxShell *s, const xcb_selection_notify_event_t *ev) {
++    if (!s->drop.scope || !s->xdnd.awaiting || ev->selection != s->xdnd.selection ||
++        ev->requestor != s->xwin || ev->target != s->xdnd.uri ||
++        (s->xdnd.time && ev->time != s->xdnd.time)) return;
++    bool accepted = false;
++    if (ev->property == s->xdnd.property && !s->drop.len) {
++        xcb_get_property_reply_t *r = xcb_get_property_reply(s->xcb, xcb_get_property(s->xcb, 1,
++            s->xwin, ev->property, s->xdnd.uri, 0, UI_DROP_CAP / 4), NULL);
++        if (r && r->type == s->xdnd.uri && r->format == 8 && !r->bytes_after && r->value_len && r->value_len <= UI_DROP_CAP) {
++            memcpy(s->drop.data, xcb_get_property_value(r), r->value_len);
++            s->drop.len = r->value_len;
++            accepted = true;
++        }
++        free(r);
++    }
++    x11_drop_reply(s, s->xdnd.finished, accepted);
++    s->xdnd.source = 0;
++    s->xdnd.awaiting = false;
++}
+diff --git a/linux/shell_linux.c b/linux/shell_linux.c
+index 2d96dc3..cc27eff 100644
+--- a/linux/shell_linux.c
++++ b/linux/shell_linux.c
+@@ -2755,6 +2755,21 @@ UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *tex
+ // Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
+ // buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
+ // to match macOS (!s->window) and Windows (s->headless) data-loss guards.
++UI_LINUX_INTERNAL void x11_drop_arm(LinuxShell *s, bool active);
++uint64_t blood_ui_file_drop_arm(uint64_t host, uint64_t scope) {
++    BORROW_SHELL(s, host);
++    if (!s || s->dead) return 0;
++    if (s->drop.scope != scope) {
++        s->drop.scope = scope;
++        s->drop.len = 0;
++        if (s->kind == UI_SURFACE_XCB) x11_drop_arm(s, scope != 0);
++    }
++    return 1;
++}
++uint64_t blood_ui_file_drop_read(uint64_t host, uint64_t scope, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    return s && !s->dead ? ui_drop_read(&s->drop, scope, out, cap) : 0;
++}
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0uLL;
+@@ -3068,6 +3083,10 @@ uint64_t blood_ui_show_alert(
+     return 0uLL;
+ }
+ void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
++uint64_t blood_ui_file_drop_arm(uint64_t host, uint64_t scope) { (void)host; (void)scope; return 0; }
++uint64_t blood_ui_file_drop_read(uint64_t host, uint64_t scope, uint8_t *out, uint64_t cap) {
++    (void)host; (void)scope; (void)out; (void)cap; return 0;
++}
+ uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
+     (void)host; (void)out; (void)cap;
+     errno = ENOSYS;
+diff --git a/linux/shell_linux.h b/linux/shell_linux.h
+index d545224..9bc74ab 100644
+--- a/linux/shell_linux.h
++++ b/linux/shell_linux.h
+@@ -92,7 +92,9 @@ typedef struct LinuxPosts {
+     uint64_t  quit_pending_ns;
+ } LinuxPosts;
+ 
++#include "../file_drop.h"
+ typedef struct LinuxShell {
++    UiFileDrop drop;
+     UiSurfaceKind kind;
+     UiGpu        *gpu;
+     uint32_t      w_pt, h_pt;
+@@ -198,6 +200,12 @@ typedef struct LinuxShell {
+     xcb_colormap_t    x11_argb_colormap;
+     xcb_connection_t *xcb;
+     xcb_window_t      xwin;
++    struct {
++        xcb_atom_t aware, enter, leave, position, status, drop, finished, copy, selection, types, uri, property;
++        xcb_window_t source;
++        xcb_timestamp_t time;
++        bool offered, awaiting;
++    } xdnd;
+     xcb_window_t      xroot;
+     bool              x11_positioned;
+     uint16_t          xscr_w, xscr_h;
+diff --git a/linux/wayland_linux.c b/linux/wayland_linux.c
+index 6963041..5c2f2c2 100644
+--- a/linux/wayland_linux.c
++++ b/linux/wayland_linux.c
+@@ -69,6 +69,7 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
+ #define WL_CLIP_PENDING_CAP      8u
+ 
+ typedef struct WlClipOffer {
++    bool uri_list;
+     struct wl_data_offer *offer;
+     char                  mime[WL_CLIP_MIME_CAP];
+     int                   rank;
+@@ -89,6 +90,8 @@ typedef struct WlClipState {
+     char                           sel_mime[WL_CLIP_MIME_CAP];
+     int                            sel_rank;
+     struct wl_data_offer          *dnd_offer;
++    uint64_t dnd_scope;
++    uint32_t dnd_action;
+     WlClipOffer                    pending_offers[WL_CLIP_PENDING_CAP];
+     uint32_t                       last_serial;
+     bool                           has_serial;
+@@ -354,6 +357,7 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
+     uint64_t tok = wl_clip_parse_self_mime(mime);
+     for (uint32_t i = 0u; i < WL_CLIP_PENDING_CAP; i++) {
+         if (cs->pending_offers[i].offer == offer) {
++            if (strcmp(mime, "text/uri-list") == 0) cs->pending_offers[i].uri_list = true;
+             if (tok != 0uLL) cs->pending_offers[i].self_token = tok;
+             else wl_clip_record_mime(
+                 cs->pending_offers[i].mime, WL_CLIP_MIME_CAP, &cs->pending_offers[i].rank, mime
+@@ -367,7 +371,7 @@ static void wl_clip_offer_ev(void *d, struct wl_data_offer *offer, const char *m
+     }
+ }
+ static void wl_clip_offer_src_actions(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
+-static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { (void)d; (void)o; (void)a; }
++static void wl_clip_offer_action(void *d, struct wl_data_offer *o, uint32_t a) { WlClipState *cs = d; if (cs && cs->dnd_offer == o) cs->dnd_action = a; }
+ static const struct wl_data_offer_listener wl_clip_offer_l = {
+     .offer = wl_clip_offer_ev,
+     .source_actions = wl_clip_offer_src_actions,
+@@ -415,8 +419,18 @@ static void wl_clip_dd_enter(void *d, struct wl_data_device *dev, uint32_t ser,
+     if (cs->dnd_offer && cs->dnd_offer != id) wl_data_offer_destroy(cs->dnd_offer);
+     cs->dnd_offer = id;
+     if (id) {
++        bool uri = false;
++        for (unsigned i = 0; i < WL_CLIP_PENDING_CAP; ++i) {
++            if (cs->pending_offers[i].offer == id) uri = cs->pending_offers[i].uri_list;
++        }
+         (void)wl_clip_take_pending(cs, id, NULL, NULL, NULL);
+-        wl_data_offer_accept(id, ser, NULL);
++        cs->dnd_scope = uri && cs->owner && sf == cs->owner->wl_surf && !cs->owner->drop.len ? cs->owner->drop.scope : 0;
++        cs->dnd_action = 0;
++        if (cs->mgr_ver >= 3) {
++            uint32_t action = cs->dnd_scope ? WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY : 0;
++            wl_data_offer_set_actions(id, action, action);
++        }
++        wl_data_offer_accept(id, ser, cs->dnd_scope ? "text/uri-list" : NULL);
+     }
+ }
+ 
+@@ -431,7 +445,35 @@ static void wl_clip_dd_leave(void *d, struct wl_data_device *dev) {
+ static void wl_clip_dd_motion(void *d, struct wl_data_device *dev, uint32_t tm, wl_fixed_t x, wl_fixed_t y) {
+     (void)d; (void)dev; (void)tm; (void)x; (void)y;
+ }
+-static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) { (void)d; (void)dev; }
++static bool wl_clip_flush_receive(LinuxShell *s, int read_fd);
++static uint8_t *wl_read_transfer(int fd, size_t *out_len, size_t max_len);
++
++static void wl_clip_dd_drop(void *d, struct wl_data_device *dev) {
++    (void)dev;
++    WlClipState *cs = d;
++    if (!cs || !cs->owner || !cs->dnd_offer || !cs->dnd_scope ||
++        cs->dnd_scope != cs->owner->drop.scope || cs->owner->drop.len ||
++        (cs->mgr_ver >= 3 && cs->dnd_action != WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY)) return;
++    int fds[2];
++    if (pipe(fds) != 0) return;
++    if (fcntl(fds[0], F_SETFL, O_NONBLOCK) < 0 || fcntl(fds[0], F_SETFD, FD_CLOEXEC) < 0 ||
++        fcntl(fds[1], F_SETFD, FD_CLOEXEC) < 0) { close(fds[0]); close(fds[1]); return; }
++    wl_data_offer_receive(cs->dnd_offer, "text/uri-list", fds[1]);
++    close(fds[1]);
++    if (!wl_clip_flush_receive(cs->owner, fds[0])) return;
++    size_t size = 0;
++    uint8_t *bytes = wl_read_transfer(fds[0], &size, UI_DROP_CAP);
++    close(fds[0]);
++    if (bytes && size) {
++        memcpy(cs->owner->drop.data, bytes, size);
++        cs->owner->drop.len = (uint32_t)size;
++        if (cs->mgr_ver >= 3) wl_data_offer_finish(cs->dnd_offer);
++    }
++    free(bytes);
++    wl_data_offer_destroy(cs->dnd_offer);
++    cs->dnd_offer = NULL;
++    cs->dnd_scope = 0;
++}
+ 
+ static void wl_clip_dd_selection(void *d, struct wl_data_device *dev, struct wl_data_offer *id) {
+     (void)dev;
+@@ -543,7 +585,7 @@ static void wl_clip_write_fd(int fd, const uint8_t *data, size_t nbytes) {
+     }
+ }
+ 
+-static uint8_t *wl_clip_read_fd(int fd, size_t *out_len) {
++static uint8_t *wl_read_transfer(int fd, size_t *out_len, size_t max_len) {
+     if (out_len) *out_len = 0u;
+     if (fd < 0 || !out_len) return NULL;
+     uint8_t *tmp = NULL;
+@@ -560,7 +602,7 @@ static uint8_t *wl_clip_read_fd(int fd, size_t *out_len) {
+             bool grew = false;
+             for (;;) {
+                 if (mono_ns() >= hard_end) break;
+-                if (got_len == WL_CLIP_MAX) {
++                if (got_len == max_len) {
+                     uint8_t extra = 0u;
+                     ssize_t er = read(fd, &extra, 1u);
+                     if (er == 0) { eof = true; break; }
+@@ -570,9 +612,9 @@ static uint8_t *wl_clip_read_fd(int fd, size_t *out_len) {
+                     failed = true;
+                     break;
+                 }
+-                if (got_cap < WL_CLIP_MAX && got_cap - got_len < 4096u) {
++                if (got_cap < max_len && got_cap - got_len < 4096u) {
+                     size_t ncap = got_cap > 0u ? got_cap * 2u : 4096u;
+-                    if (ncap > WL_CLIP_MAX) ncap = WL_CLIP_MAX;
++                    if (ncap > max_len) ncap = max_len;
+                     uint8_t *nbuf = realloc(tmp, ncap);
+                     if (!nbuf) { failed = true; break; }
+                     tmp = nbuf;
+@@ -1965,7 +2007,7 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
+     close(fds[1]);
+     if (!wl_clip_flush_receive(s, fds[0])) return 0uLL;
+     size_t got_len = 0u;
+-    uint8_t *tmp = wl_clip_read_fd(fds[0], &got_len);
++    uint8_t *tmp = wl_read_transfer(fds[0], &got_len, WL_CLIP_MAX);
+     close(fds[0]);
+     if (!tmp || got_len == 0u) {
+         free(tmp);
+diff --git a/linux/x11_linux.c b/linux/x11_linux.c
+index d46ae48..1c647a6 100644
+--- a/linux/x11_linux.c
++++ b/linux/x11_linux.c
+@@ -390,6 +390,8 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
+     return a;
+ }
+ 
++#include "file_drop_x11.h"
++
+ static void x11_set_identity(LinuxShell *s) {
+     // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
+     char host[256];
+@@ -1492,6 +1494,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+         bool synthetic = (ev->response_type & 0x80u) != 0u;
+         if (type == XCB_CLIENT_MESSAGE) {
+             const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
++            x11_drop_message(s, cm);
+             if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
+                 && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
+                 ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
+@@ -1601,6 +1604,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+             x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
+         } else if (type == XCB_SELECTION_NOTIFY) {
+             const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
++            x11_drop_selection(s, sn);
+             if (cs && cs->reading && sn->selection == cs->atom_clipboard && sn->requestor == s->xwin && sn->target == cs->read_target) {
+                 if (sn->property == XCB_ATOM_NONE) {
+                     cs->read_done = true;
+diff --git a/package.blood b/package.blood
+index 7f33bc1..f1796f2 100644
+--- a/package.blood
++++ b/package.blood
+@@ -52,7 +52,7 @@ Package {
+             c_sources: ["linux/wayland_stubs.c", "win/d3d12_win.c", "win/text_win.c", "win/shell_win.c", "win/uia_win.c"]
+             include_dirs: ["win", "mac"]
+             c_flags: ["-std=c23", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS"]
+-            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "user32", "gdi32"]
++            libs: ["d3d12", "dxgi", "dwrite", "dcomp", "dwmapi", "imm32", "ole32", "oleaut32", "dxguid", "shell32", "user32", "gdi32"]
+         }
+     } }
+ }
+diff --git a/win/file_drop_win.h b/win/file_drop_win.h
+new file mode 100644
+index 0000000..b6231c3
+--- /dev/null
++++ b/win/file_drop_win.h
+@@ -0,0 +1,36 @@
++// Explorer supplies UTF-16 paths in an HDROP. Keep the entire transfer or none.
++static void win_file_drop(WinShell *s, HDROP handle) {
++    UINT count = DragQueryFileW(handle, UINT_MAX, NULL, 0);
++    size_t used = 0;
++    if (!s->drop.scope || s->drop.len || count == 0 || count > 4) return;
++    for (UINT i = 0; i < count; ++i) {
++        UINT n = DragQueryFileW(handle, i, NULL, 0);
++        WCHAR path[4097];
++        if (!n || n >= sizeof(path) / sizeof(path[0]) ||
++            DragQueryFileW(handle, i, path, n + 1) != n) return;
++        for (UINT k = 0; k < n; ++k) if (path[k] < 32) return;
++        if (used + 1 >= UI_DROP_CAP) return;
++        int bytes = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, path, (int)n,
++            (char *)s->drop.data + used, (int)(UI_DROP_CAP - used - 1), NULL, NULL);
++        if (!bytes) return;
++        used += (size_t)bytes;
++        s->drop.data[used++] = '\n';
++    }
++    s->drop.len = (uint32_t)used;
++}
++
++uint64_t blood_ui_file_drop_arm(uint64_t host, uint64_t scope) {
++    BORROW_SHELL(s, host);
++    if (!s || !s->hwnd || s->owner_tid != GetCurrentThreadId()) return 0;
++    if (s->drop.scope != scope) {
++        s->drop.scope = scope;
++        s->drop.len = 0;
++        DragAcceptFiles(s->hwnd, scope != 0);
++    }
++    return 1;
++}
++uint64_t blood_ui_file_drop_read(uint64_t host, uint64_t scope, uint8_t *out, uint64_t cap) {
++    BORROW_SHELL(s, host);
++    if (!s || s->owner_tid != GetCurrentThreadId()) return 0;
++    return ui_drop_read(&s->drop, scope, out, cap);
++}
+diff --git a/win/shell_win.c b/win/shell_win.c
+index 26e6051..afc9903 100644
+--- a/win/shell_win.c
++++ b/win/shell_win.c
+@@ -24,6 +24,8 @@
+ #define COBJMACROS
+ #endif
+ #include <windows.h>
++#include <shellapi.h>
++#include "../file_drop.h"
+ #include <objbase.h>
+ #include <dwmapi.h>
+ #include <imm.h>
+@@ -539,6 +541,7 @@ typedef struct WinCaptionFrame {
+ } WinCaptionFrame;
+ 
+ typedef struct WinShell {
++    UiFileDrop        drop;
+     SRWLOCK           mu;
+     // Serializes a11y readers/update/announce against adopt; lock order is always a11y_mu -> mu.
+     SRWLOCK           a11y_mu;
+@@ -684,6 +687,7 @@ typedef struct WinShell {
+ static UiHostTable g_shells = UI_HOST_TABLE_INIT;
+ 
+ #define BORROW_SHELL(var, host) UI_HOST_BORROW(WinShell, var, &g_shells, (host))
++#include "file_drop_win.h"
+ 
+ // Per-thread creation context: during CreateWindowExW the shell is not yet published in
+ // g_shells, so blood_win_wndproc resolves it from this thread-local pair until alloc succeeds.
+@@ -2637,6 +2641,10 @@ static LRESULT CALLBACK blood_win_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM
+             return msg == WM_SYSKEYUP ? def_window_proc_unborrowed(&wb, hwnd, msg, wp, lp) : 0;
+         }
+ 
++        case WM_DROPFILES:
++            win_file_drop(s, (HDROP)wp);
++            DragFinish((HDROP)wp);
++            return 0;
+         case WM_CHAR: {
+             uint32_t mods = win_current_mods();
+             bool altgr = win_is_altgr();

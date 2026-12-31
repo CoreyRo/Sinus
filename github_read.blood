@@ -1,0 +1,140 @@
+namespace pulse
+
+pub struct GitHubRead {
+    page: u64 = 1
+    kind: str = ""
+    repo: str = ""
+    number: str = ""
+    head: str = ""
+    base: str = ""
+}
+
+priv fn github_oid(sha: str) -> bool {
+    if sha.len() != 40 { return false }
+    for i in 0..sha.len() {
+        let c = sha.byte(i)
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn github_number(value: str) -> bool {
+    let n = std.num.parse_u64(value) ?? 0
+    n != 0 && value == "${n}"
+}
+
+priv fn github_read_args(category: str, read: GitHubRead) -> Vec<str> {
+    if !read.kind.is_empty() {
+        if !github_repo_name(read.repo) || !github_number(read.number) { return [] }
+        if read.kind == "Patch" && category == "Pull requests" && github_oid(read.base) && github_oid(read.head) {
+            return ["api", "--hostname", "github.com", "-H", "Accept: application/vnd.github.diff", "repos/${read.repo}/compare/${read.base}...${read.head}"]
+        }
+        if read.kind == "Logs" && category == "Actions" {
+            return ["run", "view", read.number.clone(), "--repo", "github.com/${read.repo}", "--log"]
+        }
+        return []
+    }
+    if category == "Overview" { return ["repo", "view", "--json", "nameWithOwner,description,visibility,url,defaultBranchRef"] }
+    if read.page == 0 { return [] }
+    let path = match category { "Issues" => "issues", "Pull requests" => "pulls", "Actions" => "actions/runs", _ => "" }
+    if path.is_empty() { return [] }
+    let query = match category {
+        "Issues" => r#"{more:(length==30),items:[.[] | select(.pull_request==null) | {number,title,url:.html_url,updatedAt:.updated_at,body:(.body // "")}]}"#,
+        "Pull requests" => r#"{more:(length==30),items:[.[] | {number,title,url:.html_url,updatedAt:.updated_at,isDraft:(.draft // false),body:(.body // ""),head:.head.sha,base:.base.sha}]}"#,
+        _ => r#".workflow_runs | {more:(length==30),items:[.[] | {number:.run_number,databaseId:.id,displayTitle:.display_title,workflowName:(.name // ""),status,conclusion:(.conclusion // ""),headBranch:(.head_branch // ""),url:.html_url}]}"#,
+    }
+    ["api", "--hostname", "github.com", "repos/{owner}/{repo}/${path}?per_page=30&page=${read.page}", "--jq", "${query} | .items |= tojson"]
+}
+
+@derive(std.Json)
+priv struct GitHubPage { more: bool, items: str }
+
+priv fn github_read_response(category: str, read: GitHubRead, out: std.sys.BytesOutput, env: Vec<str>) -> GitHubResult {
+    let result = GitHubResult { page: read.page, read: read.clone() }
+    if out.truncated { result.status = "GitHub output exceeded the display limit. Open the item on GitHub."; return result }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) {
+        let err = std.text.from_utf8_slice(out.stderr.view_of()) ?? ""
+        result.status = github_response(category, std.sys.Output { status: out.status, stdout: "", stderr: move err, timed_out: out.timed_out }).status
+        return result
+    }
+
+    let .Ok(raw) = try std.text.from_utf8_slice(out.stdout.view_of()) else { result.status = "GitHub returned unreadable text."; return result }
+    if !read.kind.is_empty() {
+        result.content = if read.kind == "Logs" { github_display_log(raw, env) } else { raw.clone() }
+        result.loaded = true
+        result.status = "${read.kind} for #${read.number}"
+        return result
+    }
+    if category == "Overview" { return github_parse(category, raw) }
+    let .Ok(page) = try std.json.decode<GitHubPage>(raw) else { result.status = "GitHub returned an unreadable page."; return result }
+    let parsed = github_parse(category, page.items)
+    parsed.page = read.page
+    parsed.more = page.more
+    if parsed.rows.is_empty() && (read.page > 1 || page.more) && !parsed.status.contains("unreadable") { parsed.status = "No matching items on this page." }
+    parsed
+}
+
+priv fn github_read_fetch(gh: str, root: str, category: str, read: GitHubRead, env: Vec<str>) -> GitHubResult needs { std.sys.Process, std.sys.Fs } {
+    let failed = GitHubResult { read: read.clone(), page: read.page }
+    let args = github_read_args(category, read)
+    if args.is_empty() { failed.status = "Choose a GitHub item."; return failed }
+    if !git_tool_path(gh) || !terminal_directory(root) || terminal_program([gh.clone()]).is_empty() { failed.status = "Check the project folder and GitHub CLI installation."; return failed }
+    let cmd = std.sys.command(gh)
+    cmd.cwd = root.clone()
+    cmd.args = move args
+    cmd.env = .Some(env.clone())
+    cmd.timeout_ns = 30000000000
+    let limit: u64 = if read.kind.is_empty() { 3145728 } else { 1048576 }
+    let .Ok(out) = try std.sys.run_bytes(cmd, limit) else { failed.status = "Could not start GitHub CLI."; return failed }
+    github_read_response(category, read, out, env)
+}
+
+priv fn github_read_accept(mut s: State, result: GitHubResult) {
+    if result.read.kind.is_empty() { s.repo = result.clone(); return }
+    s.repo.read = result.read.clone()
+    s.repo.content = result.content.clone()
+    s.repo.content_page = 0
+    s.repo.loaded = result.loaded
+    s.repo.status = result.status.clone()
+}
+
+priv fn github_read_queue(mut s: State, read: GitHubRead, jobs: std.sync.Channel<Job>) {
+    let root = repository_root(s)
+    if s.scanning.contains("Repository") || s.repo_root != root || s.gh.is_empty() { return }
+    let turn = Turn { agent: "Repository", workspace: root, prompt: s.repo_category.clone(), session: s.gh.clone() }
+    if jobs.try_send(Job { id: 0, turn: move turn, github_read: read.clone() }).is_ok() {
+        s.scanning.push("Repository")
+        if read.kind.is_empty() { s.repo_detail = 0 }
+    } else { s.repo.status = "Workers busy. Please retry." }
+}
+
+priv struct GitHubPatchLine { text: str, path: str = "", line: u64 = 0 }
+
+priv fn github_patch_lines(lines: Vec<str>, start: u64, end: u64) -> Vec<GitHubPatchLine> {
+    let output: Vec<GitHubPatchLine> = []
+    let path = ""
+    let right: u64 = 0
+    for i in 0..std.num.min(end, lines.len()) {
+        let text = lines[i]
+        let changed: u64 = 0
+        if text.starts_with("diff --git ") {
+            path = ""
+            right = 0
+        } else if right == 0 && text.starts_with("+++ b/") {
+            path = text[6..text.len()]
+        } else if text.starts_with("@@ ") {
+            let parts = text.split(" ")
+            right = 0
+            if parts.len() >= 4 && parts[2].starts_with("+") {
+                let span = parts[2].split(",")
+                let first = span[0]
+                right = std.num.parse_u64(first[1..first.len()]) ?? 0
+            }
+        } else if right > 0 && (text.starts_with("+") || text.starts_with(" ")) {
+            if text.starts_with("+") && !path.is_empty() { changed = right }
+            if right == std.u64.MAX { right = 0 } else { right += 1 }
+        }
+        if i >= start { output.push(GitHubPatchLine { text: text.clone(), path: if changed > 0 { path.clone() } else { "" }, line: changed }) }
+    }
+    output
+}

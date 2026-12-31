@@ -1,0 +1,182 @@
+namespace pulse
+
+// ZIP assets from the official v3.5.1 release, excluding the FontPatcher tool.
+priv fn nerd_families() -> Vec<str> {
+    [
+        "0xProto", "3270", "AdwaitaMono", "Agave", "AnnotationMono", "AnonymousPro",
+        "Arimo", "AtkinsonHyperlegibleMono", "AurulentSansMono", "BigBlueTerminal",
+        "BitstreamVeraSansMono", "CascadiaCode", "CascadiaMono", "CodeNewRoman",
+        "ComicShannsMono", "CommitMono", "Cousine", "D2Coding", "DaddyTimeMono",
+        "DejaVuSansMono", "DepartureMono", "DroidSansMono", "EnvyCodeR",
+        "FantasqueSansMono", "FiraCode", "FiraMono", "GeistMono", "Go-Mono", "Gohu",
+        "GoogleSansCode", "Hack", "Hasklig", "HeavyData", "Hermit", "iA-Writer",
+        "IBMPlexMono", "Inconsolata", "InconsolataGo", "InconsolataLGC", "IntelOneMono",
+        "Iosevka", "IosevkaTerm", "IosevkaTermSlab", "JetBrainsMono", "Lekton",
+        "LiberationMono", "Lilex", "MartianMono", "Meslo", "Monaspace", "Monofur",
+        "Monoid", "Mononoki", "MPlus", "NerdFontsSymbolsOnly", "Noto", "OpenDyslexic",
+        "Overpass", "ProFont", "ProggyClean", "Recursive", "RobotoMono", "ShareTechMono",
+        "SourceCodePro", "SpaceMono", "Terminus", "Tinos", "Ubuntu", "UbuntuMono",
+        "UbuntuSans", "VictorMono", "ZedMono"
+    ]
+}
+
+priv fn nerd_leaf(name: str) -> bool {
+    if name.is_empty() || name.len() > 180 || name.starts_with(".") || name.starts_with("-") || name.ends_with(".") || name.ends_with(" ") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 95 || c == 43 || c == 32) { return false }
+    }
+    project_file_name(name)
+}
+
+priv fn nerd_font_score(name: str) -> i64 {
+    if !nerd_leaf(name) || !(name.ends_with(".ttf") || name.ends_with(".otf")) { return -1 }
+    let score: i64 = 0
+    if name.contains("-Regular.") || name.contains("-Book.") { score += 32 }
+    if name.contains("NerdFontMono") { score += 16 }
+    if !name.contains("Propo") { score += 8 }
+    if name.ends_with(".ttf") { score += 4 }
+    if !name.contains("NLNerdFont") { score += 2 }
+    if !name.contains("WindowsCompatible") { score += 1 }
+    score
+}
+
+priv fn nerd_choose(entries: Vec<str>, style: str = "Regular") -> str {
+    let best = ""
+    let score: i64 = -1
+    let suffix = "-${style.replace(" ", "")}"
+    for entry in entries {
+        if style != "Regular" && !entry.ends_with("$suffix.ttf") && !entry.ends_with("$suffix.otf") { continue }
+        let n = nerd_font_score(entry)
+        if n > score || n >= 0 && n == score && entry < best {
+            best = entry.clone()
+            score = n
+        }
+    }
+    best
+}
+
+// Reject links in the application's font cache before writing or loading files.
+priv fn nerd_directory(folder: str, family: str, create: bool) -> str needs { std.sys.Fs } {
+    if !nerd_families().contains(family) { return "" }
+    font_directory(folder, "v3.5.1", family, create)
+}
+
+priv fn font_directory(folder: str, provider: str, family: str, create: bool) -> str needs { std.sys.Fs } {
+    if folder.is_empty() || !std.path.OsPath.from_str(folder).is_absolute() { return "" }
+    if create && (try std.sys.Fs.make_dir_all(folder)).is_err() { return "" }
+    let base = std.sys.Fs.resolve(folder) ?? ""
+    if base.is_empty() { return "" }
+    let dir = base.clone()
+    for part in ["fonts", provider.clone(), family.clone()] {
+        dir = std.path.join(dir, part)
+        if create && !(std.sys.Fs.exists(dir) ?? false) {
+            let _ = (try std.sys.Fs.create_dir_mode(dir, 448)).ok()
+        }
+        let .Ok(info) = try std.sys.Fs.lstat(dir) else { return "" }
+        if info.kind != .Dir { return "" }
+    }
+    dir
+}
+
+priv fn nerd_path(folder: str, family: str, style: str = "Regular") -> str needs { std.sys.Fs } {
+    let dir = face_directory(nerd_directory(folder, family, false), style, false)
+    if dir.is_empty() { return "" }
+    let marker = std.path.join(dir, "selected.txt")
+    let .Ok(info) = try std.sys.Fs.lstat(marker) else { return "" }
+    if info.kind != .File || info.len > 180 { return "" }
+    let name = std.sys.Fs.read_text(marker) ?? ""
+    if nerd_font_score(name) < 0 { return "" }
+    let path = std.path.join(dir, name)
+    let .Ok(font) = try std.sys.Fs.lstat(path) else { return "" }
+    if font.kind == .File && font.len > 0 { path } else { "" }
+}
+
+priv fn nerd_run(program: str, args: Vec<str>, cwd: str) -> Option<str> needs { std.sys.Process } {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd.cwd = cwd.clone()
+    cmd.timeout_ns = 300000000000
+    let result: Option<std.sys.Output> = try std.sys.Process.run(cmd)
+    let .Some(out) = result else { return .None }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    .Some(out.stdout.clone())
+}
+
+// GitHub serves release ZIPs via a signed asset URL. Validate that hop before
+// making a second anonymous request. Google font files are always direct.
+priv fn font_asset_redirect(reply: str) -> Option<str> {
+    if !(reply.starts_with("302:") || reply.starts_with("307:")) { return .None }
+    let url = reply[4..reply.len()]
+    if !url.starts_with("https://release-assets.githubusercontent.com/github-production-release-asset/") &&
+        !url.starts_with("https://objects.githubusercontent.com/github-production-release-asset/") { return .None }
+    if url.contains("\\") || url.contains("#") || url.len() > 16384 { return .None }
+    for i in 0..url.len() { if url.byte(i) <= 32 || url.byte(i) >= 127 { return .None } }
+    .Some(url.clone())
+}
+
+priv fn font_download_args(url: str, archive: bool) -> Vec<str> {
+    ["--disable", "--fail", "--silent", "--globoff", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "8", "--max-time", if archive { "285" } else { "115" },
+        "--max-filesize", if archive { "268435456" } else { "67108864" },
+        "--output", if archive { "release.zip" } else { "Regular.ttf" },
+        "--write-out", "%{http_code}:%{redirect_url}", "--", url.clone()]
+}
+
+priv fn font_download(curl: str, stage: str, url: str, archive: bool) -> bool needs { std.sys.Process } {
+    if archive {
+        if !url.starts_with("https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/") || !url.ends_with(".zip") { return false }
+    } else if !url.starts_with("https://fonts.gstatic.com/s/") || !url.ends_with(".ttf") { return false }
+    let .Some(reply) = nerd_run(curl, font_download_args(url, archive), stage) else { return false }
+    if reply == "200:" { return true }
+    if !archive { return false }
+    let .Some(asset) = font_asset_redirect(reply) else { return false }
+    nerd_run(curl, font_download_args(asset, true), stage) == .Some("200:")
+}
+
+priv fn install_nerd(folder: str, family: str, style: str = "Regular") -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let cached = nerd_path(folder, family, style)
+    if !cached.is_empty() { return cached }
+    if !face_styles().contains(style) { return "" }
+    let dir = face_directory(nerd_directory(folder, family, true), style, true)
+    if dir.is_empty() { return "" }
+    let .Ok(temp) = try std.r#test.TempDir.new_in(dir, "install") else { return "" }
+    let stage = temp.path()
+    defer temp.close_quiet()
+    let url = "https://github.com/ryanoasis/nerd-fonts/releases/download/v3.5.1/${family}.zip"
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return "" }
+    if !font_download(curl, stage, url, true) { return "" }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(stage, "release.zip"), 268435456) else { return "" }
+    nerd_publish(bytes, dir, style)
+}
+
+// Read only the chosen face and notices. GNU tar does not support ZIP files.
+priv fn nerd_publish(bytes: [u8], dir: str, style: str = "Regular") -> str needs { std.sys.Fs } {
+    let limits = zip.Options {
+        max_entries: 4096, max_archive_bytes: 268435456, max_entry_bytes: 67108864,
+        max_inflated_bytes: 1073741824, max_inflate_bytes: 67108864
+    }
+    let .Ok(archive) = try zip.Archive.from_bytes_with(bytes, limits) else { return "" }
+    let entries: Vec<str> = []
+    for entry in archive.entries() {
+        if !nerd_leaf(entry.path) { continue }
+        let kind = entry.external_attrs & 0xf0000000u32
+        if (entry.external_attrs & 0x410u32) != 0 || kind != 0 && kind != 0x80000000u32 { return "" }
+        entries.push(entry.path.clone())
+    }
+    let font = nerd_choose(entries, style)
+    if font.is_empty() { return "" }
+    let .Ok(face) = try archive.bytes(font, limits) else { return "" }
+    if face.is_empty() { return "" }
+    for entry in entries {
+        let name = std.text.ascii_lower_str(entry)
+        if name.ends_with(".ttf") || name.ends_with(".otf") || name == "release.zip" || name == "selected.txt" { continue }
+        let .Ok(data) = try archive.bytes(entry, limits) else { return "" }
+        if (try std.sys.Fs.write_atomic(std.path.join(dir, entry), data)).is_err() { return "" }
+    }
+    let path = std.path.join(dir, font)
+    if (try std.sys.Fs.write_atomic(path, face)).is_err() { return "" }
+    if (try std.sys.Fs.write_atomic(std.path.join(dir, "selected.txt"), font)).is_err() { return "" }
+    path
+}

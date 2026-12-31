@@ -1,0 +1,32 @@
+namespace pulse
+
+test "extension discovery reads localized command titles without activating the package" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack")?
+        std.sys.Fs.write_atomic("/pack/main.js", "throw new Error('preview must not activate')")?
+        std.sys.Fs.write_atomic("/pack/package.json", r#"{"main":"main.js","contributes":{"commands":[
+            {"command":"demo.run","title":{"value":"Exécuter","original":"Run"}},
+            {"command":"demo.stop","title":{"value":"","original":"Stop"}},
+            {"command":"demo.bad","title":{"value":"bad\nlabel","original":"bad\tlabel"}},
+            {"command":"demo.run","title":"Duplicate"},
+            {"command":"demo.plain","title":"Plain"}
+        ]}}"#)?
+        let commands = compat_commands("/pack")
+        assert commands.len() == 3
+        assert commands[0].id == "demo.run" && commands[0].title == "Exécuter"
+        assert commands[1].id == "demo.stop" && commands[1].title == "Stop"
+        assert commands[2].id == "demo.plain" && commands[2].title == "Plain"
+    }
+}
+
+test "Serum Extensions sidebar exposes marketplace and installed previews alongside local import" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.tool = "Extensions"
+    let scene = layout_scene(state, 900.0)
+    let content = ui.key("workspace").child("screen").child("ide").child("files").child("content")
+    for id in ["marketplace", "installed", "import"] {
+        assert inside_frame(scene, content.child(id), 900.0)
+        assert scene.control(content.child(id)) is .Some(_)
+    }
+}

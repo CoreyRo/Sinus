@@ -1,0 +1,46 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ProjectWorkerLimit { root: str, count: u64 }
+
+priv fn worker_project(root: str) -> str {
+    let path = root.trim()
+    if !std.path.OsPath.from_str(path).is_absolute() { return "" }
+    let normalized = project_path(std.path.normalize(path))
+    if pulse_windows() { std.text.ascii_lower_str(normalized) } else { normalized }
+}
+
+priv fn project_worker_limit(p: Preferences, root: str) -> u64 {
+    if root.is_empty() { return 0 }
+    for entry in p.project_workers {
+        if entry.root == root && entry.count >= 1 && entry.count <= 3 { return entry.count }
+    }
+    0
+}
+
+priv fn set_project_workers(mut p: Preferences, root: str, count: u64) {
+    let key = worker_project(root)
+    if key.is_empty() || count > 3 { return }
+    for i in 0..p.project_workers.len() {
+        if p.project_workers[i].root == key {
+            if count == 0 { let _ = (try p.project_workers.remove(i)).ok() }
+            else { p.project_workers[i].count = count }
+            return
+        }
+    }
+    if count > 0 { p.project_workers.push(ProjectWorkerLimit { root: move key, count }) }
+}
+
+priv fn project_workers_view(pa: Palette, p: Preferences, mut v: ui.View<Event>, root: str) {
+    let key = worker_project(root)
+    if key.is_empty() { return }
+    let current = project_worker_limit(p, key)
+    caption(pa, mut v, "project-limit", "Worker limit for this project", 15.0, pa.title)
+    caption(pa, mut v, "project-worker-root", root, 13.0, pa.muted)
+    preference_choices(mut v, "project-workers", 480.0) { mut v =>
+        for count in [0u64, 1, 2, 3] {
+            let label = if count == 0 { "Use profile" } else { "$count" }
+            preference_choice(pa, mut v, label, current == count, .Preference(.ProjectWorkers(key.clone(), count)))
+        }
+    }
+}

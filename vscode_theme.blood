@@ -1,0 +1,142 @@
+namespace pulse
+
+priv fn vscode_color(colors: std.json.Cursor, key: str, fallback: str) -> str {
+    let value = vscode_field(colors, key)
+    if value.starts_with("#") && (value.len() == 4 || value.len() == 5) {
+        for i in 1..value.len() {
+            if feed_hex_digit(value.byte(i)) >= 16 { return fallback.clone() }
+        }
+        return "#${value[1..2]}${value[1..2]}${value[2..3]}${value[2..3]}${value[3..4]}${value[3..4]}"
+    }
+    feed_color(.Some(move value), fallback)
+}
+
+priv fn vscode_theme_source(raw: str) -> Option<str> {
+    let clean = jsonc_clean(raw)
+    let source = clean.trim()
+    let json = std.json.Cursor.new(source)
+    // Field lookup stops at the first match. Validate the rest of the document too.
+    if (try json.skip_value()) is .Err(_) || json.offset() != source.len() { return .None }
+    .Some(source.clone())
+}
+
+priv fn vscode_theme(raw: str, label: str, author: str) -> Option<ThemeItem> {
+    let .Some(source) = vscode_theme_source(raw) else { return .None }
+    vscode_theme_layers([move source], label, author)
+}
+
+priv fn vscode_theme_file(root: str, path: str, raw: str, label: str, author: str) -> Option<ThemeItem> needs { std.sys.Fs } {
+    if raw.len() > 1048576 { return .None }
+    let .Some(source) = vscode_theme_source(raw) else { return .None }
+    let layers: Vec<str> = [move source]
+    let current = path.replace("\\", "/")
+    if current.starts_with("./") { current = current[2..current.len()].clone() }
+    let seen: Vec<str> = [current.clone()]
+    let remaining: u64 = 2097152 - raw.len()
+    while layers.len() < 8 {
+        let include = vscode_field(std.json.Cursor.new(layers[layers.len()-1]), "include").replace("\\", "/")
+        if include.starts_with("./") { include = include[2..include.len()].clone() }
+        if include.is_empty() || include.starts_with("/") || include.contains(":") { break }
+        let folder = std.path.parent(current) ?? ""
+        current = if folder.is_empty() { include.clone() } else { "$folder/$include" }
+        if seen.contains(current) { return .None }
+        // Reuse the extension's component, ancestor, symlink and file size checks.
+        let .Some(base) = vscode_read(root, current, std.num.min(remaining, 1048576)) else { break }
+        remaining -= base.len()
+        let .Some(clean) = vscode_theme_source(base) else { return .None }
+        seen.push(current.clone())
+        layers.push(move clean)
+    }
+    layers.reverse()
+    vscode_theme_layers(layers, label, author)
+}
+
+priv fn vscode_scope(scope: str) -> Option<SyntaxKind> {
+    let s = scope.trim()
+    if s.is_empty() || s.contains(" ") || s.contains(":") { return .None }
+    let parts = s.split(".")
+    match parts[0] {
+        "comment" => .Some(.Comment)
+        "string" => .Some(.String)
+        "keyword" => if parts.len() > 1 && parts[1] == "operator" { .Some(.Operator) } else { .Some(.Keyword) }
+        "storage" => .Some(.Keyword)
+        "constant" => if parts.len() > 1 && parts[1] == "numeric" { .Some(.Number) } else { .Some(.Keyword) }
+        "entity" | "support" | "variable" | "markup" | "meta" => {
+            if parts.contains("function") { return .Some(.Function) }
+            if parts.contains("property") || parts.contains("property-name") || parts.contains("attribute-name") { return .Some(.Property) }
+            if parts.contains("type") || parts.contains("class") || parts.contains("tag") { return .Some(.TypeName) }
+            if parts.contains("heading") { return .Some(.Heading) }
+            if parts.contains("inserted") { return .Some(.Added) }
+            if parts.contains("deleted") { return .Some(.Removed) }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn vscode_tokens(json: std.json.Cursor, mut syntax: Vec<str>, mut rules_out: Vec<ThemeRule>) {
+    let .Ok(rules) = try json.field("tokenColors") else { return }
+    loop {
+        let .Some(rule) = rules.next_elem() ?? .None else { break }
+        let .Ok(settings) = try rule.field("settings") else { continue }
+        let color = vscode_color(settings, "foreground", "")
+        let font = vscode_font_style(settings)
+        if color.is_empty() && font.is_empty() { continue }
+        let .Ok(scope) = try rule.field("scope") else { continue }
+        let selectors: Vec<str> = if (try scope.as_str()) is .Ok(single) { [single] } else { scope.decode<Vec<str>>() ?? [] }
+        for selector in selectors {
+            for part in selector.split(",") {
+                let .Some((kind, language, context)) = vscode_selector(part) else { continue }
+                if context.is_empty() && language.is_empty() && !color.is_empty() {
+                    if syntax.is_empty() { syntax = Vec.filled<str>(syntax_kinds().len(), "") }
+                    syntax[syntax_slot(kind)] = color.clone()
+                }
+                if !context.is_empty() || !language.is_empty() || !font.is_empty() {
+                    let foreground = if context.is_empty() && language.is_empty() { "" } else { color.clone() }
+                    vscode_remember_rule(mut rules_out, ThemeRule { slot: syntax_slot(kind), language, context, foreground, font: font.clone() })
+                }
+            }
+        }
+    }
+}
+
+priv fn vscode_theme_layers(layers: Vec<str>, label: str, author: str) -> Option<ThemeItem> {
+    if !plasma_label(label) || !plasma_label(author) { return .None }
+    let bg = ""
+    let fg = ""
+    let accent = ""
+    let sidebar = ""
+    let panel = ""
+    let syntax: Vec<str> = []
+    let rules: Vec<ThemeRule> = []
+    let provider_styles: Vec<ProviderThemeRule> = []
+    let semantic: Vec<VscodeSemanticRule> = []
+    let enabled = true
+    let match_background = ""
+    let match_foreground = ""
+    for source in layers {
+        let json = std.json.Cursor.new(source)
+        vscode_tokens(json, mut syntax, mut rules)
+        vscode_provider_styles(json, mut provider_styles)
+        vscode_semantics(json, mut semantic, mut enabled)
+        let .Ok(colors) = try json.field("colors") else { continue }
+        match_background = vscode_color(colors, "editor.findMatchBackground",
+            vscode_color(colors, "editor.findMatchHighlightBackground", match_background))
+        match_foreground = vscode_color(colors, "editor.findMatchForeground",
+            vscode_color(colors, "editor.findMatchHighlightForeground", match_foreground))
+        bg = vscode_color(colors, "editor.background", bg)
+        fg = vscode_color(colors, "editor.foreground", vscode_color(colors, "foreground", fg))
+        accent = vscode_color(colors, "activityBarBadge.background", vscode_color(colors, "focusBorder",
+            vscode_color(colors, "button.background", accent)))
+        sidebar = vscode_color(colors, "sideBar.background", vscode_color(colors, "activityBar.background", sidebar))
+        panel = vscode_color(colors, "panel.background", vscode_color(colors, "editorGroupHeader.tabsBackground", panel))
+    }
+    if bg.is_empty() { return .None }
+    if enabled { vscode_resolve_semantics(semantic, mut rules) }
+    if fg.is_empty() { fg = preview_ink(bg) }
+    if accent.is_empty() { accent = fg.clone() }
+    .Some(ThemeItem { name: label.clone(), author: author.clone(), background: move bg, foreground: move fg,
+        accent: move accent, sidebar: move sidebar, panel: move panel, syntax: move syntax, rules: move rules,
+        semantic_styles: move provider_styles, semantic_enabled: enabled,
+        match_background: move match_background, match_foreground: move match_foreground })
+}

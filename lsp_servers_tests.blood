@@ -1,0 +1,64 @@
+namespace pulse
+
+test "LSP selects protocol language IDs for saved files" {
+    for (file, id) in [("x.HPP", "cpp"), ("x.cs", "csharp"), ("x.tsx", "typescriptreact"),
+        ("x.jsx", "javascriptreact"), ("x.py", "python"), ("x.rs", "rust"), ("x.go", "go")] {
+        assert lsp_language(file) == id
+    }
+}
+
+test "LSP uses the configured Blood binary with fixed stdio arguments" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-lsp")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let compiler = temp.join(pulse_program("compiler with spaces.exe"))?
+        let .Some(cmd) = lsp_server(compiler, "folder/space & calc.blood") else { assert false; return }
+        assert cmd.program == compiler && cmd.args == ["lsp", "--stdio"]
+        assert cmd.raw_win_args.is_none()
+        assert lsp_server("", "x.blood").is_none()
+        assert lsp_server("blood.exe", "x.blood").is_none()
+        assert lsp_server(compiler, "unrecognized.xyzunknown").is_none()
+    }
+}
+
+test "Linux LSP launches an executable PATH script directly without npm layout assumptions" {
+    if pulse_windows() { return }
+    provide { std.sys.Host } {
+        let .Some(path) = std.sys.which("sh", .BinaryOnly) else { assert false; return }
+        let .Some(cmd) = lsp_node_server("sh", "missing.js") else { assert false; return }
+        assert cmd.program == path && cmd.args == ["--stdio"]
+        assert cmd.raw_win_args.is_none()
+    }
+}
+
+test "LSP rejects relative and project-local server paths" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-lsp-root")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("project")?
+        let tool = pulse_program("clangd")
+        assert !lsp_host_path(std.path.join("bin", tool), root)
+        assert !lsp_host_path(std.path.join(root, tool), root)
+        assert !lsp_host_path(std.path.join(temp.path(), "other/../project/bin/clangd"), root)
+        assert lsp_host_path(temp.join("project-tools/bin/clangd")?, root)
+        assert lsp_server(std.path.join(root, pulse_program("blood")), "x.blood", root).is_none()
+    }
+}
+
+test "LSP checks standard user tool directories and Windows LLVM outside PATH" {
+    provide { std.sys.Host } {
+        assert lsp_install_dirs("unknown-server").is_empty()
+        if std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) is .Some(home) {
+            assert lsp_install_dirs("gopls").contains(std.path.join(home, "go/bin"))
+            assert lsp_install_dirs("rust-analyzer").contains(std.path.join(home, ".cargo/bin"))
+        }
+        if pulse_windows() {
+            assert lsp_install_dirs("clangd").contains("C:/Program Files/LLVM/bin")
+            if std.sys.which("clangd", .BinaryOnly).is_none() &&
+                std.sys.which("C:/Program Files/LLVM/bin/clangd.exe", .BinaryOnly).is_some() {
+                let .Some(cmd) = lsp_server("", "x.cpp") else { assert false; return }
+                assert cmd.program.ends_with("clangd.exe") && cmd.args.is_empty()
+            }
+        }
+    }
+}

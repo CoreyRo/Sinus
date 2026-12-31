@@ -1,0 +1,34 @@
+namespace pulse
+
+test "Aorta PTY starts chat and queues user replies only after submission" {
+    assert shell_arguments("C:\\Test & Tools\\Aorta\\AORTA.EXE") == ["chat"]
+    let s = State { history: History {}, path: "" }
+    let requests = std.sync.Channel.unbounded<ShellRequest>()
+    defer std.sync.Channel.release(move requests)
+    shell_action(mut s, .Open("C:\\Project", "Aorta"), requests)
+    let open = requests.try_recv()?
+    assert open.action == "open" && open.preference == "Aorta" && open.input.is_empty()
+    shell_action(mut s, .Input("analyze & explain"), requests)
+    assert requests.len() == 0
+    shell_action(mut s, .Run, requests)
+    let reply = requests.try_recv()?
+    assert reply.action == "line" && reply.input == "analyze & explain"
+    assert requests.len() == 0 && s.shell.history.is_empty() && s.shell.input.is_empty()
+    shell_action(mut s, .History(true), requests)
+    assert s.shell.input.is_empty() && s.shell.draft.is_empty()
+    shell_action(mut s, .Input("first\r\nsecond"), requests)
+    shell_action(mut s, .Run, requests)
+    assert requests.len() == 0 && !s.shell.input.is_empty()
+}
+
+test "Aorta shell selection uses the installed Windows binary or reports unavailable" {
+    provide { std.sys.Host } {
+        let exe = artery_program()
+        assert shell_program("C:\\Windows", "Aorta") == exe
+        if !pulse_windows() { assert exe.is_empty() }
+        if !exe.is_empty() {
+            assert std.text.ascii_lower_str(std.path.file_name_in(.Windows, exe) ?? "") == "aorta.exe"
+            assert std.path.OsPath.from_str(exe).is_absolute() && debug_executable(exe)
+        }
+    }
+}

@@ -1,0 +1,88 @@
+namespace pulse
+
+priv fn debug_build_help(windows: bool) -> str {
+    let debuggers = if windows { "LLDB, GDB or Windows x64 CDB" } else { "LLDB or GDB" }
+    "Build the Blood project with --dev --symbols. Install $debuggers."
+}
+
+priv fn debug_binary_help(windows: bool) -> str {
+    if windows { return "Build a matching .exe with debug symbols beside the source file." }
+    "Build an executable ELF file with debug symbols beside the source file, using the same name without the extension (main.cpp → main)."
+}
+
+priv fn debug_build_commands(windows: bool) -> str {
+    let guide = "LLDB and GDB: set a breakpoint, then run. Use step, continue, print name and quit."
+    if windows { return "$guide\nCDB: use t to step, g to continue, dv to inspect locals and q to quit." }
+    guide
+}
+
+priv fn debug_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let ed = s.studio
+    let busy = s.scanning.contains("Project")
+    let ext = std.text.ascii_lower_str(std.path.extension(ed.debug_file) ?? "")
+    let native = ext == "blood"
+    let card = panel(pa, mut v, pa.surface, 12.0)
+    v.col("debug", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        caption(pa, mut v, "heading", "Debug", 23.0, pa.title)
+        caption(pa, mut v, "folder", ed.root, 13.0, pa.muted)
+        v.scroll("target-${ed.debug_file}", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            let active = dap_active(s.dap.phase)
+            let integrated = dap_target(ext) && (!native || !ed.debug_exe.is_empty())
+            if integrated || active {
+                v.col("dap", ui.Box { style: card, pad: ui.Insets.all(14.0), gap: 8.0 }) { mut v =>
+                    dap_view(pa, s, ext, mut v)
+                }
+            }
+            if !active {
+                v.col("setup", ui.Box { style: card, pad: ui.Insets.all(14.0), gap: 8.0 }) { mut v =>
+                    if integrated { caption(pa, mut v, "console", "Separate console", 16.0, pa.title) }
+                    if !integrated && !ed.debug_file.is_empty() { caption(pa, mut v, "file", ed.debug_file, 15.0, pa.title) }
+                    let tools = match ext {
+                        "blood" => debug_build_help(pulse_windows())
+                        "c" | "cc" | "cpp" | "cxx" | "c++" | "ixx" => "${debug_binary_help(pulse_windows())} Install LLDB or GDB."
+                        "py" => "Install Python 3 on PATH to use pdb."
+                        "js" | "mjs" | "cjs" => "Install Node.js on PATH to use node inspect."
+                        "rb" => "Install Ruby on PATH and the debug gem for that Ruby installation."
+                        "dll" => "Install dotnet and netcoredbg on PATH. Select a built .NET application DLL with matching symbols."
+                        _ => ""
+                    }
+                    if tools.is_empty() {
+                        caption(pa, mut v, "choose", "Open a Blood, C, C++, Python, JavaScript or Ruby file, or select a built .NET application DLL.", 15.0, pa.text)
+                    } else {
+                        caption(pa, mut v, "tools", tools, 14.0, pa.text)
+                        if !pulse_windows() {
+                            caption(pa, mut v, "terminal", "Console debugging requires a desktop terminal and setsid from util-linux.", 14.0, pa.text)
+                        }
+                        if native && !ed.debug_exe.is_empty() { caption(pa, mut v, "exe", ed.debug_exe, 14.0, pa.accent) }
+                        caption(pa, mut v, "trust", "Only build or run trusted projects. Control the debugger in a separate console.", 14.0, pa.warning)
+                        if busy {
+                            caption(pa, mut v, "busy", "Running project command…", 14.0, pa.accent)
+                        } else {
+                            if native { button(pa, mut v, "debug-build", "Build with symbols", pa.control, pa.text, .Project("debug-build")) }
+                            if !native || !ed.debug_exe.is_empty() {
+                                let label = if integrated { "Launch console debugger" } else { "Launch debugger" }
+                                button(pa, mut v, "launch-debug", label, pa.selected, pa.accent, .LaunchDebug)
+                            }
+                        }
+                    }
+                }
+            }
+            if !ed.output.is_empty() {
+                caption(pa, mut v, "output", ed.output, 13.0, pa.text)
+            }
+            let commands = match ext {
+                "blood" => debug_build_commands(pulse_windows())
+                "c" | "cc" | "cpp" | "cxx" | "c++" | "ixx" => "Enter break main, then run. Use next, step, print name and continue. Enter quit to exit."
+                "py" => "pdb: step into a call, continue to a breakpoint, p name to inspect a variable, quit to exit."
+                "js" | "mjs" | "cjs" => "Node.js: step into a call, cont to continue, repl to inspect values, Ctrl+C to leave the REPL and .exit to quit."
+                "rb" => "Ruby: step into a call, continue to a breakpoint, info locals to inspect variables, quit to exit."
+                "dll" => "netcoredbg: set a breakpoint with break Program.cs:10, then run. Use step, continue, print name and quit."
+                _ => ""
+            }
+            if !commands.is_empty() && !active {
+                caption(pa, mut v, "guide", "Console commands", 16.0, pa.accent)
+                caption(pa, mut v, "commands", commands, 14.0, pa.text)
+            }
+        }
+    }
+}

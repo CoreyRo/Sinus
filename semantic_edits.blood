@@ -1,0 +1,230 @@
+namespace pulse
+
+@derive(Copy)
+priv struct SemanticPosition { line: u64, column: u64 }
+priv struct SemanticReplacement { first: SemanticPosition, last: SemanticPosition, sequence: u64, value: str }
+@derive(Copy)
+priv struct SemanticCursor { line: u64 = 0, column: u64 = 0, byte_offset: u64 = 0 }
+
+priv fn semantic_order(a: SemanticReplacement, b: SemanticReplacement) -> Ordering {
+    if a.first.line < b.first.line { return .Less }
+    if a.first.line > b.first.line { return .Greater }
+    if a.first.column < b.first.column { return .Less }
+    if a.first.column > b.first.column { return .Greater }
+    if a.sequence < b.sequence { return .Less }
+    if a.sequence > b.sequence { return .Greater }
+    .Equal
+}
+
+priv fn semantic_same_file(a: str, b: str) -> bool {
+    let left = project_path(a)
+    let right = project_path(b)
+    if pulse_windows() { harness_equal(left, right) } else { left == right }
+}
+
+priv fn semantic_tab(ed: Studio, file: str) -> Option<u64> {
+    for i in 0..ed.tabs.len() {
+        if semantic_same_file(ed.tabs[i].path, file) { return .Some(i) }
+    }
+    .None
+}
+
+priv fn semantic_position(pos: std.json.Cursor) -> Option<SemanticPosition> {
+    let .Ok(row) = try pos.field("line") else { return .None }
+    let .Ok(col) = try pos.field("character") else { return .None }
+    let .Ok(line) = try row.as_u64() else { return .None }
+    let .Ok(column) = try col.as_u64() else { return .None }
+    .Some(SemanticPosition { line, column })
+}
+
+// Sorted, non-overlapping ranges visit each source byte at most once.
+priv fn semantic_advance(text: str, target: SemanticPosition, mut cursor: SemanticCursor) -> bool {
+    while cursor.line < target.line {
+        if cursor.byte_offset == text.len() { return false }
+        if text.byte(cursor.byte_offset) == 10 { cursor.line += 1; cursor.column = 0 }
+        cursor.byte_offset += 1
+    }
+    if cursor.line != target.line { return false }
+    while cursor.column < target.column {
+        if cursor.byte_offset == text.len() { return false }
+        let c = text.byte(cursor.byte_offset)
+        if c == 13 || c == 10 { return false }
+        let scalar = std.text.decode_char(text, cursor.byte_offset)
+        cursor.column += if scalar.len == 4 { 2 } else { 1 }
+        cursor.byte_offset += scalar.len
+    }
+    cursor.column == target.column
+}
+
+priv fn semantic_replace(text: str, edits: std.json.Cursor, preserve_eol: bool = false) -> Option<str> {
+    if (edits.kind() ?? .Null) != .Array || !formatter_text(text) { return .None }
+    let spans: Vec<SemanticReplacement> = []
+    let crlf = preserve_eol && text.contains("\r\n")
+    let entries = edits
+    while true {
+        let .Ok(item) = try entries.next_elem() else { return .None }
+        let .Some(edit) = item else { break }
+        if spans.len() >= 4096 { return .None }
+        let .Ok(range) = try edit.field("range") else { return .None }
+        let .Ok(start) = try range.field("start") else { return .None }
+        let .Ok(end) = try range.field("end") else { return .None }
+        let .Ok(replacement) = try edit.field("newText") else { return .None }
+        let .Ok(value) = try replacement.as_str() else { return .None }
+        if preserve_eol && value.contains("\n") {
+            value = value.replace("\r\n", "\n")
+            if crlf { value = value.replace("\n", "\r\n") }
+        }
+        let .Some(first) = semantic_position(start) else { return .None }
+        let .Some(last) = semantic_position(end) else { return .None }
+        spans.push(SemanticReplacement { first, last, sequence: spans.len(), value: move value })
+    }
+    spans.sort_by(semantic_order)
+    let result = ""
+    let cursor = SemanticCursor {}
+    for span in spans {
+        let consumed = cursor.byte_offset
+        if !semantic_advance(text, span.first, mut cursor) { return .None }
+        let first = cursor.byte_offset
+        if !semantic_advance(text, span.last, mut cursor) { return .None }
+        if result.len() + first - consumed + span.value.len() > 1048576 { return .None }
+        result.push(text[consumed..first])
+        result.push(span.value)
+    }
+    let consumed = cursor.byte_offset
+    if result.len() + text.len() - consumed > 1048576 { return .None }
+    result.push(text[consumed..text.len()])
+    if formatter_text(result) { .Some(move result) } else { .None }
+}
+
+priv struct SemanticPlan { seen: Vec<str> = [], changes: Vec<WorkspaceChange> = [], bytes: u64 = 0 }
+
+priv fn semantic_target(ed: Studio, uri: str, version: Option<u64>, edits: std.json.Cursor, opened: Vec<CompatDocument>, mut plan: SemanticPlan) -> str needs { std.sys.Fs } {
+    let .Some(path) = lsp_file_path(uri) else { return "Workspace edit contains an invalid local file URI." }
+    if !project_allowed(project_path(ed.root), path, false) { return "Workspace edit targets a missing or unsafe project file." }
+    for seen in plan.seen { if semantic_same_file(seen, path) { return "Workspace edit contains repeated document edits." } }
+    if plan.seen.len() >= EDITOR_TAB_LIMIT { return "Workspace edits support up to 64 files." }
+    plan.seen.push(path.clone())
+    let .Some(disk) = project_read(ed.root, path) else { return "Cannot read $path." }
+    let tab = semantic_tab(ed, path)
+    let before = if tab is .Some(i) {
+        if ed.tabs[i].original != disk { return "$path changed on disk. Reopen it before requesting another edit." }
+        buffer_text(ed.tabs[i])
+    } else { disk.clone() }
+    let synced = true
+    for doc in opened {
+        if semantic_same_file(doc.file, path) {
+            if doc.text != before { return "$path changed during the request." }
+            if version is .Some(expected) {
+                if doc.version != expected { return "Workspace edit refers to a stale version of $path." }
+            }
+            break
+        }
+    } else { synced = false }
+    if version.is_some() && !synced { return "Workspace edit refers to an unknown document version." }
+    if !synced && tab is .Some(i) && (ed.tabs[i].dirty || disk != before) {
+        return "Workspace edit cannot use the unsynchronized draft $path."
+    }
+    let .Some(after) = semantic_replace(before, edits, true) else { return "Overlapping, invalid or unsupported text edits in $path." }
+    if after != before {
+        plan.bytes += before.len() + after.len()
+        if plan.bytes > 16777216 { return "The workspace edit exceeds the 16 MiB preview limit." }
+        let file = if tab is .Some(i) { ed.tabs[i].path.clone() } else { path.clone() }
+        plan.changes.push(WorkspaceChange { file, edit: FileEdit { original: move before, content: move after } })
+    }
+    ""
+}
+
+// Versions correspond to the didOpen documents in the current LSP session.
+priv fn semantic_plan(ed: Studio, raw: str, opened: Vec<CompatDocument>, mut changes: Vec<WorkspaceChange>) -> str needs { std.sys.Fs } {
+    changes.clear()
+    if raw.len() > RPC_BODY_LIMIT { return "Workspace edit exceeds the language server message limit." }
+    let stream = std.json.Cursor.new(raw)
+    let .Some(edit) = stream.next_doc() ?? .None else { return "Invalid workspace edit." }
+    if !stream.at_end() || (edit.kind() ?? .Null) != .Object { return "Invalid workspace edit." }
+    let plan = SemanticPlan {}
+    if (try edit.field("documentChanges")) is .Ok(value) {
+        let docs = value
+        if (docs.kind() ?? .Null) != .Array { return "Invalid documentChanges in workspace edit response." }
+        while true {
+            let .Ok(next) = try docs.next_elem() else { return "Invalid workspace edit document." }
+            let .Some(doc) = next else { break }
+            if (try doc.field("kind")).is_ok() {
+                if vscode_field(doc, "kind") == "rename" { return semantic_rename_review(ed, doc) }
+                return "Workspace edit includes an unsupported file operation."
+            }
+            let .Ok(id) = try doc.field("textDocument") else { return "Missing workspace edit document." }
+            let .Ok(version) = try id.field("version") else { return "Missing workspace edit document version." }
+            let expected: Option<u64> = .None
+            if (version.kind() ?? .Null) != .Null {
+                let .Ok(number) = try version.as_u64() else { return "Invalid workspace edit document version." }
+                expected = .Some(number)
+            }
+            let .Ok(edits) = try doc.field("edits") else { return "Missing document edits." }
+            let issue = semantic_target(ed, vscode_field(id, "uri"), expected, edits, opened, mut plan)
+            if !issue.is_empty() { return issue }
+        }
+    } else if (try edit.field("changes")) is .Ok(value) {
+        let docs = value
+        if (docs.kind() ?? .Null) != .Object { return "Invalid changes in workspace edit response." }
+        while true {
+            let .Ok(next) = try docs.next_field() else { return "Invalid workspace edit document." }
+            let .Some(doc) = next else { break }
+            let issue = semantic_target(ed, doc.key_str() ?? "", .None, doc.value, opened, mut plan)
+            if !issue.is_empty() { return issue }
+        }
+    } else { return "Language server returned no workspace edits." }
+    if plan.changes.is_empty() { return "Language server returned no changes." }
+    changes = move plan.changes
+    ""
+}
+
+// Stage complete buffers first so a changed file, unsafe path or tab limit
+// leaves both existing drafts and the set of open tabs intact.
+priv fn semantic_apply(mut ed: Studio, changes: Vec<WorkspaceChange>) -> str needs { std.sys.Fs } {
+    let updates: Vec<WorkspaceTabUpdate> = []
+    let count = ed.tabs.len()
+    let seen: Vec<str> = []
+    for change in changes {
+        let path = project_path(change.file)
+        for item in seen { if semantic_same_file(path, item) { return "Duplicate edit target." } }
+        seen.push(path.clone())
+        if !formatter_text(change.edit.content) { return "Unsupported workspace edit output." }
+        let index = count
+        let tab = semantic_tab(ed, path)
+        if change.closed_snapshot && tab.is_some() { return "$path was opened after preview. Review the edit again." }
+        if change.open_only && tab.is_none() { return "$path is no longer open." }
+        if !change.disk_id.is_empty() && resource_disk_id(path) != change.disk_id { return "$path was replaced after preview." }
+        let .Some(disk) = project_read(ed.root, path) else { return "Cannot read an edit target." }
+        if !change.disk_id.is_empty() && resource_disk_id(path) != change.disk_id { return "$path was replaced during review." }
+        if tab is .Some(i) {
+            if buffer_text(ed.tabs[i]) != change.edit.original { return "$path changed after preview." }
+            if ed.tabs[i].original != disk { return "$path changed on disk after the tab was loaded." }
+            index = i
+        } else {
+            if disk != change.edit.original { return "$path changed on disk after preview." }
+            count += 1
+        }
+        if count > EDITOR_TAB_LIMIT { return "Close tabs to fit all edited files within the 64-tab limit." }
+        let buffer = source_buffer(if index < ed.tabs.len() { ed.tabs[index].path.clone() } else { path.clone() }, change.edit.content)
+        buffer.dirty = disk != change.edit.content
+        buffer.reviewed_disk_id = if !change.disk_id.is_empty() { change.disk_id.clone() } else if tab is .Some(i) { ed.tabs[i].reviewed_disk_id.clone() } else { "" }
+        buffer.reviewed_origin_id = if change.closed_snapshot { change.disk_id.clone() } else if tab is .Some(i) { ed.tabs[i].reviewed_origin_id.clone() } else { "" }
+        buffer.original = move disk
+        updates.push(WorkspaceTabUpdate { index, buffer: move buffer })
+    }
+    if updates.is_empty() { return "No workspace edits to apply." }
+    let focus = if changes[0].open_only { ed.active } else { updates[0].index }
+    let show_changes = !changes[0].open_only
+    for update in move updates {
+        if ed.active == update.index { focus = ed.active; show_changes = true }
+        if update.index < ed.tabs.len() { ed.tabs[update.index] = move update.buffer } else { ed.tabs.push(move update.buffer) }
+    }
+    ed.active = focus
+    if show_changes {
+        ed.preview = false
+        ed.changes = true
+        ed.suggestions.clear()
+    }
+    ed.status = "Workspace edit applied to buffers. Review the changes before saving."
+    ""
+}

@@ -1,0 +1,106 @@
+namespace pulse
+
+priv fn model_stop(mut s: State, serial: u64, stops: std.sync.Channel<u64>) {
+    if s.panel != "Models" || serial != s.library.serial || !s.library.busy || !s.library.transfer || s.library.stopping { return }
+    if stops.try_send(s.library.serial).is_ok() {
+        s.library.stopping = true
+        s.library.note = "Cancelling the model transfer…"
+    }
+}
+
+priv fn model_cancelled(stops: std.sync.Channel<u64>, id: u64) -> bool {
+    if stops.is_closed() { return true }
+    loop {
+        let .Ok(request) = stops.try_recv() else { return false }
+        if request == id { return true }
+    }
+}
+
+priv fn model_progress(replies: std.sync.Channel<ResultMessage>, id: u64, note: str) {
+    let entry = Entry { author: "Model library", target: "", demo: false, text: note.clone() }
+    let _ = replies.try_send(ResultMessage { id: 0, run_id: id, progress: true, entry: move entry })
+}
+
+priv struct ModelProcess { ok: bool = false, cancelled: bool = false, timed_out: bool = false, output: Vec<u8> = [] }
+
+priv fn model_percent(bytes: [u8]) -> Option<u64> {
+    let percent: Option<u64> = .None
+    for i in 1..bytes.len() {
+        if bytes[i] != 37 { continue }
+        let start = i
+        loop {
+            if start == 0 || bytes[start - 1] < 48 || bytes[start - 1] > 57 { break }
+            start -= 1
+        }
+        if start == i || i - start > 3 { continue }
+        let n: u64 = 0
+        for j in start..i { n = n * 10 + (bytes[j] - 48).to_u64() }
+        if n <= 100 { percent = .Some(n) }
+    }
+    percent
+}
+
+// Only measured file sizes and parsed integer percentages leave the worker.
+// Curl's output can contain signed URLs and stays private to the transfer.
+priv fn model_process(cmd: std.sys.Command, input: str, phase: str, size: u64, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> ModelProcess needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if model_cancelled(stops, id) { return ModelProcess { cancelled: true } }
+    if !std.path.OsPath.from_str(cmd.program).is_absolute() || cmd.env.is_none() || cmd.timeout_ns == 0 ||
+        cmd.timeout_ns > 7205000000000 || cmd.args.is_empty() || input.len() > 32768 { return ModelProcess {} }
+    let pull = phase == "Ollama pull"
+    let options = std.sys.SpawnOptions { stdin: if input.is_empty() { .Null } else { .Pipe }, stdout: .Capture,
+        stderr: if pull { .MergeStdout } else { .Null }, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return ModelProcess {} }
+    defer child.abort()
+    if !input.is_empty() {
+        if (try child.write_all(input)).is_err() { return ModelProcess {} }
+        child.close_stdin()
+    }
+    let start = std.sys.Clock.now()
+    let next = start
+    let bytes = std.bytes.Bytes.new()
+    let remaining = std.bytes.Bytes.new()
+    let latest: Option<u64> = .None
+    let reported = ""
+    let ended = false
+    loop {
+        if model_cancelled(stops, id) { return ModelProcess { cancelled: true } }
+        let now = std.sys.Clock.now()
+        if now - start >= cmd.timeout_ns { return ModelProcess { timed_out: true } }
+        if now >= next {
+            let note = phase.clone()
+            if size > 0 {
+                let path = std.path.join(cmd.cwd, "model.gguf")
+                let received = if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind == .File { std.num.min(size, info.len) } else { 0 }
+                note = "Downloading GGUF · $received / $size bytes"
+            } else if latest is .Some(n) { note = "$phase · $n%" }
+            if note != reported { model_progress(replies, id, note); reported = move note }
+            next = now + 300000000
+        }
+        if ended {
+            match try child.wait_within(50000000) {
+                .Ok(.Some(status)) => return ModelProcess { ok: status == (std.sys.Exit.Code { code: 0 }), output: std.bytes.Bytes.into_vec(move bytes) }
+                .Ok(.None) => ()
+                .Err(error) => return ModelProcess { timed_out: error.kind == .TimedOut }
+            }
+        } else {
+            match try child.read_stdout_within(mut bytes, 50000000) {
+                .Ok(n) => {
+                    ended = n == 0
+                    if pull && n > 0 {
+                        if bytes.len() > 1048576 { return ModelProcess {} }
+                        remaining.push_bytes(bytes.view_of())
+                        if model_percent(remaining.view_of()) is .Some(p) { latest = .Some(p) }
+                        let b = remaining.view_of()
+                        let offset = b.len() - std.num.min(b.len(), 3)
+                        let tail = b[offset..b.len()].to_vec()
+                        remaining.clear()
+                        remaining.push_bytes(tail)
+                        bytes.clear()
+                    }
+                    if bytes.len() > 16400 { return ModelProcess {} }
+                }
+                .Err(error) => { if error.kind != .TimedOut { return ModelProcess {} } }
+            }
+        }
+    }
+}

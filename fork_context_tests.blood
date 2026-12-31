@@ -1,0 +1,198 @@
+namespace pulse
+
+test "fork retarget after restart scopes the reviewed role and shared history to the original agent audience" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let folder = if pulse_windows() { "C:/team" } else { "/team" }
+        let skill = ".agents/skills/review/SKILL.md"
+        std.sys.Fs.make_dir_all("$folder/.agents/skills/review")?
+        std.sys.Fs.write_atomic("$folder/$skill", "Private reviewer instructions")?
+        let names = agents()
+        names.push("MyHarness")
+        let registered = Harness { name: "MyHarness", executable: "/fixture", args: ["{prompt}"] }
+        for name in names {
+            let peer = if name == "Codex" { "Claude" } else { "Codex" }
+            let room = Room { id: 1, workspace: folder.clone(), enabled: [peer.clone(), name.clone()], target: peer.clone(),
+                skill: skill.clone(), local_skill: ThreadSkill { root: project_path(folder), path: skill.clone(),
+                    body: "Private reviewer instructions", agents: [name.clone()] },
+                context: RoomContext { instructions: "Check the branch", linked_root: "/external" },
+                log: [
+                    Entry { author: "You", target: "All agents", audience: [peer.clone()], text: "Prior broadcast", demo: false },
+                    Entry { author: "You", target: "All agents", audience: [peer.clone(), name.clone()], text: "Both received", demo: false },
+                    Entry { author: "You", target: name.clone(), audience: [peer.clone(), name.clone()], text: "My question", demo: false },
+                    Entry { author: name.clone(), target: "", text: "My answer", demo: false, session: "parent-session" },
+                    Entry { author: "You", target: peer.clone(), audience: [name.clone()], text: "Other question", demo: false },
+                    Entry { author: peer.clone(), target: "", text: "Other answer", demo: false, session: "peer-session" }
+                ] }
+            let s = State { path: "/retarget.json", history: History { rooms: [move room] } }
+            board_update(mut s, .Fork(1))
+            save(mut s)
+            let reopened = load(s.path)
+            reopened.available = [name.clone(), peer.clone()]
+            reopened.custom = [registered.clone()]
+            assert reopened.current == 1 && reopened.history.rooms[1].target == peer
+            assert reopened.history.rooms[1].context.linked_root.is_empty()
+            assert reopened.history.rooms[1].skill.is_empty() && reopened.history.rooms[1].local_skill.body.is_empty()
+            assert thread_skill_prompt(reopened.history.rooms[1], name).is_empty()
+            assert thread_skill_prompt(reopened.history.rooms[0], name).contains("Private reviewer instructions")
+            reopened.skills_open = true
+            reopened.lib.kind = "Project"
+            review_project_change(mut reopened, .Scan)
+            review_project_change(mut reopened, .Preview(skill.clone()))
+            review_project_change(mut reopened, .Recipient(peer.clone()))
+            review_project_change(mut reopened, .Attach)
+            reopened.history.rooms[1].draft = "@$name New question"
+            submit_context(mut reopened, jobs)
+            let first = jobs.try_recv()?
+            assert first.id == 2 && first.turn.agent == name && first.turn.session.is_empty() && jobs.try_recv().is_err()
+            assert first.turn.prompt.contains("Private reviewer instructions") && first.turn.prompt.contains("Check the branch")
+            assert first.turn.prompt.contains("You: Both received\nYou: My question\n${name}: My answer")
+            assert first.turn.prompt.ends_with("Current question: New question")
+            assert !first.turn.prompt.contains("Prior broadcast") && !first.turn.prompt.contains("Other")
+            assert first.turn.custom.is_some() == (name == "MyHarness")
+            let stateless = name == "Devin" || name == "MyHarness"
+            let session = if stateless { "" } else { "child-session" }
+            accept(mut reopened, ResultMessage { id: 2, entry: Entry { author: name.clone(), target: "", text: "Child answer", session: session.clone(), demo: false } })
+            reopened.history.rooms[1].draft = "@$peer Other follow up"
+            submit_context(mut reopened, jobs)
+            let other = jobs.try_recv()?
+            assert other.turn.agent == peer && other.turn.session.is_empty()
+            assert other.turn.prompt.contains("Prior broadcast") && other.turn.prompt.contains("Other answer")
+            assert !other.turn.prompt.contains("Private reviewer instructions") && !other.turn.prompt.contains("My question")
+            assert !other.turn.prompt.contains("New question") && !other.turn.prompt.contains("Child answer")
+            accept(mut reopened, ResultMessage { id: 2, entry: Entry { author: peer.clone(), target: "", demo: false, text: "Peer follow up", session: "peer-new" } })
+            save(mut reopened)
+            let again = load(s.path)
+            again.available = [name.clone(), peer.clone()]
+            again.custom = [registered.clone()]
+            again.history.rooms[1].draft = "@$name Last"
+            submit_context(mut again, jobs)
+            let follow = jobs.try_recv()?
+            assert follow.turn.agent == name && follow.turn.session == session && follow.turn.prompt.ends_with("Last")
+            assert follow.turn.prompt.contains("Child answer") == stateless
+            assert !follow.turn.prompt.contains("Other follow up") && !follow.turn.prompt.contains("Peer follow up")
+            assert request(again.history.rooms[0], name).session == "parent-session"
+        }
+    }
+}
+
+test "fork local role survives reopening with only the addressed local dialogue" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let root = if pulse_windows() { "C:/test" } else { "/test" }
+        let room = Room { id: 1, target: "Ollama", enabled: ["Ollama"], workspace: root.clone(),
+            choices: [Choice { agent: "Ollama", model: "local:fixture" }],
+            skill: "Risk review",
+            context: RoomContext { instructions: "Cloud only", pins: ["/private.txt"] },
+            log: [
+                Entry { author: "You", target: "All agents", audience: ["Ollama", "Claude"], text: "Shared", demo: false },
+                Entry { author: "You", target: "All agents", audience: ["Claude"], text: "Remote", demo: false },
+                Entry { author: "Ollama", target: "", text: "Local answer", demo: false, session: "old" }
+            ] }
+        let s = State { path: "/local.json", history: History { rooms: [move room] } }
+        board_update(mut s, .Fork(1))
+        save(mut s)
+        let restored = load(s.path)
+        restored.available = ["Ollama"]
+        restored.history.rooms[1].draft = "Current"
+        submit_context(mut restored, jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.session.is_empty() && job.turn.messages.len() == 3 && job.turn.model == "local:fixture"
+        assert job.turn.messages[0].role == "user" && job.turn.messages[0].content == "Shared"
+        assert job.turn.messages[1].role == "assistant" && job.turn.messages[1].content == "Local answer"
+        assert job.turn.messages[2].role == "user" && job.turn.messages[2].content == job.turn.prompt
+        assert job.turn.prompt.contains(skill_prompt("Risk review")) && job.turn.prompt.ends_with("Current")
+        assert !job.turn.prompt.contains("Cloud only") && !job.turn.prompt.contains("Remote")
+    }
+}
+
+test "fork restores only the addressed transcript for every fresh CLI session after reopening" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("fork.json")
+        let names = agents()
+        names.push("MyHarness")
+        let source = s.history.rooms[0].clone()
+        source.workspace = "/project"
+        source.tree = "original"
+        source.context = RoomContext { instructions: "Check assumptions", pins: ["/project/a.txt"], pin_root: "/project" }
+        source.log.push(Entry { author: "You", target: "All agents", audience: names.clone(), text: "Shared plan", demo: false })
+        for name in names {
+            source.log.push(Entry { author: "You", target: name.clone(), audience: names.clone(), text: "Private for $name.", demo: false })
+            source.log.push(Entry { author: name.clone(), target: "", text: "Answer by $name.", session: "original-$name", demo: false })
+        }
+        source.log.push(Entry { author: "You", target: "All agents", audience: [], text: "Before joining", demo: false })
+        source.log.push(Entry { author: "Codex", target: "", text: "Failure", demo: false, failed: true })
+        source.log.push(Entry { author: "Codex", target: "", text: "Sample", demo: true })
+        s.history.rooms[0] = move source
+        board_update(mut s, .Fork(1))
+        let tree = s.history.rooms[1].tree.clone()
+        assert valid_worktree_key(tree)
+        save(mut s)
+        let restored = load("fork.json")
+        assert restored.current == 1 && restored.history.rooms[1].parent_id == 1
+        let child = restored.history.rooms[1]
+        assert child.context.instructions == "Check assumptions" && child.context.pins == ["/project/a.txt"]
+        assert child.context.pin_root == "/project" && child.tree == tree
+        child.log.push(Entry { author: "You", target: "All agents", audience: names.clone(), text: "Next", demo: false })
+        for name in names {
+            let turn = request(child, name)
+            assert turn.session.is_empty() && turn.tree == tree
+            assert turn.prompt == "Previous conversation:\nYou: Shared plan\nYou: Private for ${name}.\n${name}: Answer by ${name}.\n\nCurrent question: Next"
+            assert request(restored.history.rooms[0], name).session == "original-$name"
+        }
+        child.log.push(Entry { author: "Codex", target: "", text: "Child answer", demo: false, session: "fresh" })
+        child.log.push(Entry { author: "You", target: "Codex", text: "Again", demo: false })
+        let resumed = request(child, "Codex")
+        assert resumed.session == "fresh" && resumed.prompt == "Again"
+    }
+}
+
+test "fork replay bounds multibyte history and preserves even a full size current question" {
+    let room = Room { id: 2, parent_id: 1, log: [
+        Entry { author: "Codex", target: "", text: "Old", demo: false },
+        Entry { author: "Codex", target: "", text: "🌳".repeat(6000), demo: false },
+        Entry { author: "You", target: "Codex", text: "Next", demo: false }
+    ] }
+    let prompt = request(room, "Codex").prompt
+    assert prompt.len() <= 20000 && prompt.contains("🌳") && !prompt.contains("Old") && prompt.ends_with("Current question: Next")
+    room.log[2].text = "x".repeat(24000)
+    assert request(room, "Codex").prompt == room.log[2].text
+}
+
+test "fork local chat preserves only local turns and ignores unrelated oversized entries" {
+    let room = Room { id: 2, parent_id: 1, log: [
+        Entry { author: "You", target: "Ollama", demo: false, text: "Local" },
+        Entry { author: "Ollama", target: "", demo: false, text: "Answer" },
+        Entry { author: "You", target: "Claude", audience: ["Ollama"], demo: false, text: "Private" },
+        Entry { author: "Claude", target: "", demo: false, text: "x".repeat(48000) },
+        Entry { author: "You", target: "Ollama", demo: false, text: "More" }
+    ] }
+    let turn = request(room, "Ollama")
+    assert turn.messages.len() == 3 && turn.messages[0].content == "Local"
+    assert turn.messages[1].content == "Answer" && turn.messages[2].content == "More"
+}
+
+test "fork inherits explicit instructions and pins while new side chat starts with private context empty" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("context.json")
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        s.history.rooms[0].context = RoomContext { instructions: "Private", pins: ["/project/file"], pin_root: "/project" }
+        s.history.rooms[0].workspace = "/project"
+        s.history.rooms[0].choices = [Choice { agent: "Codex", model: "chosen" }]
+        s.history.next = 1
+        side_chat_update(mut s, .New, jobs)
+        assert s.side_chat.id == 2 && s.history.rooms[1].context.instructions.is_empty()
+        assert s.history.rooms[1].context.pins.is_empty() && s.history.rooms[1].context.pin_root.is_empty()
+        assert choice(s.history.rooms[1], "Codex").model == "chosen"
+        s.history.rooms[1].context.instructions = "Secondary"
+        side_chat_update(mut s, .Open(2), jobs)
+        assert s.history.rooms[1].context.instructions == "Secondary" && s.history.rooms[0].context.instructions == "Private"
+        board_update(mut s, .Fork(1))
+        assert s.history.rooms[2].tree.is_empty() && s.history.rooms[2].context.instructions == "Private"
+        s.history.rooms[2].context.pins.clear()
+        assert s.history.rooms[0].context.pins.len() == 1
+    }
+}

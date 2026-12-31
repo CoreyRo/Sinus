@@ -1,0 +1,64 @@
+namespace pulse
+
+test "server extract action previews both files, rejects conflicts and rolls back reviewed drafts together" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-extract-action")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let header = project_path(temp.join("math.hpp")?)
+        let caller = project_path(temp.join("caller.cpp")?)
+        let declaration = "#pragma once\r\n"
+        let saved = "int result = 2 * 3;\r\n"
+        let draft = "// draft 😀\r\nint result = 2 * 3;\r\n"
+        std.sys.Fs.write_atomic(header, declaration)?
+        std.sys.Fs.write_atomic(caller, saved)?
+        let s = State { history: History {}, path: "" }
+        s.studio.root = root.clone()
+        s.studio.tabs = [source_buffer(caller, draft)]
+        s.studio.tabs[0].original = saved.clone()
+        s.studio.tabs[0].dirty = true
+        s.intel.opened = [CompatDocument { file: caller.clone(), version: 7, text: draft.clone() }]
+        let a = std.json.encode(lsp_uri(header))
+        let b = std.json.encode(lsp_uri(caller))
+        let define = semantic_test_edit(1, 0, 0, "inline int product() {\n    return 2 * 3;\n}\n")
+        let call = semantic_test_edit(1, 13, 18, "product()")
+        let edit = "{\"documentChanges\":[{\"textDocument\":{\"uri\":$a,\"version\":null},\"edits\":[$define]},{\"textDocument\":{\"uri\":$b,\"version\":7},\"edits\":[$call]}]}"
+        let raw = "{\"result\":[{\"title\":\"Extract product\",\"kind\":\"refactor.extract.function\",\"edit\":$edit}]}"
+        s.intel.actions = intel_actions(raw)
+        intel_event(mut s, "applyAction", "0")
+        assert s.panel == "Refactor" && s.refactor.title == "Extract product" && s.refactor.plan.len() == 2
+        assert s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == draft
+        refactor_dispatch(mut s, .ReviewFile(1))
+        assert s.refactor.review.after == ["int result = product();"]
+        std.sys.Fs.write_atomic(caller, "external")?
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.message.contains(caller) && s.refactor.plan.is_empty() && s.refactor.undo.is_empty()
+        assert s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == draft
+        intel_event(mut s, "applyAction", "0")
+        assert s.refactor.message.contains(caller) && s.refactor.plan.is_empty()
+        std.sys.Fs.write_atomic(caller, saved)?
+        intel_event(mut s, "applyAction", "0")
+        refactor_dispatch(mut s, .Accept)
+        let result = "// draft 😀\r\nint result = product();\r\n"
+        assert s.studio.tabs.len() == 2 && s.refactor.undo.len() == 2
+        assert buffer_text(s.studio.tabs[0]) == result
+        assert buffer_text(s.studio.tabs[1]) == "#pragma once\r\ninline int product() {\r\n    return 2 * 3;\r\n}\r\n"
+        s.studio.tabs[0].lines[1].value = "later typing"
+        refactor_dispatch(mut s, .Undo)
+        assert s.refactor.undo.len() == 2 && s.refactor.message.contains(caller)
+        assert buffer_text(s.studio.tabs[1]).contains("inline int product")
+        s.studio.tabs[0].lines[1].value = "int result = product();"
+        refactor_dispatch(mut s, .Undo)
+        assert s.refactor.undo.is_empty() && buffer_text(s.studio.tabs[0]) == draft && s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[1]) == declaration && !s.studio.tabs[1].dirty
+        assert std.sys.Fs.read_text(caller)? == saved && std.sys.Fs.read_text(header)? == declaration
+    }
+}
+
+test "malformed workspace edit discards a previous preview without publishing partial changes" {
+    provide { std.sys.MemFs } {
+        let previous: Vec<WorkspaceChange> = [WorkspaceChange { file: "/old", edit: FileEdit { original: "a", content: "b" } }]
+        assert !semantic_plan(Studio {}, r#"{"changes":{}} trailing"#, [], mut previous).is_empty()
+        assert previous.is_empty()
+    }
+}

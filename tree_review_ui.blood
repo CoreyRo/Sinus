@@ -1,0 +1,166 @@
+namespace pulse
+
+pub struct TreeReviewState {
+    serial: u64 = 0, pending: Option<TreeReviewRequest> = .None
+    room: u64 = 0, owner: str = "", busy: bool = false, approved: bool = false
+    report: Option<TreeReviewResult> = .None, findings: str = "", notice: str = ""
+}
+
+priv enum TreeReviewAction {
+    Base(u64, str), Inspect(u64, str), Approve(u64, str, str), Merge(u64, str, str), Cleanup(u64, str, str)
+    Findings(u64, str), Return(u64, str)
+}
+
+priv fn tree_review_request(s: State, id: u64, owner: str, visible_only: bool = true) -> Option<TreeReviewRequest> {
+    let .Some(index) = activity_room(s.history, id) else { return .None }
+    let room = s.history.rooms[index]
+    let current = s.history.rooms[s.current].id
+    if s.pending.contains(id) || !room.waiting.is_empty() || room.tree.is_empty() || room.archived { return .None }
+    let run: u64 = 0
+    if child_index(s.history, id) is .Some(child) {
+        let task = s.history.children[child]
+        if task.owner != owner || (visible_only && current != id && current != task.parent) || task.status == "Running" ||
+            room.workspace != task.workspace || room.tree != task.tree { return .None }
+        run = task.run_id
+    } else if (visible_only && current != id) || !room.enabled.contains(owner) { return .None }
+    .Some(TreeReviewRequest { room: id, run, workspace: room.workspace.clone(), tree: room.tree.clone(), owner: owner.clone(), base: room.tree_base.clone() })
+}
+
+priv fn queue_tree_review(mut s: State, request: TreeReviewRequest, jobs: std.sync.Channel<Job>) {
+    let turn = Turn { agent: "Worktree review", prompt: "", workspace: "", session: "" }
+    let queued = request.clone()
+    queued.serial = s.tree_review.serial + 1
+    s.tree_review = TreeReviewState { serial: queued.serial, room: queued.room, owner: queued.owner.clone() }
+    if jobs.try_send(Job { id: 0, turn: move turn, tree_request: .Some(queued.clone()) }).is_ok() {
+        s.tree_review.busy = true
+        s.tree_review.pending = .Some(move queued)
+    }
+    else { s.tree_review.notice = "Work queue is full. Inspect again." }
+}
+
+priv fn tree_review_context_matches(current: TreeReviewRequest, reviewed: TreeReviewRequest) -> bool {
+    current.room == reviewed.room && current.run == reviewed.run && current.owner == reviewed.owner &&
+        current.workspace == reviewed.workspace && current.tree == reviewed.tree && current.base == reviewed.base
+}
+
+priv fn tree_review_accept(mut s: State, result: TreeReviewResult) {
+    let .Some(pending) = s.tree_review.pending else { return }
+    if !s.tree_review.busy || pending != result.request { return }
+    s.tree_review.busy = false
+    s.tree_review.pending = .None
+    let .Some(current) = tree_review_request(s, result.request.room, result.request.owner, false) else { return }
+    if !tree_review_context_matches(current, result.request) { return }
+    s.tree_review.report = .Some(result.clone())
+}
+
+priv fn tree_review_update(mut s: State, move action: TreeReviewAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.tree_review.busy { return }
+    if action is .Base(id, value) {
+        let room = s.history.rooms[s.current]
+        if room.id == id && !room.tree.is_empty() && !s.pending.contains(id) && room.log.is_empty() && !child_index(s.history, id).is_some() {
+            s.history.rooms[s.current].tree_base = value.clone()
+            save(mut s)
+        }
+        return
+    }
+    if action is .Inspect(id, owner) {
+        let .Some(request) = tree_review_request(s, id, owner) else { return }
+        queue_tree_review(mut s, request, jobs)
+        return
+    }
+    let .Some(report) = s.tree_review.report else { return }
+    let .Some(request) = tree_review_request(s, report.request.room, report.request.owner) else { return }
+    if !tree_review_context_matches(request, report.request) { return }
+    match move action {
+        .Approve(serial, head, target) => {
+            if serial == report.request.serial { s.tree_review.approved = head == report.head && target == report.target && report.ready }
+        }
+        .Merge(serial, head, target) => {
+            if !report.ready || !s.tree_review.approved || serial != report.request.serial || head != report.head || target != report.target { return }
+            request.action = "merge"; request.expected = head; request.target = target; request.destination = report.base.clone()
+            queue_tree_review(mut s, request, jobs)
+        }
+        .Cleanup(serial, head, target) => {
+            if !report.integrated || serial != report.request.serial || head != report.head || target != report.target { return }
+            request.action = "cleanup"; request.expected = head; request.target = target; request.destination = report.base.clone()
+            queue_tree_review(mut s, request, jobs)
+        }
+        .Findings(serial, value) => { if serial == report.request.serial { s.tree_review.findings = move value } }
+        .Return(serial, head) => {
+            if serial != report.request.serial || head != report.head || head.is_empty() || s.tree_review.findings.trim().is_empty() { return }
+            let id = request.room
+            let .Some(i) = child_index(s.history, id) else { return }
+            let .Some(index) = activity_room(s.history, id) else { return }
+            let findings = "Reviewed $head\n${s.tree_review.findings.trim()}"
+            s.history.children[i].findings = findings.clone()
+            s.history.children[i].detail = findings.clone()
+            s.history.children[i].status = "Changes requested"
+            s.history.rooms[index].log.push(Entry { author: "Review", target: request.owner.clone(), text: findings, demo: false })
+            s.history.rooms[index].unread = true
+            s.tree_review = TreeReviewState { serial: s.tree_review.serial }
+            save(mut s)
+        }
+        _ => ()
+    }
+}
+
+priv fn tree_review_controls(pa: Palette, s: State, id: u64, owner: str, child: bool, mut v: ui.View<Event>) {
+    let .Some(current) = tree_review_request(s, id, owner) else { return }
+    if !s.tree_review.busy {
+        button(pa, mut v, "tree-review-$id-$owner", "Review $owner worktree", pa.control, pa.text, .TreeReview(.Inspect(id, owner.clone())))
+    }
+    if s.tree_review.room != id || s.tree_review.owner != owner { return }
+    if s.tree_review.busy { caption(pa, mut v, "working", "Checking worktree…", 12.0, pa.muted); return }
+    if !s.tree_review.notice.is_empty() { caption(pa, mut v, "notice", s.tree_review.notice, 12.0, pa.warning) }
+    let .Some(r) = s.tree_review.report else { return }
+    if !tree_review_context_matches(current, r.request) {
+        caption(pa, mut v, "changed", "The assignment or checkout changed. Inspect it again.", 12.0, pa.warning)
+        return
+    }
+    let serial = r.request.serial
+    caption(pa, mut v, "check", r.notice, 12.0, pa.text)
+    if r.head.is_empty() { return }
+    caption(pa, mut v, "revision", "${r.path}\nOwner ${r.head}\n${r.base} ${r.target}", 12.0, pa.muted)
+    if !r.diff.is_empty() { caption(pa, mut v, "diff", r.diff, 12.0, pa.text) }
+    if child {
+        let field = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), font: ui.Font.sized(13.0, pa.face) })
+        v.field("review-findings", "Findings for $owner", s.tree_review.findings, ui.FieldSpec { style: field, h: .Fixed { pt: 32.0 } },
+            { move value => Event.TreeReview(.Findings(serial, move value)) })
+        if !s.tree_review.findings.trim().is_empty() {
+            button(pa, mut v, "return-findings", "Return findings to $owner", pa.control, pa.text, .TreeReview(.Return(serial, r.head.clone())))
+        }
+    }
+    if r.ready && !s.tree_review.approved {
+        button(pa, mut v, "approve-tree", "Approve this revision", pa.control, pa.accent, .TreeReview(.Approve(serial, r.head.clone(), r.target.clone())))
+    } else if r.ready && s.tree_review.approved {
+        button(pa, mut v, "merge-tree", "Merge approved revision into ${r.base}", pa.selected, pa.accent, .TreeReview(.Merge(serial, r.head.clone(), r.target.clone())))
+    }
+    if r.integrated {
+        button(pa, mut v, "remove-tree", "Remove merged checkout · keep branch", pa.control, pa.warning, .TreeReview(.Cleanup(serial, r.head.clone(), r.target.clone())))
+    }
+}
+
+priv fn tree_review_card(pa: Palette, s: State, task: ChildTask, mut v: ui.View<Event>) {
+    if task.tree.is_empty() { return }
+    if task.report_entry > 0 {
+        if activity_room(s.history, task.parent) is .Some(p) {
+            if task.report_entry <= s.history.rooms[p].log.len() {
+                caption(pa, mut v, "child-report", s.history.rooms[p].log[task.report_entry - 1].text, 12.0, pa.text)
+            }
+        }
+    }
+    tree_review_controls(pa, s, task.room, task.owner, true, mut v)
+}
+
+priv fn tree_base_field(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let room = s.history.rooms[s.current]
+    if room.tree.is_empty() || child_index(s.history, room.id).is_some() { return }
+    if room.log.is_empty() && !s.pending.contains(room.id) {
+        let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), font: ui.Font.sized(13.0, pa.face) })
+        let id = room.id
+        v.field("tree-base-$id", "Base branch or full commit ID (default: current branch)", room.tree_base, ui.FieldSpec { style, h: .Fixed { pt: 32.0 } },
+            { move value => Event.TreeReview(.Base(id, move value)) })
+    } else {
+        for owner in room.enabled { tree_review_controls(pa, s, room.id, owner, false, mut v) }
+    }
+}

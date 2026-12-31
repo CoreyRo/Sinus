@@ -1,0 +1,139 @@
+namespace pulse
+
+test "formatter ranges convert UTF-8 bytes to tool-specific coordinates and preserve surrounding text" {
+    let text = "🚀\r\nx= 1\r\nnext"
+    let b = source_buffer("/project/x.js", text)
+    b.caret = 1
+    b.lines[1].select(4, 0)
+    let (start, end) = formatter_selection(b)
+    assert start == 6 && end == 10
+    let js = formatter_range(runner(["node"], ["script"]), text, start, end)
+    assert js.args == ["script", "--range-start", "4", "--range-end", "8"]
+    let cpp = formatter_range(runner(["clang-format"], []), text, start, end)
+    assert cpp.args == ["--offset=6", "--length=4"]
+    assert formatter_contains(text, "🚀\r\nx = 1\r\nnext", start, end)
+    assert !formatter_contains(text, "🚀\r\nx = 1\r\nchanged", start, end)
+    assert !formatter_contains(text, "🚀\r\n", start, end)
+    let invalid: Vec<(u64, u64)> = [(1, 4), (5, 6), (8, 7), (0, 99)]
+    for (a, z) in invalid {
+        assert !formatter_contains(text, text, a, z)
+        assert !formatter_range(runner(["node"], []), text, a, z).issue.is_empty()
+    }
+    for name in ["rustfmt", "shfmt", "gofmt"] {
+        assert !formatter_range(runner([name.clone()], []), text, start, end).issue.is_empty()
+    }
+}
+
+test "formatter LSP requests use UTF-16 and reject edits outside the selection" {
+    let cmd = LspCommand { session: 2, request: 17, file: "/project/app.ts", action: "rangeFormatting", text: "🚀x=1", anchor: 7, offset: 4 }
+    assert intel_provider(cmd.action) == "documentRangeFormattingProvider"
+    let wire = intel_wire(cmd)
+    assert wire.contains("textDocument/rangeFormatting") && wire.contains(r#""start":{"line":0,"character":2},"end":{"line":0,"character":5}"#)
+    cmd.action = "formatting"
+    assert intel_provider(cmd.action) == "documentFormattingProvider"
+    let doc = intel_wire(cmd)
+    assert doc.contains("textDocument/formatting") && doc.contains("\"options\"") && !doc.contains("\"range\"") && !doc.contains("\"position\"")
+    let edits = r#"{"result":[{"range":{"start":{"line":0,"character":2},"end":{"line":0,"character":5}},"newText":"x = 1"}]}"#
+    assert formatter_lsp(cmd.text, edits, 4, 7).text == "🚀x = 1"
+    // Starting at '=' preserves the leading x. Starting at '1' would change
+    // the unselected '=' and must reject the reply.
+    assert formatter_lsp(cmd.text, edits, 5, 7).ok
+    assert !formatter_lsp(cmd.text, edits, 6, 7).ok
+    assert !formatter_lsp(cmd.text, r#"{"result":[{}]}"#, 0, 0).ok
+    assert formatter_lsp(cmd.text, r#"{"result":null}"#, 0, 0).text == cmd.text
+}
+
+test "formatter LSP replies apply to the original selection only and leave the saved baseline intact" {
+    provide { std.sys.Host } {
+        let file = "/project/app.ts"
+        let s = State { history: History {}, path: "", studio: Studio { open: true } }
+        s.studio.tabs.push(source_buffer(file, "x=1"))
+        s.studio.tabs[0].lines[0].select(0, 3)
+        s.intel = IntelState { active: true, pending: true, session: 1, request: 11,
+            action: "rangeFormatting", file: file.clone(), original: "x=1", anchor: 0, offset: 3 }
+        let reply = LspUpdate { session: 1, request: 11, action: "rangeFormatting", file: file.clone(),
+            raw: r#"{"result":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":3}},"newText":"x = 1"}]}"# }
+        s.studio.tabs[0].lines[0].select(1, 3)
+        intel_accept(mut s, reply)
+        assert buffer_text(s.studio.tabs[0]) == "x=1" && !s.studio.tabs[0].dirty
+        s.studio.tabs[0].lines[0].select(0, 3)
+        s.intel.pending = true
+        intel_accept(mut s, reply)
+        assert buffer_text(s.studio.tabs[0]) == "x = 1" && s.studio.tabs[0].dirty
+        assert s.studio.tabs[0].original == "x=1" && s.studio.changes
+    }
+}
+
+test "formatter selects project-local Prettier versions and literal file arguments" {
+    provide { std.sys.MemFs } {
+        let root = "/project"
+        let file = "/project/with spaces & punctuation.tsx"
+        std.sys.Fs.make_dir_all("/project/node_modules/prettier/bin")?
+        assert formatter_plan(root, file, []).issue.contains("Prettier is missing")
+        let legacy = "/project/node_modules/prettier/bin-prettier.js"
+        let modern = "/project/node_modules/prettier/bin/prettier.cjs"
+        std.sys.Fs.write_atomic(legacy, "")?
+        assert formatter_plan(root, file, []).args[0] == legacy
+        std.sys.Fs.write_atomic(modern, "")?
+        let plan = formatter_plan(root, file, [])
+        assert plan.names[0] == "node" && plan.args.len() == 3
+        assert plan.args[0] == modern && plan.args[1] == "--stdin-filepath" && plan.args[2] == file
+    }
+}
+
+test "formatter chooses native tools with standard input and rejects unsupported files" {
+    provide { std.sys.MemFs } {
+        let tools: Vec<str> = ["ruff=/tools/ruff", "black=/tools/black"]
+        for (file, tool) in [("x.go", "gofmt"), ("x.rs", "rustfmt"), ("x.c", "clang-format"), ("x.py", "ruff"), ("x.sh", "shfmt")] {
+            let plan = formatter_plan("/src", file, tools)
+            assert plan.names[0] == tool && !plan.args.contains("--write") && !plan.args.contains("-w")
+        }
+        assert formatter_plan("/src", "x.py", ["black=/tools/black"]).names[0] == "black"
+        for file in ["x.py", "go.mod", "x.fish", ".zshrc", "x.txt"] { assert !formatter_plan("/src", file, []).issue.is_empty() }
+    }
+}
+
+test "formatter rejects excess lines and unsafe text before editing" {
+    for value in ["", "a\n", "a\r\nb\r\n", "✓\t!"] { assert formatter_text(value) }
+    for value in ["a\r", "a\n\r\nb", "a\u{0000}b"] { assert !formatter_text(value) }
+    let rows = ""
+    for _ in 0..29999 { rows.push("\n") }
+    assert formatter_text(rows)
+    rows.push("\n")
+    assert !formatter_text(rows)
+}
+
+test "formatter pipes unsaved text and rejects oversized or invalid child output" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-format")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("file with spaces.js")?
+        let bin = temp.join("node_modules/prettier/bin")?
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.write_atomic(path, "original")?
+        let script = std.path.join(bin, "prettier.cjs")
+        std.sys.Fs.write_atomic(script, "process.stderr.write('warning');process.stdin.pipe(process.stdout)")?
+        let local = temp.join(pulse_program("node"))?
+        assert format_source(temp.path(), path, "unsaved", ["node=$local"]).status.contains("outside the workspace")
+        assert format_source(temp.path(), path, "unsaved", []).status.contains("Install node")
+        if std.sys.which("node", .BinaryOnly) is .Some(node) {
+            let tools: Vec<str> = ["node=${node}"]
+            let result = format_source(temp.path(), path, "unsaved ✓\r\n", tools)
+            assert result.ok && result.text == "unsaved ✓\r\n"
+            assert formatter_prettier(project_path(temp.path())) == project_path(script)
+            std.sys.Fs.write_atomic(script, "if(process.argv.slice(4).join(' ')!=='--range-start 4 --range-end 8') process.exitCode=1;process.stdin.resume();process.stdin.on('end',()=>process.stdout.write('🚀\\r\\nx = 1\\r\\nnext'))")?
+            let selected = format_source(temp.path(), path, "🚀\r\nx= 1\r\nnext", tools, 6, 10)
+            assert selected.ok && selected.text == "🚀\r\nx = 1\r\nnext"
+            std.sys.Fs.write_atomic(script, "process.stdin.resume();process.stdin.on('end',()=>process.stdout.write('changed outside range'))")?
+            let outside = format_source(temp.path(), path, "🚀\r\nx= 1\r\nnext", tools, 6, 10)
+            assert !outside.ok && outside.status.contains("outside the selection")
+            for program in ["process.stdout.write(Buffer.alloc(1048577,65))", "process.stdout.write(Buffer.from([255]))",
+                "process.stdout.write('partial');process.exitCode=1", "process.exitCode=0"] {
+                std.sys.Fs.write_atomic(script, program)?
+                let rejected = format_source(temp.path(), path, "unsaved", tools)
+                assert !rejected.ok && rejected.text.is_empty()
+            }
+            assert std.sys.Fs.read_text(path)? == "original"
+        }
+    }
+}

@@ -1,0 +1,190 @@
+namespace pulse
+
+priv enum MergeAction {
+    Open(str), OpenGit(str, str), OpenAt(str, u64, str), Inline(str, u64, str, str),
+    Pick(u64), Choose(str, bool), Draft(str), ResultLine(u64, str), JoinLine(u64),
+    SourcePage(u64), ResultPage(u64), Undo, Redo, Cancel, Accept, BufferUndo(str), BufferRedo(str)
+}
+
+priv struct MergeState {
+    root: str = "", path: str = "", original: str = "", draft: str = "", issue: str = "",
+    disk_id: str = "", selected: u64 = 0, result_page: u64 = 0, source_page: u64 = 0,
+    autosave_was_pending: bool = false, undo: Vec<str> = [], redo: Vec<str> = []
+}
+
+priv fn merge_snapshot(text: str) -> str { std.enc.hex_str(std.hash.blake3(text)) }
+
+priv fn merge_push(mut history: Vec<str>, text: str) {
+    if history.len() >= 16 { let _ = (try history.remove(0)).ok() }
+    history.push(text.clone())
+}
+
+priv fn merge_set_buffer(mut b: Buffer, text: str) {
+    buffer_set_text(mut b, text)
+    b.dirty = b.original != text
+    b.autosave_pending = false
+    b.caret = std.num.min(b.caret, b.lines.len() - 1)
+    b.anchor = b.caret
+    b.page = b.caret / 100
+    b.located = false
+    b.snippet = IntelSnippetSession {}
+    b.merge_expected = merge_snapshot(text)
+}
+
+priv fn merge_buffer_history(mut b: Buffer, redo: bool) -> bool {
+    if (if redo { b.merge_redo.is_empty() } else { b.merge_undo.is_empty() }) { return false }
+    let current = buffer_text(b)
+    if merge_snapshot(current) != b.merge_expected { return false }
+    let prior = if redo { (try b.merge_redo.pop()).ok() } else { (try b.merge_undo.pop()).ok() }
+    let .Some(text) = prior else { return false }
+    if redo { merge_push(mut b.merge_undo, current) } else { merge_push(mut b.merge_redo, current) }
+    merge_set_buffer(mut b, text)
+    true
+}
+
+priv fn merge_edit_buffer(mut b: Buffer, previous: str, next: str, id: str) {
+    if merge_snapshot(previous) != b.merge_expected { b.merge_undo.clear() }
+    merge_push(mut b.merge_undo, previous)
+    b.merge_redo.clear()
+    merge_set_buffer(mut b, next)
+    b.reviewed_disk_id = id.clone()
+}
+
+priv fn merge_check(ed: Studio, path: str, disk_id: str) -> str needs { std.sys.Fs } {
+    let .Some(i) = semantic_tab(ed, path) else { return "The merge tab was closed. Reopen the file." }
+    for j in 0..ed.tabs.len() {
+        if j != i && semantic_same_file(ed.tabs[j].path, path) { return "Close duplicate tabs before merging this file." }
+    }
+    let reviewed = ed.tabs[i].reviewed_disk_id
+    if (!reviewed.is_empty() && reviewed != disk_id) || disk_id.is_empty() || resource_disk_id(path) != disk_id { return "The file was replaced. Reopen it before merging." }
+    let .Some(disk) = project_read(ed.root, path) else { return editor_read_issue(ed.root, path) }
+    if disk != ed.tabs[i].original || resource_disk_id(path) != disk_id { return "The file changed on disk. Reopen it before merging." }
+    ""
+}
+
+priv fn merge_open(mut s: State, path: str, index: u64, expected: str, side: Option<str>) needs { std.sys.Fs } {
+    if !s.merge.path.is_empty() { s.merge.issue = "Finish or cancel the current merge first."; return }
+    if !s.studio.open { return }
+    let .Some(i) = semantic_tab(s.studio, path) else { s.studio.status = "Open the file before merging."; return }
+    let file = s.studio.tabs[i].path.clone()
+    let id = resource_disk_id(file)
+    let issue = merge_check(s.studio, file, id)
+    if !issue.is_empty() { s.studio.status = move issue; return }
+    let text = buffer_text(s.studio.tabs[i])
+    if !expected.is_empty() && expected != merge_snapshot(text) { s.studio.status = "The buffer changed. Review the current conflict."; return }
+    let plan = serum.merge_parse(text)
+    if !plan.valid || index >= plan.hunks.len() {
+        s.studio.status = if plan.valid { "No complete conflict at this location." } else { plan.issue.clone() }
+        return
+    }
+    select_editor_tab(mut s.studio, i)
+    s.studio.status = ""
+    if side is .Some(choice) {
+        let .Some(result) = serum.merge_resolve(text, index, choice) else { return }
+        merge_edit_buffer(mut s.studio.tabs[i], text, result, id)
+        s.studio.status = "Conflict choice applied to the buffer."
+        return
+    }
+    let pending = s.studio.tabs[i].autosave_pending
+    s.studio.tabs[i].autosave_pending = false
+    s.merge = MergeState { root: s.studio.root.clone(), path: move file, original: text.clone(), draft: move text, selected: index, disk_id: move id, autosave_was_pending: pending, result_page: plan.hunks[index].start_line }
+    s.panel = ""
+}
+
+priv fn merge_adjust(mut m: MergeState) {
+    let plan = serum.merge_parse(m.draft)
+    m.selected = if plan.hunks.is_empty() { 0 } else { std.num.min(m.selected, plan.hunks.len() - 1) }
+    m.source_page = 0
+    m.issue = if plan.valid { "" } else { plan.issue.clone() }
+}
+
+priv fn merge_draft(mut m: MergeState, next: str) {
+    if next == m.draft { return }
+    let issue = serum.text_issue(next)
+    if !issue.is_empty() { m.issue = move issue; return }
+    merge_push(mut m.undo, m.draft)
+    m.redo.clear()
+    m.draft = next.clone()
+    merge_adjust(mut m)
+}
+
+priv fn merge_accept(mut s: State) needs { std.sys.Fs } {
+    let m = s.merge
+    let plan = serum.merge_parse(m.draft)
+    if !plan.valid || !plan.hunks.is_empty() { s.merge.issue = "Resolve all conflict markers before accepting."; return }
+    let issue = merge_check(s.studio, m.path, m.disk_id)
+    if !issue.is_empty() { s.merge.issue = move issue; return }
+    let .Some(i) = semantic_tab(s.studio, m.path) else { return }
+    if buffer_text(s.studio.tabs[i]) != m.original { s.merge.issue = "The buffer changed after this merge opened. Cancel and reopen it."; return }
+    select_editor_tab(mut s.studio, i)
+    merge_edit_buffer(mut s.studio.tabs[i], m.original, m.draft, m.disk_id)
+    s.studio.changes = false
+    s.studio.preview = false
+    s.studio.status = "Merge accepted into the buffer. Save to write the file."
+    s.merge = MergeState {}
+}
+
+priv fn merge_action(mut s: State, move action: MergeAction) needs { std.sys.Fs } {
+    match action {
+        .Open(path) => { merge_open(mut s, path, 0, "", .None); return }
+        .OpenAt(path, i, token) => { if !token.is_empty() { merge_open(mut s, path, i, token, .None) }; return }
+        .Inline(path, i, choice, token) => { if !token.is_empty() { merge_open(mut s, path, i, token, .Some(choice.clone())) }; return }
+        .BufferUndo(path) | .BufferRedo(path) => {
+            if s.merge.path.is_empty() && semantic_tab(s.studio, path) is .Some(i) {
+                if !merge_buffer_history(mut s.studio.tabs[i], action is .BufferRedo(_)) { s.studio.status = "The buffer has changed since the merge edit." }
+                else { s.studio.status = "" }
+            }
+            return
+        }
+        .Cancel => {
+            if s.merge.autosave_was_pending && s.studio.root == s.merge.root && semantic_tab(s.studio, s.merge.path) is .Some(i) {
+                if buffer_text(s.studio.tabs[i]) == s.merge.original { s.studio.tabs[i].autosave_pending = true }
+            }
+            s.merge = MergeState {}
+            return
+        }
+        _ => ()
+    }
+    if s.merge.path.is_empty() || !s.studio.open || s.studio.root != s.merge.root { return }
+    match move action {
+        .Pick(index) => {
+            let plan = serum.merge_parse(s.merge.draft)
+            if index < plan.hunks.len() { s.merge.selected = index; s.merge.source_page = 0; s.merge.result_page = plan.hunks[index].start_line }
+        }
+        .Choose(side, all) => {
+            if serum.merge_resolve(s.merge.draft, s.merge.selected, side, all) is .Some(next) { merge_draft(mut s.merge, next) }
+        }
+        .Draft(next) => merge_draft(mut s.merge, next)
+        .ResultLine(index, text) => { let next = merge_result_line(s.merge.draft, index, text); merge_draft(mut s.merge, next) }
+        .JoinLine(index) => { let next = merge_join_line(s.merge.draft, index); merge_draft(mut s.merge, next) }
+        .ResultPage(index) => s.merge.result_page = index
+        .SourcePage(index) => s.merge.source_page = index
+        .Undo => if (try s.merge.undo.pop()).ok() is .Some(old) {
+            merge_push(mut s.merge.redo, s.merge.draft); s.merge.draft = move old; merge_adjust(mut s.merge)
+        }
+        .Redo => if (try s.merge.redo.pop()).ok() is .Some(next) {
+            merge_push(mut s.merge.undo, s.merge.draft); s.merge.draft = move next; merge_adjust(mut s.merge)
+        }
+        .Accept => merge_accept(mut s)
+        _ => ()
+    }
+}
+
+priv fn merge_git(mut s: State, root: str, file: str, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+
+    if root != repository_root(s) || root != s.source.root || !git_history_path(file) { return }
+    let listed = false
+    for entry in s.source.report.files { if entry.path == file && git_conflict(entry.xy) { listed = true; break } }
+    if !listed { return }
+    if !s.merge.path.is_empty() && semantic_same_file(s.merge.root, root) {
+        s.panel = ""
+        if !semantic_same_file(std.path.join(root, file), s.merge.path) { s.merge.issue = "Finish or cancel this merge before opening another file." }
+        return
+    }
+    if !s.studio.open { studio_action(mut s.studio, root, .Toggle, mut cmds) }
+    if !s.studio.open || !semantic_same_file(s.studio.root, root) { s.source.notice = "Open the matching project in Serum first."; return }
+    let path = project_path(std.path.join(root, file))
+    studio_action(mut s.studio, root, .File(path.clone()), mut cmds)
+    merge_open(mut s, path, 0, "", .None)
+    if s.merge.path.is_empty() { s.source.notice = s.studio.status.clone() }
+}

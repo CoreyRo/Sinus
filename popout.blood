@@ -1,0 +1,113 @@
+namespace pulse
+
+@derive(Copy, Eq)
+priv enum PulseWindow { Main, Sidebar, Chat, Terminal, Editor }
+
+priv fn pulse_windows_shell(s: State, mut shell: ui.app.Shell<PulseWindow, Event>) {
+    let p = s.history.preferences
+    let title = if s.project_window_name.is_empty() { "Sinus" } else { "${s.project_window_name} · Serum" }
+    shell.window(.Main, title, p.width.to_f32(), p.height.to_f32())
+    shell.on_change { info => Event.Shell(.WindowSize(false, info.w, info.h)) }
+    shell.on_close(.Quit)
+    if s.recovery_saved || editor_has_dirty_tabs(s.studio) { shell.every("editor-recovery", std.time.millis(2000), .RecoveryTick) }
+    if !s.pending.is_empty() || !s.history.schedule.entries.is_empty() || s.panel == "Scheduled" {
+        shell.every("activity", std.time.millis(1000), .ActivityTick)
+    }
+    if !s.pending.is_empty() || !s.scanning.is_empty() || s.tree_review.busy || s.awaiting_workers > 0 || !s.permits.is_empty() || !s.running_jobs.is_empty() {
+        shell.every("jobs", std.time.millis(80), .Poll)
+    }
+    if s.artery.terminal.active { shell.every("artery", std.time.millis(70), .Artery(.Poll)) }
+    if shell_active(s.shell) || side_shell_active(s.side) || dap_active(s.dap.phase) {
+        shell.every("io", std.time.millis(65), .IoTick)
+    }
+    if s.intel.active || s.intel.refresh || !s.intel.queued.is_empty() {
+        shell.every("language", std.time.millis(70), .IntelTick)
+    }
+    if !s.studio.open { return }
+    if p.editor_popout {
+        shell.window(.Editor, "Serum · Editor", 980.0, 720.0)
+        shell.on_close(.Preference(.EditorPopout(false)))
+    }
+    if p.sidebar && p.sidebar_popout {
+        shell.window(.Sidebar, "Serum · Tools", 380.0, 700.0)
+        shell.on_close(.Preference(.SidebarPopout))
+    }
+    if s.studio.chat && p.chat_popout && project_path(s.history.rooms[s.current].workspace.trim()) == project_path(s.studio.root) {
+        shell.window(.Chat, "Serum · Chat", 480.0, 650.0)
+        shell.on_close(.Preference(.ChatPopout))
+    }
+    if s.shell.open && p.terminal_popout {
+        shell.window(.Terminal, "Serum · Terminal", 820.0, 460.0)
+        shell.on_change { info => Event.Shell(.WindowSize(true, info.w, info.h)) }
+        shell.on_close(.Preference(.TerminalPopout))
+    }
+}
+
+priv fn detached_event(id: PulseWindow, move event: Event) -> Event {
+    match move event {
+        .Hover(hint) => .WindowHover(id, move hint)
+        .LeaveHint => .WindowLeave(id)
+        other => move other
+    }
+}
+
+priv fn hint_event(mut s: State, move event: Event) -> Option<Event> {
+    match move event {
+        .Hover(hint) => {
+            if s.tip_window != .Main { s.tip = Hint { serial: s.tip.serial + 1 }; s.replacement_hover = .None }
+            s.tip_window = .Main
+            .Some(.Hover(move hint))
+        }
+        .WindowHover(id, hint) => {
+            if s.tip_window != id { s.tip = Hint { serial: s.tip.serial + 1 }; s.replacement_hover = .None }
+            s.tip_window = id
+            .Some(.Hover(move hint))
+        }
+        .WindowLeave(id) => if s.tip_window == id { .Some(.LeaveHint) } else { .None }
+        .LeaveHint => if s.tip_window == .Main { .Some(.LeaveHint) } else { .None }
+        other => .Some(move other)
+    }
+}
+
+priv fn draw_window(id: PulseWindow, s: State, mut v: ui.View<Event>) {
+    if id == .Main { draw(s, mut v); return }
+    let pa = palette(active_theme(s.history.appearance), !s.font_path.is_empty())
+    let width = v.width()
+    v.stack("popout", ui.Box.fill()) { mut v =>
+        v.scope("pane", { move event: Event => detached_event(id, move event) }) { mut v =>
+            match id {
+                .Main => ()
+                .Editor => editor_group(pa, s, width, width >= 800.0, mut v)
+                .Sidebar => plasma_sidebar_sized(pa, s, width, mut v)
+                .Chat => plasma_chat(pa, s, width, mut v)
+                .Terminal => shell_view(pa, s, mut v)
+            }
+            if s.tip_window == id { hint_box(pa, s.tip, mut v) }
+        }
+    }
+}
+
+test "detached panels follow Serum visibility and preserve their placement when hidden" {
+    let state = State { path: "", history: History {} }
+    let sh = ui.app.Shell.new<PulseWindow, Event>()
+    state.history.preferences.sidebar = true
+    state.history.preferences.sidebar_popout = true
+    state.history.preferences.chat_popout = true
+    state.history.preferences.terminal_popout = true
+    state.studio.chat = true
+    state.shell.open = true
+    pulse_windows_shell(state, mut sh)
+    assert sh.len() == 1
+    sh.clear()
+    state.studio.open = true
+    state.history.rooms[0].workspace = "C:/project"
+    state.studio.root = "C:/project"
+    pulse_windows_shell(state, mut sh)
+    assert sh.len() == 4
+    sh.clear()
+    state.shell.open = false
+    state.history.preferences.sidebar = false
+    state.studio.root = "C:/other"
+    pulse_windows_shell(state, mut sh)
+    assert sh.len() == 1
+}

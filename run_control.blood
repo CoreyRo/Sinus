@@ -1,0 +1,216 @@
+namespace pulse
+
+@derive(Copy)
+pub struct StopRun { id: u64, run: u64, permit: bool = false }
+pub struct RunPermit { worker: u64, id: u64, run: u64, agent: str, project: str = "", ticket: u64 = 0 }
+
+priv const AGENT_JOB_CAPACITY: u64 = 12
+
+priv fn agent_queue_notice(s: State, room: Room, target: str) -> str {
+    let requested: u64 = 0
+    for agent in room.enabled { if target == "All agents" || target == agent { requested += 1 } }
+    if requested == 0 { return "Select an enabled agent before sending. Your draft is kept." }
+    let used = s.held_jobs.len() + s.awaiting_workers + s.permits.len() + s.running_jobs.len()
+    if used + requested > AGENT_JOB_CAPACITY {
+        return "Agent queue has ${used}/${AGENT_JOB_CAPACITY} jobs. Wait for room for all ${requested} requested jobs. Your draft is kept."
+    }
+    ""
+}
+
+priv fn agent_slot_available(s: State, project: str) -> bool {
+    let total = s.awaiting_workers + s.permits.len() + s.running_jobs.len()
+    if total >= std.num.max(1, std.num.min(3, s.history.preferences.max_workers)) { return false }
+    let limit = project_worker_limit(s.history.preferences, project)
+    if limit == 0 { return true }
+    let count: u64 = 0
+    for reservation in s.worker_handoffs { if reservation.project == project { count += 1 } }
+    for permit in s.permits { if permit.project == project { count += 1 } }
+    for active in s.running_jobs { if active.project == project { count += 1 } }
+    count < limit
+}
+
+priv fn handoff_agent(mut s: State, job: Job, jobs: std.sync.Channel<Job>) -> bool {
+    let next = job.clone()
+    next.ticket = s.next_job_ticket
+    if jobs.try_send(move next).is_err() { return false }
+    s.worker_handoffs.push(RunPermit { worker: 0, id: job.id, run: job.run_id, agent: job.turn.agent.clone(), project: job.worker_project.clone(), ticket: s.next_job_ticket })
+    s.next_job_ticket += 1
+    s.awaiting_workers += 1
+    true
+}
+
+priv fn enqueue_agent(mut s: State, move job: Job, jobs: std.sync.Channel<Job>) -> bool {
+    if s.held_jobs.is_empty() && agent_slot_available(s, job.worker_project) { return handoff_agent(mut s, job, jobs) }
+    s.held_jobs.push(move job)
+    true
+}
+
+priv fn dispatch_held_agents(mut s: State, jobs: std.sync.Channel<Job>) {
+    let i: u64 = 0
+    while i < s.held_jobs.len() {
+        let job = s.held_jobs[i]
+        let authorized = s.pending.contains(job.id) && child_matches(s.history, job.id, job.run_id, job.turn.agent)
+        if authorized {
+            if !agent_slot_available(s, job.worker_project) { i += 1; continue }
+            if !handoff_agent(mut s, job.clone(), jobs) { return }
+        }
+        let _ = (try s.held_jobs.remove(i)).ok()
+    }
+}
+
+priv fn receive_permit(mut s: State, permit: RunPermit) {
+    s.arriving_permits.push(permit.clone())
+    // Workers can acknowledge the same batch out of order. Publish the ready
+    // permits in submission order before applying the profile and project caps.
+    loop {
+        let index: Option<u64> = for i in 0..s.arriving_permits.len() {
+            if s.arriving_permits[i].ticket == s.next_permit { break .Some(i) }
+        } else { .None }
+        let .Some(i) = index else { return }
+        let .Ok(ready) = try s.arriving_permits.remove(i) else { return }
+        for n in 0..s.worker_handoffs.len() {
+            if s.worker_handoffs[n].ticket == ready.ticket { let _ = (try s.worker_handoffs.remove(n)).ok(); break }
+        }
+        s.permits.push(move ready)
+        s.next_permit += 1
+        if s.awaiting_workers > 0 { s.awaiting_workers -= 1 }
+    }
+}
+
+priv fn release_worker(mut s: State, worker: u64) {
+    for i in 0..s.running_jobs.len() {
+        if s.running_jobs[i].worker == worker {
+            let _ = (try s.running_jobs.remove(i)).ok()
+            return
+        }
+    }
+}
+
+priv fn permit_jobs(mut s: State, a: std.sync.Channel<StopRun>, b: std.sync.Channel<StopRun>, c: std.sync.Channel<StopRun>) needs { std.sys.Fs } {
+    let changed = false
+    let pending: Vec<RunPermit> = []
+    let limit = std.num.max(1, std.num.min(3, s.history.preferences.max_workers))
+    for i in 0..s.permits.len() {
+        let p = s.permits[i].clone()
+        let allow = child_matches(s.history, p.id, p.run, p.agent) && s.pending.contains(p.id)
+        if allow && p.run != 0 {
+            if child_index(s.history, p.id) is .Some(i) {
+                if !child_ready(s.history, s.history.children[i]) {
+                    allow = false
+                    changed = true
+                    s.history.children[i].status = "Blocked"
+                    s.history.children[i].auto_start = false
+                    s.history.children[i].detail = "Dependency approval changed before dispatch. Review the dependencies before restarting."
+                    if activity_room(s.history, p.id) is .Some(room) {
+                        for n in 0..s.history.rooms[room].waiting.len() {
+                            if s.history.rooms[room].waiting[n] == p.agent {
+                                let _ = s.history.rooms[room].waiting.remove(n) ?? ""
+                                break
+                            }
+                        }
+                        s.history.rooms[room].log.push(Entry { author: p.agent.clone(), target: "", demo: false, failed: true,
+                            text: s.history.children[i].detail.clone() })
+                    }
+                    for n in 0..s.pending.len() {
+                        if s.pending[n] == p.id { let _ = s.pending.remove(n) ?? 0; break }
+                    }
+                }
+            }
+        }
+        let child_busy = for active in s.running_jobs {
+            if p.run != 0 && active.id == p.id { break true }
+        } else { false }
+        let project_limit = project_worker_limit(s.history.preferences, p.project)
+        let project_active: u64 = 0
+        if project_limit != 0 {
+            for active in s.running_jobs { if active.project == p.project { project_active += 1 } }
+        }
+        if allow && (s.running_jobs.len() >= limit || child_busy || (project_limit != 0 && project_active >= project_limit)) { pending.push(move p); continue }
+        let msg = StopRun { id: p.id, run: p.run, permit: allow }
+        if p.worker == 1 { let _ = a.try_send(move msg) }
+        else if p.worker == 2 { let _ = b.try_send(move msg) }
+        else { let _ = c.try_send(move msg) }
+        if allow {
+            activity_started(mut s, p.id, p.agent)
+            s.running_jobs.push(move p)
+        }
+    }
+    s.permits = move pending
+    if changed { activity_update(mut s); save(mut s) }
+}
+
+priv fn signal_stop(s: State, id: u64, run: u64, a: std.sync.Channel<StopRun>, b: std.sync.Channel<StopRun>, c: std.sync.Channel<StopRun>) {
+    for p in s.running_jobs {
+        if p.id != id || p.run != run { continue }
+        if p.worker == 1 { let _ = a.try_send(StopRun { id, run }) }
+        else if p.worker == 2 { let _ = b.try_send(StopRun { id, run }) }
+        else { let _ = c.try_send(StopRun { id, run }) }
+    }
+}
+pub struct LivePreview { id: u64, agent: str, text: str, partial: str = "" }
+
+priv fn live_clear(mut s: State, id: u64, agent: str) {
+    for i in 0..s.live.len() {
+        if s.live[i].id == id && s.live[i].agent == agent {
+            let _ = (try s.live.remove(i)).ok()
+            return
+        }
+    }
+}
+
+priv fn live_progress(mut s: State, reply: ResultMessage) {
+    if !child_matches(s.history, reply.id, reply.run_id, reply.entry.author) { return }
+    let .Some(index) = activity_room(s.history, reply.id) else { return }
+    if !s.history.rooms[index].waiting.contains(reply.entry.author) { return }
+    live_clear(mut s, reply.id, reply.entry.author)
+    s.live.push(LivePreview { id: reply.id, agent: reply.entry.author.clone(), text: reply.entry.text.clone(), partial: reply.preview_partial.clone() })
+}
+
+priv fn cancelled_text(partial: str) -> str {
+    if partial.is_empty() { "Cancelled." } else { "Cancelled. Partial response:\n$partial" }
+}
+
+// Stop commits a row immediately. The worker may have read newer assistant text
+// before receiving the stop. Enrich just that row once, even if a retry has begun.
+priv fn reconcile_cancelled(mut s: State, reply: ResultMessage) {
+    if !reply.entry.failed || reply.run_id != reply.entry.cancelled_run { return }
+    let partial = std.text.strip_prefix(reply.entry.text, "Cancelled. Partial response:\n") ?? ""
+    if partial.len() > 8192 || (partial.is_empty() && reply.entry.text != "Cancelled.") { return }
+    let .Some(index) = activity_room(s.history, reply.id) else { return }
+    for row in mut s.history.rooms[index].log {
+        if row.cancelled_run == reply.run_id && row.failed && row.author == reply.entry.author {
+            if !partial.is_empty() { row.text = cancelled_text(partial) }
+            row.cancelled_run = 0
+            return
+        }
+    }
+}
+
+priv fn stop_assignment(mut s: State, id: u64, run: u64) -> bool needs { std.sys.Fs } {
+    if run == 0 || child_run_id(s.history, id) != run || s.child_editor.cancel_room != id || s.child_editor.cancel_run != run { return false }
+    let .Some(index) = activity_room(s.history, id) else { return false }
+    child_cancel(mut s, id, run)
+    for agent in s.history.rooms[index].waiting.clone() {
+        let partial = for preview in s.live {
+            if preview.id == id && preview.agent == agent { break preview.partial.clone() }
+        } else { "" }
+        s.history.rooms[index].log.push(Entry { author: agent.clone(), target: "", demo: false, failed: true, cancelled_run: run, text: cancelled_text(partial) })
+        live_clear(mut s, id, agent)
+    }
+    s.history.rooms[index].waiting.clear()
+    for i in 0..s.pending.len() {
+        if s.pending[i] == id { let _ = s.pending.remove(i) ?? 0; break }
+    }
+    s.child_editor.cancel_room = 0
+    s.child_editor.cancel_run = 0
+    activity_update(mut s)
+    save(mut s)
+    true
+}
+
+priv fn await_assignment(stops: std.sync.Channel<StopRun>, id: u64, run: u64) -> bool {
+    loop {
+        let .Ok(control) = try stops.recv() else { return false }
+        if control.id == id && control.run == run { return control.permit }
+    }
+}

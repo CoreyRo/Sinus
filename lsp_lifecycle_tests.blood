@@ -1,0 +1,93 @@
+namespace pulse
+
+test "LSP lifecycle restarts a crashed subprocess, cancels on the wire and drops late packets" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(node) = std.sys.which("node", .BinaryOnly) else { fail std.NotFound {} }
+        let temp = std.r#test.TempDir.with_prefix("sinus-lifecycle")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("main.blood")?)
+        std.sys.Fs.write_atomic(file, "saved")?
+        // The Blood server launches its configured executable with "lsp --stdio".
+        // Node runs this project-local fixture as that fixed script argument.
+        std.sys.Fs.write_atomic(temp.join("lsp")?, r#"
+const fs = require('node:fs');
+const first = !fs.existsSync('booted');
+fs.writeFileSync('booted', 'ok');
+let input = Buffer.alloc(0), doc;
+function send(obj) {
+  const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...obj }));
+  process.stdout.write(Buffer.concat([Buffer.from('Content-Length: '+body.length+'\r\n\r\n'), body]));
+}
+function diagnostics(version, label) {
+  send({method:'textDocument/publishDiagnostics',params:{uri:doc.uri,version,diagnostics:[],label}});
+}
+function accept(m) {
+  if (m.method === 'initialize') {
+    if (first) process.exit(17);
+    send({id:m.id,result:{capabilities:{hoverProvider:true,textDocumentSync:{openClose:true,change:2}}}});
+  } else if (m.method === 'textDocument/didOpen') { doc=m.params.textDocument; }
+  else if (m.method === 'textDocument/hover' && m.id===11) { diagnostics(doc.version,'cancel-now'); }
+  else if (m.method === '$/cancelRequest') {
+    fs.writeFileSync('cancelled',String(m.params.id)); send({id:m.params.id,result:{contents:'obsolete'}});
+  } else if (m.method === 'textDocument/hover') {
+    diagnostics(doc.version-1,'stale-diagnostic'); diagnostics(doc.version,'current-diagnostic');
+    send({id:m.id,result:{contents:doc.text}});
+  } else if (m.method === 'shutdown') { send({id:m.id,result:null}); }
+  else if (m.method === 'exit') process.exit(0);
+}
+process.stdin.on('data', chunk => {
+  input=Buffer.concat([input,chunk]);
+  while(true) {
+    const end=input.indexOf('\r\n\r\n'); if(end<0)return;
+    const count=Number(/Content-Length: (\d+)/i.exec(input.subarray(0,end).toString())[1]);
+    if(input.length<end+4+count)return;
+    const packet=JSON.parse(input.subarray(end+4,end+4+count)); input=input.subarray(end+4+count); accept(packet);
+  }
+});
+"#)?
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let cmd = LspCommand { session: 1, root: root.clone(), compiler: node, file, version: 1, text: "draft one", action: "sync" }
+        assert commands.try_send(cmd.clone()).is_ok()
+        let restarted = false
+        let cancelled = false
+        let diagnosed = false
+        let completed = false
+        let stale = false
+        scope {
+            let task = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now()+15000000000
+            while !completed && std.sys.Clock.now() < deadline {
+                let .Ok(update) = updates.recv_timeout(100000000) else { continue }
+                if update.action == "disconnected" {
+                    if update.session != 1 || restarted { break }
+                    restarted = true
+                    cmd.session = 2
+                    cmd.version = 2
+                    cmd.text = "draft two"
+                    let _ = commands.try_send(cmd.clone())
+                    cmd.action = "hover"
+                    cmd.request = 11
+                    let _ = commands.try_send(cmd.clone())
+                } else if update.action == "diagnostics" {
+                    if update.raw.contains("stale-diagnostic") { stale = true }
+                    if update.raw.contains("current-diagnostic") && update.version == 2 { diagnosed = true }
+                    if update.raw.contains("cancel-now") {
+                        cancelled = true
+                        let _ = commands.try_send(LspCommand { action: "cancel", session: 2, request: 11 })
+                        cmd.request = 12
+                        let _ = commands.try_send(cmd.clone())
+                    }
+                } else if update.request == 11 { stale = true }
+                else if update.request == 12 { completed = update.raw.contains("draft two") }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        assert restarted && cancelled && diagnosed && completed && !stale
+        assert std.sys.Fs.read_text(temp.join("cancelled")?)? == "11"
+    }
+}

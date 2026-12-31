@@ -1,0 +1,60 @@
+namespace pulse
+
+test "Serum invokes the bundled host and receives unsaved Unicode edits from an unchanged extension" {
+    provide { std.sys.Host } {
+        let root = std.sys.Fs.resolve(".")?
+        let host = std.path.join(root, "assets/compat/host.cjs")
+        let example = std.path.join(root, "examples/vscode-command")
+        let declared = compat_commands(example)
+        assert declared.len() == 1
+        let .Some(node) = std.sys.which("node", .BinaryOnly) else { return }
+        let temp = std.r#test.TempDir.with_prefix("plasma-host")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let file = temp.join("example.js")?
+        std.sys.Fs.write_atomic(file, "saved")?
+        let request = CompatRequest { folder: example, id: declared[0].id.clone(), file: file.clone(), text: "é abc\r\nsecond", anchor: 3, caret: 6, language: "javascript" }
+        let result = compat_run(node, host, temp.path(), request)
+        assert result.ok
+        assert result.text == "é ABC\r\nsecond"
+        let sorter = std.path.join(root, "examples/vscode-sort-lines")
+        let commands = compat_commands(sorter)
+        assert commands.len() == 1
+        let sort = CompatRequest { folder: sorter, id: commands[0].id.clone(), file: file.clone(), text: "zulu\r\nalpha\r\n", anchor: 0, caret: 0, language: "javascript" }
+        let sorted = compat_run(node, host, temp.path(), sort)
+        assert sorted.ok
+        assert sorted.text == "alpha\r\nzulu\r\n"
+        let formatter = std.path.join(root, "examples/vscode-formatter")
+        let actions = compat_commands(formatter)
+        assert actions.len() == 1 && actions[0].id == "editor.action.formatDocument"
+        let format = CompatRequest { folder: formatter, id: actions[0].id.clone(), file: file.clone(), text: "é  \r\nsecond\t\r\n", anchor: 0, caret: 0, language: "javascript" }
+        let formatted = compat_run(node, host, temp.path(), format)
+        assert formatted.ok && formatted.text == "é\r\nsecond\r\n"
+        format.language = "plaintext"
+        let unsupported = compat_run(node, host, temp.path(), format)
+        assert !unsupported.ok && unsupported.text == format.text && unsupported.status.contains("No formatter")
+        assert std.sys.Fs.read_text(file)? == "saved"
+    }
+}
+
+test "bundled VS Code host returns a transaction for two open unsaved buffers" {
+    provide { std.sys.Host } {
+
+        let host = std.path.join(std.sys.Fs.resolve(".")?, "assets/compat/host.cjs")
+        let temp = std.r#test.TempDir.with_prefix("pulse-transaction")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let file = temp.join("active.js")?
+        let peer = temp.join("peer.js")?
+        std.sys.Fs.write_atomic(file, "disk")?
+        std.sys.Fs.write_atomic(peer, "unchanged")?
+        std.sys.Fs.write_atomic(temp.join("package.json")?, r#"{"main":"main.cjs","contributes":{"commands":[{"command":"test.edit","title":"Edit"}]}}"#)?
+        std.sys.Fs.write_atomic(temp.join("main.cjs")?, r#"const v=require('vscode');exports.activate=()=>v.commands.registerCommand('test.edit',async()=>{const edit=new v.WorkspaceEdit();for(const doc of v.workspace.textDocuments)edit.insert(doc.uri,new v.Position(0,0),'!');if(!await v.workspace.applyEdit(edit))throw Error('failed')})"#)?
+        let request = CompatRequest { folder: temp.path().clone(), id: "test.edit", file: file.clone(), text: "one", anchor: 0, caret: 0, language: "javascript",
+            documents: [CompatDocument { file: peer.clone(), text: "two", language: "javascript" }] }
+        assert compat_commands(temp.path()).len() == 1
+        let .Some(node) = std.sys.which("node", .BinaryOnly) else { return }
+        let result = compat_run(node, host, temp.path(), request)
+        assert result.ok && result.text == "!one" && result.extras.len() == 1
+        assert result.extras[0].file == peer && result.extras[0].edit.original == "two" && result.extras[0].edit.content == "!two"
+        assert std.sys.Fs.read_text(file)? == "disk" && std.sys.Fs.read_text(peer)? == "unchanged"
+    }
+}

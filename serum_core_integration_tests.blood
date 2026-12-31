@@ -1,0 +1,10 @@
+namespace pulse
+
+test "embedded Serum applies a reversed UTF-8 selection and places the caret after pasted text" {
+    let buffer = source_buffer("notes.txt", "aé世界z\r\nend")
+    buffer.lines[0].select(9, 3)
+    let next = edit_lines(mut buffer, 0, "β\r\nγ")
+    assert next == 1 && buffer.dirty
+    assert buffer_text(buffer) == "aéβ\r\nγz\r\nend"
+    assert buffer.lines[next].selection.anchor == 2 && buffer.lines[next].selection.caret == 2
+}

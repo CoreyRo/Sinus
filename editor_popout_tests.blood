@@ -1,0 +1,101 @@
+namespace pulse
+
+priv fn draw_editor_test_window(s: State, mut v: ui.View<Event>) { draw_window(.Editor, s, mut v) }
+
+priv fn editor_popout_test_input(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    provide { std.sys.MemFs } {
+        match move event {
+            .Preference(action) => set_preference(mut s.history.preferences, action)
+            .Edit(action) => studio_action(mut s.studio, "", move action, mut cmds)
+            .PaneEdit(right, action) => {
+                activate_split_side(mut s.studio, right)
+                studio_action(mut s.studio, "", move action, mut cmds)
+            }
+            _ => ()
+        }
+    }
+    move cmds
+}
+
+test "detached editor group routes live input and redocks dirty same file splits" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.history.preferences.sidebar = false
+    s.studio.chat = false
+    split_same_file(mut s.studio)
+    let .Preference(detach) = menu_action(mut s, "Pop out editor group") else { assert false; return }
+    set_preference(mut s.history.preferences, detach)
+    let main = layout_scene(s, 1200.0)
+    assert main.rect_of(editor_group_scope(false)).is_none()
+    let scene = ui.Scene.open<Event>(512, 960.0, 720.0)
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_editor_test_window)
+    let editor = editor_group_scope(true)
+    let right = editor.child("split").child("pane-right").child("source-area")
+    let id = source_field_id(right, s.studio.tabs[1], 1)
+    assert scene.control(id).is_some()
+    scene.input_with(mut s, .Focus { id }, draw_editor_test_window, editor_popout_test_input)
+    let _ = sync_source_selection(mut s.studio, scene, true)
+    scene.input_with(mut s, .Commit { text: "X" }, draw_editor_test_window, editor_popout_test_input)
+    assert s.studio.split_right && s.studio.tabs.len() == 2 && s.studio.tabs[1].dirty
+    assert s.studio.tabs[1].lines[1].value.contains("X") && !s.studio.tabs[0].dirty
+    let before = buffer_text(s.studio.tabs[1])
+    let redock = editor.child("actions").child("redock-editor")
+    assert scene.control(redock).is_some()
+    scene.input_with(mut s, .Activate { id: redock }, draw_editor_test_window, editor_popout_test_input)
+    assert !s.history.preferences.editor_popout
+    let dock = layout_scene(s, 1200.0)
+    let docked = editor_group_scope(false).child("split").child("pane-right").child("source-area")
+    assert dock.control(source_field_id(docked, s.studio.tabs[1], 1)).is_some()
+    assert s.studio.tabs[1].dirty && buffer_text(s.studio.tabs[1]) == before
+}
+
+test "detached editor native window follows restored preference and redock is idempotent" {
+    let s = layout_fixture()
+    s.studio.open = true
+    let sh = ui.app.Shell.new<PulseWindow, Event>()
+    set_preference(mut s.history.preferences, .EditorPopout(true))
+    let raw = std.json.encode(s.history.preferences)
+    s.history.preferences = std.json.decode<Preferences>(raw) ?? Preferences {}
+    assert s.history.preferences.editor_popout
+    pulse_windows_shell(s, mut sh)
+    assert sh.len() == 2 && sh.items[1].id == .Editor
+    let .Some(close) = sh.items[1].close_msg else { assert false; return }
+    assert sh.msgs[close] is .Preference(.EditorPopout(false))
+    set_preference(mut s.history.preferences, .EditorPopout(false))
+    set_preference(mut s.history.preferences, .EditorPopout(false))
+    sh.clear()
+    pulse_windows_shell(s, mut sh)
+    assert sh.len() == 1
+    set_preference(mut s.history.preferences, .EditorPopout(true))
+    set_preference(mut s.history.preferences, .ResetLayout)
+    assert !s.history.preferences.editor_popout
+}
+
+test "detached editor runner restores focused input to the owning window after each move" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<PulseWindow, Event>()
+        defer runner.close()
+        let s = layout_fixture()
+        s.studio.open = true
+        s.history.preferences.editor_popout = true
+        s.studio.tabs[1].caret = 1
+        s.studio.tabs[1].lines[1].select(3, 1)
+        for detached in [true, false] {
+            s.history.preferences.editor_popout = detached
+            assert runner.next(mut s, pulse_windows_shell, draw_window, { mut _s, move _e, mut _cmds => () })
+            focus_editor_group(mut runner, mut s)
+            let host = editor_window(detached)
+            let .Some(index) = runner.find_slot(host) else { assert false; return }
+            let .Some(slot) = runner.take_slot(index) else { assert false; return }
+            let expected = source_field_id(editor_group_scope(detached).child("source-area"), s.studio.tabs[1], 1)
+            let focused = slot.session.scene.focused()
+            runner.restore_slot(index, move slot)
+            assert focused == expected
+            let sel = s.studio.tabs[1].lines[1].selection
+            assert sel.anchor == 3 && sel.caret == 1
+            assert runner.is_open(.Editor) == detached
+        }
+    }
+}

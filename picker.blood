@@ -1,0 +1,200 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct Choice { agent: str, model: str = "", effort: str = "" }
+
+@derive(std.Json)
+priv struct CachedModel { slug: str, visibility: str = "list" }
+@derive(std.Json)
+priv struct ModelCache { models: Vec<CachedModel> }
+
+pub struct Tools { node: str = "", script: str = "", opencode: str = "" }
+
+priv fn local_tools(folder: str) -> Tools needs { std.sys.Fs } {
+    if !pulse_windows() { return Tools {} }
+    let root = std.path.join(folder, "tools/node_modules")
+    let node = std.path.join(root, "node-win-x64/bin/node.exe")
+    let script = std.path.join(root, "@earendil-works/pi-coding-agent/dist/bundle/cli.js")
+    let oc = std.path.join(root, "opencode-windows-x64/bin/opencode.exe")
+    let tools = Tools {}
+    if (std.sys.Fs.exists(node) ?? false) && (std.sys.Fs.exists(script) ?? false) {
+        tools.node = move node
+        tools.script = move script
+    }
+    if std.sys.Fs.exists(oc) ?? false { tools.opencode = move oc }
+    tools
+}
+
+priv fn pi_command(turn: Turn, session: str) -> std.sys.Command {
+    let cmd = std.sys.command(if turn.tools.node.is_empty() { pulse_program("pi") } else { turn.tools.node.clone() })
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    if !turn.tools.script.is_empty() { cmd.args.push(turn.tools.script.clone()) }
+    for arg in ["--print", "--mode", "json", "--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls", "--session-id"] { cmd.args.push(arg.clone()) }
+    cmd.args.push(session.clone())
+    if !turn.model.is_empty() { cmd.args.push("--model"); cmd.args.push(turn.model.clone()) }
+    if !turn.effort.is_empty() { cmd.args.push("--thinking"); cmd.args.push(turn.effort.clone()) }
+    cmd.args.push("--")
+    cmd.args.push(if turn.prompt.starts_with("@") { " ${turn.prompt}" } else { turn.prompt.clone() })
+    cmd
+}
+
+priv fn selectable(name: str) -> bool {
+    name == "Grok" || name == "Codex" || name == "Claude" || name == "Pi" || name == "OpenCode"
+}
+
+priv fn choice(room: Room, name: str) -> Choice {
+    for c in room.choices { if c.agent == name { return c.clone() } }
+    match name {
+        "Codex" => Choice { agent: "Codex", model: "gpt-6.2-sol", effort: "low" }
+        "Grok" => Choice { agent: "Grok", effort: "low" }
+        "Claude" => Choice { agent: "Claude", effort: "low" }
+        "OpenCode" => Choice { agent: "OpenCode", model: room.model.trim() }
+        _ => Choice { agent: name.clone() }
+    }
+}
+
+priv fn choose(mut room: Room, move c: Choice) -> bool {
+    if !selectable(c.agent) { return false }
+    if !room.enabled.contains(c.agent) {
+        if room.enabled.len() >= 7 { return false }
+        room.enabled.push(c.agent.clone())
+    }
+    room.target = c.agent.clone()
+    if c.agent == "OpenCode" { room.model = c.model.clone() }
+    for i in 0..room.choices.len() {
+        if room.choices[i].agent == c.agent { room.choices[i] = move c; return true }
+    }
+    room.choices.push(move c)
+    true
+}
+
+priv fn levels(agent: str) -> Vec<str> {
+    if agent == "Grok" { return ["", "low", "medium", "high"] }
+    if agent == "Pi" { return ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"] }
+    if agent == "OpenCode" { return ["", "minimal", "low", "medium", "high", "xhigh", "max"] }
+    ["", "low", "medium", "high", "xhigh", "max"]
+}
+
+priv fn unfiltered(model: str) -> bool {
+    let name = std.text.ascii_lower_str(model)
+    std.text.contains(name, "uncensored") || std.text.contains(name, "abliterat") || std.text.contains(name, "unfiltered")
+}
+
+priv fn cli_catalog(agent: str) -> bool {
+    agent == "Pi" || agent == "OpenCode" || agent == "Grok"
+}
+
+priv fn catalog_can_refresh(s: State, agent: str) -> bool {
+    cli_catalog(agent) && s.available.contains(agent) && !s.scanning.contains(agent) &&
+        (s.picker == agent || s.picker == "Unfiltered" && (agent == "Pi" || agent == "OpenCode"))
+}
+
+priv fn model_id_allowed(id: str) -> bool {
+    if id.is_empty() || id.len() >= 200 || id.starts_with("-") || id.starts_with("/") || id.ends_with("/") || id.contains("//") { return false }
+    for c in id.chars() {
+        if c <= 32 || c == 127 || c == 92 || c >= 128 && c <= 159 { return false }
+    }
+    std.text.split_whitespace(id).len() == 1 && id.trim() == id
+}
+
+priv fn catalog_add(mut models: Vec<str>, mut seen: Set<str>, id: str) {
+    if model_id_allowed(id) && !seen.contains(id) {
+        seen.insert(id.clone())
+        models.push(id.clone())
+    }
+}
+
+priv fn read_models(agent: str, raw: str) -> Vec<str> {
+    let models: Vec<str> = []
+    let seen = Set.new<str>()
+    if agent == "Codex" {
+        if (try std.json.decode<ModelCache>(raw)) is .Ok(cache) {
+            for item in cache.models {
+                if item.visibility == "list" { catalog_add(mut models, mut seen, item.slug) }
+            }
+        }
+        return models
+    }
+    if !cli_catalog(agent) { return models }
+    for line in raw.lines() {
+        let parts = std.text.split_whitespace(line)
+        if agent == "Grok" {
+            if parts.len() >= 2 && (parts[0] == "-" || parts[0] == "*") && parts[1] != "default" { catalog_add(mut models, mut seen, parts[1]) }
+        } else if agent == "Pi" {
+            if parts.len() == 6 && (parts[4] == "yes" || parts[4] == "no") && (parts[5] == "yes" || parts[5] == "no") {
+                catalog_add(mut models, mut seen, "${parts[0]}/${parts[1]}")
+            }
+        } else if parts.len() == 1 && std.text.contains(parts[0], "/") { catalog_add(mut models, mut seen, parts[0]) }
+    }
+    models
+}
+
+priv fn discovery_command(agent: str, tools: Tools) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
+    let name = match agent { "Pi" => "pi", "OpenCode" => "opencode", "Grok" => "grok", _ => return .None }
+    let program = ""
+    let args: Vec<str> = []
+    if agent == "Pi" {
+        if !tools.node.is_empty() || !tools.script.is_empty() {
+            program = terminal_program([tools.node.clone()])
+            if program.is_empty() || !std.path.OsPath.from_str(tools.script).is_absolute() { return .None }
+            let .Ok(file) = try std.sys.Fs.stat(tools.script) else { return .None }
+            if file.kind != .File { return .None }
+            args.push(tools.script.clone())
+        }
+        args.push("--no-extensions")
+        args.push("--no-mcp")
+        args.push("--list-models")
+    } else {
+        if agent == "OpenCode" && !tools.opencode.is_empty() {
+            program = terminal_program([tools.opencode.clone()])
+            if program.is_empty() { return .None }
+        }
+        args.push("models")
+    }
+    if program.is_empty() { program = std.sys.which(pulse_program(name), .BinaryOnly) ?? "" }
+    if !std.path.OsPath.from_str(program).is_absolute() { return .None }
+    let cmd = std.sys.command(program)
+    cmd.args = move args
+    cmd.timeout_ns = 20000000000
+    let env: Vec<str> = []
+    append_inherited_env(mut env, ["node_options", "node_path"], false)
+    cmd.env = .Some(move env)
+    .Some(move cmd)
+}
+
+priv fn catalog_output(output: std.sys.BytesOutput) -> str {
+    if output.timed_out || output.truncated || output.status != (std.sys.Exit.Code { code: 0 }) { return "" }
+    std.text.from_utf8_slice(output.stdout.view_of()) ?? ""
+}
+
+priv fn discover(turn: Turn) -> Entry needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let result = Entry { author: turn.agent.clone(), text: "", target: "", demo: false }
+    let .Some(cmd) = discovery_command(turn.agent, turn.tools) else { return result }
+    // Load the user's configured catalog without discovering project-local extensions or plugins.
+    let .Ok(temp) = try std.r#test.TempDir.with_prefix("sinus-models") else { return result }
+    defer temp.close_quiet()
+    cmd.cwd = temp.path()
+    if (try std.sys.run_bytes(cmd, 2097152)) is .Ok(out) { result.text = catalog_output(out) }
+    result
+}
+
+
+priv fn receive_models(mut s: State, entry: Entry) {
+    if !cli_catalog(entry.author) || !s.scanning.contains(entry.author) { return }
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == entry.author { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    let found = read_models(entry.author, entry.text)
+    if found.is_empty() {
+        if !s.stale_catalogs.contains(entry.author) { s.stale_catalogs.push(entry.author.clone()) }
+        return
+    }
+    for i in 0..s.stale_catalogs.len() {
+        if s.stale_catalogs[i] == entry.author { let _ = s.stale_catalogs.remove(i) ?? ""; break }
+    }
+    let kept: Vec<Choice> = []
+    for c in s.models { if c.agent != entry.author { kept.push(c.clone()) } }
+    for m in found { kept.push(Choice { agent: entry.author.clone(), model: m.clone() }) }
+    s.models = move kept
+}

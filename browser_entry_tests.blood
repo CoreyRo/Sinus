@@ -1,0 +1,96 @@
+namespace pulse
+
+test "browser entry requires separate exact review and sends only approved source to the helper" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-browser-entry")?
+        defer tmp.close_quiet()
+        let root = project_path(tmp.join("fixture")?)
+        std.sys.Fs.make_dir_all("$root/dist")?
+        let manifest = r#"{"name":"signal","version":"1","browser":"./dist/worker.js","contributes":{"commands":[{"command":"signal.show","title":"Show"}]}}"#
+        let source = "const vscode = require('vscode'); exports.activate = function(context){ context.subscriptions.push(vscode.commands.registerCommand('signal.show',()=>{ vscode.window.showInformationMessage('Hello'); })); };"
+        std.sys.Fs.write_atomic("$root/package.json", manifest)?
+        std.sys.Fs.write_atomic("$root/dist/worker.js", source)?
+        let s = State { path: "", history: History {}, panel: "Import", import_folder: root.clone() }
+        s.import_data = vscode_import(root)
+        assert s.import_data.browser.is_some() && compat_commands(root).is_empty()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        browser_update(mut s, .Open(0), jobs)
+        browser_update(mut s, .Review(0, "signal.other"), jobs)
+        assert s.browser.proposal.is_none() && jobs.try_recv().is_err()
+        browser_update(mut s, .Review(0, "signal.show"), jobs)
+        let assert .Some(review) = s.browser.proposal
+        assert review.html == source && jobs.try_recv().is_err()
+        browser_update(mut s, .Close(s.browser.serial), jobs)
+        browser_update(mut s, .Open(s.browser.serial), jobs)
+        assert s.browser.proposal.is_none() && jobs.try_recv().is_err()
+        browser_update(mut s, .Review(s.browser.serial, "signal.show"), jobs)
+        browser_update(mut s, .Open(0), jobs)
+        assert jobs.try_recv().is_err()
+        browser_update(mut s, .Open(s.browser.serial), jobs)
+        let assert .Ok(job) = jobs.try_recv()
+        let assert .Some(request) = job.browser_render
+        assert request.kind == "browser" && request.command == "signal.show" && request.entry == "dist/worker.js"
+        assert request.source == source && request.events.is_empty() && job.extension.is_none() && job.turn.workspace.is_empty()
+        assert !std.json.encode(request).contains(root)
+        browser_update(mut s, .Open(s.browser.serial), jobs)
+        assert jobs.try_recv().is_err()
+        std.sys.Fs.write_atomic("$root/dist/worker.js", "changed")?
+        browser_receive(mut s, BrowserRendered { serial: job.ticket, ok: true, nodes: [BrowserNode { tag: "text", text: "Hello" }] })
+        assert s.browser.nodes.is_empty() && !s.browser.opened
+    }
+}
+
+test "browser entry rejects unsafe files and ambiguous declarations without Node fallback" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pkg/web")?
+        std.sys.Fs.write_atomic("/outside.js", "outside")?
+        std.sys.Fs.write_atomic("/pkg/web/index.js", "unapproved")?
+        std.sys.Fs.symlink("/outside.js", "/pkg/linked.js")?
+        std.sys.Fs.symlink("/pkg/web", "/pkg/alias")?
+        let manifest = r#"{"name":"demo","version":"1","browser":"web/index.js","contributes":{"commands":[{"command":"demo.test"}]}}"#
+        for path in ["../outside.js", "/outside.js", "web/../web/index.js", "alias/index.js", "linked.js", "web\\index.js", "https://example.invalid/a.js", "missing.js"] {
+            std.sys.Fs.write_atomic("/pkg/package.json", manifest.replace("web/index.js", path))?
+            assert vscode_import("/pkg").browser.is_none() && compat_commands("/pkg").is_empty()
+        }
+        for bad in [manifest.replace("demo.test", "bad command"), manifest.replace("web/index.js", "web/index.js\",\"main\":\"web/index.js"),
+                    manifest.replace("demo.test", "demo.test\"},{\"command\":\"demo.test")] {
+            std.sys.Fs.write_atomic("/pkg/package.json", bad)?
+            assert vscode_import("/pkg").browser.is_none()
+        }
+        std.sys.Fs.write_atomic("/pkg/package.json", manifest)?
+        for bad in ["", "x".repeat(8193), "x\u{202e}y"] {
+            std.sys.Fs.write_atomic("/pkg/web/index.js", bad)?
+            assert vscode_import("/pkg").browser.is_none()
+        }
+    }
+}
+
+test "browser entry rejects new manifest bytes and a replaced directory before command dispatch" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-browser-change")?
+        defer tmp.close_quiet()
+        let folder = project_path(tmp.join("package")?)
+        std.sys.Fs.make_dir_all("$folder/lib")?
+        let manifest = r#"{"name":"tiny","version":"1","browser":"lib/main.js","contributes":{"commands":[{"command":"tiny.one"}]}}"#
+        std.sys.Fs.write_atomic("$folder/package.json", manifest)?
+        std.sys.Fs.write_atomic("$folder/lib/main.js", "approved")?
+        let s = State { path: "", history: History {}, panel: "Import", import_folder: folder.clone() }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        s.import_data = vscode_import(folder)
+        browser_update(mut s, .Review(0, "tiny.one"), jobs)
+        assert s.browser.proposal.is_some()
+        std.sys.Fs.write_atomic("$folder/package.json", "$manifest ")?
+        browser_update(mut s, .Open(s.browser.serial), jobs)
+        assert jobs.try_recv().is_err() && s.browser.proposal.is_none()
+        s.import_data = vscode_import(folder)
+        browser_update(mut s, .Review(s.browser.serial, "tiny.one"), jobs)
+        assert s.browser.proposal.is_some()
+        std.sys.Fs.rename("$folder/lib", "$folder/old")?
+        std.sys.Fs.make_dir_all("$folder/lib")?
+        std.sys.Fs.write_atomic("$folder/lib/main.js", "approved")?
+        browser_update(mut s, .Open(s.browser.serial), jobs)
+        assert jobs.try_recv().is_err() && s.browser.proposal.is_none()
+    }
+}

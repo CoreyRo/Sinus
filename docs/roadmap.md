@@ -1,0 +1,10 @@
+# Sinus local roadmap
+
+These milestones describe the remaining work for local workflow parity. Sinus already supports parallel local CLI calls, per-agent session IDs where available, thread skills and Git worktrees. Keep orchestration inside the desktop app. Each milestone should be testable offline.
+
+1. **Parent and child sessions.** Give each session and turn a stable ID. Let a parent assign a prompt to a child with its own history. Show children under the parent with live status, cancellation and a link to each result. Reject requests from an expired turn. Retrying a delegation should produce one child and one report.
+2. **Session management.** Save the tree, pending messages and agent settings locally. Extend thread search, rename, archive, restore and fork controls to child sessions. After a restart, show interrupted turns and let the user resume a child without replaying completed siblings.
+3. **Agent tasks.** Turn a message into a task with an owner, dependencies and completion criteria. Queue ready tasks under a local concurrency limit. Show blockers, approvals, failures and check results in the parent. Retry only the failed assignment.
+4. **Git worktrees.** Let the user select a local repository and base commit. Give each writing task a separate branch and worktree. Record ownership and show dirty files before cleanup. Verify two agents can edit the same path independently while the original checkout keeps its pending edits.
+5. **Review and merge.** Show the branch diff and checks alongside the child report. Route findings back to the owner. Require approval for the reviewed revision before merging locally. If the branch changes, request a fresh review. Keep conflicting work available for resolution.
+6. **Plugins and loops.** Load explicitly enabled local skills with declared permissions. Extend [scheduled prompts](help.md#schedule-a-prompt), which already support up to 100 sends, to stop when a check passes. Show each run, prevent overlapping runs and stop on cancellation or a configured limit.

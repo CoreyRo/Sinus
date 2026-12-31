@@ -1,0 +1,101 @@
+namespace pulse
+
+priv struct IntelSnippetContext {
+    available: bool = false, file: str = "", line: str = "", word: str = "",
+    selected: str = "", line_index: u64 = 0
+}
+
+priv fn intel_snippet_context(text: str, file: str, first: u64, last: u64, offset: u64) -> IntelSnippetContext {
+    let start = offset
+    let end = offset
+    while start > 0 && text.byte(start-1) != 10 { start -= 1 }
+    while end < text.len() && text.byte(end) != 10 && text.byte(end) != 13 { end += 1 }
+    let row: u64 = 0
+    for i in 0..start { if text.byte(i) == 10 { row += 1 } }
+    IntelSnippetContext { available: true, file: file.clone(), line: text[start..end].clone(),
+        word: text[first..last].clone(), line_index: row }
+}
+
+priv fn intel_snippet_variable(context: IntelSnippetContext, name: str) -> Option<str> {
+    if !context.available { return .None }
+    match name {
+        "TM_FILENAME" => .Some(std.path.file_name(context.file) ?? "")
+        "TM_FILENAME_BASE" => {
+            let file = std.path.file_name(context.file) ?? ""
+            let end = file.len()
+            for i in 1..file.len() { if file.byte(i) == 46 { end = i } }
+            .Some(file[0..end].clone())
+        }
+        "TM_DIRECTORY" => .Some(std.path.parent(context.file) ?? "")
+        "TM_FILEPATH" => .Some(context.file.clone())
+        "TM_LINE_NUMBER" => .Some("${context.line_index+1}")
+        "TM_LINE_INDEX" => .Some("${context.line_index}")
+        "TM_CURRENT_LINE" => .Some(context.line.clone())
+        "TM_CURRENT_WORD" => .Some(context.word.clone())
+        "TM_SELECTED_TEXT" => .Some(context.selected.clone())
+        _ => .None
+    }
+}
+
+priv struct IntelVariableExpansion { text: str, end: u64 }
+
+// A bounded subset of TextMate transforms: a whole-value capture with one
+// case modifier. Reject other regular expressions and replacement programs.
+priv fn intel_snippet_transform(value: str, format: str) -> Option<str> {
+    if format == r#"$1"# { return .Some(value.clone()) }
+    if format == r#"${1:/upcase}"# { return .Some(std.text.ascii_upper_str(value)) }
+    if format == r#"${1:/downcase}"# { return .Some(std.text.ascii_lower_str(value)) }
+    if format == r#"${1:/capitalize}"# {
+        if value.is_empty() { return .Some("") }
+        let end = value.floor_char_boundary(1)
+        let first = std.text.ascii_upper_str(value[0..end].clone())
+        return .Some("$first${value[end..value.len()]}")
+    }
+    .None
+}
+
+priv fn intel_variable_at(body: str, dollar: u64, context: IntelSnippetContext) -> Option<IntelVariableExpansion> {
+    let i = dollar+1
+    let braced = i < body.len() && body.byte(i) == 123
+    if braced { i += 1 }
+    let start = i
+    while i < body.len() && body.byte(i) < 128 && (syntax_letter(body.byte(i)) || syntax_digit(body.byte(i))) { i += 1 }
+    let .Some(value) = intel_snippet_variable(context, body[start..i]) else { return .None }
+    if !braced { return .Some(IntelVariableExpansion { text: move value, end: i }) }
+    if i >= body.len() { return .None }
+    let out = value.clone()
+    if body.byte(i) == 58 {
+        i += 1
+        let fallback = ""
+        let part = i
+        while i < body.len() && body.byte(i) != 125 {
+            if body.byte(i) == 36 { return .None }
+            if body.byte(i) == 92 && i+1 < body.len() {
+                let c = body.byte(i+1)
+                if c == 92 || c == 36 || c == 125 { fallback.push(body[part..i]); i += 1; part = i }
+            }
+            i += 1
+        }
+        fallback.push(body[part..i])
+        if out.is_empty() { out = move fallback }
+    } else if body.byte(i) == 47 {
+        let rest = body[i..body.len()]
+        if !rest.starts_with("/(.*)/") && !rest.starts_with("/(.+)/") { return .None }
+        i += 6
+        let first = i
+        while i+1 < body.len() && !(body.byte(i) == 47 && body.byte(i+1) == 125) { i += 1 }
+        if i+1 >= body.len() { return .None }
+        let .Some(transformed) = intel_snippet_transform(value, body[first..i]) else { return .None }
+        if value.contains("\n") || value.contains("\r") { return .None }
+        out = move transformed
+        i += 1
+    }
+    if i >= body.len() || body.byte(i) != 125 { return .None }
+    .Some(IntelVariableExpansion { text: move out, end: i+1 })
+}
+
+priv fn intel_variable_start(body: str, dollar: u64) -> bool {
+    let i = dollar+1
+    if i < body.len() && body.byte(i) == 123 { i += 1 }
+    i < body.len() && body.byte(i) < 128 && syntax_letter(body.byte(i))
+}

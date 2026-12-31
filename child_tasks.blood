@@ -1,0 +1,250 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ChildTask {
+    room: u64, parent: u64, parent_turn: u64, owner: str, scope: str, criteria: str
+    workspace: str, tree: str, adapter: str, model: str, effort: str
+    draft_run: u64 = 0, draft_check: str = "", draft_note: str = "", manual_completion: bool = false
+    reviewed_run: u64 = 0, review_check: str = "", evidence: str = "", auto_start: bool = false
+    findings: str = "", dependencies: Vec<u64> = []
+    run_id: u64 = 0, status: str = "Ready", report_entry: u64 = 0, detail: str = ""
+}
+
+pub struct ChildEditor {
+    parent: u64 = 0, turn: u64 = 0, owner: str = "", scope: str = "", criteria: str = ""
+    review_room: u64 = 0, review_run: u64 = 0, review_note: str = "", review_check: str = "", auto_start: bool = false
+    dependencies: Vec<u64> = [], notice: str = "", dispatch_room: u64 = 0, cancel_room: u64 = 0, cancel_run: u64 = 0
+}
+
+priv enum ChildAction {
+    Begin(u64, u64), Owner(u64, str), Scope(u64, str), Criteria(u64, str), Dependency(u64, u64)
+    Partial(u64, u64), SaveReview(u64, u64), Retry(u64, u64, str)
+    ReviewNote(u64, u64, str), ReviewCheck(u64, u64, str), Decide(u64, u64, bool), AutoStart(u64)
+    Assign(u64, u64, u64), Start(u64, u64), AskStop(u64, u64), Open(u64), Close
+}
+
+priv fn child_index(history: History, id: u64) -> Option<u64> {
+    for i in 0..history.children.len() { if history.children[i].room == id { return .Some(i) } }
+    .None
+}
+
+priv fn child_linked(history: History, id: u64) -> bool {
+    for task in history.children { if task.room == id || task.parent == id { return true } }
+    false
+}
+
+priv fn child_run_id(history: History, id: u64) -> u64 {
+    let .Some(i) = child_index(history, id) else { return 0 }
+    if history.children[i].status == "Running" { history.children[i].run_id } else { 0 }
+}
+
+priv fn child_matches(history: History, id: u64, run: u64, agent: str) -> bool {
+    let .Some(i) = child_index(history, id) else { return run == 0 }
+    let task = history.children[i]
+    run != 0 && task.run_id == run && task.status == "Running" && task.owner == agent
+}
+
+priv fn child_report(task: ChildTask, status: str, text: str, failed: bool) -> Entry {
+    Entry { author: "Child report", target: task.owner.clone(), demo: false, failed,
+        text: "Task #${task.room} · ${task.owner} · $status · run #${task.run_id} · parent turn #${task.parent_turn}\nScope: ${task.scope}\n$text" }
+}
+
+priv fn child_accept(mut s: State, room: u64, run: u64, entry: Entry) -> bool {
+    if !child_matches(s.history, room, run, entry.author) { return false }
+    let .Some(i) = child_index(s.history, room) else { return true }
+    let task = s.history.children[i].clone()
+    let status = if entry.failed { "Failed" } else { "Completed" }
+    s.history.children[i].status = status.clone()
+    s.history.children[i].detail = if entry.failed { outline_preview(entry.text, "Run failed") } else { "" }
+    let .Some(p) = activity_room(s.history, task.parent) else { return true }
+    let report = child_report(task, status, entry.text, entry.failed)
+    if task.report_entry > 0 && task.report_entry <= s.history.rooms[p].log.len() {
+        s.history.rooms[p].log[task.report_entry - 1] = move report
+    } else {
+        s.history.rooms[p].log.push(move report)
+        s.history.children[i].report_entry = s.history.rooms[p].log.len()
+    }
+    if p != s.current { s.history.rooms[p].unread = true }
+    true
+}
+
+priv fn child_cancel(mut s: State, room: u64, run: u64) {
+    let .Some(i) = child_index(s.history, room) else { return }
+    if s.history.children[i].status == "Running" && s.history.children[i].run_id == run {
+        s.history.children[i].status = "Cancelled"
+    }
+}
+
+priv fn child_recover(mut s: State) {
+    for i in 0..s.history.children.len() {
+        let task = s.history.children[i]
+        if task.status != "Running" { continue }
+        let parent = task.parent
+        let report = child_report(task, "Interrupted", "Sinus closed before a result arrived.", false)
+        s.history.children[i].status = "Interrupted"
+        s.history.children[i].detail = "Check the previous run before retrying."
+        if activity_room(s.history, parent) is .Some(p) {
+            s.history.rooms[p].log.push(move report)
+            if p != s.current { s.history.rooms[p].unread = true }
+        }
+    }
+}
+
+priv fn child_ready(history: History, task: ChildTask) -> bool {
+    for id in task.dependencies {
+        let .Some(i) = child_index(history, id) else { return false }
+        if history.children[i].parent != task.parent || !child_approved(history.children[i]) { return false }
+    }
+    true
+}
+
+priv fn child_start(mut s: State, index: u64, expected: u64, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    let task = s.history.children[index].clone()
+    if s.tree_review.busy && s.tree_review.room == task.room { return }
+    if task.run_id != expected || task.status == "Running" || task.status == "Completed" { return }
+    let .Some(i) = activity_room(s.history, task.room) else { return }
+    if !child_ready(s.history, task) {
+        s.history.children[index].status = "Blocked"
+        return
+    }
+    let room = s.history.rooms[i]
+    let selected = choice(room, task.owner)
+    if s.pending.contains(room.id) || room.archived || room.workspace != task.workspace || room.tree != task.tree ||
+        !s.available.contains(task.owner) || room.enabled != [task.owner.clone()] || room.target != task.owner ||
+        selected.model != task.model || selected.effort != task.effort || schedule_adapter(s, task.owner) != task.adapter {
+        s.history.children[index].detail = "Restore the assigned project, agent and model before starting."
+        return
+    }
+    s.history.children[index].run_id += 1
+    s.history.children[index].draft_run = 0
+    s.history.children[index].draft_check = ""
+    s.history.children[index].draft_note = ""
+    s.history.children[index].manual_completion = false
+    s.history.children[index].status = "Running"
+    s.history.children[index].detail = ""
+    save(mut s)
+    if s.path.is_empty() || !s.warning.is_empty() {
+        s.history.children[index] = task.clone()
+        s.history.children[index].detail = "Could not save the attempt. Restore history access and retry."
+        return
+    }
+    let previous = s.current
+    let draft = room.draft.clone()
+    s.current = i
+    s.history.rooms[i].draft = "Assignment #${task.room}\nScope: ${task.scope}\nSuccess criteria: ${task.criteria}\nReport results against the criteria."
+    if !task.findings.is_empty() { s.history.rooms[i].draft.push("\nReview findings from the parent:\n${task.findings}") }
+    s.child_editor.dispatch_room = task.room
+    submit_context(mut s, jobs)
+    s.child_editor.dispatch_room = 0
+    s.history.rooms[i].draft = move draft
+    s.current = previous
+    if !s.pending.contains(task.room) {
+        s.history.children[index].status = "Failed"
+        s.history.children[index].detail = if s.warning.is_empty() { "Queue rejected the assignment." } else { s.warning.clone() }
+    }
+}
+
+priv fn child_assign(mut s: State, parent: u64, turn: u64, next: u64, jobs: std.sync.Channel<Job>) needs { std.sys.Fs, std.sys.Random } {
+    let editor = s.child_editor.clone()
+    let source = s.history.rooms[s.current]
+    if parent != editor.parent || parent != source.id || turn != editor.turn || next != s.history.next { return }
+    if source.log.len() != turn {
+        s.child_editor.notice = "The parent conversation changed. Reopen the assignment for the current turn."
+        return
+    }
+    let owner = editor.owner
+    let scope = editor.scope.trim()
+    let criteria = editor.criteria.trim()
+    if s.path.is_empty() || source.archived || !std.path.OsPath.from_str(source.workspace.trim()).is_absolute() ||
+        !source.enabled.contains(owner) || !s.available.contains(owner) {
+        s.child_editor.notice = "Choose a project and an installed, enabled agent."
+        return
+    }
+    if scope.is_empty() || criteria.is_empty() || scope.len() + criteria.len() > 23500 {
+        s.child_editor.notice = "Enter a scope and success criteria totaling at most 23,500 bytes."
+        return
+    }
+    for id in editor.dependencies {
+        let .Some(i) = child_index(s.history, id) else { return }
+        if s.history.children[i].parent != parent { return }
+    }
+    let tree = ""
+    if !source.tree.is_empty() {
+        let .Ok(uuid) = try std.Uuid.v4() else { s.child_editor.notice = "Could not allocate a worktree."; return }
+        tree = uuid.text()
+    }
+    while s.history.next == 0 || activity_room(s.history, s.history.next).is_some() { s.history.next += 1 }
+    let id = s.history.next
+    let selected = choice(source, owner)
+    let room = Room { id, parent_id: parent, title: "Task #${id} · ${outline_preview(scope, owner)}", target: owner.clone(),
+        enabled: [owner.clone()], choices: [selected.clone()], workspace: source.workspace.clone(), tree_base: source.tree_base.clone(), tree: tree.clone(),
+        blood_enabled: source.blood_enabled }
+    s.history.rooms[s.current].log.push(Entry { author: "Assignment", target: owner.clone(), demo: false, text: "Assigned #$id to $owner\nScope: $scope\nSuccess criteria: $criteria" })
+    s.history.children.push(ChildTask { room: id, parent, parent_turn: turn + 1, owner: owner.clone(), scope, criteria,
+        auto_start: editor.auto_start && !editor.dependencies.is_empty(), dependencies: editor.dependencies.clone(), workspace: room.workspace.clone(), tree, model: selected.model.clone(),
+        effort: selected.effort.clone(), adapter: schedule_adapter(s, owner) })
+    s.history.next += 1
+    s.history.rooms.push(move room)
+    s.child_editor = ChildEditor {}
+    child_start(mut s, s.history.children.len() - 1, 0, jobs)
+}
+
+priv fn child_update(mut s: State, move action: ChildAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs, std.sys.Random } {
+    let room = s.history.rooms[s.current]
+    match move action {
+        .Begin(id, turn) => {
+            if id != room.id || turn != room.log.len() { return }
+            s.child_editor = ChildEditor { parent: id, turn, owner: room.target.clone() }
+        }
+        .Retry(id, run, expected) => {
+            let .Some(i) = child_index(s.history, id) else { return }
+            let task = s.history.children[i]
+            if task.run_id != run || task.status != expected || (task.parent != room.id && id != room.id) { return }
+            child_start(mut s, i, run, jobs)
+            save(mut s)
+        }
+        .SaveReview(id, run) => child_save_review(mut s, id, run)
+        .Partial(id, run) => child_resolution(mut s, id, run, "Partial", jobs)
+        .ReviewNote(id, run, note) => {
+            if child_review_edit(mut s, id, run) { s.child_editor.review_note = move note }
+        }
+        .ReviewCheck(id, run, value) => {
+            if (value == "Passed" || value == "Failed" || value == "Not applicable") && child_review_edit(mut s, id, run) {
+                s.child_editor.review_check = move value
+            }
+        }
+        .Decide(id, run, approve) => child_decide(mut s, id, run, approve, jobs)
+        .AutoStart(id) => { if id == room.id && id == s.child_editor.parent { s.child_editor.auto_start = !s.child_editor.auto_start } }
+        .Owner(id, name) => { if id == room.id && id == s.child_editor.parent { s.child_editor.owner = move name } }
+        .Scope(id, value) => { if id == room.id && id == s.child_editor.parent { s.child_editor.scope = move value } }
+        .Criteria(id, value) => { if id == room.id && id == s.child_editor.parent { s.child_editor.criteria = move value } }
+        .Dependency(id, sibling) => {
+            if id != room.id || id != s.child_editor.parent { return }
+            let .Some(i) = child_index(s.history, sibling) else { return }
+            if s.history.children[i].parent != id { return }
+            for n in 0..s.child_editor.dependencies.len() {
+                if s.child_editor.dependencies[n] == sibling {
+                    let _ = s.child_editor.dependencies.remove(n) ?? 0
+                    return
+                }
+            }
+            s.child_editor.dependencies.push(sibling)
+        }
+        .Assign(parent, turn, next) => { child_assign(mut s, parent, turn, next, jobs); save(mut s) }
+        .Start(id, run) => {
+            let .Some(i) = child_index(s.history, id) else { return }
+            if s.history.children[i].parent != room.id && id != room.id { return }
+            child_start(mut s, i, run, jobs)
+            save(mut s)
+        }
+        .AskStop(id, run) => { s.child_editor.cancel_room = id; s.child_editor.cancel_run = run }
+        .Open(id) => {
+            let .Some(i) = activity_room(s.history, id) else { return }
+            s.current = i
+            s.history.rooms[i].unread = false
+            s.child_editor = ChildEditor {}
+            save(mut s)
+        }
+        .Close => s.child_editor = ChildEditor {}
+    }
+}

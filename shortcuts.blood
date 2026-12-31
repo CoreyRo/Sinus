@@ -1,0 +1,85 @@
+namespace pulse
+
+// Only these three application commands are remappable. The spare function keys
+// are outside the editor, debugger, text-field and menu accelerator sets.
+@derive(std.Json)
+pub struct Shortcuts {
+    help: str = "F1"
+    preferences: str = "Ctrl + ,"
+    sidebar: str = "Ctrl + B"
+}
+
+@derive(Copy)
+pub enum ShortcutAction { Help, Preferences, Sidebar }
+
+priv fn shortcut_value(keys: Shortcuts, action: ShortcutAction) -> str {
+    match action {
+        .Help => keys.help.clone()
+        .Preferences => keys.preferences.clone()
+        .Sidebar => keys.sidebar.clone()
+    }
+}
+
+priv fn shortcut_free(keys: Shortcuts, binding: str) -> bool {
+    binding == "Off" || (binding != keys.help && binding != keys.preferences && binding != keys.sidebar)
+}
+
+priv fn assign_shortcut(mut keys: Shortcuts, action: ShortcutAction, binding: str) {
+    if binding != shortcut_value(Shortcuts {}, action) && binding != "F6" && binding != "F7" && binding != "F8" && binding != "Off" { return }
+    if !shortcut_free(keys, binding) { return }
+    match action {
+        .Help => keys.help = binding.clone()
+        .Preferences => keys.preferences = binding.clone()
+        .Sidebar => keys.sidebar = binding.clone()
+    }
+}
+
+priv fn checked_shortcuts(keys: Shortcuts) -> Shortcuts {
+    let safe = Shortcuts {}
+    assign_shortcut(mut safe, .Help, keys.help)
+    assign_shortcut(mut safe, .Preferences, keys.preferences)
+    assign_shortcut(mut safe, .Sidebar, keys.sidebar)
+    safe
+}
+
+priv fn bind_shortcut(mut v: ui.View<Event>, binding: str, move action: Event) {
+    match binding {
+        "F1" => v.key(.F { n: 1 }, ui.Mods {}, move action)
+        "F6" => v.key(.F { n: 6 }, ui.Mods {}, move action)
+        "F7" => v.key(.F { n: 7 }, ui.Mods {}, move action)
+        "F8" => v.key(.F { n: 8 }, ui.Mods {}, move action)
+        // Blood maps the physical Ctrl key on Windows and Linux to cmd.
+        "Ctrl + ," => v.key(.Char { ch: 44 }, ui.Mods { cmd: true }, move action)
+        "Ctrl + B" => v.key(.Char { ch: 98 }, ui.Mods { cmd: true }, move action)
+        _ => ()
+    }
+}
+
+priv fn shortcuts_view(pa: Palette, keys: Shortcuts, mut v: ui.View<Event>) {
+    caption(pa, mut v, "heading", "Keyboard shortcuts", 19.0, pa.accent)
+    caption(pa, mut v, "scope", "Main window only. Choose Off to free a key for another command.", 13.0, pa.muted)
+    for action in [ShortcutAction.Help, .Preferences, .Sidebar] {
+        let title = match action {
+            .Help => "Open Help"
+            .Preferences => "Open Preferences"
+            .Sidebar => "Toggle the sidebar"
+        }
+        let current = shortcut_value(keys, action)
+        v.row(title, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "command", title, 15.0, pa.title)
+            v.row("options", ui.Box { w: .Fixed { pt: 430.0 }, gap: 6.0 }) { mut v =>
+                for value in [shortcut_value(Shortcuts {}, action), "F6", "F7", "F8", "Off"] {
+                    if value != current && !shortcut_free(keys, value) {
+                        let style = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.aligned(13.0, pa.face, .Center) })
+                        v.text_box(value, "$value used", .Fill, .Hug, style)
+                    } else {
+                        preference_choice(pa, mut v, value, current == value, .Preference(.Shortcut(action, value.clone())))
+                    }
+                }
+            }
+        }
+    }
+    if keys.help != "F1" || keys.preferences != "Ctrl + ," || keys.sidebar != "Ctrl + B" {
+        button(pa, mut v, "restore-keys", "Reset shortcuts", pa.control, pa.title, .Preference(.ResetShortcuts))
+    }
+}

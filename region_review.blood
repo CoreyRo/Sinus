@@ -1,0 +1,364 @@
+namespace pulse
+
+@derive(std.Json, Copy)
+pub struct ReviewRegion { x: u64, y: u64, w: u64, h: u64, text_area: bool = false }
+
+@derive(std.Json)
+pub struct ReviewThread {
+    page: u64 = 0
+    area: Option<ReviewRegion> = .None
+    comments: Vec<str> = []
+    resolved: bool = false
+}
+
+pub struct ReviewImage {
+    room: u64 = 0
+    root: str = ""
+    path: str = ""
+    draft: str = ""
+    approved: Vec<u8> = []
+    area: Option<ReviewRegion> = .None
+}
+
+// Round inward so a boundary never includes a pixel outside the approved box.
+priv fn review_pixel_box(area: ReviewRegion, width: u32, height: u32) -> Option<image.Rect> {
+    if area.text_area || area.x >= 10000 || area.y >= 10000 || area.w > 10000 - area.x || area.h > 10000 - area.y { return .None }
+    let left = (area.x * width.to_u64() + 9999) / 10000
+    let top = (area.y * height.to_u64() + 9999) / 10000
+    let right = (area.x + area.w) * width.to_u64() / 10000
+    let bottom = (area.y + area.h) * height.to_u64() / 10000
+    if right <= left || bottom <= top { return .None }
+    .Some(image.Rect { x: left.to_u32(), y: top.to_u32(), w: (right-left).to_u32(), h: (bottom-top).to_u32() })
+}
+
+// Consent belongs to one prepared message and one exact local file.
+priv fn review_attachment(s: State, target: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let room = s.history.rooms[s.current]
+    let pending = s.review_image
+    if pending.path.is_empty() || pending.room != room.id { return .Some([]) }
+    if target != "Codex" || room.target != "Codex" || !room.enabled.contains("Codex") || room.draft != pending.draft ||
+        room.draft.trim().starts_with("@") || project_path(room.workspace.trim()) != pending.root { return .None }
+    if pending.approved.is_empty() { return .None }
+    let .Some((_, bytes)) = space_png_file(pending.root, pending.path) else { return .None }
+    if bytes.into_vec() != pending.approved { return .None }
+    // The worker only receives bytes. A later project file replacement cannot
+    // change what is handed to the CLI, even while this turn is queued.
+    if pending.area is .Some(area) {
+        let .Ok(bitmap) = try image.png_decode(pending.approved.view_of(), image.Caps { max_pixels: 8_388_608 }, .Libpng) else { return .None }
+        let .Some(rect) = review_pixel_box(area, bitmap.w, bitmap.h) else { return .None }
+        let .Ok(crop) = try image.crop(bitmap, rect) else { return .None }
+        let .Ok(png) = try image.png_encode(crop) else { return .None }
+        return .Some(move png)
+    }
+    .Some(pending.approved.clone())
+}
+
+// The app holds its profile lock from startup recovery through worker shutdown.
+// A crash releases that lock. Only this profile's generated regular PNGs may
+// be recovered, never a directory tree, a link or an arbitrary project file.
+priv fn review_private_folder(profile: str) -> Option<str> needs { std.sys.Fs } {
+    let root = project_path(profile)
+    if !project_allowed(root, root, true) { return .None }
+    let folder = project_path(std.path.join(root, "review-attachments"))
+    if !project_allowed(root, folder, true) { return .None }
+    let .Ok(info) = try std.sys.Fs.lstat(folder) else { return .None }
+    if !pulse_windows() && (info.mode & 63) != 0 { return .None }
+    .Some(move folder)
+}
+
+priv fn review_generated_name(name: str) -> bool {
+    if name.len() != 43 || !name.starts_with("review-") || !name.ends_with(".png") { return false }
+    for i in 7..39 {
+        let c = name.byte(i)
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn review_recover(profile: str) -> bool needs { std.sys.Fs } {
+    let dir = std.path.join(profile, "review-attachments")
+    if !(std.sys.Fs.exists(dir) ?? true) { return true }
+    let .Some(folder) = review_private_folder(profile) else { return false }
+    let .Ok(entries) = try std.sys.Fs.list(folder) else { return false }
+    let clean = true
+    for entry in entries {
+        if entry.kind != .File || !review_generated_name(entry.name) { continue }
+        if !review_remove_png(std.path.join(folder, entry.name)) { clean = false }
+    }
+    clean
+}
+
+// Only the worker creates a file, once the job has been dequeued.
+priv fn review_stage_png(png: Vec<u8>) -> Option<str> needs { std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let .Some(home) = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) else { return .None }
+    review_stage_in(project_path(pulse_data(home)), png)
+}
+
+priv fn review_stage_in(root: str, png: Vec<u8>) -> Option<str> needs { std.sys.Fs, std.sys.Random } {
+    if png.is_empty() || !project_allowed(root, root, true) { return .None }
+    let .Ok(random) = try std.sys.Random.bytes(16) else { return .None }
+    let dir = project_path(std.path.join(root, "review-attachments"))
+    if !(std.sys.Fs.exists(dir) ?? true) { let _ = (try std.sys.Fs.create_dir_mode(dir, 448)).ok() }
+    let .Some(folder) = review_private_folder(root) else { return .None }
+    let path = project_path(std.path.join(folder, "review-${std.enc.hex_str(random)}.png"))
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) else { return .None }
+    let written = try std.sys.Fs.write_all(fd, png.view_of())
+    let closed = try std.sys.Fs.close(move fd)
+    if written.is_err() || closed.is_err() { let _ = review_remove_png(path); return .None }
+    .Some(move path)
+}
+
+priv fn review_remove_png(path: str) -> bool needs { std.sys.Fs } {
+    let folder = std.path.parent(path) ?? ""
+    if !review_generated_name(std.path.file_name(path) ?? "") || (std.path.file_name(folder) ?? "") != "review-attachments" { return false }
+    if !project_allowed(folder, path, false) { return false }
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return false }
+    if info.kind != .File || info.nlink > 1 { return false }
+    (try std.sys.Fs.remove(path)).is_ok()
+}
+
+// The stream returns after reaping its child on success, cancellation and
+// failure. Keep the file alive until that point and check removal before reply.
+priv fn review_agent_stream(cmd: std.sys.Command, agent: str, staged: str, id: u64, run: u64,
+    stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> Option<AgentOutput>
+    needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
+    let result = agent_stream(cmd, agent, id, run, stops, replies)
+    if !staged.is_empty() && !review_remove_png(staged) { return .None }
+    .Some(move result)
+}
+
+pub struct ReviewState {
+    item: u64 = 0
+    page: u64 = 0
+    thread: Option<u64> = .None
+    area: Option<ReviewRegion> = .None
+    draft: str = ""
+    agent: str = ""
+    choosing: bool = false
+}
+
+priv enum ReviewAction {
+    Region(u64, u64, u64, u64, u64, u64), TextRegion(u64, u64, u64, u64, u64, u64),
+    New(u64, u64), Open(u64, u64, u64),
+    Draft(u64, u64, str), Post(u64, u64), Resolve(u64, u64, u64),
+    Agents(u64, u64), Agent(u64, u64, str), Prepare(u64, u64, u64), Attach(u64, u64, u64), Crop(u64, u64, u64)
+}
+
+priv fn review_rectangle(x: u64, y: u64, w: u64, h: u64) -> Option<ReviewRegion> {
+    if x >= 10000 || y >= 10000 || w == 0 || h == 0 { return .None }
+    .Some(ReviewRegion { x, y, w: std.num.min(10000 - x, w), h: std.num.min(10000 - y, h) })
+}
+
+priv fn review_region(s: State, id: u64, page: u64) -> Option<ReviewRegion> {
+    if s.review.item != id || s.review.page != page { return .None }
+    if s.review.area is .Some(r) && !r.text_area { return .Some(r) }
+    .None
+}
+
+priv fn review_text_region(s: State, id: u64, page: u64) -> Option<ReviewRegion> {
+    if s.review.item != id || s.review.page != page { return .None }
+    if s.review.area is .Some(r) && r.text_area { return .Some(r) }
+    .None
+}
+
+priv fn review_percent(value: u64) -> str {
+    let decimal = value % 100
+    if decimal == 0 { return "${value / 100}%" }
+    if decimal % 10 == 0 { return "${value / 100}.${decimal / 10}%" }
+    if decimal < 10 { return "${value / 100}.0$decimal%" }
+    "${value / 100}.$decimal%"
+}
+
+priv fn review_location(area: Option<ReviewRegion>) -> str {
+    if area is .Some(r) {
+        let surface = if r.text_area { "Text" } else { "Image" }
+        return "$surface region ${review_percent(r.x)} left, ${review_percent(r.y)} top · ${review_percent(r.w)} × ${review_percent(r.h)}"
+    }
+    "Whole page"
+}
+
+priv fn review_prompt(item: SpaceItem, thread: ReviewThread, selected_only: bool = false, attached: bool = false) -> str {
+    let prompt = "Review the comments on ${item.kind} “${item.title}” in Sinus Spaces.\n"
+    if !attached && !item.project.is_empty() { prompt.push("Project: ${item.project}\n") }
+    if selected_only {
+        if item.kind == "Slides" { prompt.push("Slide ${thread.page + 1}\n") }
+        prompt.push("Review only the attached selection.\n")
+    } else if item.kind == "Slides" {
+        let slide = space_doc_slide(item.body, thread.page)
+        prompt.push("Slide ${thread.page + 1}\n${slide.text}\n")
+        if attached { prompt.push("Review the attached PNG.\n") }
+        else if !slide.image.is_empty() { prompt.push("Image: ${slide.image}\n") }
+    } else if attached {
+        prompt.push("Review the attached PNG.\n")
+    } else {
+        prompt.push("${item.body}\n")
+    }
+    prompt.push("${review_location(thread.area)}\n")
+    for i in 0..thread.comments.len() {
+        prompt.push("\n${i + 1}. ${thread.comments[i]}")
+    }
+    prompt
+}
+
+priv fn review_update(mut s: State, move action: ReviewAction) needs { std.sys.Fs } {
+    let id = s.space.selected
+    let .Some(i) = space_index(s.history.spaces, id) else { return }
+    let page = match action {
+        .Region(item, p, _, _, _, _) | .TextRegion(item, p, _, _, _, _) | .New(item, p) | .Open(item, p, _) | .Draft(item, p, _) |
+        .Post(item, p) | .Resolve(item, p, _) | .Agents(item, p) | .Agent(item, p, _) | .Prepare(item, p, _) | .Attach(item, p, _) | .Crop(item, p, _) => {
+            if item != id || p != s.space_doc.page || s.space_doc.editing { return }
+            p
+        }
+    }
+    if s.review.item != id || s.review.page != page { s.review = ReviewState { item: id, page } }
+    let text_area = action is .TextRegion(_, _, _, _, _, _)
+    let selected_only = action is .Crop(_, _, _)
+    let attach = selected_only || action is .Attach(_, _, _)
+    match move action {
+        .Region(_, _, x, y, w, h) | .TextRegion(_, _, x, y, w, h) => {
+            let .Some(r) = review_rectangle(x, y, w, h) else { return }
+            s.review = ReviewState { item: id, page, area: .Some(ReviewRegion { text_area, ..r }), draft: s.review.draft.clone() }
+        }
+        .New(_, _) => { s.review = ReviewState { item: id, page } }
+        .Open(_, _, n) => {
+            let .Some(t) = s.history.spaces.items[i].threads.get_view(n) else { return }
+            if t.page != page { return }
+            s.review = ReviewState { item: id, page, thread: .Some(n), area: t.area }
+        }
+        .Draft(_, _, value) => { s.review.draft = move value }
+        .Post(_, _) => {
+            let body = s.review.draft.trim()
+            if body.is_empty() { return }
+            if s.review.thread is .Some(n) {
+                let .Some(t) = s.history.spaces.items[i].threads.get_view(n) else { return }
+                if t.resolved || t.page != page { return }
+                s.history.spaces.items[i].threads[n].comments.push(move body)
+            } else {
+                let n = s.history.spaces.items[i].threads.len()
+                s.history.spaces.items[i].threads.push(ReviewThread { page, area: s.review.area, comments: [move body] })
+                s.review.thread = .Some(n)
+            }
+            s.review.draft = ""
+            s.history.spaces.items[i].updated = s.now
+            save(mut s)
+        }
+        .Resolve(_, _, n) => {
+            let .Some(t) = s.history.spaces.items[i].threads.get_view(n) else { return }
+            if t.page != page { return }
+            s.history.spaces.items[i].threads[n].resolved = !t.resolved
+            s.history.spaces.items[i].updated = s.now
+            save(mut s)
+        }
+        .Agents(_, _) => { s.review.choosing = !s.review.choosing }
+        .Agent(_, _, agent) => {
+            if !s.history.rooms[s.current].enabled.contains(agent) { return }
+            s.review.agent = move agent
+            s.review.choosing = false
+        }
+        .Prepare(_, _, n) | .Attach(_, _, n) | .Crop(_, _, n) => {
+            let .Some(t) = s.history.spaces.items[i].threads.get_view(n) else { return }
+            if t.page != page || !s.history.rooms[s.current].enabled.contains(s.review.agent) { return }
+            let prompt = review_prompt(s.history.spaces.items[i], t, selected_only, attach)
+            let room = s.current
+            if !s.history.rooms[room].draft.is_empty() {
+                prompt.push("\n\n")
+                prompt.push(s.history.rooms[room].draft)
+            }
+            if attach {
+                if s.review.agent != "Codex" || s.review.thread != .Some(n) { return }
+                let item = s.history.spaces.items[i]
+                let .Some((_, path)) = space_doc_image_source(s, item) else { return }
+                let root = project_path(s.history.rooms[room].workspace.trim())
+                if root.is_empty() || !item.project.is_empty() && project_path(item.project) != root {
+                    s.warning = "Open the image project in this thread before attaching a PNG."
+                    return
+                }
+                let preview = s.space_image
+                if preview.item != item.id || preview.page != page || preview.root != root || preview.path != path ||
+                    !preview.error.is_empty() || preview.displayed_png.is_empty() {
+                    s.warning = "Load the project PNG and review it before attaching it."
+                    return
+                }
+                let .Some((_, bytes)) = space_png_file(root, path) else { s.warning = "Cannot open the project PNG."; return }
+                if bytes.into_vec() != preview.displayed_png {
+                    s.warning = "The PNG changed. Reload the image and review it again before attaching."
+                    return
+                }
+                if selected_only {
+                    let .Some(area) = t.area else { return }
+                    if review_pixel_box(area, preview.width, preview.height).is_none() {
+                        s.warning = "Select a larger image area that includes at least one full pixel."
+                        return
+                    }
+                }
+                s.review_image = ReviewImage { room: s.history.rooms[room].id, root, path, draft: prompt.clone(), area: if selected_only { t.area } else { .None },
+                    approved: preview.displayed_png.clone() }
+            } else if s.review_image.room == s.history.rooms[room].id { s.review_image = ReviewImage {} }
+            s.history.rooms[room].draft = move prompt
+            s.history.rooms[room].target = s.review.agent.clone()
+            s.panel = ""
+            s.studio.open = false
+            s.settings = false
+            s.picker = ""
+            s.skills_open = false
+            save(mut s)
+        }
+    }
+}
+
+priv fn review_panel(pa: Palette, s: State, page: u64, mut v: ui.View<Event>) {
+    let id = s.space.selected
+    let .Some(i) = space_index(s.history.spaces, id) else { return }
+    let item = s.history.spaces.items[i]
+    let r = if s.review.item == id && s.review.page == page { s.review.clone() } else { ReviewState { item: id, page } }
+    let card = panel(pa, mut v, pa.surface, 9.0)
+    v.scroll("review-$id-$page", ui.Box { style: card, w: .Fixed { pt: 260.0 }, h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+        caption(pa, mut v, "heading", "Comments", 18.0, pa.title)
+        for n in 0..item.threads.len() {
+            let t = item.threads[n]
+            if t.page != page || t.comments.is_empty() { continue }
+            let active = r.thread == .Some(n)
+            let status = if t.resolved { "Resolved" } else { "Open" }
+            let summary = outline_preview(t.comments[0], "")
+            button(pa, mut v, "thread-$n", "$status · $summary", if active { pa.selected } else { pa.control }, pa.text, .Review(.Open(id, page, n)))
+        }
+        if r.thread is .Some(n) {
+            if item.threads.get_view(n) is .Some(t) {
+                caption(pa, mut v, "location", review_location(t.area), 12.0, pa.muted)
+                for j in 0..t.comments.len() {
+                    caption(pa, mut v, "message-$j", t.comments[j], 14.0, pa.title)
+                }
+                v.row("status", ui.Box.row(5.0)) { mut v =>
+                    button(pa, mut v, "resolve", if t.resolved { "Reopen" } else { "Resolve" }, pa.control, pa.text, .Review(.Resolve(id, page, n)))
+                    button(pa, mut v, "new", "New comment", pa.control, pa.text, .Review(.New(id, page)))
+                }
+                let agent = if r.agent.is_empty() { "Choose agent" } else { r.agent.clone() }
+                button(pa, mut v, "agents", agent, pa.control, pa.text, .Review(.Agents(id, page)))
+                if r.choosing {
+                    for name in s.history.rooms[s.current].enabled {
+                        button(pa, mut v, "agent-$name", name, pa.control, tint(pa, name), .Review(.Agent(id, page, name.clone())))
+                    }
+                }
+                if s.history.rooms[s.current].enabled.contains(r.agent) {
+                    button(pa, mut v, "prepare", "Open in composer", pa.selected, pa.accent, .Review(.Prepare(id, page, n)))
+                    if r.agent == "Codex" && space_doc_image_source(s, item) is .Some((_, path)) {
+                        if t.area is .Some(area) && !area.text_area {
+                            caption(pa, mut v, "scope", "Send will share only the selected pixels with Codex.", 13.0, pa.muted)
+                            button(pa, mut v, "crop", "Attach selection only", pa.selected, pa.accent, .Review(.Crop(id, page, n)))
+                        }
+                        caption(pa, mut v, "consent", "Send will share the entire PNG with Codex, including areas outside the selection. $path", 13.0, pa.muted)
+                        button(pa, mut v, "attach", "Attach entire PNG", pa.control, pa.text, .Review(.Attach(id, page, n)))
+                    }
+                }
+                if t.resolved { return }
+            }
+        } else {
+            caption(pa, mut v, "location", review_location(r.area), 12.0, pa.muted)
+            if r.area.is_some() { button(pa, mut v, "clear", "Clear area", pa.control, pa.text, .Review(.New(id, page))) }
+        }
+        let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 7.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
+        let label = if r.thread.is_some() { "Reply" } else { "Comment" }
+        v.field("review-draft", label, r.draft, ui.FieldSpec { style, h: .Fixed { pt: 38.0 } }, { move value => Event.Review(.Draft(id, page, move value)) })
+        button(pa, mut v, "post", "Post $label", pa.selected, pa.accent, .Review(.Post(id, page)))
+    }
+}

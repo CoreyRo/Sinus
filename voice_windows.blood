@@ -1,0 +1,20 @@
+namespace pulse
+
+priv fn windows_dictation() -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    let exe = terminal_program([std.path.join(root, "System32/WindowsPowerShell/v1.0/powershell.exe")])
+    let cmd = std.sys.command(exe)
+    cmd.cwd = root.clone()
+    // Recognize limits initial silence. The process budget also bounds continuous speech.
+    cmd.timeout_ns = 15000000000
+    let script = r"$ErrorActionPreference = 'Stop'; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+    script.push("try { Add-Type -AssemblyName System.Speech; ")
+    script.push(r"$engine = [System.Speech.Recognition.SpeechRecognitionEngine]::new(); ")
+    script.push(r"try { $engine.LoadGrammar([System.Speech.Recognition.DictationGrammar]::new()); ")
+    script.push(r"$engine.SetInputToDefaultAudioDevice(); ")
+    script.push(r"$result = $engine.Recognize([TimeSpan]::FromSeconds(12)); ")
+    script.push(r"if ($null -ne $result) { [Console]::Write($result.Text) } ")
+    script.push(r"} finally { $engine.Dispose() } } catch { exit 1 }")
+    cmd.args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+    cmd
+}

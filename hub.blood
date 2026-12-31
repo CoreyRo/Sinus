@@ -1,0 +1,24 @@
+namespace pulse
+
+priv fn pulse_seconds() -> u64 needs { std.sys.Clock } {
+    let stamp = std.time.wall_ns()
+    if stamp <= 0 { 0 } else { stamp.to_u64() / 1000000000 }
+}
+
+priv fn hub_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    v.row("hub", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        for name in ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"] {
+            let label = if name == "Activity" { "Active · ${s.pending.len()}" } else if name == "Custom" { "Custom view" } else { name.clone() }
+            button(pa, mut v, name, label, if name == s.panel { pa.selected } else { pa.control }, if name == s.panel { pa.accent } else { pa.text }, .Panel(name.clone()))
+        }
+        action_icon(pa, mut v, "close", "\u{e711}", "Close workspace", false, .Panel(""))
+    }
+    match s.panel {
+        "Threads" => thread_board(pa, s, mut v)
+        "Context" => context_files(pa, s, mut v)
+        "Custom" => custom_view(pa, s, mut v)
+        "Scheduled" => schedule_view(pa, s, mut v)
+        "Space" => space_view(pa, s, mut v)
+        _ => active_agents(pa, s, mut v)
+    }
+}

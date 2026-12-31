@@ -1,0 +1,45 @@
+namespace pulse
+
+priv enum CheckpointResult { Unchanged, Saved, Failed }
+
+priv fn editor_has_dirty_tabs(ed: Studio) -> bool {
+    for tab in ed.tabs { if tab.dirty { return true } }
+    false
+}
+
+// Compare the buffer against the previous checkpoint without joining its rows.
+priv fn draft_matches_buffer(saved: DraftFile, tab: Buffer) -> bool {
+    if tab.path != saved.path || tab.original != saved.original || tab.reviewed_disk_id != saved.reviewed_disk_id { return false }
+    let offset: u64 = 0
+    for i in 0..tab.lines.len() {
+        if i > 0 {
+            let ending = buffer_eol(tab, i-1)
+            let end = offset + ending.len()
+            if end > saved.text.len() || !saved.text.is_char_boundary(end) || saved.text[offset..end] != ending { return false }
+            offset = end
+        }
+        let row = tab.lines[i].value
+        let end = offset + row.len()
+        if end > saved.text.len() || !saved.text.is_char_boundary(end) || saved.text[offset..end] != row { return false }
+        offset = end
+    }
+    offset == saved.text.len()
+}
+
+priv fn draft_set_matches(saved: DraftSet, ed: Studio) -> bool {
+    let i: u64 = 0
+    for tab in ed.tabs {
+        if !tab.dirty { continue }
+        if saved.root != ed.root || i >= saved.files.len() || !draft_matches_buffer(saved.files[i], tab) { return false }
+        i += 1
+    }
+    i == saved.files.len()
+}
+
+priv fn checkpoint_edits(ed: Studio, path: str, mut saved: DraftSet) -> CheckpointResult needs { std.sys.Fs } {
+    if draft_set_matches(saved, ed) { return .Unchanged }
+    let next = capture_edits(ed)
+    if !write_edits(next, path) { return .Failed }
+    saved = move next
+    .Saved
+}

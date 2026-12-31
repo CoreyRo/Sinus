@@ -1,0 +1,69 @@
+namespace pulse
+
+test "token usage counts cached Codex input and reasoning only once" {
+    let raw = "{\"type\":\"item.completed\",\"usage\":{\"input_tokens\":800}}\n{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":100,\"cached_input_tokens\":60,\"output_tokens\":30,\"reasoning_output_tokens\":12}}"
+    let usage = parse_usage("Codex", raw)
+    assert usage.reported && usage.input == 100 && usage.output == 30
+    assert usage.cached == 60 && usage.reasoning == 12 && usage.cost_usd.is_empty()
+    assert !parse_usage("Custom", raw).reported
+}
+
+test "token usage reads Claude result and separates cache reads from writes" {
+    let raw = "{\"type\":\"result\",\"subtype\":\"success\",\"session_id\":\"resume\",\"result\":\"done\",\"is_error\":false,\"usage\":{\"input_tokens\":3,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":7,\"output_tokens\":5},\"total_cost_usd\":0.0125}"
+    let reply = Entry { author: "Claude", target: "", demo: false, text: "" }
+    claude_reply(raw, mut reply)?
+    assert !reply.failed && reply.text == "done" && reply.session == "resume"
+    let usage = parse_usage("Claude", raw)
+    assert usage.reported && usage.input == 50 && usage.cached == 40 && usage.output == 5
+    assert usage.cost_usd == "0.0125"
+}
+
+test "Claude error can have success subtype or lack result" {
+    let reply = Entry { author: "Claude", target: "", demo: false, text: "" }
+    claude_reply("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Rate limit\"}", mut reply)?
+    assert reply.failed && reply.text == "Rate limit"
+    claude_reply("{\"type\":\"result\",\"subtype\":\"error_max_turns\",\"is_error\":false,\"errors\":[\"Turn limit\"]}", mut reply)?
+    assert reply.failed && reply.text == "Turn limit"
+}
+
+test "token usage aggregates OpenCode steps with complete costs" {
+    let first = "{\"type\":\"step_finish\",\"part\":{\"id\":\"part_1\",\"type\":\"step-finish\",\"tokens\":{\"input\":6,\"output\":5,\"cache\":{\"read\":4,\"write\":2},\"reasoning\":1},\"cost\":0.01}}"
+    let second = "{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"tokens\":{\"input\":10,\"output\":8},\"cost\":0.02}}"
+    let usage = parse_usage("OpenCode", "$first\n{\"type\":\"text\"}\n$first\n$second")
+    assert usage.reported && usage.input == 22 && usage.output == 13
+    assert usage.cached == 4 && usage.reasoning == 1 && usage.cost_usd == "0.03"
+    assert parse_usage("OpenCode", "$first\n{\"type\":\"step_finish\",\"part\":{\"type\":\"step-finish\",\"tokens\":{\"input\":0,\"output\":0}}}").cost_usd.is_empty()
+}
+
+test "token usage reads Cursor camel case and rejects invalid counts" {
+    let usage = parse_usage("Cursor", "{\"type\":\"result\",\"usage\":{\"inputTokens\":7,\"outputTokens\":548,\"cacheReadTokens\":147695,\"cacheWriteTokens\":39331}}")
+    assert usage.reported && usage.input == 187033 && usage.cached == 147695 && usage.output == 548
+    assert !parse_usage("Codex", "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":-1}}").reported
+    assert !parse_usage("Claude", "{\"type\":\"result\",\"usage\":{\"input_tokens\":18446744073709551615,\"cache_read_input_tokens\":1,\"output_tokens\":1}}").reported
+    assert !parse_usage("Cursor", "12 input, 5 output").reported
+    assert !parse_usage("Claude", "{\"type\":\"result\",\"total_cost_usd\":0.1}").reported
+    assert parse_usage("Codex", "{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":0,\"output_tokens\":0}}").reported
+}
+
+test "token usage attributes retried Codex completions to their turn boundaries" {
+    let start = r#"{"type":"turn.started"}"#
+    let a = r#"{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":20,"output_tokens":10}}"#
+    let b = r#"{"type":"turn.completed","usage":{"input_tokens":40,"cached_input_tokens":10,"output_tokens":3}}"#
+    let usage = parse_usage("Codex", "$start\n$a\n$a\n$start\n$b\n$b")
+    assert usage.reported && usage.input == 140 && usage.cached == 30 && usage.output == 13
+    assert parse_usage("Codex", "$start\n$a\n$start\n$a").input == 200
+    assert !parse_usage("Codex", "$a\n$b").reported
+    assert !parse_usage("Codex", "$a\n$start").reported
+    assert !parse_usage("Codex", "$a\n{\"type\":\"turn.failed\"}").reported
+}
+
+test "token usage rejects ambiguous and inconsistent OpenCode completion replays" {
+    let a = r#"{"type":"step_finish","part":{"id":"step-a","type":"step-finish","tokens":{"input":12,"output":3},"cost":0.04}}"#
+    assert parse_usage("OpenCode", "$a\n$a").input == 12
+    let updated = a.replace("0.04", "0.06")
+    assert !parse_usage("OpenCode", "$a\n$updated").reported
+    let anonymous = a.replace("step-a", "")
+    assert !parse_usage("OpenCode", "$anonymous\n$anonymous").reported
+    let distinct = a.replace("step-a", "step-b")
+    assert parse_usage("OpenCode", "$a\n$distinct").input == 24
+}

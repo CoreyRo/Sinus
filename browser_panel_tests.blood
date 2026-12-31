@@ -1,0 +1,110 @@
+namespace pulse
+
+test "browser panel ignores ungranted proposals and rejects active reply values" {
+    let raw = r#"PULSE_RESULT:{"ok":true,"text":"A","browser_panel":{"title":"Signals","html":"<p>Ready</p>"}}"#
+    assert compat_result(raw, "A").browser_panel.is_none()
+    assert compat_result(raw, "A", [], false, false, true).browser_panel.is_none()
+    assert compat_result(raw, "A", [], false, false, false, false, false, true).browser_panel.is_some()
+    assert !browser_decode(r#"{"version":2,"ok":true,"nodes":[]}"#, 1).ok
+    for node in [r#"{"tag":"link","text":"Run","action":"exec"}"#, r#"{"tag":"button","id":"one","text":"Run","action":"other"}"#,
+        r#"{"tag":"heading","text":"Run","action":"one"}"#, r#"{"tag":"button","text":"Run","id":"../one","action":"../one"}"#] {
+        let raw_node = "{\"version\":1,\"ok\":true,\"nodes\":[$node]}"
+        assert !browser_decode(raw_node, 1).ok
+    }
+    let duplicate = r#"{"version":1,"ok":true,"nodes":[{"tag":"button","text":"Run","id":"one","action":"one"},{"tag":"button","text":"Again","id":"one","action":"one"}]}"#
+    assert !browser_decode(duplicate, 1).ok
+}
+
+test "browser panel review consumes approval and rejects stale events and replaced packages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ext")?
+        std.sys.Fs.write_atomic("/ext/package.json", "{}")?
+        let s = State { path: "", history: History {}, panel: "Import", import_folder: "/ext",
+            studio: Studio { open: true, root: "/project", tabs: [source_buffer("/project/x", "A")] } }
+        s.browser = BrowserReview { serial: 3, ticket: 17, workspace: "/project", folder: "/ext", package_data: command_package("/ext") }
+        let proposal = BrowserProposal { title: "Signals", html: "<button id=\"more\">More</button>" }
+        let reply = ResultMessage { id: 0, entry: Entry { author: "Project", target: "/project", text: "", demo: false },
+            edit_path: "/project/x", browser_panel: .Some(proposal.clone()), browser_ticket: 17 }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        browser_offer(mut s, reply, FileEdit { original: "A", content: "A" })
+        assert s.browser.proposal.is_some() && s.browser.ticket == 0 && jobs.try_recv().is_err()
+        browser_update(mut s, .Click(3, "more"), jobs)
+        browser_update(mut s, .Open(2), jobs)
+        assert jobs.try_recv().is_err()
+        browser_update(mut s, .Open(3), jobs)
+        let assert .Ok(first) = jobs.try_recv()
+        let assert .Some(req) = first.browser_render
+        assert req.events.is_empty() && req.source == proposal.html && req.entry == "panel.html"
+        browser_update(mut s, .Open(3), jobs)
+        assert jobs.try_recv().is_err()
+        let nodes: Vec<BrowserNode> = [BrowserNode { tag: "button", text: "More", id: "more", action: "more" }]
+        browser_receive(mut s, BrowserRendered { serial: first.ticket - 1, ok: true, nodes: nodes.clone() })
+        assert s.browser.busy && s.browser.nodes.is_empty()
+        browser_receive(mut s, BrowserRendered { serial: first.ticket, ok: true, nodes: nodes.clone() })
+        browser_update(mut s, .Click(first.ticket, "unknown"), jobs)
+        assert jobs.try_recv().is_err()
+        browser_update(mut s, .Click(first.ticket, "more"), jobs)
+        let assert .Ok(click) = jobs.try_recv()
+        let assert .Some(replay) = click.browser_render
+        assert replay.events == ["more"] && replay.source == proposal.html
+        std.sys.Fs.write_atomic("/ext/package.json", "{} " )?
+        browser_receive(mut s, BrowserRendered { serial: click.ticket, ok: true, nodes })
+        assert !s.browser.opened && s.browser.proposal.is_none()
+    }
+}
+
+test "browser panel proposal travels from a separately approved command to native source review" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-browser-review")?
+        defer tmp.close_quiet()
+        let ext = project_path(tmp.join("ext")?)
+        let root = project_path(tmp.join("project")?)
+        std.sys.Fs.make_dir_all(ext)?
+        std.sys.Fs.make_dir_all(root)?
+        let file = project_path(std.path.join(root, "demo.js"))
+        std.sys.Fs.write_atomic(file, "let a = 0")?
+        std.sys.Fs.write_atomic("$ext/package.json", r#"{"name":"sample","publisher":"fixture","version":"1.0.0","main":"main.cjs","contributes":{"commands":[{"command":"sample.panel","title":"Signal details"}]}}"#)?
+        std.sys.Fs.write_atomic("$ext/main.cjs", r#"const v=require('vscode');exports.activate=()=>v.commands.registerCommand('sample.panel',()=>{const p=v.window.createWebviewPanel('signal','Details',1,{enableScripts:false});p.webview.html='<button id="signal">Signal</button>';});"#)?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let s = layout_fixture()
+        s.path = ""
+        s.studio = Studio { open: true, root: root.clone(), tabs: [source_buffer(file, "let a = 0")] }
+        s.compat_host = std.path.join(std.path.resolve(".") ?? "", "assets/compat/host.cjs")
+        s.tool_paths = ["node=$node"]
+        s.import_folder = ext.clone()
+        s.import_commands = compat_commands(ext)
+        s.panel = "Import"
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move replies)
+        terminal_consent_event(mut s, .ImportChoose("sample.panel"), jobs, replies)
+        terminal_consent_event(mut s, .ImportPrivilege(s.import_review.revision, .BrowserPanel), jobs, replies)
+        assert s.import_review.request_browser_panel && !s.import_review.request_preview
+        terminal_consent_event(mut s, .ImportRun(s.import_review.revision), jobs, replies)
+        let assert .Ok(job) = jobs.try_recv()
+        let result = project_job(job)
+        assert result.browser_ticket > 0 && result.browser_panel.is_some()
+        assert replies.try_send(move result).is_ok()
+        terminal_consent_event(mut s, .Poll, jobs, replies)
+        assert s.browser.proposal.is_some() && !s.browser.opened && !s.browser.busy
+        assert jobs.try_recv().is_err()
+        terminal_consent_event(mut s, .Panel("Import"), jobs, replies)
+        terminal_consent_event(mut s, .Browser(.Open(s.browser.serial)), jobs, replies)
+        let assert .Ok(queued) = jobs.try_recv()
+        let assert .Some(request) = queued.browser_render
+        assert request.source == "<button id=\"signal\">Signal</button>" && request.events.is_empty()
+    }
+}
+
+test "browser panel importer reports browser-only JavaScript without offering Node commands" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/browser")?
+        let raw = r#"{"name":"signal","version":"1","browser":"./worker.js","contributes":{"commands":[{"command":"fixture.show","title":"Show"}]}}"#
+        std.sys.Fs.write_atomic("/browser/package.json", raw)?
+        std.sys.Fs.write_atomic("/browser/worker.js", "throw new Error('browser-only fixture');")?
+        assert vscode_import("/browser").report.contains("browser-only JavaScript")
+        assert compat_commands("/browser").is_empty()
+    }
+}

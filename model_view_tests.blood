@@ -1,0 +1,74 @@
+namespace pulse
+
+priv fn model_test_view(s: State, mut v: ui.View<Event>) {
+    model_view(palette(blood_theme(), false), s, mut v)
+}
+
+test "model browser fits compact controls and isolates install confirmation" {
+    let s = layout_fixture()
+    s.library.source = "HF_TOKEN"
+    s.library.mode = "files"
+    s.library.items = [ModelFile { repo: "example/sample", file: "sample-Q4.gguf", size: 3456789012 }]
+    let scene = ui.Scene.open<Event>(512, 480.0, 520.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, model_test_view)
+    let root = ui.key("models")
+    let body = root.child("body")
+    let row = body.child("item-0").child("select")
+    for id in [root.child("header").child("close"), body.child("query"), body.child("actions").child("search"),
+        body.child("actions").child("pull"), body.child("actions").child("local"), row] {
+        assert scene.control(id) is .Some(_)
+        assert inside_frame(scene, id, 480.0)
+    }
+    let token = body.child("account").child("token")
+    assert scene.control(token.child("remove")).is_none()
+    assert scene.control(body.child("approval").child("confirm")).is_none()
+    s.library.confirm = true
+    s.library.selected = s.library.items[0].clone()
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, model_test_view)
+    assert scene.control(row).is_none()
+    assert scene.control(body.child("query")).is_none()
+    for key in ["cancel", "confirm"] {
+        let id = body.child("approval").child(key)
+        assert scene.control(id) is .Some(_)
+        assert inside_frame(scene, id, 480.0)
+    }
+    s.library.confirm = false
+    s.library.source = "Sinus"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, model_test_view)
+    assert scene.control(token.child("remove")) is .Some(_)
+}
+
+test "model browser reviews pinned GGUF staging and local destination before transfer" {
+    provide { std.sys.Host } {
+        let repo = "shibatch/tiny1m"
+        let data = r#"{"sha":"fdacad8ff9dc27bd72c77d3684075a494be1ba11","cardData":{"license":"mit"},"siblings":[{"rfilename":"tiny1m.Q4_0.gguf","size":576576,"lfs":{"sha256":"25ad51d8535ea39a985c5684a4654b46cff77e7008c08290a386c0c332c2872a"}}]}"#
+        let results = hf_catalog_response("$data\n200", repo)
+        let s = layout_fixture()
+        s.panel = "Models"
+        s.library.busy = true
+        results.staging_free = .Some(999999)
+        models_accept(mut s, ResultMessage { id: 0, models: move results, entry: Entry { author: "Model library", target: "files", demo: false, text: "" } })
+        let jobs = std.sync.Channel.new<Job>(1)
+        defer std.sync.Channel.release(move jobs)
+        models_update(mut s, .Select(s.library.serial, 0), jobs)
+        assert s.library.confirm && !s.library.transfer && jobs.try_recv().is_err()
+        let scene = ui.Scene.open<Event>(512, 640.0, 720.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, model_test_view)
+        let review = ui.key("models").child("body").child("review")
+        assert scene.a11y.speak(review.child("file")).contains("tiny1m.Q4_0.gguf")
+        assert scene.a11y.speak(review.child("license")).contains("mit")
+        assert scene.a11y.speak(review.child("size")).contains("576576 bytes required, 999999 bytes available")
+        assert scene.a11y.speak(review.child("destination")).contains("sinus-hf-tiny1m:25ad51d8535ea39a985c5684a4654b46cff77e7008c08290a386c0c332c2872a")
+        assert scene.a11y.speak(review.child("store")).contains("final store size and free space are unknown")
+        s.library.staging_free = .None
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, model_test_view)
+        assert scene.a11y.speak(review.child("size")).contains("available space unknown")
+    }
+}

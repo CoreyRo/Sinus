@@ -1,0 +1,40 @@
+namespace pulse
+
+priv fn project_file_name(name: str) -> bool {
+    if !project_component(name, true) { return false }
+    let units: u64 = 0
+    for c in name.chars() {
+        if c == 34 || c == 42 || c == 60 || c == 62 || c == 63 || c == 124 { return false }
+        units = units + if c > 65535 { 2 } else { 1 }
+        if units > 255 { return false }
+    }
+    // Windows recognizes device names even with spaces before an extension.
+    let stem = std.text.ascii_lower_str(name.split(".")[0].trim())
+    for device in ["con", "prn", "aux", "nul", "conin$", "conout$"] {
+        if stem == device { return false }
+    }
+    if stem.starts_with("com") || stem.starts_with("lpt") {
+        let suffix = stem[3..stem.len()]
+        for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "¹", "²", "³"] {
+            if suffix == digit { return false }
+        }
+    }
+    true
+}
+
+priv fn create_project_file(root: str, folder: str, name: str) -> str needs { std.sys.Fs } {
+    let valid = if pulse_windows() { project_file_name(name) }
+        else { project_component(name, false) && name.len() <= 255 }
+    if !valid { return "Enter a valid file name without a folder path." }
+    let base = project_path(folder)
+    if !project_allowed(project_path(root), base, true) { return "Choose a folder inside the project." }
+    let path = std.path.join(base, name)
+    try {
+        let fd = std.sys.Fs.open(path, .CreateNew)?
+        std.sys.Fs.close(move fd)?
+        ""
+    } catch {
+        std.sys.IoError { kind, .. } => if kind == .Exists { "That name already exists." }
+            else { "Could not create the file. Check the name and folder permissions." },
+    }
+}

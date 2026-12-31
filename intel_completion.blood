@@ -1,0 +1,240 @@
+namespace pulse
+
+priv struct IntelCompletionSpan { first: u64, last: u64, sequence: u64, value: str }
+
+priv fn intel_span_order(a: IntelCompletionSpan, b: IntelCompletionSpan) -> Ordering {
+    if a.first < b.first { return .Less }
+    if a.first > b.first { return .Greater }
+    .Equal
+}
+
+priv fn intel_completion_offset(pos: std.json.Cursor, text: str, starts: Vec<u64>) -> Option<u64> {
+    let .Some(target) = semantic_position(pos) else { return .None }
+    if target.line >= starts.len() { return .None }
+    let cursor = SemanticCursor { line: target.line, byte_offset: starts[target.line] }
+    if !semantic_advance(text, target, mut cursor) { return .None }
+    .Some(cursor.byte_offset)
+}
+
+priv struct IntelCompletion {
+    word: str
+    match_rank: u64 = 0
+    preferred: bool = false
+    signature_help: bool = false
+    sort_key: str = ""
+    ordinal: u64 = 0
+    spans: Vec<IntelCompletionSpan> = []
+    ambiguous: bool = false
+    snippet_source: str = ""
+    stops: Vec<IntelSnippetStop> = []
+}
+
+priv fn intel_choice_order(a: IntelCompletion, b: IntelCompletion) -> Ordering {
+    if a.match_rank != b.match_rank { return if a.match_rank < b.match_rank { .Less } else { .Greater } }
+    if a.preferred != b.preferred { return if a.preferred { .Less } else { .Greater } }
+    let order = std.text.cmp(a.sort_key, b.sort_key)
+    if order != .Equal { return order }
+    if a.ordinal < b.ordinal { return .Less }
+    if a.ordinal > b.ordinal { return .Greater }
+    .Equal
+}
+
+priv fn intel_completion_item(item: std.json.Cursor, text: str, offset: u64, first: u64, last: u64, starts: Vec<u64>, imports: bool, context: IntelSnippetContext) -> Option<IntelCompletion> {
+    let format = item.u64_or("insertTextFormat", 1) ?? 0
+    if format != 1 && (format != 2 || !imports) { return .None }
+    let signature_help = false
+    if (try item.field("command")) is .Ok(command) {
+        if !imports || vscode_field(command, "command") != "editor.action.triggerParameterHints" { return .None }
+        if (try command.field("arguments")) is .Ok(args) {
+            if (args.kind() ?? .Null) != .Array || (try args.index(0)).is_ok() { return .None }
+        }
+        signature_help = true
+    }
+    let word = ""
+    if (try item.field("textEdit")) is .Ok(edit) {
+        let range = edit.field("range") ?? (edit.field("replace") ?? edit)
+        let .Ok(start) = try range.field("start") else { return .None }
+        let .Ok(end) = try range.field("end") else { return .None }
+        if (intel_completion_offset(start, text, starts) ?? std.u64.MAX) != first ||
+            (intel_completion_offset(end, text, starts) ?? std.u64.MAX) != last { return .None }
+        word = vscode_field(edit, "newText")
+    } else {
+        if offset != last { return .None }
+        word = item.str_or("insertText", vscode_field(item, "label")) ?? ""
+    }
+    let choice = IntelCompletion { word: word.clone(), signature_help }
+    if format == 2 {
+        if word.is_empty() || word.len() > 8192 { return .None }
+        word = word.replace("\r\n", "\n")
+        if text.contains("\r\n") { word = word.replace("\n", "\r\n") }
+        let .Some(snippet) = intel_snippet(word, context) else { return .None }
+        let label = vscode_field(item, "label")
+        if !plasma_label(label) { return .None }
+        choice.word = label.clone()
+        choice.snippet_source = word.clone()
+        choice.stops = snippet.stops.clone()
+        word = snippet.text.clone()
+    } else {
+        if word.is_empty() || word.len() > 160 { return .None }
+        for i in 0..word.len() {
+            let c = word.byte(i)
+            if c < 32 || c == 127 || (!imports && (c >= 128 || !completion_char(c))) { return .None }
+        }
+    }
+    let size = text.len() - (last - first) + word.len()
+    if format == 2 || (try item.field("additionalTextEdits")).is_ok() {
+        choice.spans.push(IntelCompletionSpan { first, last, sequence: 0, value: move word })
+    }
+    let .Ok(extras) = try item.field("additionalTextEdits") else {
+        if size > 1048576 { return .None }
+        return .Some(move choice)
+    }
+    if !imports || (extras.kind() ?? .Null) != .Array { return .None }
+    while true {
+        let .Ok(next) = try extras.next_elem() else { return .None }
+        let .Some(edit) = next else { break }
+        if choice.spans.len() > 32 { return .None }
+        let .Ok(range) = try edit.field("range") else { return .None }
+        let .Ok(start) = try range.field("start") else { return .None }
+        let .Ok(end) = try range.field("end") else { return .None }
+        let .Some(a) = intel_completion_offset(start, text, starts) else { return .None }
+        let .Some(z) = intel_completion_offset(end, text, starts) else { return .None }
+        if z < a { return .None }
+        for span in choice.spans {
+            if a == span.first || (a < span.last && span.first < z) { return .None }
+        }
+        let .Ok(field) = try edit.field("newText") else { return .None }
+        let .Ok(value) = try field.as_str() else { return .None }
+        if value.len() > 1048576 || !formatter_text(value) { return .None }
+        if value.contains("\n") {
+            value = value.replace("\r\n", "\n")
+            if text.contains("\r\n") { value = value.replace("\n", "\r\n") }
+        }
+        size = size - (z - a) + value.len()
+        choice.spans.push(IntelCompletionSpan { first: a, last: z, sequence: choice.spans.len(), value: move value })
+    }
+    if size > 1048576 { return .None }
+    if choice.spans.len() == 1 && format == 1 { choice.spans.clear() } else { choice.spans.sort_by(intel_span_order) }
+    .Some(move choice)
+}
+
+// The picker carries a word. Suppress duplicate words with different edit
+// plans so a selection cannot import a symbol from an unintended module.
+priv fn intel_choices(raw: str, text: str, offset: u64, imports: bool, file: str = "") -> Vec<IntelCompletion> {
+    let out: Vec<IntelCompletion> = []
+    if raw.len() > RPC_BODY_LIMIT || text.len() > 1048576 || offset > text.len() || !lsp_edit_boundary(text, offset) { return out }
+    let stream = std.json.Cursor.new(raw)
+    let .Some(reply) = stream.next_doc() ?? .None else { return out }
+    if !stream.at_end() || (try reply.field("error")).is_ok() { return out }
+    let .Ok(result) = try reply.field("result") else { return out }
+    if (try result.field("itemDefaults")).is_ok() { return out }
+    let entries = result.field("items") ?? result
+    let first = offset
+    let last = offset
+    while first > 0 && completion_char(text.byte(first - 1)) { first -= 1 }
+    while last < text.len() && completion_char(text.byte(last)) { last += 1 }
+    let starts: Vec<u64> = [0]
+    for i in 0..text.len() { if text.byte(i) == 10 { starts.push(i + 1) } }
+    let prefix = text[first..offset].clone()
+    let folded = std.text.ascii_lower_str(prefix)
+    let context = if imports { intel_snippet_context(text, file, first, last, offset) } else { IntelSnippetContext {} }
+    for ordinal in 0..32 {
+        let .Some(item) = entries.next_elem() ?? .None else { break }
+        let .Some(choice) = intel_completion_item(item, text, offset, first, last, starts, imports, context) else { continue }
+        let label = item.str_or("label", choice.word) ?? choice.word.clone()
+        let filter = item.str_or("filterText", label) ?? label.clone()
+        choice.match_rank = if filter.starts_with(prefix) { 0 } else if std.text.ascii_lower_str(filter).starts_with(folded) { 1 } else { 2 }
+        choice.preferred = item.bool_or("preselect", false) ?? false
+        choice.sort_key = item.str_or("sortText", label) ?? label.clone()
+        choice.ordinal = ordinal
+        let duplicate = false
+        for i in 0..out.len() {
+            if out[i].word != choice.word { continue }
+            duplicate = true
+            if out[i].signature_help != choice.signature_help || out[i].snippet_source != choice.snippet_source || out[i].spans.len() != choice.spans.len() { out[i].ambiguous = true; break }
+            for k in 0..choice.spans.len() {
+                let a = choice.spans[k]
+                let b = out[i].spans[k]
+                if a.first != b.first || a.last != b.last || a.value != b.value { out[i].ambiguous = true; break }
+            }
+            break
+        }
+        if !duplicate { out.push(move choice) }
+    }
+    out.sort_by(intel_choice_order)
+    out
+}
+
+priv fn intel_completion_words(raw: str, text: str, offset: u64, imports: bool, file: str = "") -> Vec<str> {
+    let out: Vec<str> = []
+    for choice in intel_choices(raw, text, offset, imports, file) {
+        if !choice.ambiguous { out.push(choice.word.clone()) }
+        if out.len() == 10 { break }
+    }
+    out
+}
+
+priv fn intel_completions(raw: str, text: str, offset: u64, file: str = "") -> Vec<str> {
+    intel_completion_words(raw, text, offset, true, file)
+}
+
+priv fn intel_complete(mut b: Buffer, word: str, raw: str, original: str, offset: u64) -> bool {
+    let hints = false
+    intel_complete_with_hint(mut b, word, raw, original, offset, mut hints)
+}
+
+priv fn intel_complete_with_hint(mut b: Buffer, word: str, raw: str, original: str, offset: u64, mut hints: bool) -> bool {
+    hints = false
+    if raw.is_empty() { return false }
+    for choice in intel_choices(raw, original, offset, true, b.path.clone()) {
+        if choice.word != word || choice.ambiguous { continue }
+        // Consume stale server selections without editing a different draft.
+        if b.caret >= b.lines.len() || lsp_buffer_offset(b) != offset || buffer_text(b) != original ||
+            b.lines[b.caret].selection.anchor != b.lines[b.caret].selection.caret { return true }
+        b.snippet = IntelSnippetSession {}
+        if choice.spans.is_empty() {
+            apply_completion(mut b, word)
+            hints = choice.signature_help
+            return true
+        }
+        let updated = ""
+        let consumed: u64 = 0
+        let caret: u64 = 0
+        for span in choice.spans {
+            updated.push(original[consumed..span.first])
+            updated.push(span.value)
+            if span.sequence == 0 {
+                caret = updated.len()
+                for stop in choice.stops {
+                    let entry = stop.clone()
+                    entry.first += caret - span.value.len()
+                    entry.last += caret - span.value.len()
+                    b.snippet.stops.push(move entry)
+                }
+            }
+            consumed = span.last
+        }
+        updated.push(original[consumed..original.len()])
+        if !formatter_text(updated) { b.snippet = IntelSnippetSession {}; return true }
+        let row: u64 = 0
+        let column: u64 = 0
+        for i in 0..caret {
+            if updated.byte(i) == 10 { row += 1; column = 0 } else { column += 1 }
+        }
+        buffer_set_text(mut b, updated)
+        b.lines[row].select(column, column)
+        b.caret = row
+        b.anchor = row
+        b.located = false
+        b.page = row / 100
+        b.dirty = updated != b.original
+        if !b.snippet.stops.is_empty() {
+            b.snippet.snapshot = updated.clone()
+            let target = intel_snippet_target(b.snippet, 0, false)
+            intel_snippet_select(mut b, target)
+        }
+        hints = choice.signature_help
+        return true
+    }
+    false
+}

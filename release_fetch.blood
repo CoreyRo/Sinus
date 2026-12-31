@@ -1,0 +1,42 @@
+namespace pulse
+
+priv fn release_request(curl: str) -> std.sys.Command {
+    let cmd = std.sys.command(curl)
+    cmd.timeout_ns = 8000000000
+    // Keep --disable first to bypass curlrc. Append the HTTP code separately from the JSON.
+    cmd.args = ["--disable", "--silent", "--globoff", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "4", "--max-time", "7", "--max-filesize", "1048576",
+        "--header", "Accept: application/vnd.github+json", "--write-out", "\n%{http_code}",
+        "--", "https://api.github.com/repos/CoreyRo/Sinus/releases/latest"]
+    cmd
+}
+
+priv fn release_response(out: std.sys.BytesOutput) -> str {
+    if out.timed_out || out.status == (std.sys.Exit.Code { code: 28 }) { return "Update check timed out. Try again later." }
+    if out.truncated || out.status == (std.sys.Exit.Code { code: 63 }) { return "GitHub release information is too large." }
+    if out.status == (std.sys.Exit.Code { code: 60 }) { return "Could not verify GitHub's certificate. Check the system clock and trusted certificates." }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { return "Could not reach GitHub. Check your connection." }
+    let .Ok(raw) = try std.text.from_utf8_slice(out.stdout.view_of()) else { return "Invalid release information from GitHub." }
+    if raw.ends_with("\n000") { return "Could not reach GitHub. Check your connection." }
+    if raw.ends_with("\n401") { return "GitHub requires access. Sign in through Open releases to check manually." }
+    if raw.ends_with("\n404") { return "No public release found. Sinus may be private or unpublished." }
+    let limited = "GitHub's rate limit was reached. Try again later."
+    if raw.ends_with("\n429") { return limited }
+    if (try std.text.strip_suffix(raw, "\n403")) is .Ok(denied) {
+        let message = std.json.Cursor.new(denied).str_or("message", "") ?? ""
+        if std.text.ascii_lower_str(message).contains("rate limit") { return limited }
+        return "GitHub denied access. Check Open releases or retry after the rate limit resets."
+    }
+    if raw.ends_with("\n500") || raw.ends_with("\n502") || raw.ends_with("\n503") || raw.ends_with("\n504") {
+        return "GitHub is temporarily unavailable. Try again later."
+    }
+    let .Ok(body) = try std.text.strip_suffix(raw, "\n200") else { return "Could not check for updates. Try again later." }
+    release_status(body)
+}
+
+priv fn check_sinus_release(curl: str) -> str needs { std.sys.Process } {
+    if !std.path.OsPath.from_str(curl).is_absolute() { return "System curl is unavailable." }
+    let result: Option<std.sys.BytesOutput> = try std.sys.run_bytes(release_request(curl), 1048580)
+    let .Some(out) = result else { return "Could not start the update check." }
+    release_response(out)
+}

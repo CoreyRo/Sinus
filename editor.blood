@@ -1,0 +1,314 @@
+namespace pulse
+
+priv const EDITOR_TAB_LIMIT: u64 = 64
+
+pub struct Buffer {
+    semantic_source: str = "", semantic_tokens: Vec<LspSemanticToken> = []
+    semantic_version: u64 = 0, semantic_request: u64 = 0
+    provider_revision: u64 = 0, provider_caret: u64 = 0, provider_snapshot: str = "", provider_report: ProviderReport = ProviderReport {}
+    merge_undo: Vec<str> = [], merge_redo: Vec<str> = [], merge_expected: str = ""
+    reviewed_disk_id: str = ""
+    reviewed_origin_id: str = ""
+    extension_symbols: Vec<CompatSymbol> = []
+    symbols_snapshot: str = ""
+    path: str
+    name: str
+    original: str
+    lines: Vec<ui.TextField> = []
+    eol: str = "\n"
+    endings: Vec<bool> = []
+    dirty: bool = false
+    autosave_pending: bool = false
+    snippet: IntelSnippetSession = IntelSnippetSession {}
+    page: u64 = 0
+    caret: u64 = 0
+    anchor: u64 = 0
+    located: bool = false
+}
+
+pub struct Studio {
+    tab_picker: EditorTabPicker = EditorTabPicker {}
+    diagnostics: Vec<Diagnostic> = []
+    last_source_focus: ui.Id = ui.Id.none()
+    split_view: PanePosition = PanePosition {}
+    peer_map_first: u64 = 0
+    peer_map_end: u64 = 0
+    split_peer: str = ""
+    split_right: bool = false
+    map_first: u64 = 0
+    map_end: u64 = 0
+    breakpoints: Vec<DapBreakpoints> = []
+    watch_expression: str = ""
+    debug_path: str = ""
+    debug_line: u64 = 0
+    open: bool = false
+    root: str = ""
+    folder: str = ""
+    files: Vec<serum.ProjectFile> = []
+    tabs: Vec<Buffer> = []
+    active: u64 = 0
+    status: str = ""
+    discard: bool = false
+    tool: str = "Files"
+    find: str = ""
+    debug_file: str = ""
+    debug_exe: str = ""
+    debug_start: bool = false
+    suggestions: Vec<str> = []
+    terminal: bool = false
+    open_folder: bool = false
+    replacement: str = ""
+    replace_confirm: bool = false
+    creating: bool = false
+    filename: str = ""
+    changes: bool = false
+    preview: bool = false
+    packages: Vec<PlasmaPackage> = []
+    chat: bool = true
+    output: str = ""
+}
+
+priv enum EditAction {
+    PickTab(EditorTabAction), Indent(u64, str, ui.Id)
+    SplitView, SplitSame, FocusPane(str, ui.Id), Terminal, OpenFolder, Changes, BeginFile, Name(str), Create, Replacement(str), Replace, Tool(str), Locate(u64), Find(str), Insert(str), Comment, Preview, Toggle, Chat, Browse(str), File(str), Tab(u64), Close, Save, Page(u64),
+    Change(u64, ui.FieldChange, ui.Id), Split(u64, ui.Id), Newline(u64, ui.Id, bool), Join(u64, ui.Id), Jump(u64, ui.Id), Snippet(bool, bool, ui.Id), InsertSnippet(str)
+}
+
+priv fn source_lines(text: str, strip_crlf: bool = true) -> Vec<ui.TextField> {
+    let rows: Vec<ui.TextField> = []
+    for line in serum.source_lines(text, strip_crlf) { rows.push(ui.TextField { value: line.clone() }) }
+    rows
+}
+
+priv fn buffer_text(b: Buffer) -> str {
+    let values: Vec<str> = []
+    for row in b.lines { values.push(row.value.clone()) }
+    serum.join_lines(values, b.eol, b.endings)
+}
+
+priv fn source_buffer(path: str, text: str, recovering: bool = false) -> Buffer {
+    let eol = serum.source_eol(text, recovering)
+    Buffer { name: std.path.file_name(path) ?? path.clone(), path: path.clone(), original: text.clone(),
+        eol: eol.clone(), endings: serum.source_endings(text), lines: source_lines(text) }
+}
+
+priv fn buffer_eol(b: Buffer, row: u64) -> str { serum.row_eol(b.endings, b.eol, row) }
+
+priv fn buffer_set_text(mut b: Buffer, text: str) {
+    b.lines = source_lines(text)
+    b.endings = serum.source_endings(text)
+    if text.contains("\n") { b.eol = serum.source_eol(text) }
+}
+
+priv fn edit_lines(mut b: Buffer, i: u64, insert: str) -> u64 {
+    let row = b.lines[i]
+    let .Some(edit) = serum.line_edit(row.value, row.selection.anchor, row.selection.caret, insert) else { return i }
+    let last = edit.lines.len() - 1
+    serum.splice_endings(mut b.endings, i, i, last)
+    b.lines[i] = ui.TextField { value: edit.lines[0].clone() }
+    for n in 1..edit.lines.len() {
+        b.lines.insert(i + n, ui.TextField { value: edit.lines[n].clone() }) ?? ()
+    }
+    b.lines[i + last].select(edit.caret, edit.caret)
+    b.dirty = true
+    i + last
+}
+
+priv fn edit_source(mut b: Buffer, move action: EditAction, mut cmds: ui.Cmds<Event>) {
+    let next = b.lines.len()
+    let scope = ui.Id.none()
+    match move action {
+        .Change(i, change, parent) => {
+            if i >= b.lines.len() { return }
+            b.caret = i
+            if (change.operation is .Undo || change.operation is .Redo) && merge_buffer_history(mut b, change.operation is .Redo) { return }
+            if change.text.contains("\n") {
+                b.lines[i].select(change.selection.anchor, change.selection.caret)
+                next = edit_lines(mut b, i, change.text)
+                scope = parent
+            } else if b.lines[i].apply_change(change) is .Changed { b.dirty = true }
+        }
+        .Indent(i, text, parent) => {
+            if i >= b.lines.len() { return }
+            next = edit_lines(mut b, i, text)
+            scope = parent
+        }
+        .Newline(i, parent, indent) => {
+            if i >= b.lines.len() { return }
+            let row = b.lines[i]
+            let n: u64 = 0
+            while indent && n < row.selection.caret && n < row.value.len() && (row.value.byte(n) == 32 || row.value.byte(n) == 9) { n += 1 }
+            let prefix = "\n${row.value[0..n]}"
+            next = edit_lines(mut b, i, prefix)
+            scope = parent
+        }
+        .Split(i, parent) => {
+            if i >= b.lines.len() { return }
+            next = edit_lines(mut b, i, "\n")
+            scope = parent
+        }
+        .Join(i, parent) => {
+            if i == 0 || i >= b.lines.len() { return }
+            let pos = b.lines[i-1].value.len()
+            let .Ok(row) = try b.lines.remove(i) else { return }
+            serum.splice_endings(mut b.endings, i-1, i, 0)
+            let joined = "${b.lines[i-1].value}${row.value}"
+            b.lines[i-1] = ui.TextField { value: move joined }
+            b.lines[i-1].select(pos, pos)
+            b.dirty = true
+            next = i-1
+            scope = parent
+        }
+        .Snippet(reverse, choice, parent) => {
+            let ok = if choice { intel_snippet_choice(mut b) } else { intel_snippet_step(mut b, reverse) }
+            if ok { next = b.caret; scope = parent }
+        }
+        .Jump(i, parent) => { next = i; scope = parent }
+        .Locate(i) => { if i < b.lines.len() { b.page = i/100; b.caret = i; b.anchor = i; b.located = true } }
+        .Page(n) => { if n * 100 < b.lines.len() { b.page = n; b.located = false } }
+        _ => ()
+    }
+    if next < b.lines.len() && !scope.is_none() {
+        b.caret = next
+        if b.page != next / 100 || (b.located && next < b.anchor) {
+            b.anchor = next
+            b.located = true
+        }
+        b.page = next / 100
+        cmds.focus(source_field_id(scope, b, next))
+    }
+}
+
+priv fn studio_action(mut ed: Studio, workspace: str, move action: EditAction, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+    ed.suggestions.clear()
+    let replace_now = ed.replace_confirm
+    ed.replace_confirm = false
+    let confirmed = ed.discard
+    ed.discard = false
+    ed.status = ""
+    match move action {
+        .SplitView => toggle_split_view(mut ed)
+        .PickTab(pick) => editor_tab_action(mut ed, move pick, mut cmds)
+        .SplitSame => split_same_file(mut ed)
+        .FocusPane(path, scope) => focus_split_pane(mut ed, path, scope, mut cmds)
+        .Terminal => ed.terminal = true
+        .OpenFolder => ed.open_folder = true
+        .Changes => { ed.changes = !ed.changes; ed.preview = false }
+        .BeginFile => { ed.creating = !ed.creating; ed.filename = "" }
+        .Name(name) => ed.filename = move name
+        .Create => {
+            if ed.tabs.len() >= EDITOR_TAB_LIMIT { ed.status = "Close a tab before creating a file."; return }
+            ed.status = create_project_file(ed.root, ed.folder, ed.filename)
+            if !ed.status.is_empty() { return }
+            let path = project_path(std.path.join(project_path(ed.folder), ed.filename))
+            ed.files = project_list(ed.root, ed.folder)
+            ed.tabs.push(source_buffer(path, ""))
+            ed.tab_picker = EditorTabPicker {}
+            select_editor_tab(mut ed, ed.tabs.len() - 1)
+            ed.creating = false
+            ed.preview = false
+            ed.changes = false
+        }
+        .Replacement(value) => ed.replacement = move value
+        .Replace => {
+            if ed.tabs.is_empty() { return }
+            if !replace_now { ed.replace_confirm = true; return }
+            ed.status = replace_matches(mut ed.tabs[ed.active], ed.find, ed.replacement)
+            ed.changes = true
+            ed.preview = false
+        }
+        .Tool(tool) => { ed.tool = move tool; ed.find = "" }
+        .Find(q) => ed.find = move q
+        .Preview => { ed.preview = !ed.preview; ed.changes = false }
+        .InsertSnippet(body) => {
+            if ed.active >= ed.tabs.len() { ed.status = "Open a file first."; return }
+            if !vscode_insert_snippet(mut ed.tabs[ed.active], body) {
+                ed.status = "This snippet cannot expand at the current selection."
+                return
+            }
+            ed.preview = false
+            ed.changes = false
+            intel_snippet_focus(ed, mut cmds, true)
+        }
+        .Insert(text) => {
+            if ed.tabs.is_empty() { ed.status = "Open a file first."; return }
+            let index = ed.tabs[ed.active].caret
+            let last = edit_lines(mut ed.tabs[ed.active], index, text)
+            ed.tabs[ed.active].caret = last
+            ed.tabs[ed.active].page = last / 100
+            ed.tabs[ed.active].located = false
+            ed.preview = false
+            ed.changes = false
+        }
+        .Comment => {
+            ed.changes = false
+            if ed.tabs.is_empty() { return }
+            let token = language_for(ed.tabs[ed.active].path).comment
+            if token.is_empty() { ed.status = "No line comment for this language."; return }
+            let i = ed.tabs[ed.active].caret
+            let text = ed.tabs[ed.active].lines[i].value.clone()
+            let value = if text.starts_with("$token ") { text[token.len()+1..text.len()].clone() } else { "$token $text" }
+            ed.tabs[ed.active].lines[i] = ui.TextField { value: move value }
+            ed.tabs[ed.active].dirty = true
+            ed.preview = false
+        }
+        .Toggle => {
+            ed.tab_picker = EditorTabPicker {}
+            ed.open = !ed.open
+            if !ed.open { return }
+            let root = project_path(workspace.trim())
+            if workspace.trim().is_empty() || root.is_empty() || !std.path.OsPath.from_str(workspace.trim()).is_absolute() {
+                ed.status = "Set an absolute project folder in chat first."
+                ed.open = false
+                return
+            }
+            if !project_allowed(root, root, true) { ed.status = "Choose an accessible local project folder."; ed.open = false; return }
+            if root != ed.root {
+                for tab in ed.tabs {
+                    if tab.dirty { ed.status = "Finish your open edits before switching projects."; return }
+                }
+                ed.tabs.clear()
+                clear_split_view(mut ed)
+                ed.breakpoints.clear()
+                ed.watch_expression = ""
+                ed.debug_path = ""
+                ed.debug_line = 0
+                ed.root = root.clone()
+                ed.folder = root.clone()
+                ed.output = ""
+                ed.debug_exe = ""
+                ed.debug_file = ""
+                ed.tool = "Files"
+                ed.active = 0
+            }
+            ed.files = project_list(ed.root, ed.folder)
+        }
+        .Browse(path) => { ed.creating = false; ed.folder = move path; ed.files = project_list(ed.root, ed.folder) }
+        .Chat => ed.chat = !ed.chat
+        .Tab(i) => { if i < ed.tabs.len() { ed.tab_picker = EditorTabPicker {}; select_editor_tab(mut ed, i) } }
+        .File(path) => {
+            ed.tab_picker = EditorTabPicker {}
+            for i in 0..ed.tabs.len() { if ed.tabs[i].path == path { select_editor_tab(mut ed, i); return } }
+            if ed.tabs.len() >= EDITOR_TAB_LIMIT { ed.status = "Close a tab to open another file."; return }
+            let .Some(text) = project_read(ed.root, path) else { ed.status = editor_read_issue(ed.root, path); return }
+            ed.status = editor_line_issue(text)
+            if !ed.status.is_empty() { return }
+            ed.tabs.push(source_buffer(path, text))
+            select_editor_tab(mut ed, ed.tabs.len() - 1)
+        }
+        .Close => {
+            ed.tab_picker = EditorTabPicker {}
+            if ed.tabs.is_empty() { return }
+            if ed.tabs[ed.active].dirty && !confirmed { ed.discard = true; ed.status = "Unsaved changes. Save or confirm discard."; return }
+            let _ = (try ed.tabs.remove(ed.active)).ok()
+            if ed.active > 0 { ed.active -= 1 }
+            clear_split_view(mut ed)
+        }
+        .Save => {
+            if ed.tabs.is_empty() { return }
+            let index = ed.active
+            save_editor_buffer(mut ed, index)
+        }
+        other => if !ed.tabs.is_empty() { edit_source(mut ed.tabs[ed.active], move other, mut cmds) }
+    }
+}

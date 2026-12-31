@@ -1,0 +1,663 @@
+{
+  "schema": "pulse.help.v1",
+  "topics": [
+    {
+      "id": "license",
+      "title": "Review the license, find source and reset the first-launch notice",
+      "tags": ["AGPL-3.0-only", "license", "source", "agreement", "first launch"],
+      "steps": [
+        "On the first interactive launch choose Continue to open Sinus or Exit to close it. This notice adds no terms. Use Help → License and source to review GNU AGPLv3 and find matching source. See TRADEMARKS.md for Sinus and Serum IDE branding.",
+        "Continue records a local acknowledgment as sinus-agpl-3.0-v1 in agreement.txt under %LOCALAPPDATA%\\Pulse on Windows or $XDG_DATA_HOME/pulse on Linux when XDG_DATA_HOME is absolute, otherwise ~/.local/share/pulse. Close Sinus and remove only agreement.txt to show the notice again."
+      ],
+      "verify": ["After removing the marker, check that the notice appears on the next interactive launch."],
+      "errors": ["Agent help and log commands skip the notice."]
+    },
+    {
+      "id": "install",
+      "title": "Install or upgrade Sinus",
+      "tags": ["Windows", "Linux", "setup", "Pulse", "runtime", "migration"],
+      "steps": [
+        "On Windows first install the Microsoft Visual C++ v14 Redistributable (x64) from https://aka.ms/vc14/vc_redist.x64.exe.",
+        "Close Pulse and Sinus. Follow docs/upgrades.md for upgrades or README.md for a fresh install. Verify downloads against SHA256SUMS.txt from the same release. Keep the original profile directory."
+      ],
+      "verify": ["After upgrading, open Sinus under the same account and check a familiar conversation."],
+      "errors": ["If Windows reports a missing VCRUNTIME140.dll, install or repair the x64 runtime and retry."]
+    },
+    {
+      "id": "conversation",
+      "title": "Start a demo or live chat",
+      "tags": [
+        "demo",
+        "chat",
+        "CLI",
+        "setup",
+        "sign-in"
+      ],
+      "steps": [
+        "Leave Project folder blank, choose an agent, enter a prompt and press Enter for a scripted demo.",
+        "For live chat, install a supported CLI, sign in under the same OS account and restart Sinus. Enter an existing absolute path to a trusted project, choose Local or Worktrees and select an enabled participant."
+      ],
+      "verify": [
+        "If Send is disabled in main, Serum or side chat, enter a nonblank draft, check the recipient and wait for the current turn to finish. Demo replies show Demo. Check the target and mode beside the composer before sending."
+      ],
+      "errors": [
+        "For a missing CLI, check View → Toolchains and verify the executable in a fresh terminal. File → New conversation lets you change project or mode after the first successful live reply."
+      ]
+    },
+    {
+      "id": "dictation",
+      "title": "Dictate an editable prompt with the microphone",
+      "tags": ["voice", "speech", "audio", "microphone", "whisper.cpp", "Codex", "Grok", "OpenCode", "Claude Code"],
+      "steps": [
+        "Select the microphone beside the main chat send arrow. Choose Record locally to keep audio on this computer. Speak one phrase on Windows or record six seconds on Linux.",
+        "For local Linux dictation install arecord (alsa-utils) and whisper-cli on PATH. Set SINUS_WHISPER_MODEL to the absolute path of a local whisper.cpp model file and restart Sinus.",
+        "For optional paid cloud transcription install system curl and, on Linux, arecord. Set OPENAI_API_KEY for Codex, XAI_API_KEY for Grok or OPENCODE_API_KEY for OpenCode and restart Sinus. Choose Use OpenAI, Use Grok or Use OpenCode to upload six seconds to that service. API fees may apply even with a CLI subscription.",
+        "For Claude Code use local dictation in Sinus. To stream speech to Anthropic, sign in with an eligible Claude.ai subscription in the interactive Claude Code CLI, run /voice and hold Space while speaking. Release to insert text in the CLI. See https://code.claude.com/docs/en/voice-dictation."
+      ],
+      "verify": [
+        "Review and edit the transcript appended to the original draft before sending. Cancel dictation stops the local recording, transcription or upload process. Audio already sent to a provider cannot be recalled and may still incur charges."
+      ],
+      "errors": [
+        "Check default microphone access and the installed Windows speech recognizer or Linux recording tools. Check transcription access and quota if uploads fail. Uploads have a 60-second timeout and 256 KiB response cap. Keep API keys out of chat."
+      ]
+    },
+    {
+      "id": "participants",
+      "title": "Choose recipients, models and effort",
+      "tags": [
+        "broadcast",
+        "mentions",
+        "accounts",
+        "model",
+        "reasoning"
+      ],
+      "steps": [
+        "Choose participants in Agents. Use All agents to broadcast or select one tab. A leading enabled name such as @Claude followed by a space selects that agent.",
+        "Use the model control for Codex, Claude, Grok, Pi or OpenCode. Choose a listed or exact model ID. CLI default leaves reasoning effort to the CLI. Configure local inference in Pi or OpenCode first."
+      ],
+      "verify": [
+        "Check each agent's model and effort in this thread. In Edit → Preferences → Sinus set Maximum agent jobs across all projects to 1, 2 or 3. Worker limit for this project can reduce concurrency. Choose Use profile to inherit the global limit.",
+        "Check Queued and Working in Subagents. Running and queued jobs share 12 slots. If there is no room for every recipient, Sinus keeps the draft. Retry when enough slots are available."
+      ],
+      "errors": [
+        "Include the relevant passage for another agent to critique. If a request times out or was interrupted, inspect the CLI session and project files before retrying. Use the native CLI for interactive prompts."
+      ]
+    },
+    {
+      "id": "local-models",
+      "title": "Install a model and start a local Ollama chat",
+      "tags": ["View", "Models", "Hugging Face", "GGUF", "Ollama", "HF_TOKEN", "clipboard"],
+      "steps": [
+        "Install curl and start Ollama at 127.0.0.1:11434. In View → Models enter a tag such as llama3.2:1b and choose Pull tag → Confirm pull or update. This can update an installed tag. Download size is unknown.",
+        "For Hugging Face use Search GGUF → View files → Review. Choose Review pinned model card to inspect the license. Check the revision and size. Allow space for staging and another copy in Ollama. Choose Download and install. Sinus checks free staging space, file size and SHA-256 before import.",
+        "Sinus checks HF_TOKEN, its saved credential, then the hf CLI token file. Only Paste & save token reads an hf_ token from the clipboard. Remove in the account row clears only the Sinus credential."
+      ],
+      "verify": ["Cancel transfer stops the request. Refresh Installed to see what completed. New chat starts a conversation with only the chosen local Ollama model. To remove its tag, choose Remove beside the model, verify the installed ID and choose Confirm removal. Ollama can keep cached or shared layers."],
+      "errors": ["GGUF verification needs certutil on Windows or sha256sum on Linux. Clipboard saving requires Windows PowerShell and Credential Manager or Linux secret-tool, an unlocked Secret Service keyring and wl-paste or xclip. Check access to restricted repositories on Hugging Face."]
+    },
+    {
+      "id": "usage",
+      "title": "Check token usage and account limits",
+      "tags": ["View", "Usage", "cost", "quota", "billing", "credits", "Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "Aorta", "Pi", "OpenCode", "OpenRouter"],
+      "steps": [
+        "Open View → Usage. Select Refresh limits to query the local signed-in Codex CLI manually. Claude windows appear when its CLI reports them during live chat.",
+        "For Grok check the usage dashboard or xAI API billing. For Cursor use usage and spending limits. For Copilot use GitHub billing and budgets. For Devin check workspace plans and billing.",
+        "For Aorta check the account of its configured provider. For Pi and OpenCode use the provider before the first slash in the model ID. Check OpenRouter activity for openrouter routes and the OpenCode console for opencode or opencode-go. For unknown routes or defaults check the CLI configuration."
+      ],
+      "verify": ["Token totals do not measure account quota. Use the latest cumulative Claude report per session. Cached input and reasoning output are included. USD amounts are estimates. Demo turns are excluded."],
+      "errors": ["Missing or expired windows leave remaining quota unknown. After switching accounts refresh Codex or wait for a new Claude report. Check the signed-in dashboard directly. Missing counters or ambiguous replays can leave token totals unknown."]
+    },
+    {
+      "id": "worktrees",
+      "title": "Locate agent changes in the correct checkout",
+      "tags": [
+        "git",
+        "branch",
+        "HEAD",
+        "local",
+        "worktree"
+      ],
+      "steps": [
+        "Choose Local to share the entered folder. For Worktrees, commit the files agents should see. Before the first turn choose an existing local base branch or full commit ID. An empty field uses the current branch. A commit ID sets the starting revision with the current branch as the local merge destination.",
+        "Run git worktree list and locate pulse/<thread-uuid>/<agent>. Inspect its folder directly or use its path in a new thread."
+      ],
+      "verify": [
+        "Serum and its terminal operate in the original project. Uncommitted work stays in its checkout. For a child task, check the separate assignment checkout and its owner."
+      ],
+      "errors": [
+        "Check Git on PATH, a commit at HEAD and write access to the repository's parent. Deleting a conversation leaves its branches and worktrees in place."
+      ]
+    },
+    {
+      "id": "child-assignments",
+      "title": "Delegate a child task and follow its report in Subagents",
+      "tags": ["subagent", "child", "task", "assignment", "parent", "scope", "dependencies", "blockers", "queue", "workers", "stop", "retry", "restart"],
+      "steps": [
+        "Open a project conversation. Select Agents and side tabs → Subagents → Assign a child task. Choose an installed enabled agent. Fill in Task scope and Success criteria. Select Requires for any prerequisite assignments in this parent.",
+        "Choose Assign task. Ready assignments start immediately. Blocked tasks wait for parent approval of every prerequisite. Enable Start on final approval when assigning for an automatic first run or choose Start assignment manually once approved.",
+        "Open the child conversation and check its report and files. Select Passed, Failed or Not applicable under Parent check result. Enter up to 4,000 bytes of evidence. Approve run accepts a passing or inapplicable check for that run. Return findings requests changes. Use Retry this child after reviewing the checkout.",
+        "To cancel a child attempt, choose Stop run, check the run number and confirm. Keep running dismisses the request. Check files and the CLI session before choosing Retry this child for a failed, cancelled or interrupted assignment."
+      ],
+      "verify": [
+        "Each child has one owner and its own conversation. Local shares the project files. Worktrees creates a separate assignment checkout. Retrying updates the existing parent report. Use --agent-log --event turn --id N --run N to inspect the child conversation ID and attempt."
+      ],
+      "errors": [
+        "Reopen the assignment if its parent turn changed. Restore the original project, agent, model and effort if the target changed. An interrupted assignment requires manual retry. A stopped process can leave edits on disk."
+      ]
+    },
+    {
+      "id": "worktree-review",
+      "title": "Review, return findings and merge an approved local revision",
+      "tags": ["worktree", "child", "git", "approval", "merge", "cleanup", "conflict", "fast-forward"],
+      "steps": [
+        "Commit the agent's edits. Choose Review for the owner’s worktree and verify the path, owner revision, destination branch, base revision and diff. For a child, enter findings, choose Return findings and then Retry this child to have the owner address them.",
+        "Run the project checks you need. Choose Approve this revision, then Merge approved revision into the displayed base. Verify that the base now includes the owner commit.",
+        "Choose Remove merged checkout · keep branch only after confirming integration."
+      ],
+      "verify": ["Review up to 128 KiB of diff. Check the owner and base revisions again after any change. A local fast-forward requires clean checkouts and git diff --check. Approval of the child report and the Git revision are separate decisions."],
+      "errors": ["Check out the base branch in the original project. If histories diverged, integrate the base in the owner checkout, resolve conflicts there, commit and repeat review."]
+    },
+    {
+      "id": "threads",
+      "title": "Find, rename, fork or archive conversations and track runs",
+      "tags": [
+        "threads",
+        "active",
+        "waiting",
+        "filters",
+        "pin"
+      ],
+      "steps": [
+        "Open Threads and search titles, paths or messages. Star a thread or mark it as needing your reply.",
+        "Choose Thread actions (…) on a thread, then Rename and Save, Fork, or Archive. A fork copies saved history and settings and starts fresh agent sessions. Use Parent to open the original if it still exists. In Archived choose Restore to return a thread to its group.",
+        "Open Active for queued, working and recently finished runs. In Custom view name and save status, project, agent and text filters."
+      ],
+      "verify": [
+        "Select a run to open its conversation. All agents shows all participants' replies."
+      ],
+      "errors": [
+        "Wait for a pending turn to finish before sending again in its thread. Cancel scheduled and paused prompts and finish active turns before archiving. Forks exclude the unsent draft, running jobs and existing worktrees."
+      ]
+    },
+    {
+      "id": "context",
+      "title": "Pin saved files and thread instructions",
+      "tags": [
+        "pins",
+        "context",
+        "instructions",
+        "secrets",
+        "skills"
+      ],
+      "steps": [
+        "Open Context in the destination thread. Set Thread instructions. Browse project files, preview a readable text file of at most 64 KiB and choose Pin this file. Use Unpin to remove it.",
+        "Use Pin by path for a known file. For one separate local folder, paste its absolute path and choose Allow folder access. Revoke folder access, switching threads or restart ends approval. Check excerpts before sending."
+      ],
+      "verify": [
+        "Each send includes up to 2 KiB of instructions and 2 KiB from each of four saved pins. Worktrees uses each agent’s checkout for project pins. Every agent uses the shared copy for approved linked pins. Check for skipped or truncated excerpts."
+      ],
+      "errors": [
+        "Missing files, hidden paths and many credential filenames are skipped. Changing projects clears pins. Remove from thread stops adding a selected skill."
+      ]
+    },
+    {
+      "id": "side-panel",
+      "title": "Use a side chat, terminal, page or file search",
+      "tags": [
+        "side",
+        "tabs",
+        "terminal",
+        "files",
+        "page",
+        "browser"
+      ],
+      "steps": [
+        "Choose Agents and side tabs → New side tab. Pick Side chat, Terminal, Page or Files. Project searches and misses stay local. To open a full HTTP or HTTPS address, choose Open in browser. Pressing Enter keeps the address in Sinus.",
+        "New side chat creates a separate history with the main thread's project and agent choices. Switch thread selects another conversation.",
+        "Choose New side tab → Terminal again for an independent shell. Verify the project folder in each numbered terminal. Switching tabs keeps each session open. Close current tab ends that tab's shell."
+      ],
+      "verify": [
+        "Check the destination above the side composer. New side chats inherit agent choices and project settings. Verify instructions and pin files again before sending. Local chats share the folder. A new Worktrees chat gets a fresh worktree ID."
+      ],
+      "errors": [
+        "Refresh project files after creating files and narrow the search when results are truncated."
+      ]
+    },
+    {
+      "id": "schedule",
+      "title": "Schedule and recover one-time or recurring prompts",
+      "tags": [
+        "scheduled",
+        "pause",
+        "dispatch",
+        "retry",
+        "delay"
+      ],
+      "steps": [
+        "Use an enabled installed agent in a live project conversation. For delegated child rooms use Subagents instead. In Scheduled enter up to 24,000 bytes and a delay of 1–525,600 whole minutes. Omit leading @ and a lone hyphen. For repeats set an interval in the same range and 2–100 total sends. Optionally specify one line up to 160 bytes as the exact successful reply that stops future sends.",
+        "For one send, leave Repeat every blank and Total sends at 1. Choose Review schedule. Check the destination, model, effort, timing, run count, reply check and prompt, then choose Confirm schedule.",
+        "Keep Sinus open. Pause holds future sends. Approve and send now immediately queues a send and continues any remaining repeats. Cancel schedule and recreate it to defer delivery."
+      ],
+      "verify": [
+        "Sent counts queued prompts. Check each run's outcome. A successful live reply whose trimmed text equals the check stops future sends. Check pending means the reply differed. Repeats count from the last actual queue time and skip missed intervals. Every restored pending schedule pauses on startup, including future deliveries."
+      ],
+      "errors": [
+        "Approve and send now sends one prompt immediately and continues remaining repeats. To defer, cancel and reschedule. Cancellation stops future sends. Verify it was saved and check queued work separately.",
+        "A busy conversation, changed target or unavailable agent pauses dispatch. Restore the original settings before approval. After Failed to queue, Outcome unknown after restart or Dispatch interrupted, inspect the conversation and CLI session before creating a new schedule."
+      ]
+    },
+    {
+      "id": "space",
+      "title": "Create documents and review an area",
+      "tags": [
+        "space",
+        "page",
+        "slides",
+        "sheet",
+        "PNG",
+        "image",
+        "site",
+        "meeting",
+        "comments"
+      ],
+      "steps": [
+        "Choose Space → + Create, pick a type and title, then Edit → Save edits. Create item inside a Space groups related documents. Use project-relative PNG paths for images and slides.",
+        "Mark a line with +, comment on a sheet, or drag a rectangle on an image. Post Comment, reply, resolve or reopen.",
+        "Select the discussion, Choose agent, then Open in composer. Review the draft before sending."
+      ],
+      "verify": [
+        "Open in composer references the PNG by path. For Codex in the image project, Attach selection only crops a marked rectangle. Attach entire PNG shares all pixels, including those outside the selection. Review the destination, comments and draft before sending."
+      ],
+      "errors": [
+        "Keep the PNG available and select Reload image after changing it. Previews support up to 16 MiB and 8,388,608 pixels."
+      ]
+    },
+    {
+      "id": "blood",
+      "title": "Set up the pinned Blood compiler",
+      "tags": [
+        "toolchains",
+        "compiler",
+        "guidance",
+        "setup"
+      ],
+      "steps": [
+        "Select Set up Blood to check the compiler and guide. On x86-64 Windows and Linux Sinus can download Blood 0.0.28, verify its archive digest and extract it into the Sinus data folder.",
+        "Use Enable Blood or Blood enabled to toggle the paths supplied to agents in this thread."
+      ],
+      "verify": [
+        "Verify the compiler and skill locations in setup."
+      ],
+      "errors": [
+        "For installation problems check curl and tar. Native Windows compilation also needs LLVM, Visual Studio C++ Build Tools and a Windows SDK."
+      ]
+    },
+    {
+      "id": "aorta",
+      "title": "Chat with Aorta and review edits",
+      "tags": [
+        "aorta",
+        "Blood",
+        "interactive",
+        "approvals"
+      ],
+      "steps": [
+        "On Windows x64 with Aorta 0.3.0 installed, enter a trusted project containing package.blood or workspace.blood. Choose Local, enable Agents → Aorta and open the Aorta tab.",
+        "Check the project, choose Start chat to run aorta chat, then enter one line at the latest chat prompt. Review each proposed change and choose Apply edit or Decline edit. Use /exit or Stop chat to finish."
+      ],
+      "verify": [
+        "Aorta uses the configured provider. Live chat can send code and compiler output and incur charges."
+      ],
+      "errors": [
+        "Aorta runs in its dedicated Local tab. Switching threads or projects ends the session. The former Artery folder can still contain aorta.exe. For a legacy adapter named Aorta, rename only its registration to Aorta custom in harnesses.json, preserve its executable and arguments and restart. Check duplicate names or changed commands if offline."
+      ]
+    },
+    {
+      "id": "editor",
+      "title": "Open, edit, recover and save files",
+      "tags": [
+        "Serum",
+        "files",
+        "Ctrl+S",
+        "recovery",
+        "conflict"
+      ],
+      "steps": [
+        "Open View → Serum IDE → Files. Choose a file or navigate to a destination and use New file; creation writes an empty file immediately.",
+        "Use Ctrl+Page Up or Ctrl+Page Down to cycle through tabs. Ctrl+Shift+E searches open paths. Use arrows, Page Up or Page Down and Enter. Split editor compares two tabs. With two or more open tabs, Split this file shows one shared draft at two positions. Click a pane to edit there."
+      ],
+      "verify": [
+        "A dot marks dirty tabs. Serum accepts regular UTF-8 files up to 1 MiB and 30,000 lines with consistent LF or CRLF endings, with up to 64 open tabs."
+      ],
+      "errors": [
+        "If the disk version changed, preserve your edits separately, reopen, reconcile and save. Refresh updates only the listing. Review recovered buffers in Changes. Preserve editor-drafts.json if recovery fails."
+      ]
+    },
+    {
+      "id": "find",
+      "title": "Find declarations and replace text",
+      "tags": [
+        "search",
+        "outline",
+        "headings",
+        "replace"
+      ],
+      "steps": [
+        "Open Find on the active file. Leave the query empty to list declarations, headings or sections. Enter text and select a matching line.",
+        "Enter exact spelling and replacement, then choose Replace all → Confirm replace all. An empty replacement deletes matches."
+      ],
+      "verify": [
+        "Find reads the active buffer, ignores ASCII case and displays the first 100 matching lines. Review Changes before saving replacements."
+      ],
+      "errors": [
+        "If a search result is unchanged, check capitalization. Replacement matches literal, case-sensitive text on individual lines."
+      ]
+    },
+    {
+      "id": "intelligence",
+      "title": "Use language servers and review workspace edits",
+      "tags": [
+        "LSP",
+        "F12",
+        "Shift+F12",
+        "F2",
+        "Ctrl+Space",
+        "rename",
+        "completions",
+        "code-actions"
+      ],
+      "steps": [
+        "Install the language server on PATH or set up Blood. Open a trusted file, use Ctrl+Space for local suggestions, F12 for a definition or Shift+F12 for references. Manual commands can start a server with background sync off.",
+        "Use F2 → Preview symbol rename or Edit → Code actions. Inspect each target, choose Apply workspace edit and save affected tabs. Preview spelling matches searches open code tabs for exact spellings.",
+        "Enable Local language servers in Preferences for background synchronization. Use Edit → Intelligence for symbol searches."
+      ],
+      "verify": [
+        "Trusted servers can read unsaved text. Review workspace edits in 20-line pages. All files must fit within 64 tabs and 16 MiB of combined original and edited text. Serum checks the buffers and disk versions before applying. Save each tab to persist changes."
+      ],
+      "errors": [
+        "Request a fresh preview after a target changes. Reopen Rename symbol and use Undo last workspace edit while all affected tabs still match the applied text. Save the restored tabs to persist the undo."
+      ]
+    },
+    {
+      "id": "terminal",
+      "title": "Run the project shell",
+      "tags": [
+        "terminal",
+        "shell",
+        "history",
+        "interrupt",
+        "Ctrl+Backtick"
+      ],
+      "steps": [
+        "Choose View → Terminal or press Ctrl+Backtick. Check the working directory, then press Enter to run a command. Up and Down browse the last 100 commands. Choose Previous terminal page or Next terminal page to browse output. Drag across output and press Ctrl+C to copy selected text.",
+        "Hide or pop out the terminal to preserve the shell. Choose Interrupt command for a running job. Open terminal in a separate window supports full-screen and interactive programs."
+      ],
+      "verify": [
+        "Each side Terminal tab has its own shell. Popping out the Serum terminal keeps its current shell. Preferences → Serum IDE → Terminal shell applies to new sessions."
+      ],
+      "errors": [
+        "Restart terminal after changing shells. A separate Linux console needs a desktop terminal and setsid."
+      ]
+    },
+    {
+      "id": "tools",
+      "title": "Format, lint, check and test",
+      "tags": [
+        "formatter",
+        "linter",
+        "check",
+        "test",
+        "diagnostics",
+        "output"
+      ],
+      "steps": [
+        "In a trusted project, choose Edit → Format document or highlight code and choose Format selection. Install the formatter listed in View → Toolchains. Use project-local Prettier for web files, Ruff or Black for Python, gofmt for Go, rustfmt for Rust and clang-format for C or C++.",
+        "Use Prettier or clang-format for CLI selection formatting. For a capable language server choose Edit → Format document with LSP or Format selection with LSP. Inspect Changes in the buffer and save.",
+        "Open a file and choose Preferences → Serum IDE. Under the language name choose Tab or 2, 4 or 8 spaces. Use editor restores inheritance. The Tab key and LSP formatting share this choice across projects. External formatters follow their own rules.",
+        "Save all dirty tabs before Lint, Check or Test. Select the intended source or manifest, run the action and inspect Output."
+      ],
+      "verify": [
+        "Language and project determine the command. Python Check compiles the active source for syntax errors and Test runs unittest discovery. Local tooling can execute project code."
+      ],
+      "errors": [
+        "Restart after PATH changes. Check and Test have a five-minute limit. Use Terminal for unsupported runners, complete logs or custom flags."
+      ]
+    },
+    {
+      "id": "debug",
+      "title": "Set breakpoints and inspect locals",
+      "tags": [
+        "DAP",
+        "F5",
+        "debugpy",
+        "lldb-dap",
+        "console",
+        "debugger"
+      ],
+      "steps": [
+        "Save all tabs in a trusted project. For Python install debugpy in the selected interpreter. For C/C++ install lldb-dap and compile with symbols to a sibling executable with the source basename. For Blood choose Build with symbols.",
+        "Toggle a gutter breakpoint, press F5, verify the target and select Start debugging. Select a stopped stack frame for Locals, step or Continue, then Stop.",
+        "For supported console targets choose Launch console debugger or Launch debugger and control it in the external console."
+      ],
+      "verify": [
+        "Debugging runs project code with your permissions. A dot marks a breakpoint and an arrow marks the stopped line. Breakpoints apply to one file at a time."
+      ],
+      "errors": [
+        "Rebuild native targets after source edits. Python debugpy must be importable in isolated mode. Check adapter, symbols and target when startup fails."
+      ]
+    },
+    {
+      "id": "source-control",
+      "title": "Review saved changes and commit locally",
+      "tags": [
+        "git",
+        "diff",
+        "stage",
+        "unstage",
+        "commit"
+      ],
+      "steps": [
+        "Save the files. Open View → Source Control and verify project path and branch. Select a file under Changes to see its diff against the index.",
+        "Stage or Unstage files, inspect the entire Staged changes list, enter a message and choose Commit staged… → Confirm commit."
+      ],
+      "verify": [
+        "The local commit includes all staged files, including files staged outside Sinus. Refresh changes and inspect the commit."
+      ],
+      "errors": [
+        "For an unexpected diff, check the project, worktree, branch and save state."
+      ]
+    },
+    {
+      "id": "merge-conflicts",
+      "title": "Resolve Git conflicts in Serum",
+      "tags": ["git", "merge editor", "markers", "current", "incoming", "both", "three-pane", "stage", "source control"],
+      "steps": [
+        "Open the conflicted file. For each block, choose Accept Current Change, Accept Incoming Change or Accept Both Changes. Review the unsaved draft, edit as needed and save.",
+        "For a three-pane comparison of a UTF-8 file up to 1 MiB, choose Compare Changes at a conflict or Resolve in Merge Editor on the toolbar. Alternatively, open View → Source Control and select the filename under Merge Changes. Read the labels above Incoming on the left and Current on the right. Review Result below.",
+        "Use Previous and Next to move between conflicts. Take Incoming, Take Current and Take Both affect the selected block. Take All Incoming and Take All Current apply across the file. Edit Result or use Undo and Redo. Cancel discards the merge draft.",
+        "When all markers are gone, Accept Merge puts Result in the unsaved editor draft. Review the file in Serum. Use Undo merge change or Redo merge change if needed. Choose Save to write the file.",
+        "Saving leaves the file unstaged. In View → Source Control, choose Preview beside the file under Merge Changes or Reload file in an open preview. Inspect the saved result and choose Stage this file."
+      ],
+      "verify": [
+        "Inspect the saved diff, compare surrounding edits and check the staged list before committing."
+      ],
+      "errors": [
+        "Preserve unsaved work first. If the repository or disk file changed, reopen the conflict and review the new contents. Use a local Git tool for binary conflicts or files outside the editor limits."
+      ]
+    },
+    {
+      "id": "github",
+      "title": "Inspect GitHub activity and preview remote writes",
+      "tags": [
+        "gh",
+        "issues",
+        "PR",
+        "pull-request",
+        "reviews",
+        "actions"
+      ],
+      "steps": [
+        "Open View → GitHub and verify the project. Local changes and Commits use Git. For Overview, Pull requests, Issues and Actions, install gh and authenticate with gh auth login.",
+        "Create, comment, close or reopen by number. To create a PR select distinct published head and destination base branches. In Pull requests expand a row and choose Load patch. Use More lines to inspect the diff. Choose Comment on line for a right-side inline comment, Approve, Request changes, Review comment or Merge.",
+        "In Actions expand the workflow run and choose Load logs. Check the repository, run number and status before choosing Rerun or Cancel run.",
+        "Choose Preview change, inspect the action, GitHub.com repository, item or branches, reviewed head and text. Use Back to editing or Cancel, or Confirm and send to GitHub to submit."
+      ],
+      "verify": [
+        "Check gh auth status before submitting. Refresh and inspect the resulting item. Comment posts an ordinary conversation reply. Merge requests a merge commit matching the reviewed head. Rerun and Cancel run affect GitHub Actions remotely."
+      ],
+      "errors": [
+        "Check git remote -v and repository permissions on lookup failure. If submission times out, inspect the remote item before retrying."
+      ]
+    },
+    {
+      "id": "appearance",
+      "title": "Manage agent extensions, fonts and themes",
+      "tags": [
+        "catalog",
+        "themes",
+        "fonts",
+        "skills",
+        "MCP",
+        "plugins"
+      ],
+      "steps": [
+        "Choose Extensions → Installed → Rescan for local agent skills, plugins and connectors. Manage their installation and authorization in the host CLI.",
+        "Under Fonts choose Regular, Bold, Italic or Bold Italic when the matching static face exists. Install and apply downloads the face and license notices. Switch to another face before Remove from cache. Montserrat is the fallback."
+      ],
+      "verify": [
+        "Check the active theme and font in the UI. Catalog browsing caches public metadata."
+      ],
+      "errors": [
+        "Cached entries can remain when a source fails. Confirm each local registration and its permissions in its host CLI."
+      ]
+    },
+    {
+      "id": "marketplace",
+      "title": "Install Serum packages and import Open VSX contributions",
+      "tags": [
+        "extensions",
+        "VSIX",
+        "OpenVSX",
+        "snippets",
+        "themes",
+        "manifest"
+      ],
+      "steps": [
+        "In Serum → Extensions → Open folder, place a local package at extensions/<name>/plasma.json and choose Reload.",
+        "Under View → Marketplace → Browse, search Open VSX and inspect publisher, ID, version and license. Choose Review install… then Confirm install to download the selected version.",
+        "Open Import preview, or choose Import VS Code extension and enter the unpacked folder containing package.json. Review supported contributions, then choose Install converted themes and snippets."
+      ],
+      "verify": [
+        "Search sends the query to Open VSX. Manifest preview and theme/snippet conversion leave extension code inactive. Check inserted snippets in Changes. Imported themes map supported scopes and semantic colors to Serum token roles. The active line retains syntax colors and Find highlights. Rules requiring language-server token modifiers are skipped."
+      ],
+      "errors": [
+        "For a missing package verify the manifest, folder depth and commands, then Reload. Serum loads up to 64 packages with up to 32 commands and 32 themes per package."
+      ]
+    },
+    {
+      "id": "extension-command",
+      "title": "Approve a trusted extension command once",
+      "tags": [
+        "Node.js",
+        "CommonJS",
+        "ESM",
+        "privacy",
+        "unsaved",
+        "permissions"
+      ],
+      "steps": [
+        "Install Node.js 22.5 or newer. In import preview choose Review… beside a command and check its source, command ID and active file.",
+        "Save and close tabs to exclude them. Approval shares all open project tabs, including unsaved text, up to 3 MiB combined. Choose Cancel or Trust and run once.",
+        "Add next permits up to eight reviewed commands in one 30-second activation. Check their order and confirm the displayed count. Approval runs a fresh local Node process with full user permissions. It can write files, launch programs and use the network. Inspect Changes across all affected tabs before saving."
+      ],
+      "verify": [
+        "Returned edits apply to open buffers as one batch. Each new run requires approval. Choose Show file diagnostics for Problems or Show hover at caret for Intelligence. Allow static text panel displays formatted text. For local show/hide buttons, select Allow an interactive panel proposal. After the command runs, reopen Import, review the markup and choose Open this panel once or Dismiss panel. For a browser-only extension, choose Review under Browser commands. Check the entry, command ID and source, then choose Run this browser command once. The limited script can display a message or a local panel."
+      ],
+      "errors": [
+        "Discarding a buffer edit cannot reverse direct filesystem or process effects. For module-loading failures check the .cjs/.mjs entry or package.json type."
+      ]
+    },
+    {
+      "id": "layout",
+      "title": "Arrange panes and use keyboard controls",
+      "tags": [
+        "preferences",
+        "window",
+        "layout",
+        "shortcuts",
+        "help",
+        "F1"
+      ],
+      "steps": [
+        "Open Edit → Preferences (Ctrl+,) for editor font size, indentation, ligatures, automatic suggestions, tooltips and window settings.",
+        "Serum uses Fira Code with ligatures and Powerline symbols. Disable Programming ligatures to use Fira Mono without Powerline symbols. Nerd Fonts are optional downloads under Extensions → Fonts.",
+        "Use View in Serum to move or pop out the sidebar, chat or terminal. Redock a pane or Reset layout. For docked chat select Show chat with a window at least 980 points wide.",
+        "Default shortcuts include F1 for Help, Esc to close a panel, Ctrl+B for the sidebar, F11 for full screen, and Alt+Left and Alt+Right for navigation history. Alt+F/E/V/H opens File/Edit/View/Help.",
+        "Edit → Preferences → Keyboard shortcuts lets you reassign Help, Preferences and the sidebar to their defaults, F6, F7, F8 or Off. Free a used key before reassigning it. Reset shortcuts restores all three default keys."
+      ],
+      "verify": [
+        "In Preferences → Serum IDE, choose Language, a literal Tab or 2, 4 or 8 spaces. Wrap long lines continues source lines at the pane edge without changing file contents. Show whitespace marks spaces and tabs in inactive lines and previews. The active line counts spaces, tabs and trailing whitespace."
+      ],
+      "errors": [
+        "If docked chat is hidden, use the Standard or Wide size preset and enable Chat beside the editor."
+      ]
+    },
+    {
+      "id": "privacy",
+      "title": "Protect local records and review outgoing data",
+      "tags": [
+        "privacy",
+        "storage",
+        "backups",
+        "billing",
+        "deletion",
+        "credentials"
+      ],
+      "steps": [
+        "Use one instance at a time. Close Sinus before backing up %LOCALAPPDATA%\\Pulse on Windows or $XDG_DATA_HOME/pulse on Linux when XDG_DATA_HOME is absolute. The Linux fallback is ~/.local/share/pulse.",
+        "Keep pulse-history.json and editor-drafts.json private. History stores plain-text messages, drafts, paths, session IDs, settings, pins, schedules and Space content. Recovered editor drafts include unsaved text and originals.",
+        "Review recipients, thread instructions, pin excerpts and project access before live sends. Prompts can appear in process arguments. Keep credentials in provider sign-in flows."
+      ],
+      "verify": [
+        "Each CLI controls permissions, network requests and billing. A broadcast can disclose content to multiple providers. Worktrees share the user's permissions."
+      ],
+      "errors": [
+        "Deleting a conversation removes the Sinus record. CLI histories, provider records, project files and Git worktrees have separate lifetimes."
+      ]
+    },
+    {
+      "id": "updates",
+      "title": "Check for Sinus updates",
+      "tags": ["update", "release", "version", "GitHub"],
+      "steps": [
+        "Choose Help → Check for updates to query the public stable releases of CoreyRo/Sinus without authentication.",
+        "Choose Open releases to open the official GitHub Releases page in your browser and install manually if desired."
+      ],
+      "verify": ["Checks run only on request. Sinus does not install updates automatically."],
+      "errors": ["If the check fails, check your connection and retry."]
+    },
+    {
+      "id": "diagnostics",
+      "title": "Read local agent help and recent diagnostic events",
+      "tags": [
+        "help",
+        "diagnostics",
+        "log",
+        "events",
+        "troubleshooting",
+        "offline"
+      ],
+      "steps": [
+        "Choose Help → Agent guide or run Sinus.exe --agent-help [query]. Omit the optional query for the full JSON guide. On Linux use sinus with the same arguments.",
+        "Run Sinus.exe --agent-log [component] to read the latest 30 valid events by default. Choose a limit from 1 to 1000 with --limit 100, for example. Combine --event, --result, --session, --id and --run filters. Try --event credentials, models --event model --result failed or --event usage --result missing.",
+        "Match session, correlation_id and run_id for child retries. Check dropped_before in an unfiltered window for missed writes. Set SINUS_AGENT_LOG=0 before launch to turn off new diagnostic writes."
+      ],
+      "verify": [
+        "Diagnostics use structured event fields and exclude arbitrary text. The log lives in the Sinus data directory and rotates to events.jsonl.1 at 1 MiB."
+      ],
+      "errors": [
+        "For missing matches remove the component filter. Use the native CLI session and saved project files to investigate interrupted provider actions."
+      ]
+    }
+  ]
+}

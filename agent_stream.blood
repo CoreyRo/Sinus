@@ -1,0 +1,244 @@
+namespace pulse
+
+priv struct AgentOutput {
+    stdout: str = "", partial: str = "", status: std.sys.Exit = .Code { code: 1 },
+    timed_out: bool = false, cancelled: bool = false, failed: bool = false
+}
+
+priv struct AgentPreview {
+    text: str = "", partial: str = "", new_block: bool = true, dirty: bool = false, next_send: u64 = 0, line_start: u64 = 0
+}
+
+// Only display text blocks authored by the assistant. Tool arguments, output, errors,
+// environment, reasoning and unrecognized events never become a preview.
+priv fn agent_preview_event(agent: str, line: str, mut preview: AgentPreview) fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(line)
+    let .Some(event) = docs.next_doc()? else { return }
+    if !docs.at_end() { return }
+    let kind = event.str_or("type", "")?
+    let value = ""
+    let append = false
+    let tool = false
+    if agent == "Codex" && (kind == "item.started" || kind == "item.updated" || kind == "item.completed") {
+        let item = event.field("item")?
+        let item_type = item.str_or("type", "")?
+        if item_type == "agent_message" { value = item.str_or("text", "")? }
+        else if item_type == "command_execution" || item_type == "mcp_tool_call" || item_type == "file_change" || item_type == "web_search" {
+            tool = true
+            value = if kind == "item.completed" { "Tool finished." } else { "Using a tool…" }
+        }
+    } else if agent == "Claude" && kind == "assistant" {
+        let message = event.field("message")?
+        if message.str_or("role", "assistant")? != "assistant" { return }
+        value = pi_text(message)?
+        if value.is_empty() {
+            let content = message.field("content")?
+            loop {
+                let .Some(block) = content.next_elem()? else { break }
+                if block.str_or("type", "")? == "tool_use" { tool = true; value = "Using a tool…"; break }
+            }
+        }
+    } else if agent == "Claude" && kind == "control_request" {
+        if event.field("request")?.str_or("subtype", "")? == "can_use_tool" {
+            tool = true
+            value = "CLI requested tool approval."
+        }
+    } else if agent == "Claude" && kind == "user" {
+        let content = event.field("message")?.field("content")?
+        loop {
+            let .Some(block) = content.next_elem()? else { break }
+            if block.str_or("type", "")? == "tool_result" {
+                tool = true
+                value = if block.bool_or("is_error", false)? { "Tool failed." } else { "Tool finished." }
+                break
+            }
+        }
+    } else if agent == "Claude" && kind == "stream_event" {
+        let update = event.field("event")?
+        let subtype = update.str_or("type", "")?
+        if subtype == "content_block_start" {
+            let block = update.field("content_block")?
+            let block_type = block.str_or("type", "")?
+            if block_type == "text" { preview.new_block = true; value = block.str_or("text", "")? }
+            else if block_type == "tool_use" { tool = true; value = "Using a tool…" }
+        } else if subtype == "content_block_delta" {
+            let delta = update.field("delta")?
+            if delta.str_or("type", "")? == "text_delta" { value = delta.str_or("text", "")?; append = true }
+        }
+    } else if agent == "OpenCode" && (kind == "text" || kind == "tool_use") {
+        let part = event.field("part")?
+        let part_type = part.str_or("type", "")?
+        if kind == "text" && part_type == "text" { value = part.str_or("text", "")? }
+        else if kind == "tool_use" && part_type == "tool" {
+            tool = true
+            let status = if (try part.field("state")) is .Ok(state) { state.str_or("status", "")? } else { "" }
+            value = match status { "completed" => "Tool finished.", "error" => "Tool failed.", _ => "Using a tool…" }
+        }
+    } else if agent == "Pi" {
+        if kind == "tool_execution_start" || kind == "tool_execution_update" { tool = true; value = "Using a tool…" }
+        else if kind == "tool_execution_end" {
+            tool = true
+            value = if event.bool_or("isError", false)? { "Tool failed." } else { "Tool finished." }
+        }
+        else if kind == "message_update" {
+            let message = event.field("message")?
+            if message.str_or("role", "")? != "assistant" { return }
+            let delta = event.field("assistantMessageEvent")?
+            let subtype = delta.str_or("type", "")?
+            if subtype == "text_start" { preview.new_block = true }
+            else if subtype == "text_delta" { value = delta.str_or("delta", "")?; append = true }
+        } else if kind == "message_end" {
+            let message = event.field("message")?
+            if message.str_or("role", "")? == "assistant" { value = pi_text(message)? }
+        }
+    }
+    if value.is_empty() { return }
+    if tool { preview.text = move value; preview.dirty = true; return }
+    if !append || preview.new_block { preview.partial = "" }
+    preview.new_block = false
+    let room = 8192 - preview.partial.len()
+    let end = value.floor_char_boundary(std.num.min(room, value.len()))
+    if end > 0 {
+        preview.partial.push(value[0..end])
+        preview.text = preview.partial.clone()
+        preview.dirty = true
+    }
+}
+
+priv fn agent_preview_lines(agent: str, bytes: std.bytes.Bytes, offset: u64, eof: bool, mut preview: AgentPreview) {
+    if agent != "Codex" && agent != "Claude" && agent != "OpenCode" && agent != "Pi" { return }
+    for i in offset..bytes.len() {
+        if bytes.byte(i) != 10 { continue }
+        if i - preview.line_start <= 262144 {
+            let line = bytes.to_str_range(preview.line_start, i) ?? ""
+            agent_preview_event(agent, line, mut preview) ?? ()
+        }
+        preview.line_start = i + 1
+    }
+    if eof && preview.line_start < bytes.len() && bytes.len() - preview.line_start <= 262144 {
+        let line = bytes.to_str_range(preview.line_start, bytes.len()) ?? ""
+        agent_preview_event(agent, line, mut preview) ?? ()
+    }
+}
+
+priv fn agent_stop_requested(stops: std.sync.Channel<StopRun>, id: u64, run: u64) -> bool {
+    loop {
+        let .Ok(stop) = stops.try_recv() else { return stops.is_closed() }
+        if !stop.permit && stop.id == id && stop.run == run { return true }
+    }
+}
+
+// Once a JSONL transcript outgrows the raw buffer, preserve every frame the
+// final response, usage and session parsers consume. Unrecognized frames stay.
+priv fn agent_transient_frame(agent: str, line: str, mut session: str) -> bool fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(line)
+    let .Some(event) = docs.next_doc()? else { return false }
+    if !docs.at_end() { return false }
+    let kind = event.str_or("type", "")?
+    if agent == "Claude" { return kind == "stream_event" || kind == "assistant" || kind == "user" }
+    if agent == "Pi" {
+        return kind == "message_update" || kind == "tool_execution_update" || kind == "tool_execution_end" || kind == "tool_execution_start"
+    }
+    if agent == "Codex" {
+        if kind != "item.started" && kind != "item.updated" && kind != "item.completed" { return false }
+        let item = event.field("item")?.str_or("type", "")?
+        if item == "agent_message" { return kind != "item.completed" }
+        return item == "command_execution" || item == "file_change" || item == "mcp_tool_call" ||
+            item == "web_search" || item == "reasoning"
+    }
+    if agent == "OpenCode" {
+        let id = event.str_or("sessionID", "")?
+        if !id.is_empty() && id != session { session = move id; return false }
+        return kind == "tool_use" || kind == "reasoning" || kind == "step_start"
+    }
+    false
+}
+
+priv const AGENT_RESULT_LIMIT: u64 = 16777216
+priv const AGENT_STREAM_LIMIT: u64 = 67108864
+
+priv fn agent_retain_frames(agent: str, mut bytes: std.bytes.Bytes, end: u64, mut kept: std.bytes.Bytes, mut session: str) -> bool {
+    let start: u64 = 0
+    for i in 0..end {
+        if bytes.byte(i) != 10 && i + 1 < end { continue }
+        let stop = if bytes.byte(i) == 10 { i } else { i + 1 }
+        let .Ok(line) = try bytes.to_str_range(start, stop) else { return false }
+        if !(agent_transient_frame(agent, line, mut session) ?? false) {
+            if kept.len() + i + 1 - start > AGENT_RESULT_LIMIT { return false }
+            kept.push_str(line)
+            if stop == i { kept.push_byte(10) }
+        }
+        start = i + 1
+    }
+    bytes.consume(end)
+    true
+}
+
+priv fn agent_stream(cmd: std.sys.Command, agent: str, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> AgentOutput needs { std.sys.Process, std.sys.Clock } {
+    if agent_stop_requested(stops, id, run) { return AgentOutput { cancelled: true } }
+    // All agent adapters pass separate argv entries, including the user's prompt.
+    if cmd.raw_win_args.is_some() { return AgentOutput { failed: true } }
+    let launch = cmd.clone()
+    let budget: u64 = if cmd.timeout_ns == 0 { 300000000000 } else { std.num.min(cmd.timeout_ns, 300000000000) }
+    launch.timeout_ns = budget
+    let started = std.sys.Clock.now()
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(launch, options) else { return AgentOutput { failed: true } }
+    defer child.abort()
+    let bytes = std.bytes.Bytes.new()
+    let kept = std.bytes.Bytes.new()
+    let compact = false
+    let received: u64 = 0
+    let session = ""
+    let preview = AgentPreview {}
+    let eof = false
+    loop {
+        let cancelled = agent_stop_requested(stops, id, run)
+        let now = std.sys.Clock.now()
+        let elapsed = now - started
+        if cancelled || elapsed >= budget {
+            // Some CLIs leave a complete JSON event on the pipe without a final LF.
+            // Parse the pending frame once. The normal decoder ignores truncated JSON.
+            if !eof { agent_preview_lines(agent, bytes, bytes.len(), true, mut preview) }
+            return AgentOutput { cancelled, timed_out: !cancelled, partial: preview.partial.clone() }
+        }
+        if preview.dirty && now >= preview.next_send {
+            let entry = Entry { author: agent.clone(), target: "", demo: false, text: preview.text.clone() }
+            preview.dirty = replies.try_send(ResultMessage { id, run_id: run, progress: true, preview_partial: preview.partial.clone(), entry: move entry }).is_err()
+            preview.next_send = now + 150000000
+        }
+        let slice = std.num.min(budget - elapsed, 50000000)
+        if eof {
+            match try child.wait_within(slice) {
+                .Ok(.Some(status)) => {
+                    let .Ok(stdout) = (if compact { try kept.to_str() } else { try bytes.to_str() }) else { return AgentOutput { failed: true, partial: preview.partial.clone() } }
+                    return AgentOutput { stdout: move stdout, status, partial: preview.partial.clone() }
+                }
+                .Err(error) => { return AgentOutput { timed_out: error.kind == .TimedOut, failed: error.kind != .TimedOut, partial: preview.partial.clone() } }
+                .Ok(.None) => ()
+            }
+        } else {
+            let offset = bytes.len()
+            match try child.read_stdout_within(mut bytes, slice) {
+                .Ok(count) => {
+                    received += count
+                    let structured = agent == "Codex" || agent == "Claude" || agent == "OpenCode" || agent == "Pi"
+                    if received > AGENT_STREAM_LIMIT || (!structured && received > AGENT_RESULT_LIMIT) {
+                        return AgentOutput { failed: true, partial: preview.partial.clone() }
+                    }
+                    eof = count == 0
+                    agent_preview_lines(agent, bytes, offset, eof, mut preview)
+                    if received > AGENT_RESULT_LIMIT { compact = true }
+                    if compact && (eof || preview.line_start >= 262144 || kept.len() + bytes.len() > AGENT_RESULT_LIMIT) {
+                        let end = if eof { bytes.len() } else { preview.line_start }
+                        if !agent_retain_frames(agent, mut bytes, end, mut kept, mut session) || kept.len() + bytes.len() > AGENT_RESULT_LIMIT {
+                            return AgentOutput { failed: true, partial: preview.partial.clone() }
+                        }
+                        preview.line_start = 0
+                    }
+                }
+                .Err(error) => { if error.kind != .TimedOut { return AgentOutput { failed: true, partial: preview.partial.clone() } } }
+            }
+        }
+    }
+}

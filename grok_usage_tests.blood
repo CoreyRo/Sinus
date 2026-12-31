@@ -1,0 +1,23 @@
+namespace pulse
+
+test "Grok headless result keeps the answer and counts prompt cache only once" {
+    let reply = Entry { author: "Grok", target: "", demo: false, text: "" }
+    let raw = "{\"text\":\"First\\nSecond\",\"thought\":\"private\",\"stopReason\":\"end_turn\",\"sessionId\":\"abc\",\"usage\":{\"input_tokens\":7,\"cache_read_input_tokens\":40,\"cache_creation_input_tokens\":3,\"output_tokens\":9,\"reasoning_tokens\":4,\"total_tokens\":59},\"total_cost_usd\":0.0125}"
+    grok_reply(raw, mut reply)?
+    assert !reply.failed && reply.session == "abc" && reply.text == "First\nSecond"
+    assert reply.usage.reported && reply.usage.input == 50 && reply.usage.output == 9
+    assert reply.usage.cached == 40 && reply.usage.reasoning == 4 && reply.usage.cost_usd == "0.0125"
+}
+
+test "Grok keeps replies without reliable usage and handles structured errors" {
+    let reply = Entry { author: "Grok", target: "", demo: false, text: "", session: "existing" }
+    grok_reply("{\"text\":\"answer\",\"usage\":{\"input_tokens\":10,\"output_tokens\":-1}}", mut reply)?
+    assert reply.text == "answer" && !reply.usage.reported && reply.session == "existing"
+    grok_reply("{\"text\":\"mismatch\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2,\"total_tokens\":13}}", mut reply)?
+    assert reply.text == "mismatch" && !reply.usage.reported
+    grok_reply("{\"text\":\"partial\",\"usage_is_incomplete\":true,\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}", mut reply)?
+    assert reply.text == "partial" && !reply.usage.reported
+    grok_reply("{\"type\":\"error\",\"message\":\"Rate limit\",\"usage\":{\"input_tokens\":10,\"output_tokens\":2}}", mut reply)?
+    assert reply.failed && reply.text == "Rate limit" && reply.usage.reported
+    assert reply.usage.cost_usd.is_empty()
+}

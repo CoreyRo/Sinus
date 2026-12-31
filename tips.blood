@@ -1,0 +1,166 @@
+namespace pulse
+
+pub struct Hint {
+    owner: ui.Id = ui.Id.none()
+    stamp: ui.Id = ui.Id.none()
+    text: str = ""
+    rect: ui.Rect = ui.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    visible: bool = false
+    serial: u64 = 0
+    leaving: bool = false
+    link: bool = false
+}
+
+priv struct HoverAnchor { x: f32, y: f32, owner: ui.Id, stamp: ui.Id }
+
+priv fn help_text(key: str, label: str) -> str {
+    match key {
+        "blood" => if label == "Set up Blood" { "Installs Blood locally if missing and enables it for this thread." } else { "Setup installs Blood if missing. Toggle Blood guidance for this thread." }
+        "format" => "Run the local formatter on unsaved text. Review changes before saving."
+        "suggest" => "Complete a name from this file, open tabs and language keywords. Ctrl+Space"
+        "symbols" => "Look up a qualified Blood name at the caret."
+        "debug" => "Choose a debugger for this file. F5"
+        "lint" => "Run the installed linter on a saved file in a trusted project."
+        "import" => "Preview an unpacked VS Code extension."
+        "shell" => "Open Git Bash or PowerShell in the project folder."
+        "new-file" => "Create a file in this folder."
+        "Preview" => "Read this file with syntax highlighting."
+        "Find" => "Jump to a symbol or search this file."
+        "changes" => "Review unsaved changes against the opened version."
+        "studio" => "Open the current project in Serum beside chat."
+        "save" => "Save this file if the disk version is unchanged."
+        "close-tab" => "Close this file. Unsaved changes require confirmation."
+        "back-chat" => "Return to chat and keep your tabs open."
+        "check" => "Check the active language with local tools. Use trusted projects only."
+        "test" => "Run local project tests. Only run code from trusted projects."
+        "chat" => "Show or hide the conversation beside the editor."
+        "parent" => "Show the parent folder."
+        "refresh" => "Refresh this folder without reloading open files."
+        "new" => "Start a new conversation."
+        "extensions" | "choose" => if label.contains("Back") { "Return to this thread." } else { "Manage skills, connectors, plugins, themes and fonts." }
+        "agents" | "add" => "Manage the local agents available to this thread."
+        "delete" => "Delete this thread after confirmation."
+        "send" => "Send your message to the selected agents. Enter also sends."
+        "local" => "Agents work directly in the project folder."
+        "trees" => "Give each agent a separate Git branch and folder."
+        "models" => "Choose a harness and model for this thread."
+        "level" => "Change the reasoning effort for this agent."
+        "load" => "Refresh models from the local CLI."
+        "installed" => "Show items available locally."
+        "browse" => "Explore available items by category."
+        "scan" => if label == "Rescan" { "Check local agent folders again." } else { "Refresh public listings without installing anything." }
+        "default" => "Restore the default for this category."
+        "reset" => "Switch to the system typeface."
+        "apply" | "theme" => if label.contains("Active") { "Currently applied in Sinus." } else if label.contains("Install") { "Download for Sinus and apply immediately." } else { "Apply this saved choice." }
+        "choice" => if label.contains("Enabled") { "Remove this agent from the thread." } else { "Add this agent to the thread. Up to seven can be active." }
+        "use" => "Include this skill in the thread."
+        "clear" => "Detach this skill from the thread."
+        "show" | "name" => "Toggle extension details."
+        "go" => "Search the VS Code Themes catalog."
+        "open" => "Browse the variants in this theme pack."
+        "Unfiltered" => "Show matching models from Pi and OpenCode."
+        "prev" => "Show the previous page."
+        "next" => "Show the next page."
+        "All agents" => "Send to all enabled agents in parallel."
+        _ => if key.starts_with("room-") { "Open $label" } else if key.starts_with("child-") { "View this agent’s replies." } else { "Select ${label.trim()}" }
+    }
+}
+
+// Bind a hint to the control and its current label across redraws.
+priv fn hint_stamp(v: ui.View<Event>, owner: ui.Id) -> ui.Id {
+    let .Some(index) = v.decl.find(owner) else { return ui.Id.none() }
+    let i = index.to_u64()
+    let start = v.decl.text_at[i].to_u64()
+    let bytes: [u8] = v.decl.bytes.view_of()
+    owner.child_bytes(bytes[start..start + v.decl.text_len[i].to_u64()])
+}
+
+priv fn schedule_hint(mut s: State, hint: Hint, mut cmds: ui.Cmds<Event>) {
+    if !s.history.preferences.tips { return }
+    if s.tip.owner == hint.owner && s.tip.stamp == hint.stamp && s.tip.text == hint.text && (s.tip.rect == hint.rect || (hint.link && s.tip.visible)) {
+        if s.tip.leaving { s.tip.serial += 1; s.tip.leaving = false }
+        return
+    }
+    let serial = s.tip.serial + 1
+    s.tip = hint.clone()
+    s.tip.serial = serial
+    cmds.after(std.time.millis(s.history.preferences.delay.to_i64()), .ShowHint(serial))
+}
+
+priv fn refresh_replaced_hint(mut s: State, mut scene: ui.Scene<Event>, draw_view: |State, mut ui.View<Event>| -> () from { draw_view }) {
+    s.tip = Hint { serial: s.tip.serial + 1 }
+    if !s.history.preferences.tips || scene.eph.pointer != .Hovers { return }
+    // Route a hover at the last native pointer position against the new frame.
+    let position = ui.Input.Move { x: scene.eph.pointer_x, y: scene.eph.pointer_y }
+    scene.input_with(mut s, position, draw_view,
+        { mut state, move event, move cmds =>
+            if hint_event(mut state, move event) is .Some(.Hover(h)) { schedule_hint(mut state, h, mut cmds) }
+            move cmds
+        })
+}
+
+priv fn hover_target_changed(mut s: State, scene: ui.Scene<Event>) -> bool {
+    let x = scene.eph.pointer_x
+    let y = scene.eph.pointer_y
+    if s.replacement_hover is .Some(a) {
+        if x != a.x || y != a.y || scene.eph.pointer != .Hovers { s.replacement_hover = .None }
+    }
+    let expired = !s.tip.owner.is_none() && hint_stamp(scene.slab.v, s.tip.owner) != s.tip.stamp
+    if !expired && s.replacement_hover.is_none() { return false }
+    let owner = if scene.pick_input_below(x, y, scene.pointer_routes_len(), ui.InputMask.of(.Move)) is .Some((pick, _, _)) {
+        ui.Id { bits: pick.target.owner.key }
+    } else { ui.Id.none() }
+    let stamp = hint_stamp(scene.slab.v, owner)
+    if !expired && s.replacement_hover is .Some(a) && a.owner == owner && a.stamp == stamp { return false }
+    s.replacement_hover = if scene.eph.pointer == .Hovers && s.history.preferences.tips {
+        .Some(HoverAnchor { x, y, owner, stamp })
+    } else { .None }
+    true
+}
+
+priv fn reconcile_window_hint(mut s: State, mut runner: ui.app.Runner<PulseWindow, Event>) {
+    if s.tip.owner.is_none() && s.replacement_hover.is_none() { return }
+    let window = s.tip_window
+    if runner.find_slot(window) is .Some(index) && runner.take_slot(index) is .Some(slot) {
+        let changed = hover_target_changed(mut s, slot.session.scene)
+        if changed { refresh_replaced_hint(mut s, mut slot.session.scene, { state, mut view => draw_window(window, state, mut view) }) }
+        runner.restore_slot(index, move slot)
+        if changed { runner.invalidate(window) }
+    } else { s.tip = Hint { serial: s.tip.serial + 1 }; s.replacement_hover = .None }
+}
+
+priv fn hover_help(mut v: ui.View<Event>, text: str, link: bool, original: Option<Hint> = .None, focus: bool = false) {
+    let mask = ui.InputMask.of(.Move).with(.Leave)
+    if focus { mask = mask.with(.Focus).with(.Blur) }
+    if !ui.engine.mark_input_last(mut v, mask) { return }
+    let .Some(request) = v.input_request else { return }
+    let owner = ui.Id { bits: request.key }
+    let .Some(e) = ui.engine.take_input_event(mut v, mask) else { return }
+    let event: Event = if e.kind == .Leave || e.kind == .Blur { .LeaveHint } else {
+        let h = if original is .Some(previous) { previous.clone() } else {
+            Hint { owner, stamp: hint_stamp(v, owner), text: text.clone(), link }
+        }
+        h.rect = e.rect
+        .Hover(move h)
+    }
+    ui.engine.record_input_reply(mut v, .Send(move event))
+}
+
+priv fn hint_box(pa: Palette, t: Hint, mut v: ui.View<Event>) {
+    if !t.visible || t.owner.is_none() || hint_stamp(v, t.owner) != t.stamp { return }
+    let width = std.num.min(352.0, v.width())
+    let x = std.num.max(0.0, std.num.min(t.rect.x, v.width() - width))
+    let height: f32 = if t.link { 96.0 } else { 60.0 }
+    let y = if t.rect.y > height + 6.0 { t.rect.y - height - 3.0 } else { t.rect.y + t.rect.h + 3.0 }
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.accent)), border_w: 1.0, radius: 9.0 })
+    v.col("tip-position", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("tip", ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: height }, justify: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
+            caption(pa, mut v, "help", t.text, 13.0, pa.title)
+            if t.link {
+                let link = button_style(pa, mut v, pa.selected, pa.accent)
+                v.button_box("site", "https://blood-lang.org/", .Fill, .Fixed { pt: 32.0 }, link, .BloodSite)
+            }
+        }
+        if t.link { hover_help(mut v, t.text, true, .Some(t.clone())) }
+    }
+}

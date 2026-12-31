@@ -1,0 +1,65 @@
+namespace pulse
+
+test "theme importer keeps lexical selector branches and exclusions language local" {
+    let raw = r##"{
+        "colors":{"editor.background":"#101010"},
+        "tokenColors":[
+          {"scope":"source.js\tkeyword.control.js - source.python, source.rs keyword.control","settings":{"foreground":"#aaffcc","fontStyle":"bold\titalic"}},
+          {"scope":"source.python string.quoted - source.python","settings":{"foreground":"#ff00ff"}},
+          {"scope":"source.js meta.class.js string.quoted","settings":{"foreground":"#ff00ff"}},
+          {"scope":"string.quoted.yaml","settings":{"foreground":"#aabbff"}}]
+    }"##
+    let assert .Some(t) = vscode_theme(raw, "Selectors", "Test")
+    let base = palette(t, false)
+    let js = syntax_language_palette(base, "a.js")
+    let py = syntax_language_palette(base, "a.py")
+    assert syntax_color(js, .Keyword) == 0xaaffcc && js.syntax_faces[syntax_slot(.Keyword)] == 22
+    assert syntax_color(syntax_language_palette(base, "a.rs"), .Keyword) == 0xaaffcc
+    assert syntax_color(js, .String) != 0xff00ff && syntax_color(py, .String) != 0xff00ff
+    assert syntax_color(syntax_language_palette(base, "a.yaml"), .String) == 0xaabbff
+    assert syntax_color(py, .String) != 0xaabbff
+}
+
+test "theme importer applies semantic defaults and partial faces below explicit role overrides" {
+    let raw = r##"{
+        "colors":{"editor.background":"#101010"},
+        "semanticTokenColors":{
+            "function:rust":{"foreground":"#ffaaff","italic":false},
+            "*:rust":{"foreground":"#aaffcc","bold":true,"italic":true},
+            "number.declaration:rust":"#ff0000",
+            "number:":{"foreground":"#ff0000"}}}"##
+    let assert .Some(t) = vscode_theme(raw, "Semantics", "Test")
+    let base = palette(t, false)
+    let rust = syntax_language_palette(base, "a.rs")
+    assert syntax_color(rust, .Function) == 0xffaaff && rust.syntax_faces[syntax_slot(.Function)] == 20
+    assert syntax_color(rust, .Number) == 0xaaffcc && rust.syntax_faces[syntax_slot(.Number)] == 22
+    assert syntax_color(syntax_language_palette(base, "a.py"), .Number) != 0xff0000
+}
+
+test "theme importer retains distinct font properties across includes and honors explicit semantic disable" {
+    let parent = r##"{"colors":{"editor.background":"#101010"},"tokenColors":[
+        {"scope":"source.python entity.name.function","settings":{"fontStyle":"italic"}}],
+        "semanticTokenColors":{"function":{"bold":true,"foreground":"#88ffee"}}}"##
+    let overlay = r##"{"semanticTokenColors":{"function:rust":{"italic":true},"*:rust":{"foreground":"#ffeebb"}}}"##
+    let assert .Some(t) = vscode_theme_layers([parent.clone(), overlay.clone()], "Layered", "Test")
+    let base = palette(t, false)
+    let python = syntax_language_palette(base, "a.py")
+    let rust = syntax_language_palette(base, "a.rs")
+    assert python.syntax_faces[syntax_slot(.Function)] == 22 && rust.syntax_faces[syntax_slot(.Function)] == 22
+    assert syntax_color(rust, .Function) == 0x88ffee && syntax_color(rust, .Number) == 0xffeebb
+    let disabled = r##"{"semanticHighlighting":false,"semanticTokenColors":{"function":"#eeeeee"}}"##
+    let assert .Some(off) = vscode_theme_layers([parent, disabled, overlay], "Disabled", "Test")
+    let lexical = syntax_language_palette(palette(off, false), "a.py")
+    assert lexical.syntax_faces[syntax_slot(.Function)] == 21 && syntax_color(lexical, .Function) != 0x88ffee
+}
+
+test "theme importer matches the literal semantic colors in bundled VS Code Dark Plus" {
+    // Reference: VS Code Dark+, theme-defaults/themes/dark_plus.json (5333c1dd67).
+    let data = r##"{"colors":{"editor.background":"#1e1e1e"},
+        "semanticTokenColors":{"newOperator":"#C586C0","stringLiteral":"#ce9178",
+            "customLiteral":"#DCDCAA","numberLiteral":"#b5cea8"}}"##
+    let assert .Some(t) = vscode_theme(data, "Dark+", "Reference")
+    let palette = syntax_language_palette(palette(t, false), "code.ts")
+    assert syntax_color(palette, .String) == 0xce9178 && syntax_color(palette, .Number) == 0xb5cea8
+    assert syntax_color(palette, .Operator) != 0xc586c0
+}

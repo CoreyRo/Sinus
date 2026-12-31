@@ -1,0 +1,135 @@
+namespace pulse
+
+// Only identifiers belong in the catalog. Never copy commands, URLs, environment
+// variables, installation paths or free-form manifest text into a result.
+priv fn record_extension(mut items: Vec<Extension>, agent: str, kind: str, name: str) {
+    if name.is_empty() || name.len() > 80 || name.starts_with(".") { return }
+    for i in 0..name.len() {
+        let c = harness_fold(name.byte(i))
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 95 || c == 46 || c == 32) { return }
+    }
+    for item in items {
+        if item.agent == agent && item.kind == kind && harness_equal(item.name, name) { return }
+    }
+    items.push(Extension { name: name.clone(), agent: agent.clone(), kind: kind.clone(), installed: true })
+}
+
+priv fn extension_config(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return "" }
+    if info.kind != .File || info.len > 4194304 { return "" }
+    std.sys.Fs.read_text(path) ?? ""
+}
+
+priv fn installed_skills(mut items: Vec<Extension>, agent: str, root: str) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if entry.kind != .Dir || entry.name.starts_with(".") { continue }
+        let path = std.path.join(std.path.join(root, entry.name), "SKILL.md")
+        if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind == .File {
+            record_extension(mut items, agent, "Skills", entry.name)
+        }
+    }
+}
+
+priv fn registered_extensions(mut items: Vec<Extension>, agent: str, raw: str, field: str) {
+    let .Ok(section) = try std.json.Cursor.new(raw).field(field) else { return }
+    loop {
+        let .Some(member) = section.next_field() ?? .None else { break }
+        let key = member.key_str() ?? ""
+        if field == "plugins" {
+            if (try member.value.index(0)) is .Ok(_) {
+                record_extension(mut items, agent, "Plugins", key.split("@")[0])
+            }
+        } else if (try member.value.field("command")) is .Ok(_) || (try member.value.field("url")) is .Ok(_) {
+            record_extension(mut items, agent, "Connectors", key)
+        }
+    }
+}
+
+priv fn toml_extensions(mut items: Vec<Extension>, agent: str, raw: str) {
+    for line in raw.lines() {
+        let header = line.split("#")[0].trim()
+        if !header.ends_with("]") { continue }
+        for group in ["plugins", "mcp_servers"] {
+            let prefix = "[${group}."
+            if !header.starts_with(prefix) { continue }
+            let key = header[prefix.len()..header.len() - 1].trim()
+            if key.len() >= 2 && (key.starts_with("\"") && key.ends_with("\"") || key.starts_with("'") && key.ends_with("'")) {
+                key = key[1..key.len() - 1].clone()
+            } else if key.contains(".") { continue }
+            if group == "plugins" {
+                record_extension(mut items, agent, "Plugins", key.split("@")[0])
+            } else {
+                record_extension(mut items, agent, "Connectors", key)
+            }
+        }
+    }
+}
+
+priv fn local_plugins(mut items: Vec<Extension>, agent: str, root: str) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if entry.kind == .File && (entry.name.ends_with(".ts") || entry.name.ends_with(".js")) {
+            record_extension(mut items, agent, "Plugins", entry.name[0..entry.name.len() - 3].clone())
+        } else if entry.kind == .Dir && agent == "Pi" {
+            let folder = std.path.join(root, entry.name)
+            if (std.sys.Fs.exists(std.path.join(folder, "index.ts")) ?? false) ||
+                (std.sys.Fs.exists(std.path.join(folder, "index.js")) ?? false) {
+                record_extension(mut items, agent, "Plugins", entry.name)
+            }
+        }
+    }
+}
+
+// Cursor stores plugin versions under cache/<marketplace>/<plugin>/<revision>.
+priv fn cursor_plugins(mut items: Vec<Extension>, root: str) needs { std.sys.Fs } {
+    for market in std.sys.Fs.list(root) ?? [] {
+        if market.kind != .Dir { continue }
+        let base = std.path.join(root, market.name)
+        for plugin in std.sys.Fs.list(base) ?? [] {
+            if plugin.kind != .Dir { continue }
+            let folder = std.path.join(base, plugin.name)
+            for revision in std.sys.Fs.list(folder) ?? [] {
+                if revision.kind != .Dir { continue }
+                let manifest = std.path.join(std.path.join(folder, revision.name), ".cursor-plugin/plugin.json")
+                if std.sys.Fs.exists(manifest) ?? false {
+                    record_extension(mut items, "Cursor", "Plugins", plugin.name)
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn installed_extensions(home: str) -> Vec<Extension> needs { std.sys.Fs } {
+    let items = Vec.new<Extension>()
+    if home.trim().is_empty() { return items }
+    for agent in ["Codex", "Claude", "Grok", "Cursor", "OpenCode", "Pi"] {
+        let folder = match agent {
+            "Codex" => ".codex"
+            "Claude" => ".claude"
+            "Grok" => ".grok"
+            "Cursor" => ".cursor"
+            "OpenCode" => ".config/opencode"
+            _ => ".pi/agent"
+        }
+        let root = std.path.join(home, folder)
+        installed_skills(mut items, agent, std.path.join(root, "skills"))
+        if agent == "Codex" || agent == "OpenCode" || agent == "Pi" {
+            installed_skills(mut items, agent, std.path.join(home, ".agents/skills"))
+        }
+        if agent == "Codex" || agent == "Grok" {
+            toml_extensions(mut items, agent, extension_config(std.path.join(root, "config.toml")))
+        } else if agent == "Claude" {
+            registered_extensions(mut items, agent, extension_config(std.path.join(root, "plugins/installed_plugins.json")), "plugins")
+            registered_extensions(mut items, agent, extension_config(std.path.join(home, ".claude.json")), "mcpServers")
+        } else if agent == "Cursor" {
+            cursor_plugins(mut items, std.path.join(root, "plugins/cache"))
+            registered_extensions(mut items, agent, extension_config(std.path.join(root, "mcp.json")), "mcpServers")
+        } else if agent == "OpenCode" {
+            local_plugins(mut items, agent, std.path.join(root, "plugins"))
+            registered_extensions(mut items, agent, extension_config(std.path.join(root, "opencode.json")), "mcp")
+        } else {
+            local_plugins(mut items, agent, std.path.join(root, "extensions"))
+        }
+    }
+    items
+}

@@ -1,0 +1,29 @@
+namespace pulse
+
+priv fn project_component(name: str, windows: bool) -> bool { serum.project_component(name, windows) }
+
+priv fn project_path(path: str) -> str { serum.project_path(path) }
+
+priv fn project_allowed(root: str, path: str, dir: bool) -> bool needs { std.sys.Fs } {
+    serum.project_allowed(root, path, dir)
+}
+
+priv fn project_order(a: serum.ProjectFile, b: serum.ProjectFile) -> Ordering { serum.project_order(a, b) }
+
+priv fn project_list(root: str, folder: str) -> Vec<serum.ProjectFile> needs { std.sys.Fs } {
+    serum.project_list(root, folder)
+}
+
+priv fn project_text(text: str) -> bool { serum.project_text(text) }
+
+priv fn editor_line_issue(text: str) -> str { serum.line_issue(text) }
+
+priv fn editor_read_issue(root: str, path: str) -> str needs { std.sys.Fs } { serum.read_issue(root, path) }
+
+priv fn project_read(root: str, path: str) -> Option<str> needs { std.sys.Fs } { serum.project_read(root, path) }
+
+priv struct FileEdit { original: str, content: str }
+
+priv fn project_save(root: str, path: str, edit: FileEdit) -> str needs { std.sys.Fs } {
+    serum.project_save(root, path, serum.FileEdit { original: edit.original.clone(), content: edit.content.clone() })
+}

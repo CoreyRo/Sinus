@@ -1,0 +1,61 @@
+namespace pulse
+
+test "debug frame paths follow the editor host filesystem" {
+    if pulse_windows() {
+        let ed = Studio { root: "C:/Src", tabs: [source_buffer("C:/Src/Entry.py", "")] }
+        assert dap_editor_path(ed, "c:\\src\\entry.py") == "C:/Src/Entry.py"
+        assert dap_editor_path(ed, "c:\\src\\helper.py") == "C:/Src/helper.py"
+    } else {
+        let ed = Studio { root: "/:src", tabs: [source_buffer("/:src/Entry.py", "")] }
+        assert dap_editor_path(ed, "/:src/entry.py") == "/:src/entry.py"
+        assert dap_editor_path(ed, "/:src/a\\b.py") == "/:src/a\\b.py"
+    }
+}
+
+test "debug bridge routes commands and restores the selected stopped frame in the editor" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/main.py", "one\ntwo\nthree")?
+        std.sys.Fs.write_atomic("/src/helper.py", "one\ntwo\nthree")?
+        let s = State { history: History {}, path: "", panel: "Debug",
+            studio: Studio { root: "/src", debug_file: "/src/main.py", tabs: [source_buffer("/src/helper.py", "one\ntwo\nthree")] } }
+        let cmds = ui.Cmds.new<Event>()
+        let commands = std.sync.Channel.unbounded<DapCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<DapUpdate>()
+        defer std.sync.Channel.release(move updates)
+        dap_breakpoint(mut s, 3, commands)
+        s.studio.tabs.push(source_buffer("/src/main.py", "one\ntwo\nthree"))
+        s.studio.active = 1
+        dap_breakpoint(mut s, 1, commands)
+        s.studio.active = 0
+        s.studio.tabs[0].dirty = true
+        dap_action(mut s, "start", commands, mut cmds)
+        assert commands.len() == 0 && s.studio.output.contains("Save all edits")
+        s.studio.tabs[0].dirty = false
+        dap_action(mut s, "start", commands, mut cmds)
+        let .Ok(start) = commands.try_recv() else { assert false; return }
+        assert start.action == "start" && dap_lines(start.breakpoints, "/src/helper.py") == [3] && start.file == "/src/main.py"
+        assert dap_lines(start.breakpoints, "/src/main.py") == [1] && commands.len() == 0
+        assert s.dap.phase == "starting" && start.session == s.dap.session
+        assert updates.try_send(DapUpdate { session: 0, phase: "ended" }).is_ok()
+        assert updates.try_send(DapUpdate { session: start.session, phase: "stopped", file: "/src/helper.py", line: 2, frames: ["helper"] }).is_ok()
+        dap_poll(mut s, updates)
+        assert s.dap.phase == "stopped" && s.studio.debug_line == 2 && s.studio.debug_path == "/src/helper.py"
+        dap_action(mut s, "frame-1", commands, mut cmds)
+        assert commands.len() == 0
+        dap_action(mut s, "frame-0", commands, mut cmds)
+        let .Ok(frame) = commands.try_recv() else { assert false; return }
+        assert frame.action == "frame-0" && frame.session == start.session
+        dap_action(mut s, "source", commands, mut cmds)
+        assert s.panel.is_empty() && s.studio.open && s.studio.tabs[0].caret == 1
+        dap_breakpoint(mut s, 3, commands)
+        let .Ok(clear) = commands.try_recv() else { assert false; return }
+        assert clear.action == "breakpoints" && clear.lines.is_empty() && clear.file == "/src/helper.py"
+        assert dap_lines(s.studio.breakpoints, "/src/main.py") == [1]
+        assert updates.try_send(DapUpdate { session: start.session, phase: "ended" }).is_ok()
+        assert updates.try_send(DapUpdate { session: start.session, phase: "running" }).is_ok()
+        dap_poll(mut s, updates)
+        assert s.dap.phase == "ended" && s.studio.debug_line == 0 && s.studio.debug_path.is_empty()
+    }
+}

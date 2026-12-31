@@ -1,0 +1,281 @@
+namespace pulse
+
+priv fn tree_review_fixture_dir() -> std.r#test.TempDir needs { std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    // Windows Git limits linked-worktree metadata paths even with core.longpaths.
+    // Prefer the pinned compiler cache outside the checkout over a deeply nested sandbox temp directory.
+    if pulse_windows() && std.sys.Env.var_non_empty("BLOOD_CACHE_DIR") is .Some(cache) &&
+        std.path.OsPath.from_str(cache).is_absolute() && terminal_directory(cache) {
+        return std.r#test.TempDir.new_in(cache, "wt")?
+    }
+    std.r#test.TempDir.with_prefix("wt")?
+}
+
+test "worktree review binds local base and owner, rejects stale approvals and preserves conflicting writers" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("source")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "integration"]).is_some()
+        assert worktree_git(root, ["config", "core.autocrlf", "false"]).is_some()
+        let denied = git_invoke(pulse_program("git"), root, ["ls-remote", "."], false)
+        assert !denied.ok && denied.output.contains("not allowed")
+        assert worktree_git(root, ["config", "user.name", "Sinus Test"]).is_some()
+        assert worktree_git(root, ["config", "user.email", "sinus@example.invalid"]).is_some()
+        std.sys.Fs.write_atomic(std.path.join(root, "file"), "base\n")?
+        assert worktree_git(root, ["add", "file"]).is_some()
+        assert worktree_git(root, ["-c", "commit.gpgSign=false", "commit", "-m", "base"]).is_some()
+        assert worktree_git(root, ["switch", "-c", "elsewhere"]).is_some()
+        assert worktree_git(root, ["-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "other"]).is_some()
+        let worktree_id = "0735a4e2-429a-4bf2-a1bb-c905b1d41d11"
+        let owner = worktree(root, worktree_id, "Codex", "integration")
+        let second = worktree(root, worktree_id, "Claude", "integration")
+        assert !owner.is_empty() && !second.is_empty() && owner != second
+        assert worktree_git(owner, ["rev-parse", "HEAD"]) == worktree_git(root, ["rev-parse", "integration"])
+        assert worktree_git(owner, ["rev-parse", "HEAD"]) != worktree_git(root, ["rev-parse", "HEAD"])
+        assert worktree_git(root, ["switch", "integration"]).is_some()
+        std.sys.Fs.write_atomic(std.path.join(owner, "file"), "first writer\n")?
+        std.sys.Fs.write_atomic(std.path.join(second, "file"), "second writer\n")?
+        let commit: Vec<str> = ["-c", "commit.gpgSign=false", "commit", "-am", "changed"]
+        assert worktree_git(owner, commit).is_some() && worktree_git(second, commit).is_some()
+        let req = TreeReviewRequest { room: 2, run: 1, owner: "Codex", workspace: root.clone(), tree: worktree_id.clone(), base: "" }
+        let .Some(index_path) = worktree_git(owner, ["rev-parse", "--path-format=absolute", "--git-path", "index"]) else { assert false; return }
+        let mode = std.sys.Fs.stat(std.path.join(owner, "file"))?.mode
+        let index_mode = std.sys.Fs.stat(index_path)?.mode
+        let .Some(index_before) = worktree_git(owner, ["hash-object", "--no-filters", "--", index_path.clone()]) else { assert false; return }
+        let first = tree_review_execute(req)
+        assert first.ready && first.base == "integration" && first.diff.contains("+first writer")
+        assert std.sys.Fs.stat(std.path.join(owner, "file"))?.mode == mode && std.sys.Fs.stat(index_path)?.mode == index_mode
+        assert worktree_git(owner, ["hash-object", "--no-filters", "--", index_path.clone()]) == .Some(index_before.clone())
+        assert worktree_git(owner, ["-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "changed revision"]).is_some()
+        req.action = "merge"; req.expected = first.head.clone(); req.target = first.target.clone(); req.destination = first.base.clone()
+        assert tree_review_execute(req).notice.contains("revision changed")
+        assert std.sys.Fs.read_text(std.path.join(root, "file"))? == "base\n"
+        req.action = "inspect"
+        let next = tree_review_execute(req)
+        assert next.ready
+        std.sys.Fs.write_atomic(std.path.join(root, "file"), "existing local change\n")?
+        req.action = "merge"; req.expected = next.head.clone(); req.target = next.target.clone()
+        assert !tree_review_execute(req).integrated
+        assert std.sys.Fs.read_text(std.path.join(root, "file"))? == "existing local change\n"
+        std.sys.Fs.write_atomic(std.path.join(root, "file"), "base\n")?
+        assert tree_review_execute(req).integrated
+        assert std.sys.Fs.read_text(std.path.join(root, "file"))? == "first writer\n"
+        let other = req.clone()
+        other.action = "inspect"; other.owner = "Claude"
+        assert tree_review_execute(other).notice.contains("diverged")
+        assert std.sys.Fs.read_text(std.path.join(second, "file"))? == "second writer\n"
+
+    }
+}
+
+
+
+test "worktree review requires approval and routes revision findings to the assigned owner on retry" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        s.history.rooms[0].tree = "0735a4e2-429a-4bf2-a1bb-c905b1d41d11"
+        s.history.rooms[0].tree_base = "integration"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Fix issue")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let assigned = jobs.try_recv()?
+        assert assigned.turn.tree_base == "integration"
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: Entry { author: "Codex", target: "", text: "Changes ready", demo: false } })
+        tree_review_update(mut s, .Inspect(2, "Claude"), jobs)
+        assert jobs.try_recv().is_err()
+        tree_review_update(mut s, .Inspect(2, "Codex"), jobs)
+        let job = jobs.try_recv()?
+        let .Some(req) = job.tree_request else { assert false; return }
+        tree_review_accept(mut s, TreeReviewResult { request: req.clone(), head: "owner1", target: "base1", ready: true })
+        tree_review_update(mut s, .Merge(req.serial, "owner1", "base1"), jobs)
+        assert jobs.try_recv().is_err()
+        tree_review_update(mut s, .Approve(req.serial, "owner1", "base2"), jobs)
+        assert !s.tree_review.approved
+        tree_review_update(mut s, .Approve(req.serial, "owner1", "base1"), jobs)
+        assert s.tree_review.approved
+        tree_review_update(mut s, .Findings(req.serial, "Handle empty folders"), jobs)
+        tree_review_update(mut s, .Return(req.serial, "owner1"), jobs)
+        assert s.history.children[0].status == "Changes requested" && !s.tree_review.approved
+        child_update(mut s, .Start(2, 1), jobs)
+        let retry = jobs.try_recv()?
+        assert retry.turn.agent == "Codex" && retry.turn.prompt.contains("Reviewed owner1\nHandle empty folders")
+    }
+}
+
+test "worktree review preserves externally renamed branches and moved dirty checkouts" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("project")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "base"]).is_some()
+        assert worktree_git(root, ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "base"]).is_some()
+        let worktree_id = "0735a4e2-429a-4bf2-a1bb-c905b1d41d13"
+        let branch = "pulse/${worktree_id}/Codex"
+        let path = worktree(root, worktree_id, "Codex", "base")
+        assert !path.is_empty()
+        let req = TreeReviewRequest { room: 2, run: 1, workspace: root.clone(), tree: worktree_id.clone(), owner: "Codex", base: "base" }
+        let baseline = tree_review_execute(req)
+        assert baseline.integrated
+        req.action = "cleanup"; req.expected = baseline.head.clone(); req.target = baseline.target.clone(); req.destination = baseline.base.clone()
+        let draft = std.path.join(path, "draft")
+        std.sys.Fs.write_atomic(draft, "unfinished")?
+        assert tree_review_execute(req).notice.contains("draft")
+        assert worktree_git(path, ["add", "draft"]).is_some()
+        assert tree_review_execute(req).notice.contains("A  draft")
+        assert worktree_git(root, ["branch", "-m", "renamed-base"]).is_some()
+        assert tree_review_execute(req).notice.contains("base branch base is missing")
+        assert worktree_git(root, ["branch", "-m", "base"]).is_some()
+        assert worktree_git(path, ["branch", "-m", "renamed-owner"]).is_some()
+        assert tree_review_execute(req).notice.contains("different branch")
+        let moved = temp.join("moved checkout")?
+        assert worktree_git(root, ["worktree", "move", "--", path.clone(), moved.clone()]).is_some()
+        assert worktree(root, worktree_id, "Codex", "base").is_empty() && !std.sys.Fs.exists(path)?
+        assert tree_review_execute(req).notice.contains("recorded owner branch is missing")
+        assert worktree_git(moved, ["branch", "-m", branch.clone()]).is_some()
+        assert tree_review_execute(req).notice.contains("moved to")
+        assert worktree(root, worktree_id, "Codex", "base").is_empty() && !std.sys.Fs.exists(path)?
+        assert std.sys.Fs.read_text(std.path.join(moved, "draft"))? == "unfinished"
+        assert worktree_git(root, ["worktree", "move", "--", moved.clone(), path.clone()]).is_some()
+        assert worktree(root, worktree_id, "Codex", "base") == path
+        assert tree_review_execute(req).notice.contains("draft")
+        std.sys.Fs.rename(path, moved)?
+        assert tree_review_execute(req).notice.contains("repair its Git registration")
+        assert std.sys.Fs.read_text(std.path.join(moved, "draft"))? == "unfinished"
+        std.sys.Fs.rename(moved, path)?
+        assert tree_review_execute(req).notice.contains("draft")
+    }
+}
+
+test "worktree review ignores late jobs and does not lend approval across owners at identical revisions" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "", history: History { rooms: [Room { id: 1, tree: "fixture", workspace: "/repo", enabled: ["Codex", "Claude"] }] } }
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        tree_review_update(mut s, .Inspect(1, "Codex"), jobs)
+        let first = jobs.try_recv()?
+        let .Some(a) = first.tree_request else { assert false; return }
+        let old = TreeReviewResult { request: a.clone(), head: "owner", target: "target", base: "base", ready: true }
+        tree_review_accept(mut s, old)
+        tree_review_update(mut s, .Approve(a.serial, "owner", "target"), jobs)
+        assert s.tree_review.approved
+        tree_review_update(mut s, .Inspect(1, "Claude"), jobs)
+        let second = jobs.try_recv()?
+        let .Some(b) = second.tree_request else { assert false; return }
+        tree_review_accept(mut s, old)
+        assert s.tree_review.busy && s.tree_review.report.is_none()
+        tree_review_accept(mut s, TreeReviewResult { request: b.clone(), head: "owner", target: "target", base: "base", ready: true })
+        tree_review_update(mut s, .Approve(a.serial, "owner", "target"), jobs)
+        tree_review_update(mut s, .Merge(a.serial, "owner", "target"), jobs)
+        assert !s.tree_review.approved && jobs.try_recv().is_err()
+        tree_review_update(mut s, .Approve(b.serial, "owner", "target"), jobs)
+        assert s.tree_review.approved
+        tree_review_update(mut s, .Inspect(1, "Claude"), jobs)
+        let third = jobs.try_recv()?
+        let .Some(c) = third.tree_request else { assert false; return }
+        s.history.rooms[0].tree = "reassigned"
+        tree_review_accept(mut s, TreeReviewResult { request: c.clone(), head: "owner", target: "target", base: "base", ready: true })
+        assert !s.tree_review.busy && !s.tree_review.approved && s.tree_review.report.is_none()
+    }
+}
+
+test "worktree review requires a fresh revision after an owner resolves conflicts" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("project")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "base"]).is_some()
+        assert worktree_git(root, ["config", "core.autocrlf", "false"]).is_some()
+        assert worktree_git(root, ["config", "user.name", "Fixture"]).is_some()
+        assert worktree_git(root, ["config", "user.email", "test@example.invalid"]).is_some()
+        assert worktree_git(root, ["config", "commit.gpgSign", "false"]).is_some()
+        std.sys.Fs.write_atomic(std.path.join(root, "file"), "base\n")?
+        assert worktree_git(root, ["add", "file"]).is_some()
+        assert worktree_git(root, ["commit", "-m", "base"]).is_some()
+        let worktree_id = "0735a4e2-429a-4bf2-a1bb-c905b1d41d15"
+        let owner = worktree(root, worktree_id, "Codex", "base")
+        assert !owner.is_empty()
+        let req = TreeReviewRequest { room: 1, run: 1, workspace: root.clone(), tree: worktree_id.clone(), owner: "Codex", base: "base" }
+        std.sys.Fs.write_atomic(std.path.join(owner, "file"), "owner\n")?
+        assert worktree_git(owner, ["commit", "-am", "owner"]).is_some()
+        let old = tree_review_execute(req)
+        assert old.ready
+        std.sys.Fs.write_atomic(std.path.join(root, "file"), "peer\n")?
+        assert worktree_git(root, ["commit", "-am", "peer"]).is_some()
+        req.action = "merge"; req.expected = old.head.clone(); req.target = old.target.clone(); req.destination = old.base.clone()
+        assert tree_review_execute(req).notice.contains("revision changed")
+        req.action = "inspect"
+        assert tree_review_execute(req).notice.contains("diverged")
+        assert worktree_git(owner, ["merge", "--no-edit", "base"]).is_none()
+        assert tree_review_execute(req).notice.contains("UU file")
+        std.sys.Fs.write_atomic(std.path.join(owner, "file"), "both writers\n")?
+        assert worktree_git(owner, ["add", "file"]).is_some()
+        assert !tree_review_execute(req).ready
+        assert worktree_git(owner, ["commit", "-m", "resolved both"]).is_some()
+        req.action = "merge"
+        assert tree_review_execute(req).notice.contains("revision changed")
+        req.action = "inspect"
+        let resolved = tree_review_execute(req)
+        assert resolved.ready && resolved.diff.contains("+both writers")
+        req.action = "merge"; req.expected = resolved.head.clone(); req.target = resolved.target.clone()
+        assert tree_review_execute(req).integrated
+        assert std.sys.Fs.read_text(std.path.join(root, "file"))? == "both writers\n"
+    }
+}
+
+test "worktree cleanup refuses ignored and locked checkouts, recognizes interrupted completion and restores the exact retained branch" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("source")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "integration"]).is_some()
+        assert worktree_git(root, ["-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "base"]).is_some()
+        let .Some(base_commit) = worktree_git(root, ["rev-parse", "HEAD"]) else { assert false; return }
+        let worktree_id = "0735a4e2-429a-4bf2-a1bb-c905b1d41d16"
+        let owner = worktree(root, worktree_id, "Codex", base_commit)
+        assert !owner.is_empty() && worktree_git(owner, ["rev-parse", "HEAD"]) == .Some(base_commit.clone())
+        let req = TreeReviewRequest { room: 1, run: 1, workspace: root.clone(), tree: worktree_id.clone(), owner: "Codex", base: "", action: "cleanup",
+            expected: base_commit.clone(), target: base_commit.clone(), destination: "integration" }
+        let ignored = std.path.join(owner, "scratch.tmp")
+        std.sys.Fs.write_atomic(ignored, "keep")?
+        let .Some(exclude) = worktree_git(owner, ["rev-parse", "--path-format=absolute", "--git-path", "info/exclude"]) else { assert false; return }
+        std.sys.Fs.write_atomic(exclude, "scratch.tmp\n")?
+        assert tree_review_execute(req).notice.contains("ignored files")
+        assert std.sys.Fs.read_text(ignored)? == "keep"
+        std.sys.Fs.remove(ignored)?
+        assert worktree_git(root, ["worktree", "lock", "--", owner.clone()]).is_some()
+        assert tree_review_execute(req).notice.contains("locked") && std.sys.Fs.exists(owner)?
+        assert worktree_git(root, ["worktree", "unlock", "--", owner.clone()]).is_some()
+        assert tree_review_execute(req).notice.contains("Removed the integrated checkout")
+        assert tree_review_execute(req).notice.contains("already absent")
+        assert !std.sys.Fs.exists(owner)?
+        assert worktree_git(root, ["show-ref", "--verify", "refs/heads/pulse/${worktree_id}/Codex"]).is_some()
+        assert worktree(root, worktree_id, "Codex", "") == owner
+        assert worktree_git(owner, ["rev-parse", "HEAD"]) == .Some(base_commit.clone())
+    }
+}
+
+test "worktree review drops a pending child report after the assignment run changes" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        s.history.rooms[0].tree = "0735a4e2-429a-4bf2-a1bb-c905b1d41d17"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Review only")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let _ = jobs.try_recv()?
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: Entry { author: "Codex", target: "", text: "Done", demo: false } })
+        tree_review_update(mut s, .Inspect(2, "Codex"), jobs)
+        let job = jobs.try_recv()?
+        let .Some(request) = job.tree_request else { assert false; return }
+        s.history.children[0].run_id += 1
+        tree_review_accept(mut s, TreeReviewResult { request: request.clone(), ready: true, head: "owner", target: "base" })
+        tree_review_update(mut s, .Approve(request.serial, "owner", "base"), jobs)
+        assert !s.tree_review.busy && !s.tree_review.approved && s.tree_review.report.is_none()
+        assert jobs.try_recv().is_err()
+    }
+}

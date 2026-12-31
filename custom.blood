@@ -1,0 +1,158 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct Harness { name: str, executable: str, args: Vec<str> }
+
+priv fn harness_fold(c: u8) -> u8 {
+    if c >= 65 && c <= 90 { c + 32 } else { c }
+}
+
+priv fn harness_equal(a: str, b: str) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if harness_fold(a.byte(i)) != harness_fold(b.byte(i)) { return false }
+    }
+    true
+}
+
+priv fn harness_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 || name != name.trim() { return false }
+    for i in 0..name.len() {
+        let c = harness_fold(name.byte(i))
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 32 || c == 45 || c == 95) { return false }
+    }
+    for reserved in ["Aorta", "Artery", "Ollama", "All agents", "You"] {
+        if harness_equal(name, reserved) { return false }
+    }
+    for agent in agents() {
+        if harness_equal(agent, name) { return false }
+    }
+    true
+}
+
+priv fn harness_executable(path: str, windows: bool) -> bool {
+    if !windows {
+        if !std.path.is_abs_in(.Posix, path) || path.ends_with("/") { return false }
+        for i in 0..path.len() { if path.byte(i) < 32 { return false } }
+        let parts = path.split("/")
+        let file = parts[parts.len() - 1]
+        let shells: Vec<str> = [".", "..", "sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "csh", "tcsh", "pwsh", "powershell"]
+        return !shells.contains(file)
+    }
+    if path.len() < 8 { return false }
+    let drive = harness_fold(path.byte(0))
+    if drive < 97 || drive > 122 || path.byte(1) != 58 || !(path.byte(2) == 47 || path.byte(2) == 92) { return false }
+    for i in 2..path.len() {
+        let c = path.byte(i)
+        if c < 32 || c == 34 || c == 42 || c == 58 || c == 60 || c == 62 || c == 63 || c == 124 { return false }
+    }
+    let parts = path.replace("\\", "/").split("/")
+    let file = parts[parts.len() - 1]
+    if file.len() <= 4 || !file.is_char_boundary(file.len() - 4) || !harness_equal(file[file.len() - 4..file.len()], ".exe") { return false }
+    let shells: Vec<str> = ["cmd.exe", "pwsh.exe", "powershell.exe", "powershell_ise.exe", "sh.exe", "bash.exe", "zsh.exe", "fish.exe", "dash.exe", "wsl.exe", "cscript.exe", "wscript.exe", "mshta.exe"]
+    for shell in shells { if harness_equal(shell, file) { return false } }
+    true
+}
+
+// Count the executable, each argument separator and the final terminator.
+// Windows limits its quoted command line to 32,767 UTF-16 units including NUL.
+// On Linux use a portable 128 KiB budget for argv before the environment.
+priv fn harness_arg_size(value: str, windows: bool) -> u64 {
+    if !windows { return value.len() + 1 }
+    let quoted = std.sys.win_quote_arg(value)
+    let count: u64 = 1
+    for i in 0..quoted.len() {
+        let byte = quoted.byte(i)
+        if byte < 128 || byte >= 192 { count += 1 }
+        if byte >= 240 { count += 1 }
+    }
+    count
+}
+
+priv fn harness_command_fits(program: str, args: Vec<str>, windows: bool) -> bool {
+    let budget: u64 = if windows { 32767 } else { 131072 }
+    let size = harness_arg_size(program, windows)
+    for arg in args {
+        size += harness_arg_size(arg, windows)
+        if size > budget { return false }
+    }
+    size <= budget
+}
+
+priv fn harness_args_ok(h: Harness) -> bool {
+    let occurrences: u64 = 0
+    for arg in h.args {
+        if arg.contains("\u{0}") { return false }
+        occurrences += arg.split("{prompt}").len() - 1
+        if occurrences > 1 { return false }
+    }
+    occurrences == 1 && harness_command_fits(h.executable, h.args, pulse_windows())
+}
+
+priv fn custom_turn_issue(h: Harness, turn: Turn) -> str needs { std.sys.Fs } {
+    if h.name != turn.agent || !harness_name(h.name) || !harness_executable(h.executable, pulse_windows()) || !harness_args_ok(h) {
+        return "Invalid custom command. Check the adapter name, absolute executable path, argument size and single {prompt} in harnesses.json."
+    }
+    if !turn.review_png.is_empty() || !turn.image.is_empty() {
+        return "This custom adapter accepts text only. Remove the attachment or choose an image-capable adapter."
+    }
+    if !turn.model.is_empty() || (turn.configured && !turn.effort.is_empty()) {
+        return "Custom adapters do not accept Sinus model or effort overrides. Clear the overrides or set supported flags in harnesses.json."
+    }
+    if turn.prompt.contains("\u{0}") { return "The custom CLI prompt contains a NUL character. Remove it before sending." }
+    let .Ok(info) = try std.sys.Fs.stat(h.executable) else { return "Custom executable unavailable. Check the absolute path in harnesses.json and restart Sinus." }
+    if info.kind != .File { return "Custom executable path is not a regular file. Choose the CLI binary in harnesses.json and restart Sinus." }
+    ""
+}
+
+priv fn parse_harnesses(raw: str, mut warning: str, mut history: History) -> Vec<Harness> {
+    let accepted: Vec<Harness> = []
+    warning = "Check harnesses.json. Expected a JSON array of adapters."
+    let stream = std.json.Cursor.new(raw)
+    let .Some(items) = stream.next_doc() ?? .None else { return accepted }
+    if !stream.at_end() || !raw.trim().starts_with("[") { return accepted }
+    let total: u64 = 0
+    let legacy: Vec<Harness> = []
+    let legacy_names: u64 = 0
+    loop {
+        let .Ok(next) = try items.next_elem() else { return [] }
+        let .Some(item) = next else { break }
+        total += 1
+        let .Ok(bytes) = try item.raw() else { continue }
+        let .Ok(source) = try std.text.from_utf8_slice(bytes) else { continue }
+        let old = harness_equal(std.json.Cursor.new(source).str_or("name", "") ?? "", "Aorta")
+        if old { legacy_names += 1 }
+        let .Ok(h) = try std.json.decode<Harness>(source) else { continue }
+        if (!old && !harness_name(h.name)) || !harness_executable(h.executable, pulse_windows()) { continue }
+        let invalid = !harness_args_ok(h)
+        for existing in accepted { if harness_equal(existing.name, h.name) { invalid = true } }
+        if invalid { continue }
+        if old { legacy.push(move h) } else { accepted.push(move h) }
+    }
+    let note = migrate_harness(mut history, mut accepted, legacy, legacy_names)
+    warning = if accepted.len() == total { "" } else {
+        "Skipped ${total - accepted.len()} of $total entries in harnesses.json. Check names, executable paths, argument size and a single {prompt}."
+    }
+    if !note.is_empty() { warning = "$note $warning".trim() }
+    accepted
+}
+
+priv fn load_harnesses(path: str, mut warning: str, mut history: History) -> Vec<Harness> needs { std.sys.Fs } {
+    warning = ""
+    // Keep a historical chat addressable even when the file cannot be decoded.
+    // A successful migration below also recognizes this display-only fallback.
+    custom_rename_history(mut history, "Aorta (offline)", "", "")
+    if !(std.sys.Fs.exists(path) ?? true) { return parse_harnesses("[]", mut warning, mut history) }
+    warning = "Cannot read harnesses.json. Use a regular UTF-8 file up to 1 MiB."
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 1048576) else { return [] }
+    let .Ok(raw) = try bytes.to_str() else { return [] }
+    parse_harnesses(raw, mut warning, mut history)
+}
+
+priv fn custom_command(h: Harness, turn: Turn) -> std.sys.Command {
+    let cmd = std.sys.command(h.executable)
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    for arg in h.args { cmd.args.push(arg.replace("{prompt}", turn.prompt)) }
+    cmd
+}

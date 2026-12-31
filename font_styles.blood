@@ -1,0 +1,86 @@
+namespace pulse
+
+priv fn face_styles() -> Vec<str> { ["Regular", "Bold", "Italic", "Bold Italic"] }
+
+// Existing profiles store the regular face as an unqualified family name.
+priv fn face_id(family: str, style: str) -> str {
+    if style == "Regular" { family.clone() } else { "$family|$style" }
+}
+
+priv fn face_style(id: str) -> str {
+    let parts = id.split("|")
+    if parts.len() == 1 { return "Regular" }
+    if parts.len() == 2 && parts[1] != "Regular" && face_styles().contains(parts[1]) { return parts[1].clone() }
+    ""
+}
+
+priv fn face_family(id: str) -> str {
+    let end = id.find("|") ?? id.len()
+    id[0..end].clone()
+}
+
+priv fn face_directory(base: str, style: str, create: bool) -> str needs { std.sys.Fs } {
+    if base.is_empty() || !face_styles().contains(style) { return "" }
+    if style == "Regular" { return base.clone() }
+    let dir = std.path.join(base, style)
+    if create && !(std.sys.Fs.exists(dir) ?? false) {
+        let _ = try std.sys.Fs.create_dir_mode(dir, 448)
+    }
+    if (try std.sys.Fs.lstat(dir)) is .Ok(info) && info.kind == .Dir { dir } else { "" }
+}
+
+priv fn private_face(folder: str, id: str) -> str needs { std.sys.Fs } {
+    let family = face_family(id)
+    let style = face_style(id)
+    if style.is_empty() { return "" }
+    if family.starts_with("Google:") { return google_path(folder, family[7..family.len()].clone(), style) }
+    nerd_path(folder, family, style)
+}
+
+// Remove only the published face. Licenses and unrelated files can coexist in the cache.
+priv fn remove_private_face(folder: str, family: str) -> bool needs { std.sys.Fs } {
+    let file = private_face(folder, family)
+    !file.is_empty() && (try std.sys.Fs.remove(file)).is_ok()
+}
+
+priv fn discover_fonts(mut s: State) needs { std.sys.Fs } {
+    let folder = s.gallery.folder
+    s.gallery.google = google_families()
+    let families = nerd_families()
+    families.push("Google:Montserrat")
+    families.push("Google:Kripa")
+    for entry in std.sys.Fs.list(std.path.join(folder, "fonts/google")) ?? [] {
+        if entry.kind == .Dir && entry.name != "Montserrat" && entry.name != "Kripa" && s.gallery.google.contains(entry.name) {
+            families.push("Google:${entry.name}")
+        }
+    }
+    s.gallery.fonts.clear()
+    s.gallery.cached_fonts.clear()
+    s.gallery.font_style = "Regular"
+    s.font_path = ""
+    for family in families {
+        let dir = if family.starts_with("Google:") { google_directory(folder, family[7..family.len()].clone(), false) } else { nerd_directory(folder, family, false) }
+        let styles: Vec<str> = ["Regular"]
+        if !dir.is_empty() {
+            for entry in std.sys.Fs.list(dir) ?? [] {
+                if entry.kind == .Dir && entry.name != "Regular" && face_styles().contains(entry.name) { styles.push(entry.name.clone()) }
+            }
+        }
+        for style in styles {
+            let id = face_id(family, style)
+            let path = private_face(folder, id)
+            if !path.is_empty() { s.gallery.cached_fonts.push(id.clone()) }
+            else { path = font_file(folder, id, s.gallery.bundled) }
+            if path.is_empty() { continue }
+            s.gallery.fonts.push(id.clone())
+            if id == s.history.appearance.font {
+                s.font_path = move path
+                s.gallery.font_style = style.clone()
+            }
+        }
+    }
+    if s.font_path.is_empty() && !s.history.appearance.font.is_empty() {
+        s.history.appearance.font = "Google:Montserrat"
+        s.font_path = font_file(folder, s.history.appearance.font, s.gallery.bundled)
+    }
+}

@@ -1,0 +1,57 @@
+namespace pulse
+
+// Linux uses DejaVu Sans in the icon slot. MDL2 code points are private to Segoe.
+priv fn icon_text(glyph: str, windows: bool) -> str {
+    if windows { return glyph.clone() }
+    match glyph {
+        "\u{e710}" => "+",
+        "\u{e711}" => "×",
+        "\u{e70d}" => "↓",
+        "\u{e70e}" | "\u{e74a}" => "↑",
+        "\u{e70f}" => "✎",
+        "\u{e716}" => "♙",
+        "\u{e718}" => "⚑",
+        "\u{e71a}" => "■",
+        "\u{e721}" => "⚲",
+        "\u{e72b}" | "\u{e76b}" => "←",
+        "\u{e72c}" => "↻",
+        "\u{e73e}" => "✓",
+        "\u{e74d}" => "⌫",
+        "\u{e74e}" => "S",
+        "\u{e768}" => "▶",
+        "\u{e76c}" => "→",
+        "\u{e890}" => "◉",
+        "\u{e89f}" => "◧",
+        "\u{e8a0}" => "◨",
+        "\u{e8a7}" => "↗",
+        "\u{e8b7}" => "▱",
+        "\u{e8bd}" => "…",
+        "\u{e8ef}" => "≡",
+        "\u{e946}" => "ℹ",
+        "\u{ea86}" => "⊞",
+        _ => glyph.clone()
+    }
+}
+
+priv fn action_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, label: str, active: bool, move event: Event) {
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap, radius: 6.0,
+        color: .Some(ink(if active { pa.title } else { pa.muted })), hover_color: .Some(ink(pa.title)),
+        bg: .Some(if active { ink(pa.selected) } else { ui.Color.clear() }), hover_bg: .Some(ink(pa.hover))
+    })
+    v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, style, move event)
+    v.describe_label(label)
+    if active { v.describe(ui.SELECTED, "") }
+    hover_help(mut v, label, false)
+}
+
+priv fn disabled_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, label: str) {
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(13.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap,
+        color: .Some(ink(mix(pa.muted, pa.bg, 0.45))), bg: .Some(ui.Color.clear())
+    })
+    v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, style, .LeaveHint)
+    v.describe_label(label)
+    v.describe(ui.DISABLED, "")
+    hover_help(mut v, label, false)
+}

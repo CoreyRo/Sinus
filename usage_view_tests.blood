@@ -1,0 +1,101 @@
+namespace pulse
+
+priv fn usage_test_view(s: State, mut v: ui.View<Event>) {
+    usage_view(palette(blood_theme(), false), s, mut v)
+}
+
+test "usage view exposes account controls even for disabled agents and prevents duplicate checks" {
+    let s = layout_fixture()
+    s.history.rooms[s.current].enabled = ["Claude"]
+    s.codex_limits.windows.push(QuotaWindow { label: "5h", used: 85 })
+    let scene = ui.Scene.open<Event>(512, 480.0, 640.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, usage_test_view)
+    let root = ui.key("usage")
+    let refresh = root.child("account-Codex").child("head").child("refresh")
+    for id in [refresh, root.child("header").child("close")] {
+        assert scene.control(id) is .Some(_)
+        assert inside_frame(scene, id, 480.0)
+    }
+    s.scanning.push("Codex limits")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, usage_test_view)
+    assert scene.control(refresh).is_none()
+}
+
+test "usage view separates thread reports from cumulative Claude sessions" {
+    let room = Room { id: 5 }
+    let reply = Entry { author: "Claude", target: "", demo: false, text: "done", requested_model: "opus",
+        usage: TokenUsage { reported: true, input: 80, output: 10, cached: 35, cost_usd: "0.15" } }
+    assert reply_usage(reply) == "Session · opus · 80 in · 10 out · 35 cached · est. USD 0.15"
+    room.log.push(reply.clone())
+    reply.usage.input = 135
+    room.log.push(reply.clone())
+    assert thread_usage(room, "Claude") == "Latest session report · 135 in · 10 out · 35 cached · est. USD 0.15"
+    reply.author = "Codex"
+    reply.usage.cost_usd = ""
+    room.log.push(reply.clone())
+    room.log.push(reply.clone())
+    reply.usage = TokenUsage {}
+    room.log.push(reply.clone())
+    assert reply_usage(reply).is_empty()
+    assert thread_usage(room, "Codex") == "2 of 3 replies · 270 in · 20 out · 70 cached"
+    assert thread_usage(room, "Claude").contains("135 in")
+}
+
+test "usage view distinguishes demos and missing counters from a reported zero" {
+    let reply = Entry { author: "Pi", target: "", demo: true, text: "", usage: TokenUsage { reported: true } }
+    assert reply_usage(reply).is_empty()
+    let room = Room { id: 1, log: [reply.clone()] }
+    assert thread_usage(room, "Pi") == "No live replies in this thread"
+    reply.demo = false
+    assert reply_usage(reply) == "0 in · 0 out"
+    reply.usage.reported = false
+    room.log.push(move reply)
+    assert thread_usage(room, "Pi").contains("unavailable")
+}
+
+test "usage view counts down to reset without displaying expired percentages" {
+    let window = QuotaWindow { label: "5h", used: 96, resets: 4700 }
+    assert quota_status(window, 1040) == "5h · 96% used · Resets in 1h 1m"
+    assert !quota_status(window, 4700).contains("96%")
+    window.resets = 0
+    assert quota_status(window, 4701) == "5h · 96% used"
+}
+
+test "usage view counts the latest report for each resumed session across model changes" {
+    let room = Room { id: 1 }
+    let a = Entry { author: "Claude", session: "first", requested_model: "sonnet", target: "", demo: false, text: "",
+        usage: TokenUsage { reported: true, input: 10, output: 2, cost_usd: "0.01" } }
+    room.log.push(a.clone())
+    let b = a.clone()
+    b.session = "second"
+    b.usage.input = 30
+    b.usage.cost_usd = "0.04"
+    room.log.push(b.clone())
+    a.requested_model = "opus"
+    a.usage.input = 50
+    a.usage.cost_usd = "0.06"
+    room.log.push(a.clone())
+    room.log.push(a.clone())
+    assert thread_usage(room, "Claude") == "2 session reports · 80 in · 4 out · est. USD 0.1"
+    b.usage.cost_usd = ""
+    room.log.push(b.clone())
+    assert thread_usage(room, "Claude") == "2 session reports · 80 in · 4 out"
+    a.session = ""
+    room.log.push(a.clone())
+    assert thread_usage(room, "Claude") == "2 session reports · Unidentified session reports excluded · 80 in · 4 out"
+    a.author = "Grok"
+    a.failed = true
+    room.log.push(a.clone())
+    a.failed = false
+    room.log.push(a.clone())
+    assert thread_usage(room, "Grok") == "2 of 2 replies · 100 in · 4 out · est. USD 0.12"
+}
+
+test "usage view rejects impossible stored token totals without overflowing" {
+    let room = Room { id: 1, log: [Entry { author: "Codex", target: "", text: "", demo: false,
+        usage: TokenUsage { reported: true, input: std.u64.MAX, output: 1 } }] }
+    assert thread_usage(room, "Codex") == "Token totals unavailable"
+}

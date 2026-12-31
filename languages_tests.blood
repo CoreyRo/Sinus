@@ -1,0 +1,52 @@
+namespace pulse
+
+test "language detection uses the last extension and ignores directory dots and case" {
+    assert language_for("C:\\dev.v2\\widget.test.TSX").name == "TSX"
+    let filename = "/src/not-a-folder\\Makefile"
+    assert language_for(filename).name == (if pulse_windows() { "Makefile" } else { "Plain Text" })
+    assert language_for("/src/types.d.ts").name == "TypeScript"
+    assert language_for("app.module.min.js").name == "JavaScript"
+    assert language_for("obj/BUILD.GRADLE.KTS").name == "Kotlin"
+    assert language_for("src/猫.BLOOD").name == "Blood"
+    for path in ["", "README", "app.js/LICENSE", "py", "archive.tar.gz", "unknown.", "a.cpp.bak"] {
+        assert language_for(path).name == "Plain Text"
+    }
+}
+
+test "language detection gives special filenames priority over extensions" {
+    assert language_for("src/CMakeLists.txt").name == "CMake"
+    assert language_for("Dockerfile.dev").name == "Dockerfile"
+    assert language_for("test.Dockerfile").name == "Dockerfile"
+    assert language_for("tools/Gemfile").name == "Ruby"
+    assert language_for("build.gradle").name == "Groovy"
+    assert language_for(".env.local").name == "dotenv"
+    assert language_for(".gitignore").comment == "#"
+    assert language_for(".github/workflows/build.yml").name == "YAML"
+    assert language_for(".envoy.json").name == "JSON"
+}
+
+test "VBScript and Cython files keep distinct check targets" {
+    assert language_for("Module.vb").name == "Visual Basic"
+    assert language_for("scripts/setup.VBS").name == "VBScript"
+    assert language_for("setup.vbs").comment == "'"
+    assert language_for("module.pyi").name == "Python"
+    for path in ["module.PYX", "types.pxd", "constants.pxi"] {
+        assert language_for(path).name == "Cython"
+        assert language_for(path).comment == "#"
+    }
+}
+
+test "language editing uses valid line prefixes and indentation" {
+    assert language_for("Makefile").indent == "\t"
+    assert language_for("main.go").indent == "\t"
+    assert language_for("app.py").indent == "    "
+    assert language_for("app.py").comment == "#"
+    assert language_for("program.blood").comment == "//"
+    assert language_for("test.sql").comment == "--"
+    assert language_for("settings.jsonc").comment == "//"
+    assert language_for("setup.ps1").comment == "#"
+    assert language_for("styles.scss").indent == "  "
+    for path in ["index.html", "styles.css", "package.json", "notes.md", "unknown"] {
+        assert language_for(path).comment.is_empty()
+    }
+}

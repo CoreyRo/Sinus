@@ -1,0 +1,48 @@
+namespace pulse
+
+priv fn pi_step(usage: std.json.Cursor) -> TokenUsage fails { std.json.Bad } {
+    // Pi reports cache traffic separately from input. Reasoning is part of output.
+    usage_counts(usage.field("input")?.as_u64()?, usage.field("output")?.as_u64()?,
+        usage.u64_or("cacheRead", 0)?, usage.u64_or("reasoning", 0)?, usage.u64_or("cacheWrite", 0)?)
+}
+
+priv fn pi_text(message: std.json.Cursor) -> str fails { std.json.Bad } {
+    let content = message.field("content")?
+    let blocks: Vec<str> = []
+    loop {
+        let .Some(block) = content.next_elem()? else { break }
+        if block.str_or("type", "")? == "text" { blocks.push(block.field("text")?.as_str()?) }
+    }
+    std.text.join(blocks, "\n").trim()
+}
+
+priv fn pi_result(raw: str, mut reply: Entry) fails { std.json.Bad } {
+    let counts = TokenUsage {}
+    let complete = true
+    let cost: f64 = 0.0
+    let complete_cost = true
+    let answer = ""
+    let failed = true
+    // Pi repeats messages in turn_end and agent_end. Only message_end is authoritative.
+    for line in raw.split("\n") {
+        let stream = std.json.Cursor.new(line)
+        let .Some(event) = stream.next_doc()? else { continue }
+        if !stream.at_end() { complete = false; continue }
+        let kind = event.str_or("type", "")?
+        if kind == "agent_settled" && event.bool_or("aborted", false)? { failed = true }
+        if kind != "message_end" { continue }
+        let message = event.field("message")?
+        if message.str_or("role", "")? != "assistant" { continue }
+        let reason = message.str_or("stopReason", "")?
+        failed = reason != "stop"
+        answer = if failed { "" } else { pi_text(message)? }
+        let .Ok(usage) = try message.field("usage") else { complete = false; continue }
+        if !add_usage(mut counts, pi_step(usage) ?? TokenUsage {}) { complete = false }
+        let amount = if (try usage.field("cost")) is .Ok(price) { price.f64_or("total", -1.0) ?? -1.0 } else { -1.0 }
+        if amount < 0.0 { complete_cost = false } else { cost += amount }
+    }
+    if counts.reported && complete_cost && std.f64.is_finite(cost) { counts.cost_usd = std.text.show(cost) }
+    reply.usage = if complete { move counts } else { TokenUsage {} }
+    reply.failed = failed || answer.is_empty()
+    reply.text = move answer
+}

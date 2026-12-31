@@ -1,0 +1,44 @@
+namespace pulse
+
+test "Linux dictation requires an absolute local model before capture" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Random.Fixed, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        assert linux_dictation(1, stops).failed
+        std.sys.Env.Test.set("SINUS_WHISPER_MODEL", "model.bin")
+        assert linux_dictation(1, stops).text.contains("absolute")
+        std.sys.Env.Test.set("SINUS_WHISPER_MODEL", "/missing.bin")
+        assert linux_dictation(1, stops).failed
+    }
+}
+
+test "Linux dictation limits recording and cleans up after empty recognition" {
+    let audio = "/tmp/private/audio.wav"
+    let record = linux_record("arecord", audio)
+    assert record.program == "arecord"
+    assert record.args == ["-q", "-d", "6", "-t", "wav", "-f", "S16_LE", "-r", "16000", "-c", "1", audio.clone()]
+    assert record.timeout_ns == 10000000000
+    let model = "/models/local model;name.bin"
+    let recognize = linux_recognize("whisper-cli", model, audio)
+    assert recognize.program == "whisper-cli"
+    assert recognize.args == ["-m", model.clone(), "-f", audio, "-nt", "-np"]
+    assert recognize.timeout_ns == 60000000000
+    provide { std.sys.Host } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let temp = std.r#test.TempDir.with_prefix("voice-silence")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.join("private")?
+        std.sys.Fs.make_dir_all(folder)?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let silent = std.sys.command(node)
+        silent.args = ["-e", "process.exit(0)"]
+        silent.timeout_ns = 5000000000
+        let record_samples = silent.clone()
+        record_samples.cwd = folder.clone()
+        record_samples.args = ["-e","require('fs').writeFileSync('audio.wav',Buffer.from('${dictation_test_wav()}','hex'))"]
+        let result = linux_transcribe(folder, record_samples, silent, 1, stops)?
+        assert result.failed && result.text.contains("speech")
+        assert !std.sys.Fs.exists(folder)?
+    }
+}

@@ -1,0 +1,75 @@
+namespace pulse
+
+test "LSP advertises save and versioned document edits" {
+    let init = std.json.Cursor.new(lsp_initialize("/project"))
+    let caps = init.field("params")?.field("capabilities")?
+    assert caps.field("textDocument")?.field("synchronization")?.field("didSave")?.as_bool()?
+    assert caps.field("workspace")?.field("workspaceEdit")?.field("documentChanges")?.as_bool()?
+    assert caps.field("workspace")?.field("symbol")?.kind()? == .Object
+    assert caps.field("textDocument")?.field("completion")?.field("completionItem")?.field("snippetSupport")?.as_bool()?
+    assert caps.field("textDocument")?.field("codeAction")?.field("resolveSupport")?.field("properties")?.index(0)?.as_str()? == "edit"
+    assert caps.field("textDocument")?.field("declaration")?.kind()? == .Object
+    let literals = caps.field("textDocument")?.field("codeAction")?.field("codeActionLiteralSupport")?
+    let kinds = literals.field("codeActionKind")?.field("valueSet")?
+    assert kinds.index(1)?.as_str()? == "quickfix"
+    assert kinds.index(7)?.as_str()? == "source.organizeImports"
+    assert (try caps.field("workspace")?.field("applyEdit")).is_err()
+}
+
+test "LSP cursor queries use UTF-16 and preserve IDs and escaped rename arguments" {
+    let cmd = LspCommand { action: "rename", request: 37, file: "/a b.py", text: "a\r\n😀x", offset: 7, argument: "a\"b" }
+    let wire = intel_wire(cmd)
+    let request = std.json.Cursor.new(wire)
+    assert request.field("id")?.as_u64()? == 37
+    assert request.field("method")?.as_str()? == "textDocument/rename"
+    let params = request.field("params")?
+    assert params.field("textDocument")?.field("uri")?.as_str()? == "file:///a%20b.py"
+    assert params.field("newName")?.as_str()? == cmd.argument
+    assert params.field("position")?.field("line")?.as_u64()? == 1
+    assert params.field("position")?.field("character")?.as_u64()? == 2
+    cmd.action = "references"
+    let refs = std.json.Cursor.new(intel_wire(cmd))
+    assert refs.field("params")?.field("context")?.field("includeDeclaration")?.as_bool()?
+    cmd.action = "signature"
+    assert intel_wire(cmd).contains("textDocument/signatureHelp")
+    assert intel_provider(cmd.action) == "signatureHelpProvider"
+    cmd.action = "declaration"
+    assert intel_wire(cmd).contains("textDocument/declaration")
+    assert intel_provider(cmd.action) == "declarationProvider"
+    cmd.action = "unknown"
+    assert intel_wire(cmd).is_empty()
+}
+
+test "LSP symbol requests distinguish the document from a workspace search" {
+    let cmd = LspCommand { action: "symbols", file: "/x", argument: "Find\n\"me\"" }
+    let doc = std.json.Cursor.new(intel_wire(cmd))
+    assert doc.field("method")?.as_str()? == "textDocument/documentSymbol"
+    assert (try doc.field("params")?.field("position")).is_err()
+    cmd.action = "workspaceSymbols"
+    let workspace = std.json.Cursor.new(intel_wire(cmd))
+    assert workspace.field("method")?.as_str()? == "workspace/symbol"
+    assert workspace.field("params")?.field("query")?.as_str()? == cmd.argument
+    assert (try workspace.field("params")?.field("textDocument")).is_err()
+    assert intel_provider(cmd.action) == "workspaceSymbolProvider"
+}
+
+test "LSP code actions order reversed selections and restrict organize imports" {
+    let cmd = LspCommand { action: "codeAction", file: "/x", text: "😀x\ny", anchor: 7, offset: 4 }
+    cmd.diagnostics = r#"[{"message":"unused import","code":123}]"#
+    let request = std.json.Cursor.new(intel_wire(cmd))
+    assert request.field("method")?.as_str()? == "textDocument/codeAction"
+    let params = request.field("params")?
+    let range = params.field("range")?
+    assert lsp_matches_position(range.field("start")?, 0, 2)
+    assert lsp_matches_position(range.field("end")?, 1, 1)
+    assert (try params.field("context")?.field("only")).is_err()
+    let diagnostic = params.field("context")?.field("diagnostics")?.index(0)?
+    assert diagnostic.field("message")?.as_str()? == "unused import"
+    assert diagnostic.field("code")?.as_u64()? == 123
+    cmd.action = "organizeImports"
+    let imports = std.json.Cursor.new(intel_wire(cmd))
+    let context = imports.field("params")?.field("context")?
+    assert context.field("only")?.index(0)?.as_str()? == "source.organizeImports"
+    assert context.field("diagnostics")?.index(0)?.field("code")?.as_u64()? == 123
+    assert intel_provider(cmd.action) == "codeActionProvider"
+}

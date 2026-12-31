@@ -1,0 +1,294 @@
+namespace pulse
+
+priv fn project_diagnostics(output: str) -> str {
+    if output.len() <= 8192 { return output.trim() }
+    let end = output.floor_char_boundary(8192)
+    "${output[0..end].trim()}\n[output truncated]"
+}
+
+priv fn project_report(language: str, verb: str, out: std.sys.Output) -> str {
+    let summary = if out.timed_out { "${language} ${verb} timed out after five minutes." }
+        else if out.status == (std.sys.Exit.Code { code: 0 }) { "${language} ${verb} passed." }
+        else { "${language} ${verb} failed." }
+    for stream in [project_diagnostics(out.stdout), project_diagnostics(out.stderr)] {
+        if !stream.is_empty() { summary.push("\n${stream}") }
+    }
+    summary
+}
+
+// PATH can contain the project itself. Keep the host tool outside the entire
+// workspace, including when a manifest selects a nested working directory.
+priv fn project_tool_allowed(exe: str, workspace: str) -> bool {
+    if !std.path.OsPath.from_str(exe).is_absolute() || !std.path.OsPath.from_str(workspace).is_absolute() { return false }
+    if pulse_windows() && !std.text.ascii_lower_str(exe).ends_with(".exe") { return false }
+    let path = std.path.normalize(project_path(exe))
+    let root = std.path.normalize(project_path(workspace))
+    !std.path.is_under_in(std.path.host_flavor(), path, root)
+}
+
+// An external PATH entry may itself be a link back into this workspace.
+// Keep the original argv[0] for external tools such as rustup's proxies.
+priv fn project_tool_available(exe: str, workspace: str) -> bool needs { std.sys.Fs } {
+    project_tool_allowed(exe, workspace) && debug_host_tool(exe, workspace)
+}
+
+priv fn project_check(compiler: str, folder: str, verb: str, workspace: str = "") -> str needs { std.sys.Fs, std.sys.Process } {
+    if verb != "check" && verb != "test" { return "Choose Blood check or test." }
+    if !std.path.OsPath.from_str(compiler).is_absolute() { return "Set up Blood first." }
+    if !std.path.OsPath.from_str(folder).is_absolute() { return "Choose an absolute project folder." }
+    let base = if workspace.is_empty() { folder.clone() } else { workspace.clone() }
+    if !project_tool_allowed(compiler, base) { return "Choose a Blood compiler outside the workspace." }
+    let .Ok(exe) = try std.sys.Fs.stat(compiler) else { return "Set up Blood first." }
+    if exe.kind != .File { return "Set up Blood first." }
+    let .Ok(dir) = try std.sys.Fs.stat(folder) else { return "Could not open the project folder." }
+    if dir.kind != .Dir { return "Choose a project directory." }
+
+    run_check_tool(runner(["blood"], [verb.clone()]), folder, "Blood", verb, ["blood=$compiler"], base)
+}
+
+priv struct CheckTool { names: Vec<str>, args: Vec<str>, issue: str = "" }
+priv struct CheckSource { file: str, language: str }
+
+priv fn runner(names: Vec<str>, args: Vec<str>) -> CheckTool {
+    CheckTool { names: names.clone(), args: args.clone() }
+}
+
+priv fn check_issue(message: str) -> CheckTool {
+    CheckTool { names: [], args: [], issue: message.clone() }
+}
+
+priv fn check_file(root: str, relative: str) -> str needs { std.sys.Fs } {
+    let path = project_path(std.path.join(root, relative))
+    if project_allowed(root, path, false) { path } else { "" }
+}
+
+priv fn check_tools(root: str, source_file: CheckSource, verb: str, temp: str) -> CheckTool needs { std.sys.Fs } {
+    let file = source_file.file
+    let language = source_file.language
+    let testing = verb == "test"
+    match language {
+        "C#" | "F#" | "Visual Basic" => {
+            let args: Vec<str> = [if testing { "test" } else { "build" }, "--no-restore"]
+            if !file.is_empty() && !check_manifest_language(file).is_empty() { args.push(file.clone()) }
+            return runner(["dotnet"], args)
+        }
+        "Rust" => {
+            let manifest = check_file(root, "Cargo.toml")
+            if manifest.is_empty() { return check_issue("Choose a project folder containing Cargo.toml.") }
+            return runner(["cargo"], [verb.clone(), "--frozen", "--manifest-path", manifest, "--target-dir", temp.clone()])
+        }
+        "Go" => {
+            if check_file(root, "go.mod").is_empty() {
+                return check_issue("Choose a Go module folder containing go.mod. In a workspace, open a member's go.mod to check or test that module.")
+            }
+            if testing { return runner(["go"], ["test", "./..."]) }
+            return runner(["go"], ["build", "-o", temp.clone(), "./..."])
+        }
+        "Java" => {
+            if !check_file(root, "pom.xml").is_empty() {
+                return runner(["mvnd", "mvn"], ["--offline", if testing { "test" } else { "compile" }])
+            }
+            if !check_file(root, "build.gradle").is_empty() || !check_file(root, "build.gradle.kts").is_empty() {
+                return runner(["gradle"], ["--offline", "--no-daemon", if testing { "test" } else { "classes" }])
+            }
+            if testing { return check_issue("Choose a Java project with pom.xml or a Gradle build file to run tests.") }
+            if !file.is_empty() { return runner(["javac"], ["-proc:none", "-d", temp.clone(), file.clone()]) }
+        }
+        "TypeScript" | "TSX" | "JSX" => {
+            if testing { return check_issue("Run this project's configured TypeScript or JSX test runner in a terminal.") }
+            let config = check_file(root, "tsconfig.json")
+            let script = check_file(root, "node_modules/typescript/bin/tsc")
+            if config.is_empty() || script.is_empty() {
+                return check_issue("Choose a folder with tsconfig.json and TypeScript already installed in node_modules.")
+            }
+            return runner(["node"], [script, "--project", config, "--noEmit", "--incremental", "--tsBuildInfoFile", std.path.join(temp, "pulse.tsbuildinfo")])
+        }
+        "Python" => {
+            let interpreters: Vec<str> = if pulse_windows() { ["python", "python3"] } else { ["python3", "python"] }
+            if testing { return runner(interpreters, ["-B", "-m", "unittest", "discover"]) }
+            if !file.is_empty() {
+                return runner(interpreters, ["-I", "-B", "-c", "import sys; p=sys.argv[1]; compile(open(p,'rb').read(),p,'exec')", file.clone()])
+            }
+        }
+        "JavaScript" => {
+            if testing { return runner(["node"], ["--test"]) }
+            if !file.is_empty() { return runner(["node"], ["--check", file.clone()]) }
+        }
+        "Ruby" => {
+            if testing {
+                if check_file(root, "Rakefile").is_empty() { return check_issue("Choose a Ruby project with a Rakefile defining a test task.") }
+                return runner(["ruby"], ["-rrubygems", "-e", "load Gem.bin_path('rake', 'rake')", "--", "test"])
+            }
+            if !file.is_empty() { return runner(["ruby"], ["-c", file.clone()]) }
+        }
+        "PHP" => {
+            if testing {
+                let phpunit = check_file(root, "vendor/bin/phpunit")
+                if phpunit.is_empty() { return check_issue("Choose a project with PHPUnit already installed in vendor/bin.") }
+                return runner(["php"], [phpunit, "--do-not-cache-result"])
+            }
+            if !file.is_empty() { return runner(["php"], ["-l", file.clone()]) }
+        }
+        "C" | "C++" | "Objective-C" | "Objective-C++" | "CMake" => {
+            if testing {
+                let dir = if !check_file(root, "build/CTestTestfile.cmake").is_empty() { std.path.join(root, "build") }
+                    else if !check_file(root, "CTestTestfile.cmake").is_empty() { root.clone() }
+                    else { return check_issue("Configure CTest in the project folder or its build directory first.") }
+                return runner(["ctest"], ["--test-dir", dir, "--output-on-failure", "--no-tests=error"])
+            }
+            if language == "CMake" { return check_issue("Open a C or C++ source file for a syntax check.") }
+            if !file.is_empty() {
+                let dialect = match language { "C" => "c", "C++" => "c++", "Objective-C" => "objective-c", _ => "objective-c++" }
+                let cc: Vec<str> = if language == "C" { ["clang", "gcc"] } else if language == "C++" { ["clang++", "g++"] } else { ["clang"] }
+                return runner(cc, ["-x", dialect, "-fsyntax-only", file.clone()])
+            }
+        }
+        _ => return check_issue("No ${verb} tool is configured for ${language}.")
+    }
+    check_issue("Open a saved ${language} file to run ${verb}.")
+}
+
+// Resolve executables before starting the background worker. Keep only the
+// non-secret environment settings used by the offline Go toolchain.
+priv fn language_tools(root: str = "") -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let tools: Vec<str> = []
+    for name in toolchain_names() {
+        let path = toolchain_binary(name, root)
+        if !path.is_empty() {
+            if pulse_windows() && name.starts_with("python") && std.text.ascii_lower_str(project_path(path)).contains("/microsoft/windowsapps/") { continue }
+            tools.push("${name}=${path}")
+        }
+    }
+    let temp = std.r#test.tmp_root() ?? ""
+    if !temp.is_empty() { tools.push("temp-root=${temp}") }
+    for key in ["PATH", "SystemRoot", "SystemDrive", "ComSpec", "TEMP", "TMP", "TMPDIR", "USERPROFILE", "HOME", "LOCALAPPDATA", "APPDATA", "GOPATH", "GOCACHE", "GOMODCACHE", "GOROOT", "CGO_ENABLED", "CC", "CXX"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { tools.push("go-env:${key}=${value}") }
+    }
+    tools
+}
+
+priv fn check_setting(tools: Vec<str>, key: str) -> str {
+    let prefix = "${key}="
+    for item in tools {
+        if item.starts_with(prefix) { return item[prefix.len()..item.len()].clone() }
+    }
+    ""
+}
+priv fn run_check_tool(tool: CheckTool, root: str, language: str, verb: str, tools: Vec<str>, workspace: str = "") -> str needs { std.sys.Process, std.sys.Fs } {
+    if !tool.issue.is_empty() { return tool.issue.clone() }
+    let base = if workspace.is_empty() { root.clone() } else { workspace.clone() }
+    let rejected = ""
+    for name in tool.names {
+        let exe = check_setting(tools, name)
+        if !project_tool_available(exe, base) {
+            if std.path.OsPath.from_str(exe).is_absolute() { rejected = name.clone() }
+            continue
+        }
+        let cmd = std.sys.command(exe)
+        cmd.args = tool.args.clone()
+        cmd.cwd = root.clone()
+        cmd.timeout_ns = 300000000000
+        if language == "Go" {
+            let env: Vec<str> = ["GOPROXY=off", "GOTOOLCHAIN=local", "GOVCS=*:off"]
+            for item in tools {
+                if item.starts_with("go-env:") { env.push(item[7..item.len()].clone()) }
+            }
+            cmd.env = .Some(move env)
+        }
+        return try {
+            project_report(language, verb, std.sys.Process.run_status(cmd)?)
+        } catch {
+            std.sys.IoError { kind, .. } => if kind == .TimedOut { "${language} ${verb} timed out after five minutes." }
+                else { "Could not launch ${name} for ${language} ${verb}. Check its installation and the project folder." }
+        }
+    }
+    if !rejected.is_empty() { return "Choose a native $rejected executable outside the workspace." }
+    if pulse_windows() && tool.names.contains("mvn") {
+        let goal = if verb == "test" { "test" } else { "compile" }
+        return "Install Maven Daemon (mvnd.exe) on PATH, or run mvn.cmd --offline ${goal} in the project terminal."
+    }
+    if pulse_windows() && tool.names.contains("gradle") {
+        let goal = if verb == "test" { "test" } else { "classes" }
+        return "Run gradle.bat --offline ${goal} or the project's gradlew.bat --offline ${goal} in a terminal. Sinus requires a native Gradle executable on PATH."
+    }
+    let choices = tool.names[0].clone()
+    for i in 1..tool.names.len() { choices.push(" or ${tool.names[i]}") }
+    if pulse_windows() { return "Install ${choices} as a native executable on PATH to run ${language} ${verb}." }
+    "Install ${choices} on PATH to run ${language} ${verb}."
+}
+
+priv fn check_manifest_language(file: str) -> str {
+    let name = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(), file) ?? "")
+    match name {
+        "package.blood" => "Blood"
+        "cargo.toml" => "Rust"
+        "go.mod" | "go.work" => "Go"
+        "pom.xml" | "build.gradle" | "build.gradle.kts" => "Java"
+        "tsconfig.json" => "TypeScript"
+        "package.json" => "JavaScript"
+        "pyproject.toml" => "Python"
+        "rakefile" => "Ruby"
+        "composer.json" => "PHP"
+        "cmakelists.txt" => "CMake"
+        _ => match std.path.extension(name) ?? "" {
+            "csproj" | "sln" | "slnx" => "C#"
+            "fsproj" => "F#"
+            "vbproj" => "Visual Basic"
+            _ => ""
+        }
+    }
+}
+
+priv fn check_file_language(file: str, language: str) -> str {
+    let manifest = check_manifest_language(file)
+    if !manifest.is_empty() { return manifest }
+    match std.text.ascii_lower_str(std.path.extension(file) ?? "") {
+        "vbs" => return "VBScript"
+        "pyx" => return "Cython"
+        "fsx" => return "F# Script"
+        "csx" => return "C# Script"
+        _ => ()
+    }
+    match language {
+        "" => language_for(file).name
+        "JS" => "JavaScript"
+        "TS" => "TypeScript"
+        _ => language.clone()
+    }
+}
+
+priv fn root_check_language(root: str) -> str needs { std.sys.Fs } {
+    for marker in ["package.blood", "Cargo.toml", "go.mod", "go.work", "pom.xml", "build.gradle", "build.gradle.kts",
+        "tsconfig.json", "package.json", "pyproject.toml", "Rakefile", "composer.json", "CMakeLists.txt"] {
+        if !check_file(root, marker).is_empty() { return check_manifest_language(marker) }
+    }
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if entry.kind != .File { continue }
+        let language = check_manifest_language(entry.name)
+        if !language.is_empty() { return language }
+    }
+    ""
+}
+priv fn language_check(compiler: str, folder: str, source_file: CheckSource, verb: str, tools: Vec<str>) -> str needs { std.sys.Fs, std.sys.Process } {
+    if verb != "check" && verb != "test" { return "Choose check or test." }
+    let root = project_path(folder)
+    if !project_allowed(root, root, true) { return "Choose an accessible absolute project folder." }
+    let source = project_path(source_file.file)
+    let language = source_file.language
+    if !source.is_empty() && !project_allowed(root, source, false) {
+        return "Open a regular file inside the project folder."
+    }
+    let name = if source.is_empty() && language.is_empty() { root_check_language(root) } else { check_file_language(source, language) }
+    if name.is_empty() { return "Open a saved source file or choose a folder containing a supported project manifest." }
+    if !source.is_empty() && !check_manifest_language(source).is_empty() {
+        root = project_path(std.path.parent(source) ?? root.clone())
+        if name == "JavaScript" || name == "Python" || name == "PHP" { source = "" }
+    }
+    if name == "Blood" { return project_check(compiler, root, verb, folder) }
+    if name == "Java" || name == "Rust" || name == "Go" || name == "TypeScript" || name == "JSX" || name == "TSX" {
+        let .Ok(temp) = try std.r#test.TempDir.new_in(check_setting(tools, "temp-root"), "pulse-check") else { return "Could not create a temporary build folder." }
+        defer std.r#test.TempDir.close_quiet(move temp)
+        return run_check_tool(check_tools(root, CheckSource { file: source, language: name.clone() }, verb, temp.path()), root, name, verb, tools, folder)
+    }
+    run_check_tool(check_tools(root, CheckSource { file: source, language: name.clone() }, verb, ""), root, name, verb, tools, folder)
+}

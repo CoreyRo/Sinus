@@ -1,0 +1,133 @@
+namespace serum
+
+pub struct MergeHunk {
+    start: u64 = 0, end: u64 = 0
+    start_line: u64 = 0, base_line: u64 = 0, divider_line: u64 = 0, end_line: u64 = 0
+    current: str = "", incoming: str = "", base: str = ""
+    current_label: str = "", incoming_label: str = "", base_label: str = "", has_base: bool = false
+}
+
+pub struct MergePlan { valid: bool = true, hunks: Vec<MergeHunk> = [], issue: str = "" }
+
+priv enum MergeSection { Outside, Current, Base, Incoming }
+
+priv fn merge_invalid(line: u64) -> MergePlan {
+    MergePlan { valid: false, issue: "Malformed conflict markers at line ${line + 1}." }
+}
+
+// A one- or two-character opener also occurs in prose. Require a matching
+// separator or ancestor before another opener to establish a custom conflict.
+priv fn merge_short_opener(text: str, from: u64, width: u64) -> bool {
+    let pos = from
+    while pos < text.len() {
+        let start = pos
+        while pos < text.len() && text.byte(pos) != 10 { pos += 1 }
+        let end = pos
+        if pos < text.len() {
+            if end > start && text.byte(end - 1) == 13 { end -= 1 }
+            pos += 1
+        }
+        if end == start { continue }
+        let mark = text.byte(start)
+        if mark != 60 && mark != 61 && mark != 124 { continue }
+        let after = start + 1
+        while after < end && text.byte(after) == mark { after += 1 }
+        if after < end && text.byte(after) != 32 && text.byte(after) != 9 { continue }
+        if mark == 60 { return false }
+        if after - start == width { return true }
+    }
+    false
+}
+
+pub fn merge_parse(text: str) -> MergePlan {
+    let plan = MergePlan {}
+    let hunk = MergeHunk {}
+    let section = MergeSection.Outside
+    let width: u64 = 0
+    let body: u64 = 0
+    let pos: u64 = 0
+    let line: u64 = 0
+    let preceding_prose = false
+    if text.starts_with("\u{feff}") { pos = 3 }
+    while pos < text.len() {
+        let start = pos
+        while pos < text.len() && text.byte(pos) != 10 {
+            if text.byte(pos) == 0 { return merge_invalid(line) }
+            pos += 1
+        }
+        let end = pos
+        if pos < text.len() {
+            if end > start && text.byte(end - 1) == 13 { end -= 1 }
+            pos += 1
+        }
+        let column = start
+        while column < end && (text.byte(column) == 32 || text.byte(column) == 9) { column += 1 }
+        let prose = section is .Outside && column < end
+        if column < end {
+            let mark = text.byte(column)
+            if mark == 60 || mark == 124 || mark == 61 || mark == 62 {
+                let after = column + 1
+                while after < end && text.byte(after) == mark { after += 1 }
+                let count = after - column
+                let boundary = after == end || text.byte(after) == 32 || text.byte(after) == 9
+                // Very short custom markers have ordinary uses in source and prose.
+                // Recognize them from an opener and its matching column-zero delimiters.
+                let short = count < 3 && boundary && column == start &&
+                    (width == count || (mark == 60 && section is .Outside && merge_short_opener(text, pos, count)))
+                let underline = section is .Outside && preceding_prose && mark == 61 && text[after..end].trim().is_empty()
+                if (count >= 3 || short) && !underline {
+                    prose = false
+                    if column != start || !boundary { return merge_invalid(line) }
+                    let label = text[after..end].trim()
+                    if mark == 60 && section is .Outside {
+                        hunk = MergeHunk { start, start_line: line, current_label: label.clone() }
+                        width = count
+                        section = .Current
+                    } else if count != width { return merge_invalid(line) }
+                    else if mark == 124 && section is .Current {
+                        hunk.current = text[body..start].clone()
+                        hunk.has_base = true
+                        hunk.base_line = line
+                        hunk.base_label = label.clone()
+                        section = .Base
+                    } else if mark == 61 && label.is_empty() && (section is .Current || section is .Base) {
+                        if section is .Base { hunk.base = text[body..start].clone() }
+                        else { hunk.current = text[body..start].clone() }
+                        hunk.divider_line = line
+                        section = .Incoming
+                    } else if mark == 62 && section is .Incoming {
+                        hunk.incoming = text[body..start].clone()
+                        hunk.incoming_label = label.clone()
+                        hunk.end = pos
+                        hunk.end_line = line
+                        plan.hunks.push(hunk.clone())
+                        width = 0
+                        section = .Outside
+                    } else { return merge_invalid(line) }
+                    body = pos
+                }
+            }
+        }
+        preceding_prose = prose
+        line += 1
+    }
+    if section is .Outside { move plan } else { merge_invalid(hunk.start_line) }
+}
+
+pub fn merge_resolve(text: str, index: u64, side: str, all: bool = false) -> Option<str> {
+    if side != "current" && side != "incoming" && side != "both" { return .None }
+    let plan = merge_parse(text)
+    if !plan.valid || plan.hunks.is_empty() || (!all && index >= plan.hunks.len()) { return .None }
+    let result = ""
+    let previous: u64 = 0
+    for i in 0..plan.hunks.len() {
+        if !all && i != index { continue }
+        let hunk = plan.hunks[i]
+        result.push(text[previous..hunk.start].clone())
+        if side != "incoming" { result.push(hunk.current.clone()) }
+        if side != "current" { result.push(hunk.incoming.clone()) }
+        previous = hunk.end
+    }
+    result.push(text[previous..text.len()].clone())
+    .Some(move result)
+}

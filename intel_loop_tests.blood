@@ -1,0 +1,93 @@
+namespace pulse
+
+test "Typing coalesces draft sync and completion and ignores a superseded reply" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "", studio: Studio { open: true, root: "/project" } }
+        s.history.preferences.language_services = true
+        s.history.preferences.auto_suggest = true
+        s.studio.tabs.push(source_buffer("/project/main.py", "pr"))
+        s.studio.tabs[0].lines[0].select(2, 2)
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let replies = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move replies)
+        intel_changed(mut s, true, false)
+        intel_tick(mut s, commands, replies)
+        s.studio.tabs[0].lines[0].value = "pri"
+        s.studio.tabs[0].lines[0].select(3, 3)
+        intel_changed(mut s, true, false)
+        assert commands.try_recv().is_err()
+        for _ in 0..4 { intel_tick(mut s, commands, replies) }
+        let sync = commands.try_recv()?
+        let completion = commands.try_recv()?
+        assert sync.action == "sync" && sync.text == "pri"
+        assert completion.action == "completion" && completion.version == sync.version
+        assert completion.offset == 3 && commands.try_recv().is_err()
+        intel_request(mut s, "signature", "")
+        let late = lsp_ticket(completion)
+        late.raw = r#"{"result":[{"label":"previousResult"}]}"#
+        assert replies.try_send(move late).is_ok()
+        intel_tick(mut s, commands, replies)
+        let cancel = commands.try_recv()?
+        let signature = commands.try_recv()?
+        assert cancel.action == "cancel" && cancel.request == completion.request
+        assert signature.action == "signature" && signature.request != completion.request
+        assert s.intel.pending && !s.studio.suggestions.contains("previousResult")
+        let current = lsp_ticket(signature)
+        current.raw = r#"{"result":{"signatures":[{"label":"print(value)"}]}}"#
+        assert replies.try_send(move current).is_ok()
+        intel_tick(mut s, commands, replies)
+        assert !s.intel.pending && s.intel.status == "print(value)"
+    }
+}
+
+test "Changing the document invalidates code action selection and late results" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "", panel: "Intelligence", studio: Studio { open: true } }
+        let path = "/project/main.py"
+        s.studio.tabs.push(source_buffer(path, "x"))
+        s.studio.tabs[0].lines[0].select(0, 0)
+        s.intel = IntelState { active: true, pending: true, session: 1, request: 11,
+            action: "codeAction", file: path.clone(), original: "x" }
+        let result = LspUpdate { session: 1, request: 11, action: "codeAction", file: path,
+            raw: r#"{"result":[{"title":"Replace x","edit":{"changes":{"file:///project/main.py":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"y"}]}}}]}"# }
+        intel_accept(mut s, result)
+        assert s.intel.actions.len() == 1
+        s.studio.tabs[0].lines[0].value = "new x"
+        intel_changed(mut s, true, false)
+        intel_accept(mut s, result)
+        intel_event(mut s, "applyAction", "0")
+        assert s.intel.actions.is_empty() && s.refactor.plan.is_empty()
+        assert s.panel == "Intelligence" && buffer_text(s.studio.tabs[0]) == "new x"
+    }
+}
+
+test "Disconnect clears a pending request and reopens drafts under a fresh session" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "", studio: Studio { open: true, root: "/project" } }
+        s.history.preferences.language_services = true
+        s.studio.tabs.push(source_buffer("/project/main.py", "draft"))
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let replies = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move replies)
+        intel_request(mut s, "hover", "")
+        intel_tick(mut s, commands, replies)
+        let opened = commands.try_recv()?
+        let hover = commands.try_recv()?
+        assert opened.action == "sync" && hover.action == "hover" && s.intel.pending
+        let lost = LspUpdate { action: "disconnected", session: hover.session, text: "Server exited" }
+        assert replies.try_send(lost.clone()).is_ok()
+        intel_tick(mut s, commands, replies)
+        assert !s.intel.active && !s.intel.pending && s.intel.opened.is_empty()
+        assert s.intel.status == "Server exited"
+        intel_request(mut s, "hover", "")
+        assert replies.try_send(lost.clone()).is_ok()
+        intel_tick(mut s, commands, replies)
+        let reopened = commands.try_recv()?
+        let retried = commands.try_recv()?
+        assert reopened.action == "sync" && reopened.text == "draft" && reopened.session != opened.session
+        assert retried.session == reopened.session && retried.action == "hover"
+        assert s.intel.active && s.intel.pending && s.intel.opened.len() == 1
+    }
+}

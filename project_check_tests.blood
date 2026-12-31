@@ -1,0 +1,167 @@
+namespace pulse
+
+test "project tools follow external proxies but reject links resolving back into the workspace" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-host-link")?
+        defer temp.close_quiet()
+        let root = project_path(temp.join("project")?)
+        std.sys.Fs.make_dir_all(root)?
+        let host = temp.join(pulse_program("formatter"))?
+        let local = std.path.join(root, pulse_program("formatter"))
+        std.sys.Fs.write_atomic(host, "fixture")?
+        std.sys.Fs.write_atomic(local, "fixture")?
+        assert project_tool_available(host, root) && !project_tool_available(local, root)
+        if !pulse_windows() {
+            let alias = temp.join("alias")?
+            std.sys.Fs.symlink(local, alias)?
+            assert !project_tool_available(alias, root)
+            let proxy = temp.join("proxy")?
+            std.sys.Fs.symlink(host, proxy)?
+            assert project_tool_available(proxy, root)
+            let project_link = temp.join("project-link")?
+            std.sys.Fs.symlink(root, project_link)?
+            assert !project_tool_available(std.path.join(project_link, "formatter"), root)
+        }
+    }
+}
+
+test "project tools reject workspace executables even for nested manifests and normalized aliases" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-project-tools")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let nested = temp.join("subproject")?
+        std.sys.Fs.make_dir_all(nested)?
+        let manifest = temp.join("subproject/package.blood")?
+        std.sys.Fs.write_atomic(manifest, "Package {}")?
+        let compiler = temp.join(pulse_program("blood"))?
+        let disguised = std.path.join(nested, std.path.join("..", pulse_program("blood")))
+        assert !project_tool_allowed(compiler, root)
+        assert !project_tool_allowed(disguised, root)
+        assert !project_tool_allowed("relative-tool", root)
+        assert project_tool_allowed(std.path.join("${root}-tools", pulse_program("blood")), root)
+        if pulse_windows() {
+            assert !project_tool_allowed(std.text.ascii_lower_str(compiler), root)
+            assert !project_tool_allowed(std.path.join("${root}-tools", "check.cmd"), root)
+        }
+        let source = CheckSource { file: manifest, language: "Blood" }
+        assert language_check(compiler, root, source, "check", []).contains("outside the workspace")
+        let plan = runner(["node"], ["--check", "file.js"])
+        assert run_check_tool(plan, nested, "JavaScript", "check", ["node=$compiler"], root).contains("outside the workspace")
+    }
+}
+
+test "project check rejects unsupported arguments and relative paths before launch" {
+    provide { std.sys.Host } {
+        assert project_check("blood.exe", ".", "test --release").contains("check or test")
+        assert project_check("blood.exe", ".", "check").contains("Set up Blood")
+        let compiler = if pulse_windows() { "C:/tools/blood.exe" } else { "/usr/bin/blood" }
+        assert project_check(compiler, "relative", "test").contains("absolute")
+    }
+}
+
+test "project check reports both streams, failures and timeouts" {
+    let out = std.sys.Output { status: .Code { code: 0 }, stdout: "done\n", stderr: "warning\n" }
+    assert project_report("Blood", "check", out) == "Blood check passed.\ndone\nwarning"
+    out.status = .Code { code: 1 }
+    assert project_report("Blood", "test", out) == "Blood test failed.\ndone\nwarning"
+    out.timed_out = true
+    assert project_report("Blood", "test", out).contains("timed out")
+}
+
+test "project check truncates diagnostics at a UTF-8 boundary" {
+    let lines = ""
+    for _ in 0..8191 { lines.push("a") }
+    let result = project_diagnostics("${lines}✓more")
+    assert result == "${lines}\n[output truncated]"
+}
+
+test "language check uses literal file arguments and project tool conventions" {
+    provide { std.sys.MemFs } {
+        let root = "/src"
+        let file = "/src/name with spaces & punctuation"
+        std.sys.Fs.make_dir_all(root)?
+        for marker in ["Cargo.toml", "go.mod", "pom.xml", "tsconfig.json", "Rakefile"] {
+            std.sys.Fs.write_atomic(std.path.join(root, marker), "")?
+        }
+        std.sys.Fs.make_dir_all("/src/node_modules/typescript/bin")?
+        std.sys.Fs.write_atomic("/src/node_modules/typescript/bin/tsc", "")?
+        std.sys.Fs.make_dir_all("/src/vendor/bin")?
+        std.sys.Fs.write_atomic("/src/vendor/bin/phpunit", "")?
+        std.sys.Fs.make_dir_all("/src/build")?
+        std.sys.Fs.write_atomic("/src/build/CTestTestfile.cmake", "")?
+        for lang in ["JavaScript", "Python", "Ruby", "PHP", "C", "C++"] {
+            let plan = check_tools(root, CheckSource { file: file.clone(), language: lang.clone() }, "check", "/tmp/out")
+            assert plan.issue.is_empty() && plan.args[plan.args.len() - 1] == file
+        }
+        for lang in ["JavaScript", "Python", "Ruby", "PHP", "C", "C++", "C#", "Go", "Rust", "Java"] {
+            let plan = check_tools(root, CheckSource { file: file.clone(), language: lang.clone() }, "test", "/tmp/out")
+            assert plan.issue.is_empty() && !plan.names.is_empty()
+        }
+        assert check_tools(root, CheckSource { file: file.clone(), language: "C#" }, "check", "").args.contains("--no-restore")
+        assert check_tools(root, CheckSource { file: file.clone(), language: "Rust" }, "test", "/tmp/out").args.contains("--frozen")
+        assert check_tools(root, CheckSource { file: file.clone(), language: "Go" }, "check", "/tmp/out").args.contains("/tmp/out")
+        assert check_tools(root, CheckSource { file: file.clone(), language: "Java" }, "test", "").args.contains("--offline")
+        let python = check_tools(root, CheckSource { file: file.clone(), language: "Python" }, "check", "")
+        assert python.names[0] == (if pulse_windows() { "python" } else { "python3" })
+        assert check_tools(root, CheckSource { file: file.clone(), language: "TSX" }, "check", "/tmp/out").args.contains("--noEmit")
+        assert check_tools(root, CheckSource { file: "", language: "PHP" }, "check", "").issue.contains("Open a saved")
+        assert check_tools(root, CheckSource { file: file.clone(), language: "arbitrary command" }, "check", "").names.is_empty()
+    }
+}
+
+test "language check runs a JavaScript file from its project and reports failed syntax" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-check-smoke")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let tools = language_tools()
+        let path = temp.join("file with spaces & punctuation.js")?
+        std.sys.Fs.write_atomic(path, "const ok = 1;")?
+        assert language_check("", temp.path(), CheckSource { file: path.clone(), language: "" }, "test --other", tools) == "Choose check or test."
+        assert language_check("", temp.path(), CheckSource { file: std.path.join(temp.path(), "../outside.js"), language: "JavaScript" }, "check", tools).contains("inside the project")
+        let result = language_check("", temp.path(), CheckSource { file: path.clone(), language: "" }, "check", tools)
+        if std.sys.which("node", .BinaryOnly).is_some() {
+            assert result == "JavaScript check passed."
+            std.sys.Fs.write_atomic(path, "const missing = ;")?
+            let failure = language_check("", temp.path(), CheckSource { file: path.clone(), language: "JS" }, "check", tools)
+            assert failure.starts_with("JavaScript check failed.") && failure.contains("SyntaxError")
+        } else {
+            assert result.contains("Install node")
+        }
+    }
+}
+
+test "project manifests select the owning tool and scripts avoid unrelated checks" {
+    for (path, language) in [("workspace/Cargo.toml", "Rust"), ("workspace/Build.Gradle.Kts", "Java"),
+        ("workspace/tsconfig.json", "TypeScript"), ("workspace/package.json", "JavaScript"),
+        ("workspace/App.FSPROJ", "F#"), ("workspace/App.slnx", "C#"), ("workspace/setup.vbs", "VBScript"),
+        ("workspace/math.pyx", "Cython"), ("workspace/test.fsx", "F# Script"), ("workspace/init.csx", "C# Script")] {
+        assert check_file_language(path, language_for(path).name) == language
+    }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/go.work", "go 1.22")?
+        assert root_check_language("/src") == "Go"
+        assert check_tools("/src", CheckSource { file: "/src/go.work", language: "Go" }, "test", "/tmp/out").issue.contains("member's go.mod")
+        let dotnet = check_tools("/src", CheckSource { file: "/src/App.fsproj", language: "F#" }, "test", "")
+        assert dotnet.args.contains("/src/App.fsproj")
+    }
+}
+
+test "open manifests do not run file syntax tools on metadata" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-manifest")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let sub = temp.join("module")?
+        std.sys.Fs.make_dir_all(sub)?
+        for (manifest, language) in [("package.json", "JavaScript"), ("composer.json", "PHP"), ("pyproject.toml", "Python")] {
+            let path = std.path.join(sub, manifest)
+            std.sys.Fs.write_atomic(path, "")?
+            assert language_check("", temp.path(), CheckSource { file: path.clone(), language: language_for(path).name }, "check", []).contains("Open a saved ${language} file")
+        }
+        let pom = std.path.join(sub, "pom.xml")
+        std.sys.Fs.write_atomic(pom, "")?
+        let message = language_check("", temp.path(), CheckSource { file: pom, language: "XML" }, "test", ["temp-root=${temp.path()}"])
+        assert message.contains(if pulse_windows() { "mvn.cmd --offline test" } else { "Install mvnd or mvn on PATH" })
+    }
+}

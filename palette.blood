@@ -1,0 +1,130 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct Appearance {
+    theme: str = "Blood"
+    author: str = "Sinus"
+    saved: Vec<ThemeItem> = []
+    font: str = "Google:Montserrat"
+    font_version: u64 = 0
+}
+
+priv fn blood_theme() -> ThemeItem {
+    ThemeItem { name: "Blood", author: "Sinus", background: "#0A0A0A", foreground: "#E3E1DD",
+        accent: "#FF4057", sidebar: "#101010", panel: "#171717" }
+}
+
+priv fn one_dark() -> ThemeItem {
+    ThemeItem { name: "One Dark Pro", author: "binaryify", background: "#282C34", foreground: "#ABB2BF",
+        accent: "#61AFEF", sidebar: "#21252B", panel: "#2C313C" }
+}
+
+priv fn active_theme(a: Appearance) -> ThemeItem {
+    if built_in_theme(a.theme, a.author) is .Some(t) { return move t }
+    for item in a.saved { if item.name == a.theme && item.author == a.author { return item.clone() } }
+    blood_theme()
+}
+
+priv fn rgb_value(raw: str, fallback: u32) -> u32 {
+    let hex = raw.trim()
+    if hex.starts_with("#") { hex = hex[1..hex.len()].clone() }
+    for i in 0..hex.len() { if hex.byte(i) > 127 { return fallback } }
+    if hex.len() != 6 && hex.len() != 8 { return fallback }
+    let number: Option<u64> = try std.num.parse_u64_radix(hex[0..6], 16)
+    if number is .Some(n) { return std.u64.to_u32(n) }
+    fallback
+}
+
+priv fn mix(a: u32, b: u32, t: f32) -> u32 {
+    let c = ui.Color.mix_srgb(ink(a), ink(b), t)
+    std.u8.to_u32(ui.linear_to_srgb_u8(c.r)) * 65536 + std.u8.to_u32(ui.linear_to_srgb_u8(c.g)) * 256 + std.u8.to_u32(ui.linear_to_srgb_u8(c.b))
+}
+
+
+priv struct Palette {
+    blood: bool = false
+    syntax: Vec<u32> = []
+    rules: Vec<ThemeRule> = []
+    contextual: bool = false
+    semantic_styles: Vec<ProviderThemeRule> = []
+    semantic_enabled: bool = true
+    syntax_faces: Vec<u8> = []
+    match_bg: u32 = 0
+    match_ink: u32 = 0
+    match_custom: bool = false
+    bg: u32, rail: u32, surface: u32, control: u32, selected: u32, hover: u32, line: u32,
+    text: u32, title: u32, muted: u32, accent: u32, on_accent: u32, warning: u32,
+    violet: u32, orange: u32, green: u32, yellow: u32, blue: u32, face: u8
+}
+
+priv fn luma(rgb: u32) -> f32 {
+    let c = ink(rgb)
+    0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+}
+
+priv fn readable(bg: u32, color: u32, fallback: u32) -> u32 {
+    let a = luma(bg) + 0.05
+    let b = luma(color) + 0.05
+    if a >= b * 3.0 || b >= a * 3.0 { color } else { fallback }
+}
+
+priv fn palette(theme: ThemeItem, custom: bool) -> Palette {
+    if theme.name == "Blood" && theme.author == "Sinus" {
+        return Palette { blood: true, bg: 0x0a0a0a, rail: 0x151416, surface: 0x171717,
+            control: 0x202020, selected: 0x351319, hover: 0x2c1a1e, line: 0x4c4548,
+            text: 0xe3e1dd, title: 0xf2f2f2, muted: 0xa6a3a2, accent: 0xff4057, on_accent: 0x080808,
+            warning: 0xff896f, violet: 0xff91a3, orange: 0xf4b284, green: 0xa3cc82,
+            yellow: 0xe9bf80, blue: 0x9dbece, face: if custom { 19 } else { ui.FACE_REGULAR } }
+    }
+    let bg = rgb_value(theme.background, 0x282c34)
+    let bright: u32 = if luma(bg) > 0.18 { 0x101216 } else { 0xf8f9fc }
+    let text = readable(bg, rgb_value(theme.foreground, 0xabb2bf), bright)
+    let accent = readable(bg, rgb_value(theme.accent, 0x61afef), text)
+    let surface = readable(text, rgb_value(theme.panel, bg), mix(bg, text, 0.06))
+    let sidebar = readable(text, rgb_value(theme.sidebar, bg), mix(bg, text, 0.06))
+    let rail = if sidebar == bg { mix(bg, bright, 0.08) } else { sidebar }
+    // Draw the divider beyond the adjacent surfaces towards the theme's text.
+    let light_ink = luma(text) > luma(bg)
+    let outer = bg
+    for adjacent in [rail, surface] {
+        if (light_ink && luma(adjacent) > luma(outer)) || (!light_ink && luma(adjacent) < luma(outer)) {
+            outer = adjacent
+        }
+    }
+    let syntax: Vec<u32> = []
+    for color in theme.syntax {
+        syntax.push(readable(bg, rgb_value(color, bg), bg))
+    }
+    let contextual = for rule in theme.rules { if !rule.context.is_empty() { break true } } else { false }
+    Palette { contextual, semantic_styles: theme.semantic_styles.clone(), semantic_enabled: theme.semantic_enabled,
+        bg, rail, surface, syntax: move syntax, rules: theme.rules.clone(),
+        match_bg: rgb_value(theme.match_background, accent), match_ink: rgb_value(theme.match_foreground, text),
+        match_custom: !theme.match_background.is_empty() || !theme.match_foreground.is_empty(),
+        control: mix(surface, text, 0.055), selected: mix(bg, accent, 0.18), hover: mix(bg, accent, 0.25),
+        line: mix(outer, if light_ink { 0xf8f9fc } else { 0x101216 }, 0.32),
+        text, title: mix(text, bright, 0.75), muted: mix(text, bg, 0.13),
+        accent, on_accent: if luma(accent) > 0.18 { 0x14161a } else { 0xffffff },
+        warning: readable(bg, 0xe06c75, text), violet: readable(bg, 0xc678dd, text),
+        orange: readable(bg, 0xd19a66, text), green: readable(bg, 0x98c379, text), yellow: readable(bg, 0xe5c07b, text),
+        blue: readable(bg, 0x56b6c2, text), face: if custom { 19 } else { ui.FACE_REGULAR } }
+}
+priv fn font_file(folder: str, family: str, bundled: str) -> str needs { std.sys.Fs } {
+    let installed = private_face(folder, family)
+    if !installed.is_empty() { return installed }
+    if family == "Google:Kripa" || family == "Google:Montserrat" || family == "EnvyCodeR" ||
+        family == "FiraCode" || family == "FiraMono" { return private_face(bundled, family) }
+    ""
+}
+
+
+priv fn editor_face(bundled: str, ligatures: bool) -> str needs { std.sys.Fs } {
+    let primary = if ligatures { "FiraCode" } else { "FiraMono" }
+    let dir = font_directory(bundled, "google", primary, false)
+    if !dir.is_empty() {
+        let upstream = std.path.join(dir, "Regular.ttf")
+        if (try std.sys.Fs.lstat(upstream)) is .Ok(info) && info.kind == .File && info.len > 0 { return upstream }
+    }
+    let path = nerd_path(bundled, primary)
+    if !path.is_empty() { return path }
+    if pulse_windows() { "Cascadia Mono" } else { "DejaVu Sans Mono" }
+}

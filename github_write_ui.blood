@@ -1,0 +1,182 @@
+namespace pulse
+
+pub struct GitHubWriteState {
+    root: str = ""
+    category: str = ""
+    draft: GitHubWriteRequest = GitHubWriteRequest {}
+    edit_target: bool = false
+    preview: bool = false
+    status: str = ""
+}
+
+priv enum GitHubWriteAction { Inline(u64, u64), Page(u64), Content(str, u64), ContentPage(u64), Begin(str, u64), Field(str, str), BodyLine(u64, str), AddLine, Preview, Edit, Confirm, Cancel }
+
+priv fn github_write_event(mut s: State, action: GitHubWriteAction, jobs: std.sync.Channel<Job>) {
+    if s.panel != "GitHub" || s.scanning.contains("GitHub write") { return }
+    let root = repository_root(s)
+    let category = s.repo_category
+    if root.is_empty() || (category != "Issues" && category != "Pull requests" && category != "Actions") { return }
+    if action is .Page(page) {
+        if page > 0 { github_read_queue(mut s, GitHubRead { page }, jobs) }
+        return
+    }
+    if action is .ContentPage(page) {
+        if page < (s.repo.content.split("\n").len() + 39) / 40 { s.repo.content_page = page }
+        return
+    }
+    if action is .Content(kind, selected) {
+        if selected == 0 { return }
+        let .Some(row) = s.repo.rows.get_cloned(selected - 1) else { return }
+        let read = GitHubRead { page: s.repo.page, kind: kind.clone(), repo: github_url_repo(row.url), number: row.number.clone(), base: row.base.clone(), head: row.head.clone() }
+        if !github_read_args(category, read).is_empty() { github_read_queue(mut s, read, jobs) }
+        return
+    }
+    if action is .Inline(selected, index) {
+        if selected == 0 || s.repo_root != root { return }
+        let .Some(row) = s.repo.rows.get_cloned(selected - 1) else { return }
+        if category != "Pull requests" || !github_patch_loaded(s.repo, row) { return }
+        let lines = s.repo.content.split("\n")
+        if index >= lines.len() { return }
+        let segment = github_patch_lines(lines, index, index + 1)
+        if segment.is_empty() || segment[0].line == 0 { return }
+        let r = GitHubWriteRequest { action: "Inline comment", kind: "pr", repo: github_url_repo(row.url), number: row.number.clone(), head: row.head.clone(), path: segment[0].path.clone(), line: "${segment[0].line}" }
+        s.github_write = GitHubWriteState { root: root.clone(), category: category.clone(), draft: move r }
+        return
+    }
+    if action is .Begin(operation, selected) {
+        let r = GitHubWriteRequest { action: operation.clone(), kind: match category { "Issues" => "issue", "Actions" => "run", _ => "pr" } }
+        if s.repo_root == root {
+            if selected > 0 {
+                let .Some(row) = s.repo.rows.get_cloned(selected - 1) else { return }
+                r.repo = github_url_repo(row.url)
+                r.number = row.number.clone()
+                if r.repo.is_empty() || r.number.is_empty() { return }
+                if category == "Actions" && !github_run_actions(row.run_status).contains(operation) { return }
+                if operation == "Merge" || github_review_action(operation) {
+                    if !github_patch_loaded(s.repo, row) { return }
+                    r.head = row.head.clone()
+                }
+            } else if !s.repo.rows.is_empty() { r.repo = github_url_repo(s.repo.rows[0].url) }
+        } else if selected > 0 { return }
+        if selected == 0 && operation != "Create" && operation != "Reopen" { return }
+        s.github_write = GitHubWriteState { root: root.clone(), category: category.clone(), draft: move r, edit_target: selected == 0 }
+        return
+    }
+    if s.github_write.root != root || s.github_write.category != category || s.github_write.draft.action.is_empty() { return }
+    match action {
+        .Cancel => { s.github_write = GitHubWriteState {}; return }
+        .Edit => { s.github_write.preview = false; return }
+        .BodyLine(index, value) => {
+            let lines = s.github_write.draft.body.split("\n")
+            if index >= lines.len() { return }
+            lines[index] = value.clone()
+            s.github_write.draft.body = std.text.join(lines, "\n")
+            s.github_write.preview = false
+            s.github_write.status = ""
+            return
+        }
+        .AddLine => {
+            s.github_write.draft.body.push("\n")
+            s.github_write.preview = false
+            s.github_write.status = ""
+            return
+        }
+        .Field(key, value) => {
+            s.github_write.preview = false
+            s.github_write.status = ""
+            if (key == "repo" || key == "number") && !s.github_write.edit_target { return }
+            if (key == "head" || key == "base") && s.github_write.draft.action != "Create" { return }
+            match key {
+                "repo" => s.github_write.draft.repo = value.clone(),
+                "number" => s.github_write.draft.number = value.clone(),
+                "title" => s.github_write.draft.title = value.clone(),
+                "body" => s.github_write.draft.body = value.clone(),
+                "head" => s.github_write.draft.head = value.clone(),
+                "path" => s.github_write.draft.path = value.clone(),
+                "line" => s.github_write.draft.line = value.clone(),
+                "base" => s.github_write.draft.base = value.clone(),
+                _ => {},
+            }
+            return
+        }
+        .Preview | .Confirm => {
+            s.github_write.status = github_write_error(s.github_write.draft)
+            if !s.github_write.status.is_empty() { s.github_write.preview = false; return }
+            if action is .Preview { s.github_write.preview = true; return }
+            if !s.github_write.preview { return }
+            if s.gh.is_empty() { s.github_write.status = "Install GitHub CLI and restart Sinus."; return }
+            let turn = Turn { agent: "GitHub write", workspace: root.clone(), prompt: "", session: s.gh.clone() }
+            if jobs.try_send(Job { id: 0, turn: move turn, github_write: s.github_write.draft.clone() }).is_ok() {
+                s.scanning.push("GitHub write")
+                s.github_write.preview = false
+                s.github_write.status = "Sending to GitHub…"
+            } else { s.github_write.status = "Workers busy. Please retry." }
+        }
+        .Begin(_, _) | .Inline(_, _) | .Page(_) | .Content(_, _) | .ContentPage(_) => {}
+    }
+}
+
+priv fn github_write_accept(mut s: State, entry: Entry) {
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == "GitHub write" { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    // Finish the originating draft even if the user switched projects in flight.
+    // github_view checks both root and category before displaying this result.
+    if s.github_write.root == entry.target {
+        s.github_write.status = entry.text.clone()
+        if entry.text.starts_with("Completed:") || entry.text.starts_with("Requested:") { s.github_write.draft = GitHubWriteRequest {} }
+    }
+}
+
+priv fn github_write_field(pa: Palette, mut v: ui.View<Event>, key: str, label: str, value: str) {
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 7.0, pad: ui.Insets.xy(9.0, 5.0), font: ui.Font.sized(14.0, pa.face) })
+    caption(pa, mut v, "label-$key", label, 13.0, pa.muted)
+    let name = key.clone()
+    v.field(key, label, value, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, { move t => Event.GitHubWrite(.Field(name.clone(), move t)) })
+}
+
+priv fn github_write_form(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let w = s.github_write
+    let r = w.draft
+    if !w.status.is_empty() { caption(pa, mut v, "write-status", w.status, 14.0, pa.text) }
+    if s.scanning.contains("GitHub write") { return }
+    if w.preview {
+        caption(pa, mut v, "preview-target", github_write_target(r), 18.0, pa.title)
+        if r.action == "Create" {
+            caption(pa, mut v, "preview-title", r.title, 16.0, pa.text)
+            if r.kind == "pr" { caption(pa, mut v, "branches", "Head ${r.head} → base ${r.base}", 14.0, pa.text) }
+        }
+        if github_review_action(r.action) || r.action == "Merge" { caption(pa, mut v, "reviewed", "Reviewed head ${r.head}", 14.0, pa.text) }
+        if r.action == "Inline comment" { caption(pa, mut v, "inline-target", "${r.path} · right-side line ${r.line}", 14.0, pa.text) }
+        if github_write_body(r.action) && !r.body.is_empty() { caption(pa, mut v, "preview-body", r.body, 15.0, pa.text) }
+        button(pa, mut v, "confirm-write", "Confirm and send to GitHub", pa.selected, pa.accent, .GitHubWrite(.Confirm))
+        button(pa, mut v, "edit-write", "Back to editing", pa.control, pa.text, .GitHubWrite(.Edit))
+    } else {
+        let kind = match r.kind { "issue" => "issue", "run" => "workflow run", _ => "pull request" }
+        caption(pa, mut v, "operation", "${r.action} · $kind", 18.0, pa.title)
+        if w.edit_target { github_write_field(pa, mut v, "repo", "GitHub repository (owner/name)", r.repo) }
+        else { caption(pa, mut v, "destination", github_write_target(r), 14.0, pa.text) }
+        if r.action == "Create" {
+            github_write_field(pa, mut v, "title", "Title", r.title)
+            if r.kind == "pr" {
+                github_write_field(pa, mut v, "head", "Published head branch", r.head)
+                github_write_field(pa, mut v, "base", "Destination base branch", r.base)
+            }
+        } else if w.edit_target { github_write_field(pa, mut v, "number", "Number", r.number) }
+        if r.action == "Inline comment" {
+            github_write_field(pa, mut v, "path", "Changed file path", r.path)
+            github_write_field(pa, mut v, "line", "Right-side line number", r.line)
+        }
+        if github_write_body(r.action) {
+            caption(pa, mut v, "body-label", "Body", 13.0, pa.muted)
+            let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 7.0, pad: ui.Insets.xy(9.0, 5.0), font: ui.Font.sized(14.0, pa.face) })
+            let lines = r.body.split("\n")
+            for i in 0..lines.len() {
+                v.field("body-$i", "Body line ${i + 1}", lines[i], ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, { move t => Event.GitHubWrite(.BodyLine(i, move t)) })
+            }
+            button(pa, mut v, "body-new-line", "Add a line", pa.control, pa.text, .GitHubWrite(.AddLine))
+        }
+        button(pa, mut v, "preview-write", "Preview change", pa.selected, pa.accent, .GitHubWrite(.Preview))
+    }
+    button(pa, mut v, "cancel-write", "Cancel", pa.control, pa.text, .GitHubWrite(.Cancel))
+}

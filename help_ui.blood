@@ -1,0 +1,187 @@
+namespace pulse
+
+priv struct HelpTopic {
+    section: str
+    title: str
+    body: str
+    keys: str = ""
+    related: str = ""
+}
+
+priv fn help_topics(keys: Shortcuts = Shortcuts {}) -> Vec<HelpTopic> {
+    [
+        HelpTopic { section: "Getting started", title: "Try a conversation", body: "Leave Project folder blank for a demo with scripted replies. For live chat, sign in to an installed agent CLI, enter a trusted folder’s full path and choose an agent. Press Enter to send." },
+        HelpTopic { section: "Getting started", title: "Choose where agents work", body: "Local shares one folder. Worktrees gives each agent a separate checkout. Before the first message, enter a local base branch or full commit ID. The current branch is the default merge destination for a commit ID. Commit edits the agents need first. Start a new conversation to change modes." },
+        HelpTopic { section: "Tools", title: "Review and merge a worktree", body: "Commit edits in the agent checkout. Choose Review for the owner’s worktree and inspect the diff and both revisions. To send corrections, enter findings on a child task, choose Return findings and retry the child. For a clean fast-forward, choose Approve this revision, then Merge approved revision. Remove merged checkout keeps the branch." },
+        HelpTopic { section: "Tools", title: "Assign a child task in Subagents", body: "Open Agents and side tabs → Subagents → Assign a child task. Select an enabled agent, enter Task scope and Success criteria, then select any Requires dependencies. Choose Assign task. A ready task starts immediately. When dependencies finish, choose Start assignment. Open child conversation to inspect the work and check the Child report in its parent." },
+        HelpTopic { section: "Tools", title: "Stop or retry a child assignment", body: "In Subagents choose Stop run and confirm the run number, or choose Keep running. Check the CLI session and files for partial edits. After a cancellation, failure or interrupted restart, choose Retry this child. A new attempt updates the same report in its parent. Stop applies to the selected child attempt." },
+        HelpTopic { section: "Tools", title: "Limit queued agent work", body: "Open Edit → Preferences → Sinus → Maximum agent jobs across all projects. Choose 1, 2 or 3. Worker limit for this project can lower that limit. Choose Use profile to inherit it. Each recipient needs one of 12 running or queued slots. If a send exceeds capacity, the draft stays in place. Retry when there is room for every recipient." },
+        HelpTopic { section: "Getting started", title: "Ask the team or one agent", body: "Choose participants in Agents. All agents sends the same prompt to enabled chat participants. Select a name or start with @Claude followed by a space to ask just Claude. Use the model picker beside the composer to change models." },
+        HelpTopic { section: "Getting started", title: "Dictate a draft with the microphone", body: "Click the microphone beside Send and choose Record locally. Speak one phrase on Windows. Linux records six seconds and needs arecord, whisper-cli and SINUS_WHISPER_MODEL set to the absolute whisper.cpp model path. Edit the draft before sending. Cancel dictation stops the local recording, transcription or upload process. Audio already sent to a provider cannot be recalled and may still incur charges." },
+        HelpTopic { section: "Getting started", title: "Choose a voice provider", body: "Set OPENAI_API_KEY for Codex, XAI_API_KEY for Grok or OPENCODE_API_KEY for OpenCode. Restart Sinus. Choosing Use OpenAI, Use Grok or Use OpenCode uploads six seconds of audio and may cost extra. Choose Record locally for Claude. In the interactive Claude Code CLI with an eligible Claude.ai subscription, run /voice and hold Space to speak." },
+        HelpTopic { section: "Getting started", title: "Chat with an installed Ollama model", body: "Install system curl and run Ollama on 127.0.0.1:11434. Open View → Models. Enter an exact tag such as llama3.2:1b and choose Pull tag, or use Search GGUF → View files → Review for a Hugging Face model. Confirm with Download and install. Under Installed, New chat starts a thread with only that local model." },
+        HelpTopic { section: "Getting started", title: "Connect Hugging Face", body: "View → Models checks HF_TOKEN, then the Sinus keyring, then the hf CLI token file. Only Paste & save token reads a copied hf_ token. Use Windows PowerShell and Credential Manager or Linux secret-tool with an unlocked keyring and wl-paste or xclip. Remove clears the Sinus credential." },
+        HelpTopic { section: "Getting started", title: "Check usage and limits", body: "Open View → Usage. Refresh limits requests a Codex account report. Claude windows come from live CLI reports. After switching accounts refresh Codex or wait for Claude to report again. Check the signed-in dashboard when a quota window expires or is missing.", related: "Find provider usage and billing" },
+        HelpTopic { section: "Getting started", title: "Read turn and thread token counts", body: "Cached input and reasoning output already count toward the totals. Demo replies are excluded. A failed turn can still incur charges. Use the latest cumulative Claude report per session. Missing counters or ambiguous replays can leave counts unknown. USD amounts are estimates. Token counts do not measure account quota.", related: "Check usage and limits" },
+        HelpTopic { section: "Tools", title: "Find provider usage and billing", body: "Use Grok usage for a signed-in plan and xAI API billing for key-based charges. Cursor shows usage and spending limits. For Copilot use GitHub billing and budgets. For Devin check workspace plans and billing. For Aorta check the provider selected in its terminal, then open that account’s usage page.", related: "Check routed model limits" },
+        HelpTopic { section: "Tools", title: "Check routed model limits", body: "In Pi and OpenCode, check the provider before the first slash in the selected model ID. For openrouter/vendor/model use OpenRouter activity and credits. For opencode or opencode-go check the OpenCode console. For a CLI default, unknown route or custom adapter, check the provider configured in that CLI. Local Ollama token counts cannot predict a hosted plan limit." },
+        HelpTopic { section: "Getting started", title: "Choose a model and reasoning effort", body: "Choose a model beside the composer and set its reasoning effort. Default lets the CLI decide. If Refresh fails, Sinus keeps the last known list. Retry or reopen the tab. Unfiltered searches configured Pi and OpenCode IDs by name. Each thread remembers the model and effort per agent. Verify a saved ID and plan access in the CLI." },
+        HelpTopic { section: "Getting started", title: "Start a Blood chat with Aorta", body: "On Windows x64 with Aorta 0.3.0 installed, open a trusted Blood project in Local mode. Choose Agents → Aorta to show the tab. Open the Aorta tab and select Start chat. Enter a line in Message Aorta at the latest chat prompt and press Enter. Sinus launches aorta chat with your existing provider settings. Requests may share project context and incur charges." },
+        HelpTopic { section: "Troubleshooting", title: "Aorta and All agents", body: "Aorta takes input directly in the terminal. All agents and Scheduled skip it. For a thread using Worktrees, choose File → New conversation, enter the Blood project path and select Local. Toggle Aorta in Agents to show or hide its dedicated tab." },
+        HelpTopic { section: "Tools", title: "Organize threads in the workspace", body: "Open Threads in the sidebar. Search titles, project paths and messages. Pin a thread with the star or mark it as Waiting on you. Choose Active to check runs across threads. Use Custom view to name and save filters for status, project, agent and text." },
+        HelpTopic { section: "Tools", title: "Pin project context", body: "Open Context, add Thread instructions and choose Browse project files. Preview a text file up to 64 KiB and select Pin this file. Every message can send up to 2 KiB of instructions and the first 2 KiB of each of four saved files, including scheduled sends. Check for secrets and use Unpin to remove a file." },
+        HelpTopic { section: "Tools", title: "Schedule a prompt", body: "Choose one installed agent in a project. Open Scheduled and enter a prompt and delay in whole minutes. For repeats, add an interval and 2 to 100 total sends. Set an optional stop line. A successful reply passes when its trimmed text exactly matches that line. Choose Review schedule, verify the model, effort and destination, then Confirm schedule. Keep Sinus open and check each run’s outcome. Cancel schedule stops future sends." },
+        HelpTopic { section: "Troubleshooting", title: "A scheduled prompt paused", body: "Sinus pauses pending schedules at startup, even future ones. A busy conversation, unavailable agent or changed target can also pause a send. Verify the project and prompt. Approve and send now queues one prompt immediately and continues any repeats. To defer, cancel and reschedule. For Outcome unknown after restart, check the conversation before retrying." },
+        HelpTopic { section: "Tools", title: "Create a document in Space", body: "Choose Space → + Create, pick a type and enter a title. Choose Edit, then Save edits. Use Create item inside a Space to group pages, slides, sheets, images, site source and meeting notes. For images and slides, enter a PNG path relative to the project." },
+        HelpTopic { section: "Tools", title: "Comment on a region in Space", body: "Select + beside a line or drag a rectangle on a PNG and choose Post Comment. Open the thread to reply, resolve or reopen it. Choose agent, then Open in composer to prepare a draft with the comments, location and document context. Review the draft and project before sending." },
+        HelpTopic { section: "Tools", title: "Open a side chat or terminal", body: "In chat, select Agents and side tabs, then New side tab (+). Side chat opens a separate thread. Check its project and agent before sending. Each Terminal tab starts an independent shell in the selected project. Switch numbered tabs to keep commands running. Close current tab ends that shell. Page opens Space. New tab and Files search local paths. To visit a full HTTP or HTTPS address, choose Open in browser. Enter keeps it local." },
+        HelpTopic { section: "Tools", title: "Format a document or selection", body: "In a trusted Serum project, choose Edit → Format document or select code and choose Format selection. View → Toolchains lists formatter prerequisites. For a range use Prettier or clang-format, or choose Format selection with LSP for a server that supports ranges. Format document with LSP requests the whole buffer. Inspect Changes and save.", related: "Set indentation by language" },
+        HelpTopic { section: "Tools", title: "Set indentation by language", body: "Open a file and choose Edit → Preferences → Serum IDE. Under the language name, select Tab or 2, 4 or 8 spaces. Choose Use editor to inherit the editor setting. The choice applies across projects to the Tab key and LSP formatting. External formatters follow their own settings." },
+        HelpTopic { section: "Tools", title: "Edit in Serum IDE", body: "Choose View → Serum IDE, then Files to open a project file. Use Edit → Find to jump to a line. Review Changes and choose File → Save before running Check or Test. Serum edits the project folder even in Worktrees mode. Choose View → Back to Sinus to return to chat." },
+        HelpTopic { section: "Tools", title: "Move the sidebar and terminal", body: "In Serum, choose View → Move sidebar right or Move sidebar left to switch sides. Choose Move terminal to top or Move terminal to bottom to dock the shell above or below the editor. Edit → Preferences → Serum layout has the same options under Sidebar on the right and Terminal at the top." },
+        HelpTopic { section: "Tools", title: "Pop out and redock windows", body: "In Serum, choose View → Pop out sidebar, Pop out chat or Pop out terminal to move a pane into its own window. You can also toggle these windows under Edit → Preferences → Serum layout. To bring one back, select Redock sidebar, Redock chat or Redock terminal in View. Reset layout docks all three panes and returns the sidebar to the left and the terminal to the bottom." },
+        HelpTopic { section: "Tools", title: "Open a terminal", body: "In Serum, choose View → Terminal to open a shell in the project folder. Press Enter to run a command and Up or Down to browse history. Choose Edit → Preferences → Serum IDE → Terminal shell to change shells. Restart the terminal to apply the change." },
+        HelpTopic { section: "Tools", title: "Run a VS Code extension command", body: "In Serum, open Extensions → Import VS Code extension. Preview the folder, then choose Review… beside a command. Use Add next for up to eight commands in one 30-second run. Check their order before approval. Approval shares all open project tabs, including unsaved text, and runs local Node.js with your permissions. Review Changes in each affected tab before saving." },
+        HelpTopic { section: "Tools", title: "Set up a local language server (LSP)", body: "Use Set up Blood or install a server such as gopls for Go or clangd for C and C++ on PATH. Restart Sinus after changing PATH. Servers receive unsaved text and can run project code. Use them only in trusted projects. Edit → Preferences → Serum IDE → Local language servers enables background services. Manual requests can start a server even with this setting off." },
+        HelpTopic { section: "Tools", title: "Find symbols and problems", body: "In Serum’s Edit menu, use Document symbols to browse the file or Workspace symbols to search the project by name. Choose Signature help inside a function call to see its parameters. Open Problems to see language server diagnostics. Select a location to jump there." },
+        HelpTopic { section: "Tools", title: "Review code actions and organize imports", body: "Choose Edit → Code actions at the caret or Edit → Organize imports. The language server may offer fixes, extraction or inlining as text edits. Review each file before choosing Apply workspace edit. Save each changed tab. To undo, keep those tabs open with the applied text and choose Edit → Rename symbol → Undo last workspace edit." },
+        HelpTopic { section: "Tools", title: "Extension language providers", body: "A CommonJS or ES module command can query definitions, references, document symbols, rename edits or signature help during a run. Choose Show file diagnostics for Problems or Show hover at caret for Intelligence. Allow static text panel displays formatted text. For local show/hide buttons, select Allow an interactive panel proposal. After the command runs, reopen Import, review the markup and choose Open this panel once or Dismiss panel. For a browser-only extension, choose Review under Browser commands. Check the entry, command ID and source, then choose Run this browser command once. The limited script can display a message or a local panel. Commands can update several open tabs together." },
+        HelpTopic { section: "Tools", title: "Choose editor settings", body: "Open Edit → Preferences → Serum IDE for Editor font size, Indentation, Auto-indent, Compact spacing, Line numbers and Highlight current line. Enable Wrap long lines to continue a source line at the pane edge while preserving its contents. Turn off Programming ligatures to switch from Fira Code to Fira Mono. Enable Chat beside the editor to see the conversation at widths of 980 points or more." },
+        HelpTopic { section: "Tools", title: "Review an edit from Aorta", body: "Read the proposed change and choose Apply edit or Decline edit at the latest edit prompt. Use Later to return from older output. Each proposal needs a new decision. Stop chat or enter /exit to finish. Changing threads or projects ends the session." },
+        HelpTopic { section: "Tools", title: "Review a GitHub pull request", body: "Open View → GitHub → Pull requests, expand a row and choose Load patch. Check the head and use More lines. Choose Comment on line for a right-side comment, or Approve, Request changes, Review comment or Merge. Include text for changes and comments. Check the reviewed head again in Preview change before submitting." },
+        HelpTopic { section: "Tools", title: "Resolve a Git conflict in the file", body: "Open the conflicted file in Serum. At each conflict, choose Accept Current Change, Accept Incoming Change or Accept Both Changes. These actions edit the unsaved draft. Review the surrounding lines and save before staging. For a side-by-side view, choose Compare Changes at a conflict or Resolve in Merge Editor on the toolbar.", related: "Review a three-pane merge" },
+        HelpTopic { section: "Tools", title: "Review a three-pane merge", body: "In View → Source Control, select a filename under Merge Changes for a UTF-8 file up to 1 MiB. Read Incoming on the left and Current on the right. Previous and Next select a block. Choose Take Incoming, Take Current or Take Both. Take All Incoming and Take All Current apply across the file. Edit Result below or use Undo and Redo. Cancel discards the comparison draft. Once all markers are gone, Accept Merge puts Result in the unsaved editor draft. Review it or use Undo merge change and Redo merge change. Choose Save to write the file. Staging is separate.", related: "Stage a reviewed resolution" },
+        HelpTopic { section: "Tools", title: "Stage a reviewed resolution", body: "In View → Source Control, choose Review conflicts or Preview beside the file. Choose Reload file and verify the saved version, then choose Stage this file. If the checkout or contents changed, preserve your work, reopen the file and review again. Confirm the staged diff before committing." },
+        HelpTopic { section: "Tools", title: "Inspect GitHub Actions", body: "In View → GitHub → Actions, expand a workflow run and choose Load logs. Use More lines and Previous lines to inspect output. Rerun and Cancel run change the remote workflow. Check the repository and run number in Preview change before choosing Confirm and send to GitHub." },
+        HelpTopic { section: "Troubleshooting", title: "Filter local agent diagnostics", body: "Run Sinus.exe --agent-log --event credentials or use sinus on Linux. Use --event usage --result missing for missing counts and --id with --run for a child retry. Set --limit from 1 to 1000. The default is 30. Set SINUS_AGENT_LOG=0 before launch to disable new event writes. Previous records stay readable." },
+        HelpTopic { section: "Tools", title: "Preview a GitHub change", body: "Choose Preview change. Verify the action, owner/name, item number or branches and text. Back to editing lets you revise it. Cancel discards the draft. Confirm and send to GitHub submits it using the signed-in GitHub CLI account. If the result is unclear, check GitHub before retrying." },
+        HelpTopic { section: "Tools", title: "Browse GitHub", body: "Install GitHub CLI and run gh auth login in a terminal. Open View → GitHub and check the project path. Browse Issues and Pull requests. Expand a row to comment or close. Choose Reopen by number for a closed item. Use New issue or New pull request to create one." },
+        HelpTopic { section: "Tools", title: "Set up Blood", body: "Choose Set up Blood in the sidebar to check for the compiler and install it locally if needed. Toggle Blood guidance per conversation. Open View → Toolchains to check installed tools or Help → Blood website for language documentation." },
+        HelpTopic { section: "Tools", title: "Customize Sinus", body: "In chat, choose View → Extensions to browse themes and fonts or choose an installed skill for future prompts. Under Edit → Preferences → Sinus, change the thread sidebar, deletion confirmation, tooltips and tooltip delay. Restore defaults resets the full Preferences page." },
+        HelpTopic { section: "Tools", title: "Resize the window", body: "Choose View → Window to select a size preset or toggle Always on top to keep Sinus visible over other apps. On Windows, Alt+Space opens the system menu." },
+        HelpTopic { section: "Tools", title: "Show whitespace in Serum", body: "Open Edit → Preferences → Serum IDE and turn on Show whitespace. Dots mark spaces and arrows mark tabs. Check the counts below the editor for the active line. Syntax colors and Find highlights remain visible while editing. Imported themes use Serum token roles and skip language-server token modifiers." },
+        HelpTopic { section: "Tools", title: "Edit a CSV cell in Space", body: "Open a sheet and select a cell. Check the row and column, edit the value and choose Save edits. If cells are disabled, open Edit, correct CSV quoting and save the sheet before trying again." },
+        HelpTopic { section: "Tools", title: "Review a child report in the parent", related: "Stop or retry a child assignment", body: "Compare the run number and changes with the success criteria. Select the Parent check result and enter evidence. Save review draft to come back later. For a failed check, use Return findings to send corrections to the owner. Approve only the run you checked." },
+        HelpTopic { section: "Tools", title: "Pause a schedule", related: "A scheduled prompt paused", body: "Open Scheduled and choose Pause before the next send. Check the thread for work already in progress. Approve and send now sends immediately, so wait until you are ready." },
+        HelpTopic { section: "Shortcuts", title: "Open Help", keys: keys.help.clone(), body: "Choose Help → User guide. Search for a command or shortcut such as Ctrl+S. Use Clear to return to all topics." },
+        HelpTopic { section: "Shortcuts", title: "Search all tabs in Serum", keys: "Ctrl + Shift + E", body: "Search open tabs by file name or path. Use the arrows or Page Up and Page Down, then Enter to switch or Esc to cancel. With more than six tabs, select All tabs to open the same picker." },
+        HelpTopic { section: "Shortcuts", title: "Previous tab in Serum", keys: "Ctrl + Page Up", body: "Switch to the previous open file. From the first tab this wraps to the last.", related: "Search all tabs in Serum" },
+        HelpTopic { section: "Shortcuts", title: "Next tab in Serum", keys: "Ctrl + Page Down", body: "Switch to the next open file. From the last tab this wraps to the first.", related: "Search all tabs in Serum" },
+        HelpTopic { section: "Shortcuts", title: "Open the project terminal", keys: "Ctrl + Backtick", body: "In Serum, press Ctrl+` or choose View → Terminal. Enter runs the command. Up and Down browse command history. Use Previous terminal page or Next terminal page for older output. Drag across output and press Ctrl+C to copy the selection.", related: "Open a terminal" },
+        HelpTopic { section: "Shortcuts", title: "Open Debug in Serum", keys: "F5", body: "Choose View → Debug for the active file. Check the target path and save your tabs before launching project code." },
+        HelpTopic { section: "Shortcuts", title: "Go back", keys: "Alt + Left", body: "Revisit the previous conversation or panel using the Back arrow beside the sidebar toggle." },
+        HelpTopic { section: "Shortcuts", title: "Go forward", keys: "Alt + Right", body: "Use the Forward arrow after going back to a previous conversation or panel." },
+        HelpTopic { section: "Shortcuts", title: "Open Preferences", keys: keys.preferences.clone(), body: "Choose Edit → Preferences → Keyboard shortcuts to change the Help, Preferences or sidebar key. Choose the default, F6, F7, F8 or Off. To move a used key, first change the command that owns it. Reset shortcuts restores these three defaults." },
+        HelpTopic { section: "Shortcuts", title: "Toggle the sidebar", keys: keys.sidebar.clone(), body: "Use the first icon at the top left or choose Show sidebar or Hide sidebar in View. The Back and Forward arrows beside the icon revisit conversations and panels. Press Alt+Left for Back or Alt+Right for Forward." },
+        HelpTopic { section: "Shortcuts", title: "Toggle fullscreen", keys: "F11", body: "Enter or leave full screen." },
+        HelpTopic { section: "Shortcuts", title: "Close a panel", keys: "Escape", body: "Dismiss the active top-level panel." },
+        HelpTopic { section: "Shortcuts", title: "Send a message", keys: "Enter", body: "In main, Serum or side chat, press Enter or activate Send. For a disabled Send, enter a nonblank draft, check the recipient and wait for the current turn to finish. In Serum’s new file field, create the file." },
+        HelpTopic { section: "Shortcuts", title: "Complete a name in Serum", keys: "Ctrl + Space", body: "Use Suggest for local completions. Turn off Automatic suggestions in Edit → Preferences → Serum IDE to hide suggestions while typing. In a trusted project, choose Language server completions for server results. Selecting a completion may also insert an import. Review Changes before saving." },
+        HelpTopic { section: "Shortcuts", title: "Rename symbol", keys: "F2", body: "Place the caret on a symbol, enter its new name and choose Preview symbol rename. Review each file, choose Apply workspace edit and save each affected tab. Preview spelling matches searches open tabs locally and can include unrelated names in other scopes." },
+        HelpTopic { section: "Shortcuts", title: "Go to definition", keys: "F12", body: "Place the caret on a name and ask the language server for its declaration. Choose Edit → Go to definition to use the menu." },
+        HelpTopic { section: "Shortcuts", title: "Find references", keys: "Shift + F12", body: "Place the caret on a symbol and choose Edit → Find references. Select a result to visit that use of the symbol." },
+        HelpTopic { section: "Shortcuts", title: "Save in Serum", keys: "Ctrl + S", body: "Choose File → Save to write the active file to disk." },
+        HelpTopic { section: "Shortcuts", title: "Edit a line in Serum", keys: "Tab", body: "Tab inserts indentation. Enter splits the line. Backspace at the start joins it to the previous line when there is no selection. Up and Down move between lines." },
+        HelpTopic { section: "Troubleshooting", title: "An agent is missing or replies say Demo", body: "Check that the CLI runs in a new terminal and sign in there. Restart Sinus after installing a CLI. Check the project path and the participants selected in Agents." },
+        HelpTopic { section: "Troubleshooting", title: "A request was interrupted", body: "Check the agent’s own session and review the project files before retrying. An interrupted request can appear as failed even if the CLI made changes." },
+        HelpTopic { section: "Troubleshooting", title: "A linked folder pin was skipped", related: "Pin project context", body: "Switching threads or restarting ends folder access. In Context, choose Browse project files and paste the trusted folder path. Check the path before choosing Allow folder access. Review pinned excerpts before sending or resuming a schedule. Use Unpin to remove a stale file." },
+        HelpTopic { section: "Troubleshooting", title: "Cancel a model download", related: "Connect Hugging Face", body: "In View → Models, choose Cancel transfer and wait for the status to update. Check Installed before trying the download again. For a credential error, check the token source and unlock the system keyring before retrying." },
+        HelpTopic { section: "Troubleshooting", title: "Review or undo a multi-file edit", related: "Rename symbol", body: "Use Previous file and Next file to inspect the preview. Use Previous lines and Next lines for long changes. Cancel to leave the buffers alone. After Apply workspace edit, keep the affected tabs open and unchanged for rollback via Edit → Rename symbol → Undo last workspace edit. If undo is unavailable, copy your edits before comparing Changes in each tab." },
+        HelpTopic { section: "Troubleshooting", title: "Serum cannot save", body: "If the file changed on disk, copy your edits somewhere safe before reopening it. Compare both versions and reapply the edits you want." },
+        HelpTopic { section: "Privacy", title: "Local history and drafts", body: "Sinus stores thread history, scheduled prompts, Space items and comments in pulse-history.json under %LOCALAPPDATA%\\Pulse on Windows or your XDG pulse data folder on Linux. Editor recovery saves unsaved text and originals in editor-drafts.json in plain text. Keep secrets out of prompts and settings." },
+        HelpTopic { section: "Privacy", title: "What leaves the computer?", body: "Live agents can send prompts and project context to providers and incur charges. Prompts may appear in process arguments. Worktrees separate files and branches but share your account’s permissions." }
+    ]
+}
+
+priv fn help_matches(topic: HelpTopic, query: str) -> bool {
+    if query.is_empty() { return true }
+    let compact = topic.keys.replace(" ", "")
+    let corpus = std.text.ascii_lower_str("${topic.section} ${topic.title} ${topic.body} ${topic.keys} $compact")
+    for word in std.text.ascii_lower_str(query).split(" ") {
+        if !word.is_empty() && !corpus.contains(word) { return false }
+    }
+    true
+}
+
+priv fn help_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let query = s.help_query
+    let card = panel(pa, mut v, pa.surface, 10.0)
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    let selected = button_style(pa, mut v, pa.selected, pa.accent)
+    let search = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font.sized(15.0, pa.face) })
+    let needle = query.trim()
+    v.col("help-center", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        if s.license_mode {
+            v.row("legal-heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                caption(pa, mut v, "title", "License and source", 21.0, pa.title)
+                v.button_box("source", "Release sources", .Hug, .Fixed { pt: 32.0 }, selected, .WebLink("https://github.com/CoreyRo/Sinus/releases/tag/v${sinus_version()}"))
+                v.button_box("back", "User guide", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Help"))
+            }
+            v.scroll("license-text", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                caption(pa, mut v, "intro", license_intro(), 15.0, pa.title)
+                caption(pa, mut v, "sources", "The matching source is in Sinus-${sinus_version()}-source.zip alongside the Blood and wgpu source archives in the release files.", 14.0, pa.accent)
+                let terms = s.license_body.split("\n\n")
+                for i in 0..terms.len() { caption(pa, mut v, "license-$i", terms[i], 14.0, pa.text) }
+            }
+            return
+        }
+        v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "heading-title", "Help center", 23.0, pa.title)
+            v.button_box("guide", if s.agent_mode { "User guide" } else { "Agent guide" }, .Hug, .Fixed { pt: 32.0 }, selected, .AgentMode)
+            v.button_box("preferences", "Preferences", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Preferences"))
+            v.button_box("docs", "Blood docs  ↗", .Hug, .Fixed { pt: 32.0 }, selected, .BloodSite)
+        }
+        if !s.update_notice.is_empty() {
+            v.row("updates", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                caption(pa, mut v, "status", s.update_notice, 14.0, pa.title)
+                if !s.scanning.contains("Update check") {
+                    v.button_box("retry-update", "Check again", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Updates"))
+                    v.button_box("releases", "Open releases", .Hug, .Fixed { pt: 32.0 }, selected, .WebLink("https://github.com/CoreyRo/Sinus/releases"))
+                }
+            }
+        }
+        if s.agent_mode { agent_help_view(pa, s, mut v); return }
+        v.row("lookup", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            v.field("help-search", "Search commands and shortcuts, e.g. Ctrl+S", query, ui.FieldSpec { style: search, h: .Fixed { pt: 38.0 } }, { move value => Event.HelpQuery(move value) })
+            if !query.is_empty() { v.button_box("clear", "Clear", .Hug, .Fixed { pt: 32.0 }, chip, .HelpQuery("")) }
+        }
+        v.row("topics", ui.Box.row(6.0)) { mut v =>
+            for name in ["All", "Getting started", "Tools", "Shortcuts", "Troubleshooting", "Privacy"] {
+                let filter = if name == "All" { "" } else { name.clone() }
+                v.button_box(name, name, .Hug, .Fixed { pt: 32.0 }, if needle == filter { selected } else { chip }, .HelpQuery(move filter))
+            }
+        }
+        v.scroll("help-results-$needle", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            let section = ""
+            let topics = help_topics(checked_shortcuts(s.history.preferences.shortcuts))
+            for i in 0..topics.len() {
+                let topic = topics[i]
+                if !help_matches(topic, needle) { continue }
+                if section != topic.section {
+                    section = topic.section.clone()
+                    caption(pa, mut v, "group-$section", section, 16.0, pa.accent)
+                }
+                v.col("topic-$i", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+                    v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        caption(pa, mut v, "name", topic.title, 16.0, pa.title)
+                        if !topic.keys.is_empty() { v.text_box("keys", topic.keys, .Hug, .Hug, selected) }
+                    }
+                    caption(pa, mut v, "body", topic.body, 14.0, pa.text)
+                    if !topic.related.is_empty() {
+                        v.button_box("related", "See also: ${topic.related}", .Hug, .Fixed { pt: 32.0 }, chip, .HelpQuery(topic.related.clone()))
+                    }
+                }
+            }
+            if section.is_empty() {
+                caption(pa, mut v, "none", "No matching topics. Try “worktrees”, “save” or “agent”.", 15.0, pa.muted)
+                v.button_box("reset", "Show all topics", .Hug, .Fixed { pt: 32.0 }, selected, .HelpQuery(""))
+            }
+        }
+        v.row("support", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            caption(pa, mut v, "optional", "Enjoying Sinus? A coffee is always appreciated, never required.", 13.0, pa.muted)
+            v.button_box("coffee", "Support on Ko-fi  ↗", .Hug, .Fixed { pt: 32.0 }, chip, .WebLink("https://ko-fi.com/coreyro"))
+        }
+        caption(pa, mut v, "version", if pulse_windows() { "Sinus ${sinus_version()}   ·   Windows   ·   Written in Blood" } else { "Sinus ${sinus_version()}   ·   Linux   ·   Written in Blood" }, 12.0, pa.muted)
+    }
+}

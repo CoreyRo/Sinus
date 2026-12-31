@@ -1,0 +1,62 @@
+namespace pulse
+
+priv fn semantic_test_rename(source: str, destination: str) -> str {
+    let old = std.json.encode(lsp_uri(source))
+    let new = std.json.encode(lsp_uri(destination))
+    "{\"kind\":\"rename\",\"oldUri\":$old,\"newUri\":$new,\"options\":{\"overwrite\":true}}"
+}
+
+test "server file rename shows both names and conflicts without applying bundled edits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-resource-rename")?
+        defer temp.close_quiet()
+        let root = project_path(temp.join("src")?)
+        std.sys.Fs.make_dir_all(root)?
+        let file = "$root/old.cpp"
+        let destination = "$root/new.cpp"
+        std.sys.Fs.write_atomic(file, "old")?
+        let s = State { history: History {}, path: "" }
+        s.studio.root = root.clone()
+        s.studio.tabs = [source_buffer(file, "old")]
+        let uri = std.json.encode(lsp_uri(file))
+        let text = semantic_test_edit(0,0,3,"partial")
+        let operation = semantic_test_rename(file, destination)
+        let raw = "{\"documentChanges\":[{\"textDocument\":{\"uri\":$uri,\"version\":null},\"edits\":[$text]},$operation]}"
+        semantic_workspace(mut s, raw, [], "Rename source file")
+        assert s.refactor.message.contains(file) && s.refactor.message.contains(destination)
+        assert s.refactor.message.contains("review only") && s.refactor.plan.is_empty()
+        refactor_dispatch(mut s, .Accept)
+        assert buffer_text(s.studio.tabs[0]) == "old" && s.refactor.undo.is_empty()
+        assert std.sys.Fs.read_text(file)? == "old" && !std.sys.Fs.exists(destination)?
+        std.sys.Fs.write_atomic(destination, "other")?
+        semantic_workspace(mut s, raw, [], "Rename source file")
+        assert s.refactor.message.contains("already in use") && std.sys.Fs.read_text(destination)? == "other"
+        let direct = std.json.Cursor.new(semantic_test_rename(file, "$root/unused"))
+        s.studio.tabs[0].dirty = true
+        assert semantic_rename_review(s.studio, direct).contains("unsaved")
+        s.studio.tabs[0].dirty = false
+        assert semantic_rename_review(s.studio, std.json.Cursor.new(semantic_test_rename(file, file))).contains("same file name")
+        let outside = project_path(temp.join("outside.cpp")?)
+        assert semantic_rename_review(s.studio, std.json.Cursor.new(semantic_test_rename(file, outside))).starts_with("Rename destination")
+        let traversal = r#"{"kind":"rename","oldUri":"file:///src/x","newUri":"file:///src/%2e%2e/out"}"#
+        assert !semantic_rename_review(s.studio, std.json.Cursor.new(traversal)).contains("review only")
+    }
+}
+
+test "server file rename rejects links at sources destinations and parent directories" {
+    if pulse_windows() { return }
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/outside")?
+        std.sys.Fs.write_atomic("/src/a", "a")?
+        std.sys.Fs.write_atomic("/outside/b", "b")?
+        std.sys.Fs.symlink("/outside/b", "/src/link")?
+        std.sys.Fs.symlink("/outside", "/src/dir")?
+        let ed = Studio { root: "/src" }
+        for operation in [semantic_test_rename("/src/link", "/src/new"), semantic_test_rename("/src/a", "/src/dir/new"),
+            semantic_test_rename("/src/a", "/src/link")] {
+            assert !semantic_rename_review(ed, std.json.Cursor.new(operation)).contains("review only")
+        }
+        assert std.sys.Fs.read_text("/outside/b")? == "b"
+    }
+}

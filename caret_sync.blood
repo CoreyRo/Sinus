@@ -1,0 +1,74 @@
+namespace pulse
+
+// Single-line fields keep pointer and keyboard selection in the scene between edits.
+priv fn sync_source_caret(mut ed: Studio, mut runner: ui.app.Runner<PulseWindow, Event>, detached: bool = false) -> bool {
+    if !ed.open || ed.active >= ed.tabs.len() { return false }
+    let .Some(index) = runner.find_slot(editor_window(detached)) else { return false }
+    let .Some(slot) = runner.take_slot(index) else { return false }
+    defer runner.restore_slot(index, move slot)
+    sync_source_selection(mut ed, slot.session.scene, detached)
+}
+
+priv fn sync_source_selection(mut ed: Studio, scene: ui.Scene<Event>, detached: bool = false) -> bool {
+    let scope = editor_group_scope(detached)
+    let switched = false
+    if split_peer_index(ed) is .Some(peer) {
+        scope = scope.child("split")
+        let other = scope.child(split_pane_key(!ed.split_right)).child("source-area")
+        let focus = scene.focused()
+        if focus != ed.last_source_focus && scene.field_route(focus).is_some() {
+            let b = ed.tabs[peer]
+            let (first, end) = split_code_range(ed, b, peer == ed.active)
+            let scroll = other.child("source-${b.path}-$first")
+            for i in first..end {
+                if scroll.child("row-$i").child("line").child("code") == focus {
+                    activate_split_side(mut ed, !ed.split_right)
+                    switched = true
+                    break
+                }
+            }
+        }
+        scope = scope.child(split_pane_key(ed.split_right))
+    }
+    let focus = scene.focused()
+    if ed.last_source_focus != focus {
+        ed.last_source_focus = focus
+        if ed.tool == "Find" { switched = true }
+    }
+    if ed.preview || ed.changes { return switched }
+    sync_buffer_selection(mut ed.tabs[ed.active], scope.child("source-area"), scene) || switched
+}
+
+priv fn sync_buffer_selection(mut b: Buffer, scope: ui.Id, scene: ui.Scene<Event>) -> bool {
+    let focus = scene.focused()
+    if focus.is_none() { return false }
+    let .Some(route) = scene.field_route(focus) else { return false }
+    let (first, end) = code_range(b)
+    let source = scope.child("source-${b.path}-$first")
+    let i = b.caret
+    if i < first || i >= end || source.child("row-$i").child("line").child("code") != focus {
+        i = first
+        while i < end && source.child("row-$i").child("line").child("code") != focus { i += 1 }
+        if i >= end { return false }
+    }
+    if b.lines[i].rev != route.text_rev { return false }
+    let sel = b.lines[i].selection
+    let .Some(declared) = scene.eph.declared_selection else { return false }
+    if declared.owner != route.target.owner || declared.text_rev != route.text_rev ||
+        declared.anchor != sel.anchor || declared.caret != sel.caret { return false }
+    let (anchor, caret) = if scene.eph.selection is .Some(range) && range.field == focus {
+        (range.anchor.to_u64(), range.head.to_u64())
+    } else if scene.eph.caret is .Some(cursor) && cursor.field == focus {
+        (cursor.at.to_u64(), cursor.at.to_u64())
+    } else { return false }
+    if b.caret == i && sel.anchor == anchor && sel.caret == caret { return false }
+    b.caret = i
+    b.lines[i].selection.anchor = anchor
+    b.lines[i].selection.caret = caret
+    true
+}
+
+priv fn apply_source_caret_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .Edit(action) { edit_source(mut s.studio.tabs[s.studio.active], move action, mut cmds) }
+    move cmds
+}

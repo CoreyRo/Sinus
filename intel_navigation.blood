@@ -1,0 +1,78 @@
+namespace pulse
+
+pub struct IntelLocation {
+    file: str
+    line: u64
+    character: u64
+    name: str = ""
+}
+
+// Location, LocationLink and SymbolInformation carry their own URI. Only a
+// DocumentSymbol inherits the path of the document that was queried.
+priv fn intel_location(item: std.json.Cursor, file: str) -> Option<IntelLocation> {
+    let target = item.field("location") ?? item
+    let path: Option<str> = if (try target.field("targetUri")) is .Ok(uri) {
+        lsp_file_path(uri.as_str() ?? "")
+    } else if (try target.field("uri")) is .Ok(uri) {
+        lsp_file_path(uri.as_str() ?? "")
+    } else if !file.is_empty() && (try item.field("selectionRange")).is_ok() {
+        .Some(file.clone())
+    } else { .None }
+    let .Some(local) = path else { return .None }
+    let range = target.field("targetSelectionRange") ?? (target.field("targetRange") ??
+        (target.field("selectionRange") ?? (target.field("range") ?? target)))
+    let .Ok(span) = try range.field("start") else { return .None }
+    let .Ok(line) = try { span.field("line")?.as_u64()? } else { return .None }
+    let .Ok(character) = try { span.field("character")?.as_u64()? } else { return .None }
+    if line >= 30000 || character > 1048576 { return .None }
+    let name = vscode_field(item, "name")
+    let end = name.floor_char_boundary(std.num.min(name.len(), 240))
+    .Some(IntelLocation { file: local, line, character, name: name[0..end].clone() })
+}
+
+priv fn intel_collect_locations(items: std.json.Cursor, file: str, depth: u64, mut remaining: u64, mut out: Vec<IntelLocation>) {
+    let entries = items
+    while remaining > 0 {
+        let .Some(item) = entries.next_elem() ?? .None else { break }
+        remaining -= 1
+        if intel_location(item, file) is .Some(location) { out.push(move location) }
+        if depth < 12 && (try item.field("children")) is .Ok(children) {
+            intel_collect_locations(children, file, depth + 1, mut remaining, mut out)
+        }
+    }
+}
+
+priv fn intel_locations(raw: str, file: str) -> Vec<IntelLocation> {
+    let reply = std.json.Cursor.new(raw)
+    let .Ok(result) = try reply.field("result") else { return [] }
+    if intel_location(result, file) is .Some(location) { return [move location] }
+    let locations: Vec<IntelLocation> = []
+    let remaining: u64 = 256
+    intel_collect_locations(result, file, 0, mut remaining, mut locations)
+    locations
+}
+
+priv fn intel_jump(mut ed: Studio, location: IntelLocation) needs { std.sys.Fs } {
+    let file = dap_editor_path(ed, location.file)
+    let root = ed.root.clone()
+    if !project_allowed(root, file, false) {
+        ed.status = "This location is outside the project or inaccessible."
+        return
+    }
+    let cmds = ui.Cmds.new<Event>()
+    studio_action(mut ed, root, .File(file.clone()), mut cmds)
+    if ed.active >= ed.tabs.len() || ed.tabs[ed.active].path != file { return }
+    let line = location.line
+    if line >= ed.tabs[ed.active].lines.len() {
+        ed.status = "This line is beyond the end of the file."
+        return
+    }
+    let .Some(offset) = lsp_byte_offset(ed.tabs[ed.active].lines[line].value, 0, location.character) else {
+        ed.status = "This column is unavailable in the current file."
+        return
+    }
+    studio_action(mut ed, root, .Locate(line), mut cmds)
+    ed.tabs[ed.active].lines[line].select(offset, offset)
+    ed.preview = false
+    ed.changes = false
+}

@@ -1,0 +1,82 @@
+namespace pulse
+
+test "embedded merge edits an isolated draft and accepts into an undoable buffer only" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-merge")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let path = project_path(temp.join("file.txt")?)
+        let saved = "<<<<<<< local\r\nours\r\n=======\r\ntheirs\r\n>>>>>>> other\r\n"
+        std.sys.Fs.write_atomic(path, saved)?
+        let s = State { path: "", history: History {}, studio: Studio { root: root.clone(), open: true, tabs: [source_buffer(path, saved)] } }
+        merge_action(mut s, .OpenAt(path.clone(), 0, merge_snapshot(saved)))
+        assert s.merge.original == saved
+        merge_action(mut s, .Accept)
+        assert !s.merge.issue.is_empty() && !s.studio.tabs[0].dirty
+        merge_action(mut s, .Choose("both", false))
+        assert s.merge.draft == "ours\r\ntheirs\r\n"
+        merge_action(mut s, .Undo)
+        assert s.merge.draft == saved
+        merge_action(mut s, .Redo)
+        merge_action(mut s, .Accept)
+        assert s.merge.path.is_empty() && s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[0]) == "ours\r\ntheirs\r\n"
+        assert !s.studio.tabs[0].autosave_pending && std.sys.Fs.read_text(path)? == saved
+        merge_action(mut s, .BufferUndo(path.clone()))
+        assert buffer_text(s.studio.tabs[0]) == saved && !s.studio.tabs[0].dirty
+        merge_action(mut s, .BufferRedo(path.clone()))
+        assert buffer_text(s.studio.tabs[0]) == "ours\r\ntheirs\r\n"
+    }
+}
+
+test "embedded merge refuses stale snapshots, duplicate tabs and replaced disk files" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-merge-guard")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let path = project_path(temp.join("a.txt")?)
+        let text = "<<<<<<< a\none\n=======\ntwo\n>>>>>>> b"
+        std.sys.Fs.write_atomic(path, text)?
+        let s = State { path: "", history: History {}, studio: Studio { root: root.clone(), open: true, tabs: [source_buffer(path, text)] } }
+        merge_action(mut s, .Inline(path.clone(), 0, "current", "stale"))
+        assert !s.studio.tabs[0].dirty
+        merge_action(mut s, .Open(path.clone()))
+        merge_action(mut s, .Choose("incoming", true))
+        s.studio.tabs.push(source_buffer(path, text))
+        merge_action(mut s, .Accept)
+        assert !s.merge.issue.is_empty() && !s.studio.tabs[0].dirty
+        let _ = (try s.studio.tabs.pop()).ok()
+        std.sys.Fs.write_atomic(path, "external")?
+        merge_action(mut s, .Accept)
+        assert !s.studio.tabs[0].dirty && !s.merge.issue.is_empty()
+        merge_action(mut s, .Cancel)
+        assert s.merge.path.is_empty() && std.sys.Fs.read_text(path)? == "external"
+    }
+}
+
+test "embedded merge opens a listed Git conflict in Serum and preserves unsaved source edits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-git-merge")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let path = project_path(temp.join("conflict.txt")?)
+        let text = "<<<<<<< one\na\n=======\nb\n>>>>>>> two\n"
+        std.sys.Fs.write_atomic(path, text)?
+        let s = State { path: "", history: History { rooms: [Room { id: 1, workspace: root.clone() }] }, panel: "Source Control" }
+        s.source = GitState { root: root.clone(), report: GitReport { ok: true, files: [GitFile { path: "conflict.txt", xy: "UU" }] } }
+        let cmds = ui.Cmds.new<Event>()
+        merge_git(mut s, root, "../outside", mut cmds)
+        assert s.merge.path.is_empty() && !s.studio.open
+        merge_git(mut s, root, "conflict.txt", mut cmds)
+        assert s.studio.open && s.panel.is_empty() && s.merge.original == text && s.studio.tabs.len() == 1
+        merge_action(mut s, .Cancel)
+        s.studio.tabs[0].lines[1].value = "draft"
+        s.studio.tabs[0].dirty = true
+        let draft = buffer_text(s.studio.tabs[0])
+        merge_action(mut s, .Inline(path.clone(), 0, "current", merge_snapshot(draft)))
+        assert buffer_text(s.studio.tabs[0]) == "draft\n"
+        merge_action(mut s, .BufferUndo(path.clone()))
+        assert buffer_text(s.studio.tabs[0]) == draft && s.studio.tabs[0].dirty
+        assert std.sys.Fs.read_text(path)? == text
+    }
+}

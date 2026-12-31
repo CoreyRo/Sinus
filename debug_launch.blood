@@ -1,0 +1,237 @@
+namespace pulse
+
+priv fn debug_native_target(root: str, target: str) -> bool needs { std.sys.Fs } {
+    let folder = project_path(std.path.parent(target) ?? "")
+    let name = std.path.file_name(folder) ?? ""
+    if !name.starts_with(".pulse-debug-") || name.len() <= ".pulse-debug-".len() { return false }
+    if project_path(std.path.parent(folder) ?? "") != root || (std.path.file_name(target) ?? "") != pulse_program("program.exe") { return false }
+    if !project_allowed(root, target, false) { return false }
+    if !pulse_windows() { return debug_executable(target) }
+    project_allowed(root, project_path(std.path.join(folder, "program.pdb")), false)
+}
+
+priv fn debug_compiled_path(source: str) -> str {
+    project_path(std.path.with_extension(source, if pulse_windows() { "exe" } else { "" }) ?? "")
+}
+
+// Accept ELF executables and position-independent executables with a nonzero entry point.
+priv fn debug_elf(header: [u8]) -> bool {
+    if header.len() < 64 || std.bytes.load_u32_le(header, 0) != 0x464c457f { return false }
+    if (header[4] != 1 && header[4] != 2) || header[5] != 1 || header[6] != 1 { return false }
+    let kind = std.bytes.load_u16_le(header, 16)
+    if kind != 2 && kind != 3 { return false }
+    std.bytes.load_u32_le(header, 24) != 0 || (header[4] == 2 && std.bytes.load_u32_le(header, 28) != 0)
+}
+
+// Read only the file headers, even for large builds.
+priv fn debug_executable(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open(path, .ReadNonBlockNoFollow) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(dos) = try std.sys.Fs.read_exact_at(fd, 0, 64) else { return false }
+    if !pulse_windows() {
+        let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
+        return (info.mode & 73) != 0 && debug_elf(dos.view_of())
+    }
+    if dos[0] != 77 || dos[1] != 90 { return false }
+    let offset = std.bytes.load_u32_le(dos.view_of(), 60).to_u64()
+    if offset < 64 { return false }
+    let .Ok(pe) = try std.sys.Fs.read_exact_at(fd, offset, 24) else { return false }
+    // IMAGE_FILE_EXECUTABLE_IMAGE must be set and IMAGE_FILE_DLL clear.
+    std.bytes.load_u32_le(pe.view_of(), 0) == 0x4550 && (pe[22] & 2) != 0 && (pe[23] & 32) == 0
+}
+
+// Retain the host invocation name for symlinked tools, but check both the
+// selected path and its resolved target against the active project.
+priv fn debug_host_tool(path: str, root: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() || path.contains("\n") || path.contains("\r") || !lsp_host_path(path, root) { return false }
+    if root.is_empty() { return true }
+    let .Ok(real) = try std.path.resolve(path) else { return false }
+    let .Ok(project) = try std.path.resolve(root) else { return false }
+    lsp_host_path(real, project)
+}
+
+priv fn debug_program(names: Vec<str>, root: str = "") -> str needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<str> = []
+    for name in names {
+        if !pulse_windows() && name == "cdb.exe" { continue }
+        if std.sys.which(pulse_program(name), .BinaryOnly) is .Some(path) && debug_host_tool(path, root) { candidates.push(path) }
+    }
+    // POSIX which follows executable symlinks such as /usr/bin/python3.
+    if !pulse_windows() { return candidates.get_cloned(0) ?? "" }
+    for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)"] {
+        let .Some(base) = std.sys.Env.var_non_empty(key) else { continue }
+        if names.contains("lldb.exe") { candidates.push(std.path.join(base, "LLVM/bin/lldb.exe")) }
+        if names.contains("cdb.exe") { candidates.push(std.path.join(base, "Windows Kits/10/Debuggers/x64/cdb.exe")) }
+    }
+    for candidate in candidates {
+        if debug_host_tool(candidate, root) && !terminal_program([candidate.clone()]).is_empty() { return candidate.clone() }
+    }
+    ""
+}
+
+// Python Install Manager can expose a WindowsApps alias while keeping python3.dll
+// in a versioned directory. Resolve the interpreter itself for pdb and LLVM.
+priv fn debug_python(windows: str, root: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !pulse_windows() { return debug_program(["python3.exe"], root) }
+    let paths: Vec<str> = []
+    for name in ["python.exe", "python3.exe"] {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { paths.push(path) }
+    }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(appdata) {
+        paths.push(std.path.join(appdata, "Python/bin/python.exe"))
+    }
+    for path in paths {
+        if !debug_host_tool(path, root) || terminal_program([path.clone()]).is_empty() { continue }
+        let folder = std.path.parent(path) ?? ""
+        let dll = std.path.join(folder, "python3.dll")
+        if debug_host_tool(dll, root) && !terminal_program([dll]).is_empty() { return path.clone() }
+        let cmd = std.sys.command(path)
+        cmd.cwd = windows.clone()
+        cmd.env = .Some(dap_environment(""))
+        cmd.stderr = .Null
+        cmd.args = ["-I", "-S", "-c", "import sys; print(sys.executable)"]
+        cmd.timeout_ns = 3000000000
+        if (try std.sys.Process.run_status(cmd)) is .Ok(out) && out.status == (std.sys.Exit.Code { code: 0 }) {
+            let python = terminal_program([out.stdout.trim()])
+            if debug_host_tool(python, root) { return python }
+        }
+    }
+    ""
+}
+
+priv fn debug_console_environment(python_dir: str = "") -> Vec<str> needs { std.sys.Env } {
+    let env = dap_environment(python_dir)
+    for key in ["GEM_HOME", "GEM_PATH", "DOTNET_ROOT", "DOTNET_ROOT_X64", "DBUS_SESSION_BUS_ADDRESS", "XAUTHORITY", "TERMINFO", "COLORTERM", "XDG_CURRENT_DESKTOP", "XDG_SESSION_TYPE"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    env
+}
+
+priv struct DebugConsole { program: str, folder: str, target: str, runtime: str = "", python_dir: str = "" }
+
+priv fn debug_linux_command(setsid: str, launcher: str, session: DebugConsole) -> std.sys.Command {
+    let cmd = std.sys.command(setsid)
+    cmd.cwd = session.folder.clone()
+    cmd.args = ["--fork", "--", launcher.clone(), terminal_linux_flag(launcher), session.program.clone()]
+    let flags: Vec<str> = match std.path.file_name(session.program) ?? "" {
+        "python3" => ["-m", "pdb"],
+        "node" => ["inspect", "--port=0"],
+        "ruby" => ["-r", "debug/start"],
+        "netcoredbg" => ["--interpreter=cli", "--", session.runtime.clone()],
+        "lldb" => ["--no-lldbinit", "--"],
+        "gdb" => ["-nx", "--args"],
+        _ => []
+    }
+    for flag in flags { cmd.args.push(flag.clone()) }
+    cmd.args.push(session.target.clone())
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 5000000000
+    cmd
+}
+
+priv fn debug_command(windows: str, session: DebugConsole) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = terminal_launch_command(windows, session.program, session.folder, false)
+    cmd.timeout_ns = 5000000000
+    let name = std.text.ascii_lower_str(std.path.file_name_in(.Windows, session.program) ?? "")
+    let env = debug_console_environment(session.python_dir)
+    env.push("PULSE_LAUNCH_PROGRAM=${session.program.replace("/", "\\")}")
+    env.push("PULSE_LAUNCH_FOLDER=${session.folder.replace("/", "\\")}")
+    env.push("PULSE_DEBUG_TARGET=${session.target.replace("/", "\\")}")
+    if !session.runtime.is_empty() { env.push("PULSE_DEBUG_RUNTIME=${session.runtime.replace("/", "\\")}") }
+    cmd.env = .Some(move env)
+    let flags = match name {
+        "python.exe" | "python3.exe" => "-m pdb ",
+        "node.exe" => "inspect --port=0 ",
+        "ruby.exe" => "-r debug/start ",
+        "netcoredbg.exe" => "--interpreter=cli -- \"%PULSE_DEBUG_RUNTIME%\" ",
+        "lldb.exe" => "--no-lldbinit -- ",
+        "gdb.exe" => "-nx --args ",
+        _ => ""
+    }
+    cmd.raw_win_args = .Some("/d /e:on /v:off /s /c \"start \"\" /d \"%PULSE_LAUNCH_FOLDER%\" \"%PULSE_LAUNCH_PROGRAM%\" ${flags}\"%PULSE_DEBUG_TARGET%\"\"")
+    cmd
+}
+
+priv fn debug_launch(root: str, file: str, native: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let folder = project_path(root)
+    let target = project_path(file)
+    if !terminal_directory(folder) || !project_allowed(folder, folder, true) { return "Choose an accessible absolute project folder." }
+    if (pulse_windows() && target.contains("\"")) || !project_allowed(folder, target, false) { return "Open a saved regular file inside the project." }
+    let names: Vec<str> = []
+    let missing = ""
+    if native {
+        if !debug_native_target(folder, target) { return "Build the Blood debug executable and symbols in this project first." }
+        if !debug_executable(target) { return "The debug target requires a native executable image for this platform." }
+        names = ["lldb.exe", "gdb.exe", "cdb.exe"]
+        missing = if pulse_windows() { "Install LLDB, GDB or the Windows x64 debugging tools to debug the Blood build." } else { "Install LLDB or GDB to debug the Blood build." }
+    } else {
+        match std.text.ascii_lower_str(std.path.extension(target) ?? "") {
+            "py" => { names = ["python.exe", "python3.exe"]; missing = "Install Python 3 on PATH to use pdb." },
+            "js" | "mjs" | "cjs" => { names = ["node.exe"]; missing = "Install Node.js on PATH to use its debugger." },
+            "rb" => { names = ["ruby.exe"]; missing = "Install Ruby on PATH and its debug gem." },
+            "c" | "cc" | "cpp" | "cxx" | "c++" | "ixx" => {
+                let exe = debug_compiled_path(target)
+                if !project_allowed(folder, exe, false) {
+                    return "Build ${std.path.file_name(exe) ?? "the matching executable"} with debug symbols beside the source file. Use a regular file inside the project."
+                }
+                if !debug_executable(exe) {
+                    if !pulse_windows() { return "Choose an executable Linux ELF file with execute permission beside the source. Rebuild it with debug symbols." }
+                    return "The matching .exe is unreadable or lacks a Windows executable header. Rebuild it with debug symbols."
+                }
+                let .Ok(source) = try std.sys.Fs.lstat(target) else { return "Could not check the source file's modification time." }
+                let .Ok(build) = try std.sys.Fs.lstat(exe) else { return "Could not check the executable's modification time." }
+                if build.modified.ns < source.modified.ns { return "The matching executable is older than the source. Rebuild it with debug symbols." }
+                target = exe
+                names = ["lldb.exe", "gdb.exe"]
+                missing = "Install LLDB or GDB to debug the C or C++ executable."
+            },
+            "dll" => { names = ["netcoredbg.exe"]; missing = "Install netcoredbg on PATH to debug a built .NET application DLL." },
+            _ => return "Select a Python, JavaScript, Ruby, C or C++ source file, a built .NET application DLL, or a Blood project to debug."
+        }
+    }
+    let windows = if pulse_windows() { std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows" } else { "/" }
+    let program = if names.contains("python.exe") { debug_python(windows, folder) } else { debug_program(names, folder) }
+    if program.is_empty() { return missing }
+    if names.contains("ruby.exe") {
+        let probe = std.sys.command(program)
+        probe.cwd = windows.clone()
+        probe.env = .Some(debug_console_environment())
+        probe.stdout = .Null
+        probe.stderr = .Null
+        probe.args = ["-rrubygems", "-e", "exit(Gem.find_files('debug/start.rb').empty? ? 1 : 0)"]
+        probe.timeout_ns = 5000000000
+        if !((try std.sys.Process.run_status(probe)) is .Ok(result) && result.status == (std.sys.Exit.Code { code: 0 })) {
+            return "Ruby could not find its debugger. Install the debug gem for the selected Ruby installation."
+        }
+    }
+    let runtime = if names.contains("netcoredbg.exe") { debug_program(["dotnet.exe"], folder) } else { "" }
+    if names.contains("netcoredbg.exe") && runtime.is_empty() { return "Install the .NET runtime on PATH to debug the application DLL." }
+    let session = DebugConsole { program, folder: folder.clone(), target: target.clone(), runtime }
+    if !pulse_windows() {
+        if std.sys.Env.var_non_empty("DISPLAY").is_none() && std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_none() {
+            return "A desktop display is required to open a debugger console."
+        }
+        let .Some(setsid) = std.sys.which("setsid", .BinaryOnly) else { return "Install util-linux to launch the debugger console." }
+        let launcher = terminal_linux_launcher()
+        if !debug_host_tool(setsid, folder) || !debug_host_tool(launcher, folder) { return "Install a host desktop terminal and util-linux outside the project to launch the debugger console." }
+        let linux = debug_linux_command(setsid, launcher, session)
+        linux.env = .Some(debug_console_environment())
+        if (try std.sys.Process.run_status(linux)) is .Ok(out) && out.status == (std.sys.Exit.Code { code: 0 }) {
+            return "Requested a debugger console for ${std.path.file_name(target) ?? target.clone()}."
+        }
+        return "Could not open the debugger console. Check the terminal installation and project folder."
+    }
+    if std.text.ascii_lower_str(std.path.file_name_in(.Windows, session.program) ?? "") == "lldb.exe" {
+        let dir = std.path.parent(project_path(debug_python(windows, folder))) ?? ""
+        if !dir.is_empty() && !dir.contains(";") && !terminal_program([std.path.join(dir, "python3.dll")]).is_empty() {
+            session.python_dir = dir
+        }
+    }
+    let cmd = debug_command(windows, session)
+    if !debug_host_tool(cmd.program, folder) { return "The system debugger console launcher is unavailable." }
+    if (try std.sys.Process.run_status(cmd)) is .Ok(result) && result.status == (std.sys.Exit.Code { code: 0 }) {
+        return "Started a debugger console for ${std.path.file_name(target) ?? target.clone()}."
+    }
+    "Could not open the debugger console. Check the debugger installation and project folder."
+}

@@ -1,0 +1,109 @@
+namespace serum
+
+pub fn project_component(name: str, windows: bool) -> bool {
+    if name.is_empty() || name == "." || name == ".." || name == ".git" { return false }
+    if windows && (name.ends_with(".") || name.ends_with(" ") || std.text.ascii_lower_str(name) == ".git") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 32 || c == 47 || windows && (c == 92 || c == 58) { return false }
+    }
+    true
+}
+
+pub fn project_path(path: str) -> str {
+    let p = if (std.path.host_flavor() is .Windows) { path.replace("\\", "/") } else { path.clone() }
+    if p.len() > 1 && p.ends_with("/") && !((std.path.host_flavor() is .Windows) && p.len() == 3 && p.byte(1) == 58) {
+        return p[0..p.len() - 1].clone()
+    }
+    p
+}
+
+// Check every ancestor, including the project itself. A link to a directory
+// would otherwise let a regular file pass the final no-follow open.
+pub fn project_allowed(root: str, path: str, dir: bool) -> bool needs { std.sys.Fs } {
+    if root.is_empty() || path.is_empty() || root.starts_with("//") { return false }
+    let windows = (std.path.host_flavor() is .Windows)
+    let same = if windows { std.text.ascii_lower_str(path) == std.text.ascii_lower_str(root) } else { path == root }
+    if same {
+        if !dir { return false }
+    } else if !std.path.is_under_in(std.path.host_flavor(), path, root) { return false }
+    let start: u64 = 1
+    if !root.starts_with("/") {
+        if !windows || root.len() < 3 || root.byte(1) != 58 || root.byte(2) != 47 { return false }
+        let drive = root.byte(0)
+        if !(drive >= 65 && drive <= 90 || drive >= 97 && drive <= 122) { return false }
+        start = 3
+    }
+    if path.len() == start { return dir }
+    let current = path[0..start].clone()
+    let parts = path[start..path.len()].clone().split("/")
+    for i in 0..parts.len() {
+        let name = parts[i]
+        if !project_component(name, windows) { return false }
+        current = std.path.join(current, name)
+        let .Ok(info) = try std.sys.Fs.lstat(current) else { return false }
+        if !dir && i == parts.len() - 1 { return info.kind == .File }
+        if info.kind != .Dir { return false }
+    }
+    dir
+}
+
+pub fn project_text(text: str) -> bool {
+    if text.len() > 1048576 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < 32 && c != 9 && c != 10 && c != 13 { return false }
+    }
+    true
+}
+
+// Validate the line layout before allocating rows.
+pub fn line_issue(text: str) -> str {
+    let lines: u64 = 1
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 13 && (i + 1 == text.len() || text.byte(i + 1) != 10) {
+            return "Serum supports LF or CRLF line endings. This file contains a bare carriage return."
+        }
+        if c != 10 { continue }
+        lines += 1
+        if lines > 30000 { return "Serum supports up to 30,000 lines per file." }
+    }
+    ""
+}
+
+pub fn read_issue(root: str, path: str) -> str needs { std.sys.Fs } {
+    let file = project_path(path)
+    if project_allowed(project_path(root), file, false) {
+        if (try std.sys.Fs.lstat(file)) is .Ok(info) && info.len > 1048576 { return "Serum supports files up to 1 MiB." }
+    }
+    "Cannot open file. Choose a readable local UTF-8 text file inside the project."
+}
+
+pub fn project_read(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    let file = project_path(path)
+    if !project_allowed(project_path(root), file, false) { return .None }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(file, 1048576) else { return .None }
+    let .Ok(value) = try data.to_str() else { return .None }
+    if !project_text(value) { return .None }
+    .Some(value)
+}
+
+pub fn text_issue(text: str) -> str {
+    if text.len() > 1048576 { return "Save supports up to 1 MiB. Reduce the draft size and save again." }
+    if !project_text(text) { return "Save requires UTF-8 text without binary control characters." }
+    line_issue(text)
+}
+
+pub struct FileEdit { original: str, content: str }
+
+pub fn project_save(root: str, path: str, edit: FileEdit) -> str needs { std.sys.Fs } {
+    let issue = text_issue(edit.content)
+    if !issue.is_empty() { return issue }
+    let .Some(current) = project_read(root, path) else { return "Cannot verify the project file. Reopen it before saving." }
+    if current != edit.original { return "File changed on disk. Reopen it before saving." }
+    if (try std.sys.Fs.write_atomic(project_path(path), edit.content)).is_err() {
+        return "Could not save the file."
+    }
+    ""
+}

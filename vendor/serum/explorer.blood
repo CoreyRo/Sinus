@@ -1,0 +1,46 @@
+namespace serum
+
+pub struct ProjectFile { name: str, path: str, dir: bool }
+
+pub fn resource_staging_name(name: str) -> bool {
+    let .Ok(suffix) = try std.text.strip_prefix(name, ".sinus-resource-") else { return false }
+    let numbers = suffix.split("-")
+    if numbers.len() != 2 { return false }
+    for number in numbers {
+        if number.is_empty() || (number.len() > 1 && number.byte(0) == 48) { return false }
+        for i in 0..number.len() {
+            let digit = number.byte(i)
+            if digit < 48 || digit > 57 { return false }
+        }
+        let value: Option<u64> = try std.num.parse_u64(number)
+        if value.is_none() { return false }
+    }
+    true
+}
+
+pub fn project_order(a: ProjectFile, b: ProjectFile) -> Ordering {
+    if a.dir != b.dir { return if a.dir { .Less } else { .Greater } }
+    let order = std.text.cmp(std.text.ascii_lower_str(a.name), std.text.ascii_lower_str(b.name))
+    if order == .Equal { std.text.cmp(a.name, b.name) } else { order }
+}
+
+pub fn project_list(root: str, folder: str) -> Vec<ProjectFile> needs { std.sys.Fs } {
+    let files: Vec<ProjectFile> = []
+    let base = project_path(folder)
+    if !project_allowed(project_path(root), base, true) { return files }
+    let relative = project_path(std.path.relative(root, base))
+    let at_root = relative.is_empty() || relative == "."
+    if !at_root {
+        let first = relative.split("/")[0]
+        let directory = if std.path.host_flavor() is .Windows { std.text.ascii_lower_str(first) } else { first.clone() }
+        if resource_staging_name(directory) { return files }
+    }
+    for entry in std.sys.Fs.list(base) ?? [] {
+        if !project_component(entry.name, (std.path.host_flavor() is .Windows)) || (entry.kind != .Dir && entry.kind != .File) { continue }
+        if at_root && entry.kind == .Dir && resource_staging_name(entry.name) { continue }
+        let path = project_path(std.path.join(base, entry.name))
+        files.push(ProjectFile { name: entry.name.clone(), path, dir: entry.kind == .Dir })
+    }
+    files.sort_by(project_order)
+    files
+}

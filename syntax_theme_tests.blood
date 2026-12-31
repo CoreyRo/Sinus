@@ -1,0 +1,198 @@
+namespace pulse
+
+test "syntax Find can style the caret row until selection or source focus returns" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.tool = "Find"
+    state.studio.find = "value"
+    state.studio.tabs[1].lines[0].set("let value = 42; // value")
+    let ide = ui.key("workspace").child("screen").child("ide")
+    let row = ide.child("editor").child("source-area").child("source-C:/project/main.blood-0").child("row-0").child("line")
+    state.studio.last_source_focus = ide.child("files").child("content").child("search")
+    let scene = layout_scene(state, 1200.0)
+    assert scene.rect_of(row.child("colors").child("match-4")).is_some()
+    assert scene.rect_of(row.child("colors").child("match-19")).is_some()
+    assert scene.control(row.child("code")).is_some()
+    state.studio.tabs[1].lines[0].select(9, 4)
+    assert layout_scene(state, 1200.0).rect_of(row.child("colors")).is_none()
+    state.studio.tabs[1].lines[0].select(9, 9)
+    state.studio.last_source_focus = row.child("code")
+    assert layout_scene(state, 1200.0).rect_of(row.child("colors")).is_none()
+}
+
+test "syntax scoped colors and font faces resolve before semantic language overrides" {
+    let json = r##"{
+        "colors":{"editor.background":"#101010","editor.foreground":"#ffffff",
+            "editor.findMatchBackground":"#ffcc44","editor.findMatchForeground":"#111111"},
+        "tokenColors":[
+            {"scope":"keyword","settings":{"foreground":"#ffeeaa","fontStyle":"bold"}},
+            {"scope":"source.rust meta.function.rust entity.name.function.rust","settings":{"foreground":"#ffaaaa","fontStyle":"italic"}},
+            {"scope":"keyword.control.ts","settings":{"fontStyle":"bold italic"}}
+        ],
+        "semanticTokenColors":{"function:rust":{"foreground":"#88ccff","bold":true,"italic":true},
+            "number":"#aaffaa","function.declaration":"#ff0000"}
+    }"##
+    let .Some(theme) = vscode_theme(json, "Scope", "Test") else { assert false; return }
+    assert syntax_valid_theme_rules(theme)
+    let base = palette(theme, false)
+    assert base.match_custom && base.match_bg == 0xffcc44 && base.match_ink == 0x111111
+    let rust = syntax_language_palette(base, "test.rs")
+    let py = syntax_language_palette(base, "test.py")
+    let ts = syntax_language_palette(base, "test.ts")
+    assert syntax_color(rust, .Function) == 0x88ccff && syntax_color(py, .Function) != 0x88ccff
+    assert syntax_color(py, .Number) == 0xaaffaa
+    assert rust.syntax_faces[syntax_slot(.Function)] == 22 && py.syntax_faces[syntax_slot(.Function)] == 18
+    assert ts.syntax_faces[syntax_slot(.Keyword)] == 22 && rust.syntax_faces[syntax_slot(.Keyword)] == 20
+}
+
+test "syntax active row mounts exactly one native field through Find and IME composition" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.tabs[1].lines[0].set("// update")
+    state.studio.tabs[1].lines[0].select(9, 3)
+    state.studio.tabs[1].lines[0].preedit("猫", 0, 3)
+    state.studio.tool = "Find"
+    state.studio.find = "update"
+    let scene = layout_scene(state, 1200.0)
+    let parent = ui.key("workspace").child("screen").child("ide").child("editor").child("source-area")
+    let body = parent.child("source-C:/project/main.blood-0")
+    let active = body.child("row-0").child("line")
+    assert scene.control(active.child("code")).is_some()
+    assert scene.rect_of(active.child("colors")).is_none()
+    assert scene.rect_of(body.child("row-1").child("line").child("colors")).is_some()
+    let field = state.studio.tabs[1].lines[0]
+    assert field.marked_line == "// 猫" && field.value == "// update"
+    assert field.selection.anchor == 9 && field.selection.caret == 3
+}
+
+test "syntax active field updates with the line while preserving native mixed text and selection" {
+    let pa = palette(blood_theme(), false)
+    let b = source_buffer("main.rs", "/* shared\n    fn invisible()\n*/\n    return\nlet x = 4;")
+    b.lines[1].select(10, 4)
+    let rows = syntax_page(b, 1, 5)
+    assert syntax_field_color(pa, b.lines[1].value, rows[0], pa.bg) == syntax_field_ink(pa.bg, syntax_color(pa, .Comment))
+    let keyword = syntax_field_color(pa, b.lines[3].value, rows[2], pa.bg)
+    assert keyword == syntax_field_ink(pa.bg, syntax_color(pa, .Keyword)) && keyword != pa.text
+    assert syntax_field_color(pa, b.lines[4].value, rows[3], pa.bg) == pa.text
+    assert syntax_field_color(pa, "", [], pa.bg) == pa.text
+    b.lines[3].set("\"猫\"")
+    let edited = syntax_page(b, 3, 4)
+    assert syntax_field_color(pa, b.lines[3].value, edited[0], pa.bg) == syntax_color(pa, .String)
+    assert b.lines[1].selection.anchor == 10 && b.lines[1].selection.caret == 4
+}
+
+test "syntax native caret and selected text stay legible in light dark and midtone themes" {
+    for bg in ["#000000", "#ffffff", "#222222", "#777777", "#f9f9f9"] {
+        let pa = palette(ThemeItem { name: "Sample", author: "Fixture", background: bg.clone(),
+            foreground: bg.clone(), accent: "#7a7a7a" }, false)
+        for surface in [pa.bg, pa.selected, pa.accent] {
+            let caret = syntax_field_ink(surface, surface)
+            assert syntax_legible(luma(surface), luma(caret), 4.5)
+            let selected = luma(surface) * 0.68 + luma(0x5884ff) * 0.32
+            assert syntax_legible(selected, luma(caret), 3.0)
+            for kind in syntax_kinds() {
+                let color = syntax_field_ink(surface, syntax_color(pa, kind))
+                assert syntax_legible(luma(surface), luma(color), 4.5)
+                assert syntax_legible(selected, luma(color), 3.0)
+            }
+        }
+    }
+}
+
+test "Blood syntax colors are legible on normal and active surfaces" {
+    let pa = palette(blood_theme(), false)
+    assert pa.blood
+    assert syntax_kinds().len() == 12
+    for kind in syntax_kinds() {
+        let color = syntax_color(pa, kind)
+
+        for bg in [pa.bg, pa.selected, 0x0a0a0a, 0x171717] {
+            assert (luma(color) + 0.05) >= 4.5 * (luma(bg) + 0.05)
+        }
+    }
+    assert syntax_color(pa, .Function) == syntax_color(pa, .Plain)
+    assert syntax_color(pa, .Number) == syntax_color(pa, .String)
+    assert syntax_color(pa, .Plain) == 0xe3e1dd
+    assert syntax_color(pa, .Keyword) == 0xff4057
+}
+
+test "One Dark Pro uses its existing syntax palette" {
+    let pa = palette(one_dark(), false)
+    assert !pa.blood
+    assert syntax_color(pa, .Keyword) == pa.violet && syntax_color(pa, .Comment) == pa.muted
+    assert syntax_color(pa, .Function) == pa.blue && syntax_color(pa, .String) == pa.green
+}
+
+priv fn sample_kind_at(line: str, sample: str) -> SyntaxKind {
+    let at = line.find(sample) ?? line.len()
+    assert at < line.len()
+    for run in syntax_runs(line, "Blood", "//") {
+        if run.start <= at && at < run.end { return run.kind }
+    }
+    .Plain
+}
+
+test "Blood refined types and match expressions use the sample token roles" {
+    let refinement = "type Month = u8 where self >= 1 && self <= 12"
+    for word in ["type", "where", "self"] { assert sample_kind_at(refinement, word) == .Keyword }
+    for word in ["Month", "u8"] { assert sample_kind_at(refinement, word) == .TypeName }
+    assert sample_kind_at(refinement, "12") == .Number
+    assert sample_kind_at(refinement, "&&") == .Operator
+    let quarter = "fn quarter(m: Month) -> str { match m { 1 | 2 | 3 => \"Q1\" } }"
+    assert sample_kind_at(quarter, "fn") == .Keyword && sample_kind_at(quarter, "match") == .Keyword
+    assert sample_kind_at(quarter, "Month") == .TypeName && sample_kind_at(quarter, "str") == .TypeName
+    assert sample_kind_at(quarter, "quarter") == .Function && sample_kind_at(quarter, "m:") == .Property
+    assert sample_kind_at(quarter, "\"Q1\"") == .String && sample_kind_at(quarter, "=>") == .Operator
+    assert sample_kind_at("view bool true", "view") == .Keyword && sample_kind_at("view bool true", "true") == .Keyword
+}
+
+test "Blood attributes and struct fields match the command example" {
+    let derive = "@derive(Copy, cli.Command)"
+    let attribute = "@cli.Command(short: \"n\")"
+    let fields = "struct Orbit { moons: u64 = 1, rings: bool = false }"
+    assert sample_kind_at(derive, "@derive") == .Function && sample_kind_at(attribute, "@cli") == .Function
+    assert sample_kind_at(derive, "Copy") == .TypeName && sample_kind_at(attribute, "Command") == .TypeName
+    assert sample_kind_at(attribute, "short") == .Property && sample_kind_at(attribute, "\"n\"") == .String
+    assert sample_kind_at(fields, "struct") == .Keyword && sample_kind_at(fields, "Orbit") == .TypeName
+    assert sample_kind_at(fields, "moons") == .Property && sample_kind_at(fields, "rings") == .Property
+    assert sample_kind_at(fields, "u64") == .TypeName && sample_kind_at(fields, "bool") == .TypeName
+    assert sample_kind_at(fields, "1") == .Number && sample_kind_at(fields, "false") == .Keyword
+}
+
+test "Blood Find spans cross tokens with case folding and UTF8 offsets" {
+    let line = "😀Fn MÉ() Fn Mé() fn mé()"
+    let rows = syntax_mark_find(line, "fn mé(", syntax_runs(line, "Blood", "//"))
+    let hits: Vec<str> = []
+    let source = ""
+    let previous_hit = false
+    for row in rows {
+        let part = line[row.start..row.end].clone()
+        source.push(part)
+        if row.found {
+            if previous_hit { hits[hits.len()-1].push(part) } else { hits.push(part.clone()) }
+        }
+        previous_hit = row.found
+    }
+    assert source == line && hits.len() == 2
+    assert hits[0] == "Fn Mé(" && hits[1] == "fn mé("
+    let adjacent = syntax_mark_find("aAaA", "aa", syntax_runs("aAaA", "Plain Text", ""))
+    assert adjacent.len() == 1 && adjacent[0].found && adjacent[0].end == 4
+}
+
+test "Find decoration follows the active tool across themes" {
+    let pa = palette(blood_theme(), false)
+    let ed = Studio { tool: "Find", find: "AbC" }
+    assert syntax_find_needle(ed) == "abc"
+    ed.tool = "Files"
+    assert syntax_find_needle(ed).is_empty()
+    assert (luma(pa.accent) + 0.05) >= 4.5 * (luma(pa.on_accent) + 0.05)
+}
+
+
+test "dense Find results preserve the full line within the syntax budget" {
+    let line = ""
+    for _ in 0..200 { line.push("x ") }
+    let runs = syntax_mark_find(line, "x", syntax_runs(line, "Blood", "//"))
+    assert runs.len() == 128 && runs[127].end == line.len()
+    assert !runs[127].found
+}

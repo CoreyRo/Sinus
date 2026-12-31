@@ -1,0 +1,181 @@
+namespace pulse
+
+test "split editor keeps both panes visible in narrow and wide workspaces" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = false
+    state.history.preferences.sidebar = false
+    toggle_split_view(mut state.studio)
+    let split = ui.key("workspace").child("screen").child("ide").child("editor").child("split")
+    let main = split.child("pane-left")
+    let notes = split.child("pane-right")
+    let widths: Vec<f32> = [680.0, 1280.0]
+    for width in widths {
+        let scene = layout_scene(state, width)
+        assert inside_frame(scene, main, width) && inside_frame(scene, notes, width)
+        assert scene.control(notes.child("heading").child("activate")) is .Some(_)
+        assert scene.control(source_field_id(main.child("source-area"), state.studio.tabs[1], 0)) is .Some(_)
+        assert scene.control(source_field_id(notes.child("source-area"), state.studio.tabs[0], 0)) is .Some(_)
+        let .Some(a) = scene.rect_of(main) else { assert false; return }
+        let .Some(b) = scene.rect_of(notes) else { assert false; return }
+        if width < 720.0 { assert b.y >= a.y + a.h } else { assert b.x >= a.x + a.w }
+    }
+}
+
+test "split editor switches editing side without moving either file" {
+    provide { std.sys.MemFs } {
+        let ed = Studio { tabs: [source_buffer("a", "one"), source_buffer("b", "two"), source_buffer("c", "three")] }
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut ed, "", .SplitView, mut cmds)
+        assert ed.active == 0 && ed.split_peer == "b" && !ed.split_right
+        studio_action(mut ed, "", .FocusPane("b", ui.key("pane-b")), mut cmds)
+        assert ed.active == 1 && ed.split_peer == "a" && ed.split_right
+        studio_action(mut ed, "", .Insert("B"), mut cmds)
+        assert buffer_text(ed.tabs[0]) == "one" && buffer_text(ed.tabs[1]) == "Btwo"
+        studio_action(mut ed, "", .Tab(2), mut cmds)
+        assert ed.active == 2 && ed.split_peer == "a" && ed.split_right
+        studio_action(mut ed, "", .File("a"), mut cmds)
+        assert ed.active == 0 && ed.split_peer == "c" && !ed.split_right
+        studio_action(mut ed, "", .SplitView, mut cmds)
+        assert ed.active == 0 && ed.split_peer.is_empty()
+        assert ed.tabs[1].dirty
+    }
+}
+
+test "closing a split file preserves the remaining buffer and single editor" {
+    provide { std.sys.MemFs } {
+        let ed = Studio { tabs: [source_buffer("a", ""), source_buffer("b", "")] }
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut ed, "", .SplitView, mut cmds)
+        studio_action(mut ed, "", .Close, mut cmds)
+        assert ed.tabs.len() == 1 && ed.tabs[ed.active].path == "b"
+        assert ed.split_peer.is_empty()
+        studio_action(mut ed, "", .SplitView, mut cmds)
+        assert split_peer_index(ed) == .Some(0)
+    }
+}
+
+test "same file split shares edits while preserving independent selections and pages" {
+    provide { std.sys.MemFs } {
+        let text = "abc"
+        for _ in 0..235 { text.push("\nxyz") }
+        let ed = Studio { tabs: [source_buffer("long.txt", text)] }
+        let cmds = ui.Cmds.new<Event>()
+        ed.tabs[0].lines[0].select(2, 1)
+        studio_action(mut ed, "", .SplitView, mut cmds)
+        activate_split_side(mut ed, true)
+        studio_action(mut ed, "", .Locate(219), mut cmds)
+        ed.tabs[0].lines[219].select(0, 2)
+        studio_action(mut ed, "", .Insert("Q"), mut cmds)
+        activate_split_side(mut ed, false)
+        assert ed.tabs.len() == 1 && ed.tabs[0].page == 0 && ed.tabs[0].caret == 0
+        let sel = ed.tabs[0].lines[0].selection
+        assert sel.anchor == 2 && sel.caret == 1
+        assert ed.tabs[0].lines[219].value == "Qz"
+        studio_action(mut ed, "", .Insert("A"), mut cmds)
+        activate_split_side(mut ed, true)
+        assert ed.tabs[0].page == 2 && ed.tabs[0].caret == 219
+        assert ed.tabs[0].lines[219].selection.caret == 1 && ed.tabs[0].lines[0].value == "aAc"
+    }
+}
+
+test "split minimap measures both panes after resize and navigates long files by pane" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = false
+    state.history.preferences.sidebar = false
+    let text = "first"
+    for _ in 0..999 { text.push("\nrow") }
+    state.studio.tabs = [source_buffer("long.txt", text)]
+    state.studio.active = 0
+    split_same_file(mut state.studio)
+    let wide = layout_scene(state, 1280.0)
+    assert sync_map_scene(mut state.studio, state.history.preferences, wide)
+    let wide_end = state.studio.map_end
+    let split = ui.key("workspace").child("screen").child("ide").child("editor").child("split")
+    let source = split.child("pane-right").child("source-area").child("source-long.txt-0")
+    let .Some(scroll) = wide.rect_of(source) else { assert false; return }
+    wide.input_with(mut state, .Wheel { x: scroll.x + 20.0, y: scroll.y + 20.0, dy: 150.0 }, draw, apply_split_input)
+    assert sync_map_scene(mut state.studio, state.history.preferences, wide)
+    assert state.studio.peer_map_first > 0 && state.studio.map_first == 0
+    let map = split.child("pane-right").child("source-area").child("minimap")
+    let .Some(rect) = wide.rect_of(map) else { assert false; return }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h * 0.82
+    wide.input_with(mut state, .Down { x, y }, draw, apply_split_input)
+    wide.input_with(mut state, .Up { x, y }, draw, apply_split_input)
+    assert state.studio.split_right && state.studio.tabs[0].caret >= 819 && state.studio.tabs[0].caret <= 820
+    wide.set_pixel_scale(1.5)
+    wide.input_with(mut state, .Resize { width: 680.0, height: 800.0 }, draw, apply_split_input)
+    let window = ui.Window.headless(.Dark)
+    let _ = wide.step_with(state, mut window, ui.OutlineText {}, draw)
+    assert sync_map_scene(mut state.studio, state.history.preferences, wide)
+    assert state.studio.map_first == state.studio.tabs[0].caret && state.studio.peer_map_first == 0
+    assert state.studio.peer_map_end > 0 && state.studio.peer_map_end < wide_end
+    let .Some(scaled) = wide.rect_of(map) else { assert false; return }
+    let sx = scaled.x + scaled.w / 2.0
+    let sy = scaled.y + scaled.h * 0.25
+    wide.input_with(mut state, .Down { x: sx, y: sy }, draw, apply_split_input)
+    wide.input_with(mut state, .Up { x: sx, y: sy }, draw, apply_split_input)
+    assert state.studio.tabs[0].caret >= 249 && state.studio.tabs[0].caret <= 250
+}
+
+priv fn apply_split_input(mut state: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .PaneEdit(right, action) {
+        activate_split_side(mut state.studio, right)
+        edit_source(mut state.studio.tabs[state.studio.active], move action, mut cmds)
+    }
+    move cmds
+}
+
+test "split editor accepts typed text directly in either file" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = false
+    state.history.preferences.sidebar = false
+    toggle_split_view(mut state.studio)
+    let scene = layout_scene(state, 1280.0)
+    let split = ui.key("workspace").child("screen").child("ide").child("editor").child("split")
+    let scope = split.child("pane-right").child("source-area")
+    let id = source_field_id(scope, state.studio.tabs[0], 0)
+    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+    let x = rect.x + 2.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut state, .Down { x, y }, draw, apply_split_input)
+    scene.input_with(mut state, .Up { x, y }, draw, apply_split_input)
+    let _ = sync_source_selection(mut state.studio, scene)
+    assert state.studio.active == 0 && state.studio.split_right
+    scene.input_with(mut state, .Commit { text: "X" }, draw, apply_split_input)
+    assert state.studio.tabs[0].lines[0].value.contains("X") && state.studio.tabs[0].dirty
+    assert !state.studio.tabs[1].dirty
+}
+
+
+test "same file split commits through both controls with independent native carets" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = false
+    state.history.preferences.sidebar = false
+    state.studio.tabs = [source_buffer("fixture.txt", "abcd")]
+    state.studio.active = 0
+    state.studio.tabs[0].lines[0].select(1, 1)
+    split_same_file(mut state.studio)
+    let scene = layout_scene(state, 1280.0)
+    let window = ui.Window.headless(.Dark)
+    let panes = ui.key("workspace").child("screen").child("ide").child("editor").child("split")
+    let right = source_field_id(panes.child("pane-right").child("source-area"), state.studio.tabs[0], 0)
+    let left = source_field_id(panes.child("pane-left").child("source-area"), state.studio.tabs[0], 0)
+    scene.input_with(mut state, .Focus { id: right }, draw, apply_split_input)
+    let _ = sync_source_selection(mut state.studio, scene)
+    scene.input_with(mut state, .Key { key: .End }, draw, apply_split_input)
+    let _ = sync_source_selection(mut state.studio, scene)
+    scene.input_with(mut state, .Commit { text: "R" }, draw, apply_split_input)
+    assert state.studio.split_right && state.studio.tabs[0].lines[0].value == "abcdR"
+    scene.invalidate()
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+    scene.input_with(mut state, .Focus { id: left }, draw, apply_split_input)
+    let _ = sync_source_selection(mut state.studio, scene)
+    scene.input_with(mut state, .Commit { text: "L" }, draw, apply_split_input)
+    assert !state.studio.split_right && state.studio.tabs.len() == 1
+    assert state.studio.tabs[0].lines[0].value == "aLbcdR"
+}

@@ -1,0 +1,53 @@
+namespace pulse
+
+test "LSP initialize and didOpen encode URI, language and unsaved text" {
+    let root = if pulse_windows() { "C:/a b" } else { "/a b" }
+    let root_uri = if pulse_windows() { "file:///C:/a%20b" } else { "file:///a%20b" }
+    let uri = "$root_uri/%E7%95%8C%23%25.blood"
+    let file = if pulse_windows() { "C:\\a b\\界#%.blood" } else { "/a b/界#%.blood" }
+    if !pulse_windows() { assert lsp_uri("/a:b/a\\b") == "file:///a%3Ab/a%5Cb" }
+    assert lsp_uri(file) == uri
+    assert lsp_uri("/") == "file:///"
+    let init = std.json.Cursor.new(lsp_initialize(root))
+    let params = init.field("params")?
+    assert params.field("rootUri")?.as_str()? == root_uri
+    let enc = params.field("capabilities")?.field("general")?.field("positionEncodings")?
+    assert enc.index(0)?.as_str()? == "utf-16"
+    let source = "let s = \"🛰\"\r\n"
+    let opened = std.json.Cursor.new(lsp_open(file, source))
+    let doc = opened.field("params")?.field("textDocument")?
+    assert doc.field("uri")?.as_str()? == uri
+    assert doc.field("text")?.as_str()? == source
+    assert doc.field("languageId")?.as_str()? == "blood"
+}
+
+test "LSP query converts UTF-8 editor offsets to UTF-16 line and character" {
+    let text = "a\r\n界😀b"
+    let raw = lsp_request("/x.py", text, text.len() - 1, false)
+    let request = std.json.Cursor.new(raw)
+    assert request.field("id")?.as_u64()? == 2
+    assert request.field("method")?.as_str()? == "textDocument/completion"
+    let pos = request.field("params")?.field("position")?
+    assert pos.field("line")?.as_u64()? == 1
+    assert pos.field("character")?.as_u64()? == 3
+    let (line, col) = lsp_position(text, 8)
+    assert line == 1 && col == 1
+    assert lsp_request("/x.py", "", 0, true).contains("textDocument/hover")
+}
+
+test "LSP completion reads both result shapes and reports missing results" {
+    let items = r#"[{"label":"print","detail":"function"},{"label":"println"}]"#
+    assert lsp_result("{\"result\":$items}", false) == "print — function\nprintln"
+    assert lsp_result("{\"result\":{\"items\":$items}}", false) == "print — function\nprintln"
+    assert lsp_result(r#"{"result":null}"#, false).contains("No completions")
+    assert lsp_result(r#"{"error":{"message":"Unavailable"}}"#, true).contains("Unavailable")
+    assert lsp_result("broken", false).contains("Invalid")
+}
+
+test "LSP hover reads markup, marked strings, arrays and empty results" {
+    assert lsp_result(r#"{"result":{"contents":{"kind":"markdown","value":"**hello**"}}}"#, true) == "**hello**"
+    assert lsp_result(r#"{"result":{"contents":["Info",{"language":"go","value":"func f()"}]}}"#, true) == "Info\n\nfunc f()"
+    assert lsp_result(r#"{"result":{"contents":"plain"}}"#, true) == "plain"
+    assert lsp_result(r#"{"result":null}"#, true).contains("No hover")
+}
+

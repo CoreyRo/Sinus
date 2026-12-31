@@ -1,0 +1,112 @@
+namespace pulse
+
+test "worktree completion rechecks independent owner and destination ref writes after the last inspection" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "base"]).is_some()
+        let commit: Vec<str> = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "fixture"]
+        assert worktree_git(root, commit).is_some()
+        let worktree_id = "fd52502b-d564-4757-88b9-5b323997e444"
+        let owner = worktree(root, worktree_id, "Codex", "base")
+        let .Some(tree) = owned_tree(root, worktree_id, "Codex") else { assert false; return }
+        let .Some(base) = worktree_git(root, ["rev-parse", "HEAD"]) else { assert false; return }
+        assert worktree_git(owner, commit).is_some()
+        let .Some(head) = worktree_git(owner, ["rev-parse", "HEAD"]) else { assert false; return }
+        let request = TreeReviewRequest { room: 1, run: 1, workspace: root.clone(), tree: worktree_id.clone(), owner: "Codex", base: "base" }
+        assert tree_review_execute(request).ready
+        assert tree_review_still_current(tree, "base", head, base, true)
+        // Execute the same Git mutation as the worker, then interleave an external ref change
+        // before its completion check. Changes are empty commits so the index remains consistent.
+        assert worktree_git(root, ["merge", "--ff-only", "--no-overwrite-ignore", head.clone()]).is_some()
+        assert tree_review_still_current(tree, "base", head, head, true)
+        let destination_ref = "refs/heads/base"
+        let owner_ref = "refs/heads/${tree.branch}"
+        assert worktree_git(root, ["update-ref", destination_ref.clone(), base.clone(), head.clone()]).is_some()
+        assert !tree_review_still_current(tree, "base", head, head, true)
+        assert worktree_git(root, ["update-ref", destination_ref.clone(), head.clone(), base.clone()]).is_some()
+        assert worktree_git(owner, commit).is_some()
+        let .Some(changed) = worktree_git(owner, ["rev-parse", "HEAD"]) else { assert false; return }
+        assert !tree_review_still_current(tree, "base", head, head, true)
+        assert worktree_git(root, ["update-ref", owner_ref.clone(), head.clone(), changed.clone()]).is_some()
+        assert tree_review_still_current(tree, "base", head, head, false)
+        let local = std.path.join(root, "unrelated.txt")
+        std.sys.Fs.write_atomic(local, "new local work\n")?
+        assert worktree_git(root, ["worktree", "remove", "--", owner.clone()]).is_some()
+        assert tree_cleanup_complete(tree, "base", head, head)
+        assert worktree_git(root, ["update-ref", owner_ref.clone(), changed.clone(), head.clone()]).is_some()
+        assert !tree_cleanup_complete(tree, "base", head, head)
+        request.action = "cleanup"; request.expected = head.clone(); request.target = head.clone(); request.destination = "base"
+        assert tree_review_execute(request).notice.contains("revision changed after cleanup")
+        assert worktree_git(root, ["update-ref", owner_ref.clone(), head.clone(), changed.clone()]).is_some()
+        assert worktree_git(root, ["update-ref", destination_ref.clone(), base.clone(), head.clone()]).is_some()
+        assert !tree_cleanup_complete(tree, "base", head, head)
+        assert worktree_git(root, ["update-ref", destination_ref.clone(), head.clone(), base.clone()]).is_some()
+        assert tree_review_execute(request).notice.contains("already absent")
+        // Git for Windows can unregister the worktree and still fail to remove a file
+        // with an open deny-delete handle. Never delete contents in an unregistered path.
+        std.sys.Fs.make_dir_all(owner)?
+        let survivor = std.path.join(owner, "locked.txt")
+        std.sys.Fs.write_atomic(survivor, "preserved")?
+        assert tree_review_execute(request).notice.contains("move the remaining files aside")
+        assert std.sys.Fs.read_text(survivor)? == "preserved"
+        let saved = temp.join("saved")?
+        std.sys.Fs.rename(owner, saved)?
+        assert tree_review_execute(request).notice.contains("already absent")
+        assert std.sys.Fs.read_text(std.path.join(saved, "locked.txt"))? == "preserved"
+        assert std.sys.Fs.read_text(local)? == "new local work\n"
+        assert worktree_git(root, ["rev-parse", owner_ref]) == .Some(head.clone())
+    }
+}
+
+test "worktree owner review displays native Git revisions and returns feedback to the same child's next attempt" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("repo")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "base"]).is_some()
+        let commit: Vec<str> = ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "-m", "fixture"]
+        assert worktree_git(root, ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "base"]).is_some()
+        let s = child_test_state()
+        s.path = temp.join("session.json")?
+        s.history.rooms[0].workspace = root.clone()
+        s.history.rooms[0].tree = "fd52502b-d564-4757-88b9-5b323997e445"
+        s.history.rooms[0].tree_base = "base"
+        child_test_form(mut s, "Review the file")
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        let owner = worktree(root, first.turn.tree, "Codex", "base")
+        assert !owner.is_empty()
+        std.sys.Fs.write_atomic(std.path.join(owner, "note"), "first version\n")?
+        assert worktree_git(owner, ["add", "note"]).is_some()
+        assert worktree_git(owner, commit).is_some()
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: Entry { author: "Codex", target: "", text: "Ready", demo: false } })
+        tree_review_update(mut s, .Inspect(2, "Codex"), jobs)
+        let inspect = jobs.try_recv()?
+        let .Some(request) = inspect.tree_request else { assert false; return }
+        let report = tree_review_execute(request)
+        assert report.ready && report.diff.contains("+first version")
+        tree_review_accept(mut s, report.clone())
+        tree_review_update(mut s, .Findings(request.serial, "Cover the empty case"), jobs)
+        let scene = ui.Scene.open<Event>(128, 960.0, 720.0)
+        let win = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut win, ui.OutlineText {}, { state, mut v =>
+            v.col("review", ui.Box {}) { mut v => tree_review_controls(palette(blood_theme(), false), state, 2, "Codex", true, mut v) }
+        })
+        assert scene.control(ui.key("review").child("return-findings")).is_some()
+        assert scene.control(ui.key("review").child("approve-tree")).is_some()
+        assert scene.control(ui.key("review").child("merge-tree")).is_none()
+        tree_review_update(mut s, .Return(request.serial, report.head.clone()), jobs)
+        assert s.history.children[0].status == "Changes requested"
+        child_update(mut s, .Start(2, 1), jobs)
+        let retry = jobs.try_recv()?
+        assert retry.turn.agent == "Codex" && retry.turn.tree == first.turn.tree
+        assert retry.turn.prompt.contains("Reviewed ${report.head}\nCover the empty case")
+        assert worktree_git(root, ["rev-parse", "HEAD"]) == .Some(report.target.clone())
+    }
+}

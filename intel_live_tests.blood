@@ -1,0 +1,122 @@
+namespace pulse
+
+// Set PULSE_LIVE_CLANGD=1 to run against an installed clangd.
+test "persistent clangd diagnoses and repairs a draft, navigates and renames across files" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("PULSE_LIVE_CLANGD") != .Some("1") { return }
+        assert lsp_server("", "caller.cpp", "").is_some()
+        let temp = std.r#test.TempDir.with_prefix("pulse-live-clangd")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("caller.cpp")?)
+        let header = project_path(temp.join("value.hpp")?)
+        let declaration = "inline int fixture_value() { return 42; }\r\n"
+        let disk = "#include \"value.hpp\"\r\nint main() { return fixture_value(); }\r\n"
+        let draft = disk.replace("return fixture_value", "/* 😀 */ return fixture_value")
+        let broken = draft.replace("return fixture_value", "return missing_value")
+        std.sys.Fs.write_atomic(header, declaration)?
+        std.sys.Fs.write_atomic(file, disk)?
+        let directory = std.json.encode(root)
+        let unit = std.json.encode(file)
+        std.sys.Fs.write_atomic(temp.join("compile_commands.json")?,
+            "[{\"directory\":$directory,\"file\":$unit,\"arguments\":[\"clang++\",\"-std=c++17\",\"-c\",$unit]}]")?
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let cmd = LspCommand { session: 1, request: 10, version: 1, action: "sync", root: root.clone(), file: file.clone(), text: broken }
+        let _ = commands.try_send(cmd.clone())
+        let offset = draft.find("fixture_value")? + 1
+        let diagnosed = false
+        let cleared = false
+        let hover = ""
+        let definition = ""
+        let rename = ""
+        let failure = ""
+        let retry_references = false
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now() + 30000000000
+            while std.sys.Clock.now() < deadline && (rename.is_empty() || !cleared) {
+                let .Ok(update) = updates.recv_timeout(100000000) else {
+                    if retry_references {
+                        retry_references = false
+                        let _ = commands.try_send(cmd.clone())
+                    }
+                    continue
+                }
+                if update.raw.is_empty() && !update.text.is_empty() { failure = update.text.clone(); break }
+                if update.action == "diagnostics" && semantic_same_file(update.file, file) {
+                    let message = std.json.Cursor.new(update.raw)
+                    let .Ok(params) = try message.field("params") else { continue }
+                    let .Ok(items) = try params.field("diagnostics") else { continue }
+                    if !diagnosed && update.version == 1 && update.raw.contains("missing_value") {
+                        diagnosed = true
+                        cmd.text = draft.clone()
+                        cmd.offset = offset
+                        cmd.version = 2
+                        cmd.request = 11
+                        cmd.action = "hover"
+                        let _ = commands.try_send(cmd.clone())
+                    } else if diagnosed && update.version == 2 && (items.next_elem() ?? .None).is_none() { cleared = true }
+                } else if update.action == "hover" && update.request == 11 {
+                    hover = update.raw.clone()
+                    cmd.request = 12
+                    cmd.action = "definition"
+                    let _ = commands.try_send(cmd.clone())
+                } else if update.action == "definition" && update.request == 12 {
+                    definition = update.raw.clone()
+                    cmd.request = 13
+                    cmd.action = "references"
+                    let _ = commands.try_send(cmd.clone())
+                } else if update.action == "references" && update.request == cmd.request {
+                    // Background indexing may finish after the first AST is ready.
+                    let indexed = false
+                    for item in intel_locations(update.raw, file) {
+                        if semantic_same_file(item.file, header) { indexed = true }
+                    }
+                    cmd.request += 1
+                    if !indexed {
+                        retry_references = true
+                        continue
+                    }
+                    cmd.action = "rename"
+                    cmd.argument = "renamed_value"
+                    let _ = commands.try_send(cmd.clone())
+                } else if update.action == "rename" && update.request == cmd.request { rename = update.raw.clone() }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        if !failure.is_empty() { std.sys.Stdio.eprintln(failure) }
+        assert failure.is_empty()
+        assert diagnosed && cleared
+        assert hover.contains("fixture_value")
+        let locations = intel_locations(definition, file)
+        assert locations.len() == 1 && semantic_same_file(locations[0].file, header)
+        assert locations[0].line == 0 && locations[0].character == 11
+        let result = std.json.Cursor.new(rename).field("result")?
+        let edits = std.text.from_utf8_slice(result.raw()?)?
+        let s = State { path: "", history: History {}, studio: Studio { root, tabs: [source_buffer(file, draft)] } }
+        s.studio.tabs[0].original = disk.clone()
+        s.studio.tabs[0].dirty = true
+        let opened: Vec<CompatDocument> = [CompatDocument { file: file.clone(), text: draft.clone(), version: 2 }]
+        semantic_workspace(mut s, edits, opened, "Rename")
+        assert s.refactor.plan.len() == 2
+        std.sys.Fs.write_atomic(header, "// external\r\n")?
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.plan.is_empty() && s.refactor.undo.is_empty()
+        assert s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == draft
+        std.sys.Fs.write_atomic(header, declaration)?
+        semantic_workspace(mut s, edits, opened, "Rename")
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.undo.len() == 2
+        assert buffer_text(s.studio.tabs[0]) == draft.replace("fixture_value", "renamed_value")
+        assert buffer_text(s.studio.tabs[1]) == declaration.replace("fixture_value", "renamed_value")
+        refactor_dispatch(mut s, .Undo)
+        assert s.refactor.undo.is_empty() && buffer_text(s.studio.tabs[0]) == draft && s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[1]) == declaration && !s.studio.tabs[1].dirty
+        assert std.sys.Fs.read_text(file)? == disk && std.sys.Fs.read_text(header)? == declaration
+        std.sys.Stdio.eprintln("Live clangd returned diagnostics, hover, definition, references and a two-file rename.")
+    }
+}

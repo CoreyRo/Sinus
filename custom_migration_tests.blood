@@ -1,0 +1,137 @@
+namespace pulse
+
+test "custom adapter snapshots retain exact scheduled and child bindings without storing private arguments" {
+    provide { std.sys.MemFs } {
+        let original = custom_legacy_fixture("Review", "fixture-private")
+        let project = if pulse_windows() { "C:/Demo" } else { "/demo" }
+        let s = State { path: "/history.json", custom: [original.clone()], now: 1800000000, available: ["Review"],
+            history: History { rooms: [Room { id: 1, enabled: ["Review"], target: "Review", workspace: move project }] },
+            schedule_editor: ScheduleEditor { prompt: "Inspect", minutes: "1" } }
+        schedule_review(mut s)
+        let .Some(review) = s.schedule_editor.preview.clone() else { assert false; return }
+        let fingerprint = review.adapter.clone()
+        assert fingerprint.starts_with("blake3:") && fingerprint.len() == 71
+        assert !fingerprint.contains("fixture-private") && !fingerprint.contains(original.executable)
+        s.history.schedule.entries.push(move review)
+        let child_digest = schedule_adapter(s, "Review")
+        s.history.children.push(ChildTask { room: 2, parent: 1, parent_turn: 1, owner: "Review", scope: "Inspect",
+            criteria: "Return a count", workspace: "", tree: "", model: "", effort: "", adapter: move child_digest })
+        save(mut s)
+        let clean = std.sys.Fs.read_text(s.path)?
+        assert !clean.contains("fixture-private") && !clean.contains(original.executable)
+        let legacy = std.json.encode(original)
+        s.history.children[0].adapter = legacy.clone()
+        s.history.schedule.entries[0].adapter = legacy.clone()
+        std.sys.Fs.write_atomic(s.path, std.json.encode(s.history))?
+        std.sys.Fs.write_atomic("/harnesses.json", "[")?
+        let reopened = load(s.path)
+        reopened.custom = load_harnesses("/harnesses.json", mut reopened.custom_warning, mut reopened.history)
+        assert !reopened.custom_warning.is_empty() && !reopened.custom_warning.contains("fixture-private")
+        assert reopened.history.children[0].adapter == fingerprint && reopened.history.schedule.entries[0].adapter == fingerprint
+        let entry = reopened.history.schedule.entries[0].clone()
+        assert schedule_target(reopened, entry).is_none()
+        save(mut reopened)
+        let saved = std.sys.Fs.read_text(s.path)?
+        assert !saved.contains("fixture-private") && !saved.contains(original.executable)
+        reopened.custom = [original.clone()]
+        assert schedule_target(reopened, entry).is_some()
+        assert schedule_adapter(reopened, "Review") == reopened.history.children[0].adapter
+        reopened.custom[0].args[0] = "other"
+        assert schedule_target(reopened, entry).is_none()
+        assert schedule_adapter(reopened, "Review") != reopened.history.children[0].adapter
+        reopened.custom[0] = original.clone()
+        reopened.custom[0].executable = "${original.executable}.other"
+        assert schedule_target(reopened, entry).is_none()
+        assert schedule_adapter(reopened, "Review") != reopened.history.children[0].adapter
+    }
+}
+
+test "custom adapter snapshots reject damaged foreign and missing registrations across repeated migrations" {
+    let original = custom_legacy_fixture("Review", "fixture-private")
+    let s = State { path: "", history: History {}, custom: [original.clone()] }
+    let snapshot = schedule_adapter(s, original.name)
+    assert custom_saved_snapshot(snapshot, original.name) == snapshot
+    assert custom_saved_snapshot("", "Codex").is_empty() && schedule_adapter(s, "Codex").is_empty()
+    for raw in ["", "invalid", "blake3:fixture-private", "{broken", std.json.encode(custom_legacy_fixture("Other", "fixture-private"))] {
+        let sanitized = custom_saved_snapshot(raw, original.name)
+        assert sanitized == "invalid" && sanitized != snapshot && custom_saved_snapshot(sanitized, original.name) == sanitized
+    }
+    s.custom.clear()
+    assert schedule_adapter(s, original.name) != snapshot && schedule_adapter(s, original.name) != "invalid"
+}
+
+priv fn custom_legacy_fixture(name: str, option: str) -> Harness {
+    let executable = if pulse_windows() { "C:/Tools/Review.exe" } else { "/opt/review" }
+    Harness { name: name.clone(), executable: move executable, args: [option.clone(), "{prompt}"] }
+}
+
+test "manual harness migration reopens legacy Aorta tabs with a separate interactive launcher" {
+    let old = custom_legacy_fixture("Aorta", "fixture-private")
+    let state = History { rooms: [Room { id: 1, target: "Aorta", enabled: ["Codex", "Aorta"], artery_tab: true,
+        choices: [Choice { agent: "Aorta", model: "local" }],
+        log: [
+            Entry { author: "You", target: "Aorta", audience: ["Codex", "Aorta"], demo: false, text: "Private question" },
+            Entry { author: "Aorta", target: "", session: "private-session", demo: false, text: "Earlier answer" },
+            Entry { author: "You", target: "Aorta", demo: false, text: "Follow up" }
+        ] }] }
+    state.schedule.entries.push(ScheduledPrompt { due: 5, room: 1, title: "", project: "", tree: "", agent: "Aorta",
+        model: "", effort: "", adapter: std.json.encode(old), prompt: "Later" })
+    let raw = "[${std.json.encode(old)}]"
+    custom_snapshot_migrate(mut state)
+    let warning = ""
+    let adapters = parse_harnesses(raw, mut warning, mut state)
+    assert adapters.len() == 1 && adapters[0].name == "Aorta custom" && !harness_equal(adapters[0].name, "Aorta")
+    assert warning.contains("Aorta custom") && !warning.contains("fixture-private")
+    assert state.schedule.entries[0].agent == "Aorta custom" && state.schedule.entries[0].adapter == custom_snapshot(adapters[0])
+    assert !std.json.encode(state).contains("fixture-private")
+    let restored = std.json.decode<History>(std.json.encode(state))?
+    let again = parse_harnesses(raw, mut warning, mut restored)
+    assert again.len() == 1 && again[0].executable == old.executable
+    let room = restored.rooms[0]
+    assert room.artery_tab && room.enabled == ["Codex", "Aorta custom"] && room.target == "Aorta custom"
+    assert room.choices[0].agent == room.target && room.log[0].audience.contains(room.target)
+    assert room.log[0].target == room.target && room.log[1].author == room.target
+    let turn = request(room, room.target)
+    assert turn.session == "private-session" && turn.prompt.contains("Earlier answer")
+    assert !request(room, "Codex").prompt.contains("Private question")
+    let renamed = parse_harnesses("[${std.json.encode(adapters[0])}]", mut warning, mut restored)
+    assert renamed.len() == 1 && warning.is_empty()
+}
+
+test "manual harness migration blocks conflicting commands and never redirects legacy sessions" {
+    let original = std.json.encode(custom_legacy_fixture("Aorta", "review"))
+    let competitor = std.json.encode(custom_legacy_fixture("aOrTa", "change"))
+    let other = std.json.encode(custom_legacy_fixture("Aorta custom", "different"))
+    let warning = ""
+    for raw in ["[$original,$competitor]", "[$competitor,$original]", "[$other,$original]", "[]"] {
+        let history = History { rooms: [Room { id: 1, enabled: ["Aorta"], target: "Aorta" }] }
+        let loaded = parse_harnesses(raw, mut warning, mut history)
+        let target = history.rooms[0].target
+        assert target == "Aorta (offline)" && history.rooms[0].enabled == [target.clone()]
+        assert warning.contains("unavailable")
+        for registered in loaded { assert registered.name != target }
+        let restored = parse_harnesses("[$original]", mut warning, mut history)
+        assert restored.len() == 1 && history.rooms[0].target == "Aorta custom"
+        for changed in ["[$competitor]", "[$other]", "[$other,$original]"] {
+            assert parse_harnesses(changed, mut warning, mut history).is_empty()
+            assert warning.contains("unavailable")
+        }
+    }
+}
+
+test "manual harness migration keeps private custom chat reachable after malformed registration at startup" {
+    provide { std.sys.MemFs } {
+        let state = History { rooms: [Room { id: 2, enabled: ["Aorta"], target: "Aorta", artery_tab: true,
+            log: [Entry { author: "Aorta", target: "", session: "kept", text: "Private", demo: false }] }] }
+        let warning = ""
+        std.sys.Fs.write_atomic("/legacy.json", "[")?
+        assert load_harnesses("/legacy.json", mut warning, mut state).is_empty()
+        assert state.rooms[0].target == "Aorta (offline)" && state.rooms[0].artery_tab
+        assert state.rooms[0].log[0].author == state.rooms[0].target && !warning.is_empty()
+        let original = std.json.encode(custom_legacy_fixture("Aorta", "review"))
+        std.sys.Fs.write_atomic("/legacy.json", "[$original]")?
+        let restored = load_harnesses("/legacy.json", mut warning, mut state)
+        assert restored.len() == 1 && restored[0].name == state.rooms[0].target
+        assert state.rooms[0].log[0].session == "kept" && state.rooms[0].log[0].author == restored[0].name
+    }
+}

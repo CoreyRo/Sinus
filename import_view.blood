@@ -1,0 +1,127 @@
+namespace pulse
+
+priv fn import_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let card = panel(pa, mut v, pa.surface, 12.0)
+    let path_style = v.style(ui.Style {
+        bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font.sized(15.0, pa.face)
+    })
+    v.col("import", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        caption(pa, mut v, "heading", "Import a VS Code extension", 23.0, pa.title)
+        v.scroll("import-content", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+            // Keep the reviewed source fixed and reserve space for disclosures and confirmation.
+            if s.import_confirm.is_empty() {
+                v.col("source", ui.Box { style: card, pad: ui.Insets.all(14.0), gap: 8.0 }) { mut v =>
+                    caption(pa, mut v, "folder", "Unpacked extension folder", 16.0, pa.title)
+                    caption(pa, mut v, "path-help", "Enter the full local path to the folder containing package.json.", 14.0, pa.text)
+                    v.field("import-folder", if pulse_windows() { "C:\\Extensions\\my-extension" } else { "/home/user/my-extension" }, s.import_folder,
+                        ui.FieldSpec { style: path_style, h: .Fixed { pt: 40.0 } }, { move t => Event.ImportFolder(move t) })
+                    v.on_key(.Enter, ui.Mods {}, .ImportPreview)
+                    button(pa, mut v, "import-preview", "Preview", pa.accent, pa.on_accent, .ImportPreview)
+                    caption(pa, mut v, "preview-help", "Preview reads extension files without running code.", 13.0, pa.muted)
+                }
+            }
+            browser_view(pa, s, mut v)
+            if !s.import_status.is_empty() {
+                caption(pa, mut v, "status", s.import_status, 14.0, pa.accent)
+            }
+            if s.import_confirm.is_empty() && !s.import_data.report.is_empty() {
+                v.col("conversion", ui.Box { style: card, pad: ui.Insets.all(14.0), gap: 8.0 }) { mut v =>
+                    caption(pa, mut v, "heading", "Themes and snippets", 19.0, pa.title)
+                    caption(pa, mut v, "report", s.import_data.report, 14.0, pa.text)
+                    if s.import_data.package_data is .Some(pkg) {
+                        caption(pa, mut v, "package", "${pkg.name}  ·  ${pkg.version}", 14.0, pa.muted)
+                        button(pa, mut v, "import-install", "Install converted themes and snippets", pa.selected, pa.accent, .ImportInstall)
+                    }
+                }
+            }
+            v.col("commands", ui.Box { style: card, pad: ui.Insets.all(14.0), gap: 8.0 }) { mut v =>
+                caption(pa, mut v, "heading", "Extension commands", 19.0, pa.title)
+                caption(pa, mut v, "limits", "Serum supports part of the VS Code API. Commands run from the source folder and may fail if they need unsupported features.", 14.0, pa.text)
+                if s.import_commands.is_empty() {
+                    let hint = if s.import_data.report.is_empty() { "Preview the folder to find commands." } else { "No compatible commands found." }
+                    caption(pa, mut v, "hint", hint, 14.0, pa.muted)
+                } else {
+                    if !s.studio.open || s.studio.tabs.is_empty() {
+                        caption(pa, mut v, "open-file", "Open a project file in Serum before running a command.", 14.0, pa.warning)
+                    } else {
+                        caption(pa, mut v, "review", "Choose Review, then add up to seven more commands to run in order in the same extension session.", 14.0, pa.muted)
+                    }
+                    for i in 0..s.import_commands.len() {
+                        let command = s.import_commands[i]
+                        let selected = !s.import_confirm.is_empty() && s.import_confirm == command.id
+                        v.col("command-$i", ui.Box { gap: 6.0, pad: ui.Insets.xy(0.0, 6.0) }) { mut v =>
+                            v.row("action", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                                caption(pa, mut v, "title", command.title, 15.0, pa.title)
+                                if !selected && s.studio.open && !s.studio.tabs.is_empty() {
+                                    let style = button_style(pa, mut v, pa.control, pa.accent)
+                                    v.button_box("choose", "Review…", .Hug, .Fixed { pt: 32.0 }, style, .ImportChoose(command.id.clone()))
+                                }
+                                if !s.import_confirm.is_empty() && s.import_review.followups.len() < COMPAT_COMMAND_LIMIT - 2 && s.studio.open && !s.studio.tabs.is_empty() {
+                                    button(pa, mut v, "append", "Add next", pa.control, pa.text, .ImportFollowup(s.import_review.revision, command.id.clone()))
+                                }
+                            }
+                            caption(pa, mut v, "id", command.id, 13.0, pa.muted)
+                            if selected && s.studio.open && !s.studio.tabs.is_empty() {
+                                caption(pa, mut v, "file", s.studio.tabs[s.studio.active].path, 14.0, pa.title)
+                                caption(pa, mut v, "trusted-root", "Trusted workspace for this run: ${s.studio.root}", 14.0, pa.warning)
+                                caption(pa, mut v, "trust", "The extension and its helpers run with your user permissions. They can write files, start processes and access the network.", 14.0, pa.warning)
+                                caption(pa, mut v, "bundled-peers", "Before confirming, review package.json in ${s.import_folder}. Helpers named in extensionDependencies activate before this command when their packages are also listed in bundleDependencies or bundledDependencies and shipped in this folder’s node_modules.", 14.0, pa.text)
+                                caption(pa, mut v, "context", "This command receives all open project tabs, including unsaved text, and can edit them.", 14.0, pa.text)
+                                caption(pa, mut v, "closed-files", "The extension can also read project files and propose edits to closed files. Review those edits before opening them as drafts.", 14.0, pa.text)
+                                for n in 0..s.studio.tabs.len() {
+                                    let tab = s.studio.tabs[n]
+                                    caption(pa, mut v, "shared-tab-$n", if tab.dirty { "${tab.path} · unsaved" } else { tab.path.clone() }, 13.0, pa.muted)
+                                }
+                                v.field("peer-input", "Optional local dependency folder", s.import_review.peer_draft,
+                                    ui.FieldSpec { style: path_style, h: .Fixed { pt: 34.0 } }, { move t => Event.ImportPeerInput(move t) })
+                                if !s.import_review.peer_draft.is_empty() && s.import_review.peer_folder.is_empty() {
+                                    button(pa, mut v, "review-peer", "Review dependency folder", pa.control, pa.text, .ImportPeerReview(s.import_review.revision))
+                                }
+                                if !s.import_review.peer_folder.is_empty() {
+                                    caption(pa, mut v, "reviewed-peer", "Also activate ${s.import_review.peer_id} from ${s.import_review.peer_folder} with your full user permissions.", 14.0, pa.warning)
+                                }
+                                v.row("capabilities", ui.Box.row(8.0)) { mut v =>
+                                    button(pa, mut v, "allow-outline", if s.import_review.request_outline { "Remove outline access" } else { "Include provider outline" },
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Outline))
+                                    button(pa, mut v, "allow-terminal", if s.import_review.request_terminal { "Remove terminal access" } else { "Allow one empty terminal" },
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Terminal))
+                                }
+                                v.row("provider-permissions", ui.Box.row(8.0)) { mut v =>
+                                    button(pa, mut v, "allow-diagnostics", if s.import_review.request_diagnostics { "Remove diagnostics" } else { "Show file diagnostics" },
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Diagnostics))
+                                    button(pa, mut v, "allow-hover", if s.import_review.request_hover { "Remove hover" } else { "Show hover at caret" },
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Hover))
+                                }
+                                if s.import_review.request_diagnostics || s.import_review.request_hover {
+                                    caption(pa, mut v, "provider-destination", "View the reviewed hover in Intelligence and file diagnostics in Problems.", 13.0, pa.muted)
+                                }
+                                button(pa, mut v, "allow-panel-proposal", if s.import_review.request_browser_panel { "Remove interactive panel proposal access" } else { "Allow an interactive panel proposal" },
+                                    pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .BrowserPanel))
+                                button(pa, mut v, "allow-preview", if s.import_review.request_preview { "Remove static panel access" } else { "Allow static text panel" },
+                                    pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Preview))
+                                if !s.import_review.followup.is_empty() {
+                                    caption(pa, mut v, "sequence", "Run in order in one session", 14.0, pa.warning)
+                                    caption(pa, mut v, "step-1", "1. ${command.id}", 14.0, pa.text)
+                                    caption(pa, mut v, "step-2", "2. ${s.import_review.followup}", 14.0, pa.text)
+                                    for j in 0..s.import_review.followups.len() {
+                                        caption(pa, mut v, "step-${j+3}", "${j+3}. ${s.import_review.followups[j]}", 14.0, pa.text)
+                                    }
+                                    button(pa, mut v, "remove-last", "Remove last", pa.control, pa.text, .ImportFollowup(s.import_review.revision, ""))
+                                }
+                                v.row("confirm", ui.Box.row(8.0)) { mut v =>
+                                    button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .ImportChoose(""))
+                                    if s.import_review.followup.is_empty() {
+                                        button(pa, mut v, "run", "Trust and run once", pa.selected, pa.warning, .ImportRun(s.import_review.revision))
+                                    } else {
+                                        button(pa, mut v, "run", "Trust and run ${s.import_review.followups.len() + 2} commands", pa.selected, pa.warning, .ImportRun(s.import_review.revision))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

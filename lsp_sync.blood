@@ -1,0 +1,84 @@
+namespace pulse
+
+@derive(Copy)
+priv struct LspSyncOptions { kind: u64, open_close: bool, save: bool, save_text: bool }
+
+priv fn lsp_sync_capabilities(raw: str) -> LspSyncOptions {
+    let options = LspSyncOptions { kind: 0, open_close: false, save: false, save_text: false }
+    let reply = std.json.Cursor.new(raw)
+    let .Ok(result) = try reply.field("result") else { return options }
+    let .Ok(caps) = try result.field("capabilities") else { return options }
+    let .Ok(sync) = try caps.field("textDocumentSync") else { return options }
+    if (try sync.as_u64()) is .Ok(kind) {
+        if kind == 1 || kind == 2 {
+            options.kind = kind
+            options.open_close = true
+            options.save = true
+        }
+        return options
+    }
+    let kind = sync.u64_or("change", 0) ?? 0
+    if kind == 1 || kind == 2 { options.kind = kind }
+    options.open_close = sync.bool_or("openClose", false) ?? false
+    if (try sync.field("save")) is .Ok(save) {
+        options.save = (save.kind() ?? .Null) == .Object || (save.as_bool() ?? false)
+        options.save_text = save.bool_or("includeText", false) ?? false
+    }
+    options
+}
+
+// Neither UTF-8 continuation bytes nor the middle of CRLF have an LSP position.
+priv fn lsp_edit_boundary(text: str, offset: u64) -> bool {
+    text.is_char_boundary(offset) &&
+        !(offset > 0 && offset < text.len() && text.byte(offset - 1) == 13 && text.byte(offset) == 10)
+}
+
+priv fn lsp_incremental_edit(before: str, after: str) -> str {
+    let start: u64 = 0
+    let limit = std.num.min(before.len(), after.len())
+    while start < limit && before.byte(start) == after.byte(start) { start += 1 }
+    while !lsp_edit_boundary(before, start) || !lsp_edit_boundary(after, start) { start -= 1 }
+    let old_end = before.len()
+    let new_end = after.len()
+    while old_end > start && new_end > start && before.byte(old_end - 1) == after.byte(new_end - 1) {
+        old_end -= 1
+        new_end -= 1
+    }
+    while !lsp_edit_boundary(before, old_end) || !lsp_edit_boundary(after, new_end) {
+        old_end += 1
+        new_end += 1
+    }
+    let (sl, sc) = lsp_position(before, start)
+    let (el, ec) = lsp_position(before, old_end)
+    let replacement = std.json.encode(after[start..new_end].clone())
+    "{\"range\":{\"start\":{\"line\":$sl,\"character\":$sc},\"end\":{\"line\":$el,\"character\":$ec}},\"text\":$replacement}"
+}
+
+priv fn lsp_open_version(file: str, text: str, version: u64) -> str {
+    let uri = std.json.encode(lsp_uri(file))
+    let language = std.json.encode(lsp_language(file))
+    let body = std.json.encode(text)
+    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didOpen\",\"params\":{\"textDocument\":{\"uri\":$uri,\"languageId\":$language,\"version\":$version,\"text\":$body}}}"
+}
+
+priv fn lsp_change(file: str, before: str, after: str, version: u64, kind: u64) -> str {
+    if before == after { return "" }
+    let edit = match kind {
+        1 => "{\"text\":${std.json.encode(after)}}"
+        2 => lsp_incremental_edit(before, after)
+        _ => { return "" }
+    }
+    let uri = std.json.encode(lsp_uri(file))
+    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":$version},\"contentChanges\":[$edit]}}"
+}
+
+priv fn lsp_close(file: str) -> str {
+    let uri = std.json.encode(lsp_uri(file))
+    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didClose\",\"params\":{\"textDocument\":{\"uri\":$uri}}}"
+}
+
+priv fn lsp_save(file: str, text: str, include_text: bool) -> str {
+    let uri = std.json.encode(lsp_uri(file))
+    let extra = if include_text { ",\"text\":${std.json.encode(text)}" } else { "" }
+    "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didSave\",\"params\":{\"textDocument\":{\"uri\":$uri}$extra}}"
+}

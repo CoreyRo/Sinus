@@ -1,0 +1,201 @@
+namespace pulse
+
+pub struct IntelSnippetStop {
+    number: u64, first: u64, last: u64, choices: Vec<str> = []
+}
+pub struct IntelSnippetSession {
+    stops: Vec<IntelSnippetStop> = [], index: u64 = 0, snapshot: str = ""
+}
+priv struct IntelSnippet { text: str = "", stops: Vec<IntelSnippetStop> = [], dynamic: bool = false }
+
+// First collect literal text and stop definitions. Then expand forward references.
+priv fn intel_snippet(body: str, context: IntelSnippetContext = IntelSnippetContext {}) -> Option<IntelSnippet> {
+    if body.len() > 8192 || !formatter_text(body) { return .None }
+    let parsed = IntelSnippet {}
+    let defaults = std.Map.new<u64, Vec<str>>()
+    let i: u64 = 0
+    let start: u64 = 0
+    while i < body.len() {
+        let c = body.byte(i)
+        if c == 127 { return .None }
+        if c == 92 && i + 1 < body.len() {
+            let next = body.byte(i+1)
+            if next == 36 || next == 92 || next == 125 {
+                parsed.text.push(body[start..i])
+                i += 1
+                start = i
+                i += 1
+                continue
+            }
+        }
+        if c != 36 || i+1 == body.len() { i += 1; continue }
+        let next = body.byte(i+1)
+        if intel_variable_start(body, i) {
+            parsed.dynamic = true
+            let .Some(variable) = intel_variable_at(body, i, context) else { return .None }
+            if parsed.text.len() + i-start + variable.text.len() > 8192 { return .None }
+            parsed.text.push(body[start..i])
+            parsed.text.push(variable.text)
+            i = variable.end
+            start = i
+            continue
+        }
+        if next != 123 && !syntax_digit(next) { i += 1; continue }
+        parsed.text.push(body[start..i])
+        let braced = next == 123
+        i += if braced { 2 } else { 1 }
+        let digits = i
+        while i < body.len() && syntax_digit(body.byte(i)) { i += 1 }
+        let parsed_number: Option<u64> = try std.num.parse_u64(body[digits..i])
+        let .Some(number) = parsed_number else { return .None }
+        if number == std.u64.MAX || parsed.stops.len() >= 128 { return .None }
+        if braced && i < body.len() && (body.byte(i) == 58 || body.byte(i) == 124) {
+            let choice = body.byte(i) == 124
+            i += 1
+            let values: Vec<str> = []
+            let value = ""
+            let part = i
+            while i < body.len() {
+                let b = body.byte(i)
+                if b == 127 || b == 10 || b == 13 { return .None }
+                if !choice && b == 36 {
+                    parsed.dynamic = true
+                    let .Some(variable) = intel_variable_at(body, i, context) else { return .None }
+                    if value.len() + i-part + variable.text.len() > 8192 || variable.text.contains("\n") || variable.text.contains("\r") { return .None }
+                    value.push(body[part..i])
+                    value.push(variable.text)
+                    i = variable.end
+                    part = i
+                    continue
+                }
+                if b == 92 && i+1 < body.len() {
+                    let escaped = body.byte(i+1)
+                    if escaped == 92 || (choice && (escaped == 44 || escaped == 124)) ||
+                        (!choice && (escaped == 36 || escaped == 125)) {
+                        value.push(body[part..i])
+                        i += 1
+                        part = i
+                        i += 1
+                        continue
+                    }
+                }
+                if (choice && (b == 44 || b == 124)) || (!choice && b == 125) {
+                    value.push(body[part..i])
+                    values.push(value.clone())
+                    value = ""
+                    if choice { i += 1 }
+                    part = i
+                    if values.len() > 64 { return .None }
+                    if !choice || b == 124 { break }
+                    continue
+                }
+                i += 1
+            }
+            if defaults.get_view(number) is .Some(previous) {
+                if previous != values { return .None }
+            } else { defaults.insert(number, move values) }
+        }
+        if braced {
+            if i >= body.len() || body.byte(i) != 125 { return .None }
+            i += 1
+        }
+        parsed.stops.push(IntelSnippetStop { number, first: parsed.text.len(), last: parsed.text.len() })
+        start = i
+    }
+    parsed.text.push(body[start..body.len()])
+    let result = IntelSnippet { dynamic: parsed.dynamic }
+    let consumed: u64 = 0
+    let final_stop = false
+    for token in parsed.stops {
+        result.text.push(parsed.text[consumed..token.first])
+        let first = result.text.len()
+        let choices = defaults.get_cloned(token.number) ?? []
+        if !choices.is_empty() { result.text.push(choices[0]) }
+        if result.text.len() > 8192 { return .None }
+        result.stops.push(IntelSnippetStop { number: token.number, first, last: result.text.len(), choices })
+        consumed = token.first
+        if token.number == 0 { final_stop = true }
+    }
+    result.text.push(parsed.text[consumed..parsed.text.len()])
+    if result.text.len() > 8192 { return .None }
+    if !final_stop { result.stops.push(IntelSnippetStop { number: 0, first: result.text.len(), last: result.text.len() }) }
+    .Some(move result)
+}
+
+priv fn vscode_snippet_text(body: str) -> str {
+    let .Some(snippet) = intel_snippet(body) else { return "" }
+    snippet.text.clone()
+}
+
+priv fn vscode_insert_snippet(mut b: Buffer, body: str) -> bool {
+    if b.caret >= b.lines.len() { return false }
+    let row = b.lines[b.caret]
+    let selection = row.selection
+    let first = std.num.min(selection.anchor, selection.caret)
+    let last = std.num.max(selection.anchor, selection.caret)
+    if last > row.value.len() || !row.value.is_char_boundary(first) || !row.value.is_char_boundary(last) { return false }
+    let text = buffer_text(b)
+    let base = lsp_buffer_offset(b) - selection.caret
+    let (word_start, _, word_end) = completion_span(row)
+    let context = intel_snippet_context(text, b.path, base+word_start, base+word_end, base+selection.caret)
+    context.selected = row.value[first..last].clone()
+    let normalized = body.replace("\r\n", "\n").replace("\n", buffer_eol(b, b.caret))
+    let .Some(snippet) = intel_snippet(normalized, context) else { return false }
+    let at = base+first
+    let updated = "${text[0..at]}${snippet.text}${text[base+last..text.len()]}"
+    if !formatter_text(updated) { return false }
+    buffer_set_text(mut b, updated)
+    b.dirty = updated != b.original
+    b.snippet = IntelSnippetSession { stops: snippet.stops.clone(), snapshot: updated.clone() }
+    for i in 0..b.snippet.stops.len() { b.snippet.stops[i].first += at; b.snippet.stops[i].last += at }
+    let target = intel_snippet_target(b.snippet, 0, false)
+    intel_snippet_select(mut b, target)
+    true
+}
+
+priv fn vscode_snippet_template(body: str) -> Option<IntelSnippet> {
+    let context = IntelSnippetContext { available: true, file: "/example/file.txt", line: "line", word: "word", selected: "selection" }
+    let .Some(snippet) = intel_snippet(body, context) else { return .None }
+    if !snippet.dynamic && snippet.text.is_empty() && snippet.stops.len() <= 1 { return .None }
+    .Some(move snippet)
+}
+
+priv fn vscode_snippet_command_valid(body: str) -> bool {
+    vscode_snippet_template(body).is_some()
+}
+
+priv fn vscode_snippets(raw: str, language: str) -> Vec<PlasmaCommand> {
+    let (commands, _) = vscode_snippet_import(raw, language)
+    commands
+}
+
+priv fn vscode_snippet_import(raw: str, language: str) -> (Vec<PlasmaCommand>, u64) {
+    let rejected: u64 = 0
+    let cleaned = jsonc_clean(raw)
+    let snippets = std.json.Cursor.new(cleaned)
+    let commands: Vec<PlasmaCommand> = []
+    let titles: Vec<str> = []
+    while commands.len() < 32 {
+        let .Ok(field) = try snippets.next_field() else { return ([], rejected+1) }
+        let .Some(member) = field else { break }
+        let name = member.key_str() ?? ""
+        if !plasma_label(name) { continue }
+        let title = if language.is_empty() { name.clone() } else { "$name ($language)" }
+        let folded = std.text.ascii_lower_str(title)
+        if !plasma_label(title) || titles.contains(folded) { continue }
+        let .Ok(body) = try member.value.field("body") else { continue }
+        let source = if (try body.as_str()) is .Ok(single) { single } else {
+            let .Ok(lines) = try body.decode<Vec<str>>() else { continue }
+            std.text.join(lines, "\n")
+        }
+        let .Some(snippet) = vscode_snippet_template(source) else { rejected += 1; continue }
+        let native = snippet.dynamic || snippet.stops.len() > 1 || snippet.stops[0].first != snippet.text.len()
+        titles.push(move folded)
+        if native {
+            commands.push(PlasmaCommand { title: move title, action: "snippet", text: source.clone() })
+        } else {
+            commands.push(PlasmaCommand { title: move title, action: "insert", text: snippet.text.clone() })
+        }
+    }
+    (commands, rejected)
+}

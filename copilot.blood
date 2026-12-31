@@ -1,0 +1,62 @@
+namespace pulse
+
+// A fresh file for each CLI invocation, even when resuming a session.
+priv fn copilot_usage_path() -> str needs { std.sys.Random, std.sys.Env } {
+    let base = if pulse_windows() { std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "" } else { "/tmp" }
+    if !std.path.OsPath.from_str(base).is_absolute() { return "" }
+    let .Ok(id) = try std.Uuid.v4() else { return "" }
+    std.path.join(base, "sinus-copilot-${id.text()}.json")
+}
+
+priv fn copilot_read_usage(path: str) -> TokenUsage needs { std.sys.Fs } {
+    if path.is_empty() { return TokenUsage {} }
+    let data = try std.sys.Fs.read_regular_bounded_nofollow(path, 1048576)
+    let _ = (try std.sys.Fs.remove(path)).ok()
+    let .Ok(bytes) = data else { return TokenUsage {} }
+    let .Ok(raw) = try bytes.to_str() else { return TokenUsage {} }
+    copilot_usage(raw) ?? TokenUsage {}
+}
+
+priv fn copilot_usage(raw: str) -> TokenUsage fails { std.json.Bad } {
+    let stream = std.json.Cursor.new(raw)
+    let .Some(doc) = stream.next_doc()? else { return TokenUsage {} }
+    if !stream.at_end() { return TokenUsage {} }
+    let metrics = doc.field("modelMetrics")?
+    let total = TokenUsage {}
+    loop {
+        let .Some(model) = metrics.next_field()? else { break }
+        let usage = model.value.field("usage")?
+        // Copilot includes cache reads and writes in input. Request cost is
+        // measured in premium requests, so it cannot populate cost_usd.
+        let input = usage.field("inputTokens")?.as_u64()?
+        let cached = usage.u64_or("cacheReadTokens", 0)?
+        if cached > input || usage.u64_or("cacheWriteTokens", 0)? > input - cached { return TokenUsage {} }
+        let counts = usage_counts(input - cached, usage.field("outputTokens")?.as_u64()?,
+            cached, usage.u64_or("reasoningTokens", 0)?, 0)
+        if !counts.reported || total.input + total.output > std.u64.MAX - (counts.input + counts.output) {
+            return TokenUsage {}
+        }
+        total.reported = true
+        total.input += counts.input
+        total.output += counts.output
+        total.cached += counts.cached
+        total.reasoning += counts.reasoning
+    }
+    total
+}
+
+priv fn copilot_command(turn: Turn, session: str) -> std.sys.Command {
+    let cmd = std.sys.command(pulse_program("copilot"))
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    cmd.args = [
+        "--session-id", session.clone(),
+        "--available-tools=view", "--allow-tool=read", "--deny-tool=write,shell,url,memory",
+        "--disable-builtin-mcps", "--disallow-temp-dir", "--no-custom-instructions",
+        "--no-ask-user", "--no-auto-update", "--sync-session=off",
+        "--silent", "--stream=off", "--no-color",
+    ]
+    if !turn.model.is_empty() { cmd.args.push("--model=${turn.model}") }
+    cmd.args.push("--prompt=${turn.prompt}")
+    cmd
+}

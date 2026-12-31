@@ -1,0 +1,13 @@
+namespace pulse
+
+test "Devin sends a literal Ask prompt in the selected local workspace" {
+    let turn = Turn { agent: "Devin", workspace: "D:/team project", prompt: "--cloud & more", session: "" }
+    let cmd = devin_command(turn)
+    assert cmd.program == (if pulse_windows() { "devin.exe" } else { "devin" })
+    check_args(cmd, ["-p", "/ask --cloud & more"])
+}
+
+test "Devin follow-ups use supplied conversation text without selecting another session" {
+    let turn = Turn { agent: "Devin", workspace: "D:/team project", prompt: "Earlier answer\nFollow-up", session: "old" }
+    check_args(devin_command(turn), ["-p", "/ask Earlier answer\nFollow-up"])
+}

@@ -1,0 +1,52 @@
+namespace pulse
+
+test "child environment keeps local Git offline without replacing unrelated Git settings" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("Git_Allow_Protocol", "https")
+        std.sys.Env.Test.set("gIT_no_lazy_fetch", "0")
+        for name in ["GIT_DIR", "Git_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_NAMESPACE", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS", "GIT_EXEC_PATH", "GIT_PREFIX"] {
+            std.sys.Env.Test.set(name, "redirect")
+        }
+        std.sys.Env.Test.set("GIT_AUTHOR_NAME", "Fixture")
+        std.sys.Env.Test.set("CUSTOM", "a=b")
+        let env = git_project_env()
+        assert env.len() == 4
+        assert env.contains("GIT_ALLOW_PROTOCOL=") && env.contains("GIT_NO_LAZY_FETCH=1")
+        assert env.contains("GIT_AUTHOR_NAME=Fixture") && env.contains("CUSTOM=a=b")
+        let remote = git_project_env(true)
+        assert remote.len() == 4 && remote.contains("CUSTOM=a=b") && remote.contains("GIT_AUTHOR_NAME=Fixture")
+        assert remote.contains("Git_Allow_Protocol=https") && remote.contains("gIT_no_lazy_fetch=0")
+    }
+}
+
+test "child environment protects GitHub routing and keeps CLI login settings" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("Git_Dir", "outside")
+        std.sys.Env.Test.set("Git_Terminal_Prompt", "1")
+        std.sys.Env.Test.set("Gh_Host", "other")
+        std.sys.Env.Test.set("GH_REPO", "other/project")
+        std.sys.Env.Test.set("gH_Prompt_Disabled", "0")
+        std.sys.Env.Test.set("GH_CONFIG_DIR", "config")
+        std.sys.Env.Test.set("GH_TOKEN", "fixture")
+        let env = github_env()
+        assert env.len() == 7
+        assert env.contains("GH_CONFIG_DIR=config") && env.contains("GH_TOKEN=fixture")
+        assert env.contains("GIT_TERMINAL_PROMPT=0") && env.contains("GH_PROMPT_DISABLED=1")
+        assert env.contains("GH_NO_UPDATE_NOTIFIER=1") && env.contains("GH_NO_EXTENSION_UPDATE_NOTIFIER=1")
+        assert env.contains("GH_NO_TELEMETRY=1")
+    }
+}
+
+test "child environment preserves external terminal settings and replaces launch paths once" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("Pulse_Launch_Program", "wrong")
+        std.sys.Env.Test.set("pulse_launch_folder", "wrong")
+        std.sys.Env.Test.set("GIT_DIR", "repo/.git")
+        std.sys.Env.Test.set("CUSTOM", "one=two")
+        let cmd = terminal_launch_command("C:\\Windows", "C:/Tools/app.exe", "D:/source", false)
+        let env = cmd.env ?? []
+        assert env.len() == 4
+        assert env.contains("GIT_DIR=repo/.git") && env.contains("CUSTOM=one=two")
+        assert env.contains("PULSE_LAUNCH_PROGRAM=C:\\Tools\\app.exe") && env.contains("PULSE_LAUNCH_FOLDER=D:\\source")
+    }
+}

@@ -1,0 +1,49 @@
+namespace pulse
+
+test "OpenCode effort follows the installed run help" {
+    let turn = Turn { agent: "OpenCode", workspace: "D:/team project", prompt: "sample", session: "ses_1", model: "example/model", effort: "medium", configured: true }
+    assert opencode_apply_effort(mut turn, "      --variant  Model variant [string]") == ""
+    check_args(opencode_command(turn), ["run", "--format", "json", "--agent", "plan", "--model", "example/model", "--variant", "medium", "--session", "ses_1", "--", "sample"])
+    let modern = "  --model, -m string        Model to use in the format provider/model#variant"
+    assert opencode_apply_effort(mut turn, modern) == ""
+    check_args(opencode_command(turn), ["run", "--format", "json", "--agent", "plan", "--model", "example/model#medium", "--session", "ses_1", "--", "sample"])
+    turn.effort = "medium"
+    assert opencode_apply_effort(mut turn, modern) == "" && turn.model == "example/model#medium"
+    turn.effort = "low"
+    assert opencode_apply_effort(mut turn, modern).contains("conflicts")
+    turn.model = ""
+    assert opencode_apply_effort(mut turn, modern).contains("requires a model")
+    assert opencode_apply_effort(mut turn, "--other  unrelated --variant").contains("Could not verify")
+}
+
+test "OpenCode uses plan mode and resumes the chosen provider model" {
+    let turn = Turn { agent: "OpenCode", workspace: "D:/team project", prompt: "--help & more", session: "" }
+    let first = opencode_command(turn)
+    assert first.program == (if pulse_windows() { "opencode.exe" } else { "opencode" })
+    check_args(first, ["run", "--format", "json", "--agent", "plan", "--", "--help & more"])
+    turn.model = " openrouter/example/model "
+    turn.session = "ses_1"
+    check_args(opencode_command(turn), ["run", "--format", "json", "--agent", "plan",
+        "--model", "openrouter/example/model", "--session", "ses_1", "--", "--help & more"])
+}
+
+test "OpenCode returns the session and only assistant text from JSONL" {
+    let reply = Entry { author: "OpenCode", target: "", demo: false, text: "" }
+    opencode_event("{\"type\":\"step_start\",\"sessionID\":\"ses_1\"}", mut reply)?
+    opencode_event("{\"type\":\"reasoning\",\"part\":{\"type\":\"reasoning\",\"text\":\"private\"}}", mut reply)?
+    opencode_event("{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"First\"}}", mut reply)?
+    opencode_event("{\"type\":\"tool_use\",\"part\":{\"type\":\"tool\",\"text\":\"ignored\"}}", mut reply)?
+    opencode_event("{\"type\":\"text\",\"part\":{\"type\":\"text\",\"text\":\"Second\"}}", mut reply)?
+    assert reply.text == "First\n\nSecond"
+    assert reply.session == "ses_1"
+    assert !reply.failed
+}
+
+test "OpenCode shows provider errors with or without details" {
+    let reply = Entry { author: "OpenCode", target: "", demo: false, text: "" }
+    opencode_event("{\"type\":\"error\",\"error\":{\"name\":\"APIError\",\"data\":{\"message\":\"Rate limited\"}}}", mut reply)?
+    assert reply.failed
+    assert reply.text == "Rate limited"
+    opencode_event("{\"type\":\"error\",\"error\":{\"name\":\"MessageAbortedError\"}}", mut reply)?
+    assert reply.text == "Rate limited\n\nMessageAbortedError"
+}

@@ -1,0 +1,218 @@
+namespace pulse
+
+priv fn hf_artifact_url(item: ModelFile) -> str {
+    if !hf_valid_file(item) { return "" }
+    let url = "https://huggingface.co/${item.repo}/resolve/${item.revision}"
+    for part in item.file.split("/") {
+        url.push("/")
+        std.url.encode_component(mut url, part)
+    }
+    url
+}
+
+// curl resolves relative Location values before reporting redirect_url. Refuse ambiguous
+// authorities and curl config quoting characters before handing the URL back to curl.
+priv fn hf_storage_url(url: str) -> bool {
+    if url.len() > 16384 || !url.starts_with("https://") { return false }
+    for c in url.chars() {
+        if c <= 32 || c >= 127 || c == 34 || c == 92 || c == 35 { return false }
+    }
+    let parts = url.split("/")
+    if parts.len() < 4 { return false }
+    match parts[2] {
+        "huggingface.co" | "cdn-lfs.huggingface.co" | "cdn-lfs.hf.co" | "cdn-lfs-us-1.hf.co" |
+        "cdn-lfs-eu-1.hf.co" | "cas-bridge.xethub.hf.co" | "us.aws.cdn.hf.co" |
+        "eu.aws.cdn.hf.co" => true,
+        _ => false
+    }
+}
+
+priv fn hf_download_config(url: str, token: str) -> str {
+    if !hf_storage_url(url) { return "" }
+    let config = "url = \"$url\"\n"
+    if url.starts_with("https://huggingface.co/") && !token.is_empty() {
+        let header = voice_header(hf_clean_token(token)).trim()
+        if header.is_empty() { return "" }
+        config.push("header = \"$header\"\n")
+    }
+    config
+}
+
+priv fn hf_system_env() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    if !pulse_windows() { return [] }
+    let system = pulse_windows_root()
+    if system.is_empty() { return [] }
+    ["SystemRoot=$system"]
+}
+
+priv fn hf_transfer_command(curl: str, stage: str, size: u64) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(curl)
+    cmd.cwd = stage.clone()
+    cmd.timeout_ns = 7205000000000
+    cmd.env = .Some(hf_system_env())
+    cmd.args = ["--disable", "--silent", "--fail", "--globoff", "--proto", "=https",
+        "--connect-timeout", "15", "--max-time", "7200", "--max-filesize", "${size}",
+        "--output", "model.gguf", "--write-out", r"%{http_code}\n%{redirect_url}", "--config", "-"]
+    cmd
+}
+
+priv fn hf_download(cmd: std.sys.Command, item: ModelFile, token: str, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let url = hf_artifact_url(item)
+    for _ in 0..6 {
+        let config = hf_download_config(url, token)
+        if config.is_empty() { return "failed" }
+        let run = model_process(cmd, config, "Downloading GGUF", item.size, id, stops, replies)
+        if run.cancelled { return "cancelled" }
+        let reply = (std.text.from_utf8_slice(run.output) ?? "").replace("\r\n", "\n")
+        if reply == "401\n" || reply == "403\n" { return "denied" }
+        if reply == "429\n" { return "limited" }
+        if !run.ok { return "failed" }
+        if reply == "200\n" { return "ok" }
+
+        let parts = reply.split("\n")
+        if parts.len() != 2 || !(parts[0] == "301" || parts[0] == "302" || parts[0] == "303" || parts[0] == "307" || parts[0] == "308") { return "failed" }
+        url = parts[1].clone()
+    }
+    "failed"
+}
+
+priv fn hf_hash_matches(bytes: [u8], digest: str) -> bool {
+    // certutil headings may use the local Windows code page. Decode only the hash row.
+    let start: u64 = 0
+    for i in 0..=bytes.len() {
+        if i < bytes.len() && bytes[i] != 10 { continue }
+        let end = if i > start && bytes[i-1] == 13 { i-1 } else { i }
+        if end - start == 64 || end - start == 76 {
+            let line = std.text.from_utf8_slice(bytes[start..end]) ?? ""
+            let hash = std.text.ascii_lower_str(digest)
+            if std.text.ascii_lower_str(line) == hash || std.text.ascii_lower_str(line) == "${hash}  model.gguf" { return true }
+        }
+        start = i + 1
+    }
+    false
+}
+
+priv fn hf_hash_command(stage: str, hasher: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(hasher)
+    cmd.env = .Some(hf_system_env())
+    cmd.args = if pulse_windows() { ["-hashfile", "model.gguf", "SHA256"] } else { ["--", "model.gguf"] }
+    cmd.cwd = stage.clone()
+    cmd.timeout_ns = 3600000000000
+    cmd
+}
+
+priv fn hf_verify(stage: str, item: ModelFile, hasher: str, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let .Ok(info) = try std.sys.Fs.lstat(std.path.join(stage, "model.gguf")) else { return "Downloaded file is missing. Import stopped." }
+    if info.kind != .File || info.len != item.size { return "Downloaded size differs from the pinned artifact. Import stopped." }
+    let check = model_process(hf_hash_command(stage, hasher), "", "Verifying GGUF SHA-256", 0, id, stops, replies)
+    if check.cancelled { return "GGUF verification cancelled." }
+    if !check.ok { return "Could not run the SHA-256 check. Import stopped." }
+    if !hf_hash_matches(check.output, item.sha256) { return "GGUF SHA-256 mismatch. Import stopped." }
+    ""
+}
+
+priv fn hf_staging_root(create: bool) -> str needs { std.sys.Fs, std.sys.Env } {
+    let home = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+    let data = project_path(pulse_data(home))
+    if !project_allowed(data, data, true) { return "" }
+    let base = project_path(std.path.join(data, "model-staging"))
+    if create && !(std.sys.Fs.exists(base) ?? true) {
+        let _ = try std.sys.Fs.create_dir_mode(base, 448)
+    }
+    if project_allowed(data, base, true) { base } else { "" }
+}
+
+// The caller owns the transfer lock. Only our private stage names and known
+// regular working files qualify; leave unfamiliar contents for inspection.
+priv fn hf_clear_staging(base: str) -> bool needs { std.sys.Fs } {
+    let .Ok(folders) = try std.sys.Fs.list(base) else { return false }
+    for entry in folders {
+        if entry.kind != .Dir || !entry.name.starts_with("sinus-gguf-") { continue }
+        if !hf_valid_hex(entry.name[11..entry.name.len()], 32) { continue }
+        let stage = project_path(std.path.join(base, entry.name))
+        if !project_allowed(base, stage, true) { return false }
+        let .Ok(files) = try std.sys.Fs.list(stage) else { return false }
+        for file in files {
+            if file.kind != .File || !(file.name == "model.gguf" || file.name == "Modelfile") { return false }
+        }
+        if (try std.sys.Fs.remove_tree(stage)).is_err() { return false }
+    }
+    true
+}
+
+priv fn hf_recover_staging() -> bool needs { std.sys.Fs, std.sys.Env } {
+    let base = hf_staging_root(false)
+    if base.is_empty() { return true }
+    let .Ok(lease) = try std.sys.Fs.try_lock_path(std.path.join(base, "transfer")) else { return false }
+    let .Some(lock) = lease else { return true }
+    defer std.sys.Fs.Lock.release(move lock)
+    hf_clear_staging(base)
+}
+priv fn hf_install(item: ModelFile, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    if !hf_valid_file(item) { return "Select a pinned GGUF with a verified size and SHA-256." }
+    let cli = ollama_tool()
+    if cli.is_empty() { return "Install Ollama to import GGUF models." }
+    let curl = pulse_system_tool("curl")
+    let hasher = pulse_system_tool(if pulse_windows() { "certutil" } else { "sha256sum" })
+    if curl.is_empty() || hasher.is_empty() { return "System curl or the SHA-256 tool is unavailable." }
+    let base = hf_staging_root(true)
+    if base.is_empty() { return "Cannot access private GGUF staging in the Sinus profile." }
+    let .Ok(lease) = try std.sys.Fs.try_lock_path(std.path.join(base, "transfer")) else { return "Could not reserve GGUF staging." }
+    let .Some(lock) = lease else { return "Another GGUF transfer is using this profile." }
+    defer std.sys.Fs.Lock.release(move lock)
+    if !hf_clear_staging(base) { return "Could not remove interrupted GGUF staging. Check the profile's model-staging directory." }
+    let conflict = hf_check_tag(cli, item)
+    if !conflict.is_empty() { return conflict }
+    let storage = model_storage_issue(item.size, model_free_space(base))
+    if !storage.is_empty() { return storage }
+    let .Ok(random) = try std.sys.Random.bytes(16) else { return "Could not choose a private staging path." }
+    let stage = std.path.join(base, "sinus-gguf-${std.enc.hex_str(random)}")
+    if (try std.sys.Fs.create_dir_mode(stage, 448)).is_err() { return "Could not create private model staging." }
+    return hf_finish_stage(stage, item, curl, hasher, cli, id, stops, replies)
+}
+
+priv fn hf_finish_stage(stage: str, item: ModelFile, curl: str, hasher: str, cli: str, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let result = hf_stage_install(stage, item, curl, hasher, cli, id, stops, replies)
+    if (try std.sys.Fs.remove_tree(stage)).is_err() { return "$result Temporary files could not be removed from $stage." }
+    result
+}
+
+priv fn hf_stage_install(stage: str, item: ModelFile, curl: str, hasher: str, cli: str, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let download = hf_transfer_command(curl, stage, item.size)
+    let inventory = ollama_store_command(cli, "")
+    let create = hf_import_command(cli, stage, hf_local_tag(item))
+    hf_install_commands(stage, item, download, hf_token(), hasher, inventory, create, id, stops, replies)
+}
+
+priv fn hf_import_command(cli: str, stage: str, tag: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(cli)
+    cmd.cwd = stage.clone()
+    cmd.env = .Some(ollama_env())
+    cmd.args = ["create", tag.clone(), "-f", "Modelfile"]
+    cmd.timeout_ns = 3600000000000
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd
+}
+
+priv fn hf_install_commands(stage: str, item: ModelFile, download: std.sys.Command, token: str, hasher: str,
+    inventory: std.sys.Command, create: std.sys.Command, id: u64, stops: std.sync.Channel<u64>,
+    replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if model_cancelled(stops, id) { return "GGUF download cancelled." }
+    let transfer = hf_download(download, item, token, id, stops, replies)
+    if transfer == "cancelled" { return "GGUF download cancelled." }
+    if transfer == "denied" { return "Hugging Face denied the GGUF request. Check your token and repository access." }
+    if transfer == "limited" { return "Hugging Face download request limit reached. Try again later." }
+    if transfer != "ok" { return "GGUF download failed. Check the connection, model access, and available disk space." }
+    let verify = hf_verify(stage, item, hasher, id, stops, replies)
+    if !verify.is_empty() { return verify }
+    if (try std.sys.Fs.write_atomic(std.path.join(stage, "Modelfile"), "FROM ./model.gguf\n")).is_err() { return "Could not write the local Modelfile." }
+    let .Some(listing) = ollama_read_inventory(inventory) else { return "Could not check installed models. Import stopped." }
+    let conflict = hf_tag_conflict(listing, hf_local_tag(item))
+    if !conflict.is_empty() { return conflict }
+    let tag = hf_local_tag(item)
+    let out = model_process(create, "", "Importing verified GGUF in Ollama", 0, id, stops, replies)
+    if out.cancelled { return "Stopped the Ollama import request. Refresh Installed to check the local server." }
+    if !out.ok { return "Ollama import failed. Check that the local server is running and supports this GGUF." }
+    "Installed $tag in local Ollama."
+}

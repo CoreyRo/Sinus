@@ -1,0 +1,280 @@
+namespace pulse
+
+pub struct CompatCommand { id: str, title: str }
+
+priv const COMPAT_COMMAND_LIMIT: u64 = 8
+
+@derive(std.Json, Eq)
+pub struct CompatDocument { version: u64 = 0, file: str, text: str, language: str = "" }
+
+pub struct WorkspaceChange { file: str, edit: FileEdit, open_only: bool = false, closed_snapshot: bool = false, disk_id: str = "" }
+
+@derive(Eq)
+pub struct CompatRequest {
+    browser_ticket: u64 = 0, request_browser_panel: bool = false
+    provider_revision: u64 = 0, request_diagnostics: bool = false, request_hover: bool = false
+    peer_folder: str = ""
+    request_preview: bool = false
+    request_terminal: bool = false
+    request_outline: bool = false
+    followup: str = ""
+    followups: Vec<str> = []
+    documents: Vec<CompatDocument> = []
+    folder: str
+    id: str
+    file: str
+    text: str
+    caret: u64
+    anchor: u64
+    language: str
+}
+
+@derive(std.Json)
+priv struct CompatManifest { main: str }
+
+@derive(std.Json)
+priv struct CompatInput {
+    request_browser_panel: bool = false
+    request_diagnostics: bool = false, request_hover: bool = false
+    project_device: str = "", peer_folder: str = "", documents: Vec<CompatDocument> = []
+    file: str, text: str, caret: u64, anchor: u64, language: str, review_closed_files: bool = true
+    followup: str = "", followups: Vec<str> = []
+    request_outline: bool = false, request_terminal: bool = false, request_preview: bool = false
+}
+
+@derive(std.Json)
+priv struct CompatReply { browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, edits: Vec<CompatDocument> = [], closed_edits: Vec<CompatClosedEdit> = [], ok: bool, text: str, message: str = "", outline: Vec<CompatSymbol> = [], open_terminal: bool = false, preview: Option<CompatPreview> = .None }
+
+@derive(std.Json)
+priv struct CompatPreview { title: str, text: str }
+
+@derive(std.Json)
+pub struct CompatSymbol { line: u64, name: str }
+
+@derive(std.Json)
+priv struct CompatClosedEdit { file: str, original: str, text: str, identity: str }
+
+@derive(std.Json)
+priv struct CompatError { ok: bool, error: str }
+
+priv fn compat_formatter_hint(manifest: std.json.Cursor) -> bool {
+    for key in ["categories", "activationEvents"] {
+        let .Ok(entries) = try manifest.field(key) else { continue }
+        for i in 0..64 {
+            let .Ok(item) = try entries.index(i) else { break }
+            let .Ok(value) = try item.as_str() else { continue }
+            if key == "categories" {
+                if value == "Formatters" { return true }
+            } else if value == "onLanguage" || (value.starts_with("onLanguage:") && plasma_label(value[11..value.len()])) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+priv fn compat_command_title(item: std.json.Cursor) -> str {
+    let .Ok(title) = try item.field("title") else { return "" }
+    if (try title.as_str()) is .Ok(label) { return label }
+    let value = vscode_field(title, "value")
+    if plasma_label(value) { return value }
+    vscode_field(title, "original")
+}
+
+priv fn compat_commands(folder: str) -> Vec<CompatCommand> needs { std.sys.Fs } {
+    let root = project_path(folder)
+    if !project_allowed(root, root, true) { return [] }
+    let .Some(raw) = vscode_read(root, "package.json", 262144) else { return [] }
+    let data = if raw.starts_with("\u{feff}") { raw[3..raw.len()].clone() } else { move raw }
+    let .Ok(pkg) = try std.json.decode<CompatManifest>(data) else { return [] }
+    let path = pkg.main.replace("\\", "/")
+    if path.starts_with("./") { path = path[2..path.len()].clone() }
+    if path.is_empty() || path.len() > 1024 { return [] }
+    let parts = path.split("/")
+    for part in parts { if !project_file_name(part) { return [] } }
+    if !path.ends_with(".cjs") && !path.ends_with(".js") && !path.ends_with(".mjs") {
+        if parts[parts.len() - 1].contains(".") { return [] }
+        path.push(".js")
+    }
+    if check_file(root, path).is_empty() { return [] }
+    let manifest = std.json.Cursor.new(data)
+    let commands: Vec<CompatCommand> = []
+    if (try manifest.field("contributes")) is .Ok(contributions) {
+        if (try contributions.field("commands")) is .Ok(entries) {
+            for i in 0..64 {
+                let .Ok(item) = try entries.index(i) else { break }
+                let id = vscode_field(item, "command")
+                let title = compat_command_title(item)
+                if !plasma_label(id) || !plasma_label(title) { continue }
+                let duplicate = false
+                for old in commands { if old.id == id { duplicate = true } }
+                if !duplicate { commands.push(CompatCommand { id, title }) }
+            }
+        }
+    }
+    if commands.len() < 64 && compat_formatter_hint(manifest) {
+        let id = "editor.action.formatDocument"
+        for command in commands { if command.id == id { return commands } }
+        commands.push(CompatCommand { id, title: "Format Document" })
+    }
+    commands
+}
+
+priv fn compat_declared(commands: Vec<CompatCommand>, id: str) -> bool {
+    for command in commands { if command.id == id { return true } }
+    false
+}
+
+priv fn compat_sequence_valid(commands: Vec<CompatCommand>, request: CompatRequest) -> bool {
+    if !compat_declared(commands, request.id) { return false }
+    if request.followup.is_empty() { return request.followups.is_empty() }
+    if request.followups.len() > COMPAT_COMMAND_LIMIT - 2 || !compat_declared(commands, request.followup) { return false }
+    for id in request.followups {
+        if id.is_empty() || !compat_declared(commands, id) { return false }
+    }
+    true
+}
+
+priv fn compat_failure(original: str, status: str) -> FormatResult {
+    FormatResult { status: status.clone(), text: original.clone() }
+}
+
+priv fn compat_result(output: str, original: str, documents: Vec<CompatDocument> = [], request_outline: bool = false, request_terminal: bool = false, request_preview: bool = false, request_diagnostics: bool = false, request_hover: bool = false, request_browser_panel: bool = false) -> FormatResult {
+    let data = output.trim()
+    let start = data.len()
+    while start > 0 && data.byte(start - 1) != 10 { start = start - 1 }
+    let line = data[start..data.len()]
+    if line.starts_with("PULSE_RESULT:") {
+        let raw = line[13..line.len()]
+        if (try std.json.decode<CompatReply>(raw)) is .Ok(reply) {
+            if reply.ok && formatter_text(reply.text) {
+                let status = if plasma_label(reply.message) { reply.message.clone() } else { "Extension command completed." }
+                let extras: Vec<WorkspaceChange> = []
+                let seen = Set.new<str>()
+                for change in reply.edits {
+                    if seen.contains(change.file) || !formatter_text(change.text) { return compat_failure(original, "Invalid workspace edit.") }
+                    for doc in documents {
+                        if doc.file != change.file { continue }
+                        extras.push(WorkspaceChange { file: doc.file.clone(), edit: FileEdit { original: doc.text.clone(), content: change.text.clone() } })
+                        seen.insert(doc.file.clone())
+                        break
+                    }
+                    if !seen.contains(change.file) { return compat_failure(original, "Extension edited an unknown tab.") }
+                }
+                for change in reply.closed_edits {
+                    for doc in documents {
+                        if semantic_same_file(doc.file, change.file) { return compat_failure(original, "A closed-file edit targets a shared tab.") }
+                    }
+                    if extras.len() >= EDITOR_TAB_LIMIT || !formatter_text(change.original) || !formatter_text(change.text) {
+                        return compat_failure(original, "Invalid closed-file edit.")
+                    }
+                    extras.push(WorkspaceChange { file: change.file.clone(), closed_snapshot: true, disk_id: change.identity.clone(),
+                        edit: FileEdit { original: change.original.clone(), content: change.text.clone() } })
+                }
+                let outline: Vec<CompatSymbol> = []
+                if request_outline && reply.outline.len() <= 100 {
+                    for symbol in reply.outline {
+                        if symbol.line < 30000 && plasma_label(symbol.name) { outline.push(symbol.clone()) }
+                    }
+                }
+                if request_preview && reply.preview is .Some(panel) && plasma_label(panel.title) && panel.text.len() <= 8192 && formatter_text(panel.text) {
+                    status = "${panel.title}\n${panel.text}"
+                }
+                let providers = provider_read(reply.providers, request_diagnostics, request_hover)
+                let proposal: Option<BrowserProposal> = if request_browser_panel && reply.browser_panel is .Some(item) && browser_proposal_ok(item) { .Some(item.clone()) } else { .None }
+                return FormatResult { browser_panel: move proposal, providers, status, text: reply.text.clone(), ok: true, extras, outline, open_terminal: request_terminal && reply.open_terminal }
+            }
+        }
+        if (try std.json.decode<CompatError>(raw)) is .Ok(issue) {
+            if !issue.ok && plasma_label(issue.error) { return compat_failure(original, "Extension failed: ${issue.error}") }
+        }
+    }
+    compat_failure(original, "Extension returned an invalid result or unsupported editor text.")
+}
+
+priv fn compat_io_failure(original: str, error: std.sys.IoError) -> FormatResult {
+    if error.kind == .TimedOut { return compat_failure(original, "Extension timed out after 30 seconds.") }
+    compat_failure(original, "Could not run the extension host or read its output.")
+}
+
+priv fn compat_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for name in ["PATH", "SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA",
+        "HOME", "TEMP", "TMP", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "XDG_DATA_HOME", "XDG_CONFIG_HOME"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    env
+}
+
+priv fn compat_run(node: str, host: str, root: str, request: CompatRequest) -> FormatResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let folder = project_path(request.folder)
+    let project = project_path(root)
+    let file = project_path(request.file)
+    let text = request.text.clone()
+    if !std.path.OsPath.from_str(node).is_absolute() || !std.path.OsPath.from_str(host).is_absolute() {
+        return compat_failure(text, "Install Node.js and the Sinus extension host first.")
+    }
+    if !project_allowed(project, file, false) || !formatter_text(text) ||
+        request.caret > text.len() || request.anchor > text.len() ||
+        !text.is_char_boundary(request.caret) || !text.is_char_boundary(request.anchor) {
+        return compat_failure(text, "Open a supported text file inside the project and check the selection.")
+    }
+    if !compat_sequence_valid(compat_commands(folder), request) {
+        return compat_failure(text, "Extension command unavailable. Reload the extension folder.")
+    }
+    let size = text.len()
+    for doc in request.documents {
+        size += doc.text.len()
+        if size > 3145728 || !formatter_text(doc.text) || !project_allowed(project, project_path(doc.file), false) {
+            return compat_failure(text, "Open project tabs must be supported text files totaling at most 3 MiB.")
+        }
+    }
+    let root_metadata = (try std.sys.Fs.lstat(project)).ok()
+    let root_identity = resource_id(root_metadata)
+    let device = if root_metadata is .Some(info) { "${info.dev}" } else { "" }
+    let input = std.json.encode(CompatInput {
+        request_browser_panel: request.request_browser_panel, project_device: device, review_closed_files: !root_identity.is_empty(),
+        peer_folder: request.peer_folder.clone(), documents: request.documents.clone(),
+        followup: request.followup.clone(), followups: request.followups.clone(),
+        request_outline: request.request_outline, request_terminal: request.request_terminal, request_preview: request.request_preview,
+        request_diagnostics: request.request_diagnostics, request_hover: request.request_hover,
+        file, text: text.clone(), caret: request.caret, anchor: request.anchor, language: request.language.clone()
+    })
+    let cmd = std.sys.command(node)
+    cmd.env = .Some(compat_environment())
+    cmd.args = [host.clone(), folder.clone(), request.id.clone()]
+    cmd.cwd = project.clone()
+    cmd.timeout_ns = 30000000000
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(cmd, options) {
+        .Ok(value) => move value
+        .Err(error) => return compat_io_failure(text, error)
+    }
+    if (try child.write_all(input)) is .Err(error) {
+        child.abort()
+        return compat_io_failure(text, error)
+    }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let count = match try child.read_stdout_some(mut bytes) {
+            .Ok(n) => n
+            .Err(error) => { child.abort(); return compat_io_failure(text, error) }
+        }
+        if bytes.len() > 4194304 {
+            child.abort()
+            return compat_failure(text, "Extension output exceeds 4 MiB.")
+        }
+        if count == 0 { break }
+    }
+    let exit = match try child.wait() {
+        .Ok(value) => value
+        .Err(error) => return compat_io_failure(text, error)
+    }
+    if exit != (std.sys.Exit.Code { code: 0 }) { return compat_failure(text, "Extension host failed.") }
+    let .Ok(output) = try bytes.to_str() else { return compat_failure(text, "Extension returned invalid UTF-8.") }
+    if !root_identity.is_empty() && resource_disk_id(project) != root_identity {
+        return compat_failure(text, "The workspace folder was replaced during the extension run.")
+    }
+    compat_result(output, text, request.documents, request.request_outline, request.request_terminal, request.request_preview, request.request_diagnostics, request.request_hover, request.request_browser_panel)
+}

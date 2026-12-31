@@ -1,0 +1,56 @@
+namespace pulse
+
+test "contextual TextMate function selectors distinguish declarations, calls and languages after reload" {
+    let raw = r##"{"colors":{"editor.background":"#121212"},"tokenColors":[
+        {"scope":"source.rust meta.function.rust entity.name.function.rust","settings":{"foreground":"#aaffcc","fontStyle":"italic"}},
+        {"scope":"source.rust meta.function entity.name.function","settings":{"fontStyle":"bold"}},
+        {"scope":"source.python meta.function.python entity.name.function.python","settings":{"foreground":"#ffaacc"}},
+        {"scope":"source.rust meta.class entity.name.function","settings":{"foreground":"#ff0000"}},
+        {"scope":"source.rust meta.function-call variable.function","settings":{"foreground":"#ffee99"}}
+    ]}"##
+    let assert .Some(item) = vscode_theme(raw, "Contexts", "Test")
+    let theme = std.json.decode<ThemeItem>(std.json.encode(item))?
+    assert syntax_valid_theme_rules(theme) && theme.rules.len() == 5
+    let pa = syntax_language_palette(palette(theme, false), "test.rs")
+    assert syntax_color(pa, .Function) != 0xaaffcc
+    let name = SyntaxRun { kind: .Function, start: 3, end: 6 }
+    assert vscode_lexical_visual(pa, "test.rs", "fn run()", name, 0xffffff, 18) == (0xaaffcc, 21)
+    let call = SyntaxRun { kind: .Function, start: 0, end: 3 }
+    assert vscode_lexical_visual(pa, "test.rs", "run()", call, 0xffffff, 18) == (0xffee99, 18)
+    let def = SyntaxRun { kind: .Function, start: 4, end: 7 }
+    assert vscode_lexical_visual(pa, "test.py", "def run():", def, 0xffffff, 18) == (0xffaacc, 18)
+    assert vscode_lexical_visual(pa, "test.py", "run()", call, 0xffffff, 18) == (0xffffff, 18)
+}
+
+test "contextual TextMate JSON descendants retain specificity without crossing property and value roles" {
+    let raw = r##"{"colors":{"editor.background":"#121212"},"tokenColors":[
+        {"scope":"source.json meta.structure.dictionary.json support.type.property-name.json","settings":{"foreground":"#88ccff"}},
+        {"scope":"source.json meta.structure.dictionary meta.structure.dictionary.value string.quoted","settings":{"foreground":"#ffcc88"}},
+        {"scope":"source.json meta.structure.dictionary string","settings":{"fontStyle":"bold"}}
+    ]}"##
+    let assert .Some(theme) = vscode_theme(raw, "JSON", "Test")
+    let pa = syntax_language_palette(palette(theme, false), "a.json")
+    let line = "{\"key\": \"value\"}"
+    let runs = syntax_runs(line, "JSON", "")
+    let seen: u64 = 0
+    for run in runs {
+        let style = vscode_lexical_visual(pa, "a.json", line, run, 0xffffff, 18)
+        if run.kind == .Property { assert style == (0x88ccff, 18); seen += 1 }
+        if run.kind == .String { assert style == (0xffcc88, 20); seen += 1 }
+    }
+    assert seen == 2
+    assert vscode_lexical_visual(pa, "a.json", "[\"value\"]", SyntaxRun { kind: .String, start: 1, end: 8 }, 0xffffff, 18) == (0xffffff, 18)
+}
+
+test "contextual TextMate HTML grammar roots and later tied selectors retain source order" {
+    let raw = r##"{"colors":{"editor.background":"#121212"},"tokenColors":[
+        {"scope":"text.html.basic meta.tag entity.name.tag","settings":{"foreground":"#ee8899","fontStyle":"italic"}},
+        {"scope":"source.html meta.tag entity.name.tag","settings":{"foreground":"#99ee88"}},
+        {"scope":"text.html.basic meta.tag entity.name.tag","settings":{"foreground":"#aaccff"}}
+    ]}"##
+    let assert .Some(theme) = vscode_theme(raw, "HTML", "Test")
+    let pa = palette(theme, false)
+    let tag = SyntaxRun { kind: .TypeName, start: 1, end: 4 }
+    assert vscode_lexical_visual(pa, "page.html", "<div>", tag, 0xffffff, 18) == (0xaaccff, 21)
+    assert vscode_lexical_visual(pa, "page.xml", "<div>", tag, 0xffffff, 18) == (0xffffff, 18)
+}

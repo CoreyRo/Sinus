@@ -1,0 +1,50 @@
+namespace pulse
+
+test "debug help matches native executable names and console debuggers" {
+    assert debug_binary_help(true).contains(".exe")
+    assert debug_build_help(true).contains("CDB") && debug_build_commands(true).contains("CDB")
+    assert debug_binary_help(false).contains("main.cpp → main") && debug_binary_help(false).contains("ELF")
+    assert !debug_binary_help(false).contains(".exe")
+    assert !debug_build_help(false).contains("CDB") && !debug_build_commands(false).contains("CDB")
+}
+
+test "debug breakpoint uses the current target's one-based editor line" {
+    let ed = layout_fixture().studio
+    ed.debug_file = ed.tabs[ed.active].path.clone()
+    ed.tabs[ed.active].caret = 1
+    assert dap_caret(ed) == 2
+    ed.breakpoints = [DapBreakpoints { file: "other.blood", lines: [2] }]
+    assert dap_breakpoint_label(ed) == "Add breakpoint at line 2"
+    ed.breakpoints[0].file = ed.debug_file.clone()
+    assert dap_breakpoint_label(ed) == "Remove breakpoint at line 2"
+    ed.tabs[ed.active].path = "README.md"
+    assert dap_caret(ed) == 0 && dap_breakpoint_label(ed).is_empty()
+    ed.tabs.clear()
+    assert dap_caret(ed) == 0
+}
+
+test "debug panel exposes controls for the current adapter phase" {
+    let s = layout_fixture()
+    s.panel = "Debug"
+    s.studio.debug_file = if pulse_windows() { "C:/project/main.py" } else { "/project/main.py" }
+    s.studio.tabs[s.studio.active] = source_buffer(s.studio.debug_file, "count = 2")
+    let debug = ui.key("workspace").child("screen").child("panel").child("debug").child("target-${s.studio.debug_file}")
+    let dap = debug.child("dap")
+    let idle = layout_scene(s, 960.0)
+    assert inside_frame(idle, dap.child("dap-start"), 960.0)
+    assert inside_frame(idle, dap.child("dap-breakpoint"), 960.0)
+    assert idle.control(debug.child("setup").child("launch-debug")) is .Some(_)
+    s.dap = DapUpdate { session: 1, phase: "running" }
+    let running = layout_scene(s, 960.0)
+    assert running.control(dap.child("controls").child("dap-pause")) is .Some(_)
+    assert running.control(dap.child("dap-start")).is_none()
+    assert running.control(debug.child("setup").child("launch-debug")).is_none()
+    s.dap = DapUpdate { session: 1, phase: "stopped", file: s.studio.debug_file.clone(), line: 3,
+        frames: ["main", "caller"], variables: [DapVariable { key: "8-0", label: "count = 2" }] }
+    let stopped = layout_scene(s, 960.0)
+    assert stopped.control(dap.child("controls").child("dap-continue")) is .Some(_)
+    assert stopped.control(dap.child("controls").child("dap-stop")) is .Some(_)
+    assert stopped.control(dap.child("controls").child("dap-pause")).is_none()
+    for key in ["dap-next", "dap-in", "dap-out"] { assert inside_frame(stopped, dap.child("steps").child(key), 960.0) }
+    for key in ["dap-source", "dap-frame-1", "local-0"] { assert inside_frame(stopped, dap.child(key), 960.0) }
+}

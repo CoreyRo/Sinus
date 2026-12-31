@@ -1,0 +1,86 @@
+namespace pulse
+
+test "side layout restores independent stopped terminals without storing session data" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-side-restore")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = layout_fixture()
+        s.path = temp.join("pulse-history.json")?
+        s.history.rooms.push(Room { id: 2, workspace: "/second-private-directory" })
+        let cmds = ui.Cmds.new<Event>()
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        side_update(mut s, .Launch("Terminal"), mut cmds, requests)
+        let first = requests.try_recv()?
+        s.side.tabs[1].terminal.transcript = "output-secret"
+        s.side.tabs[1].terminal.input = "command-secret"
+        s.side.tabs[1].terminal.history = ["history-secret"]
+        s.current = 1
+        side_update(mut s, .Launch("Terminal"), mut cmds, requests)
+        let second = requests.try_recv()?
+        assert first.id != second.id && first.folder != second.folder
+        side_update(mut s, .New, mut cmds, requests)
+        side_update(mut s, .Query("https://example.org/?token=query-secret"), mut cmds, requests)
+        side_update(mut s, .Select(1), mut cmds, requests)
+        side_update(mut s, .Expand, mut cmds, requests)
+        let raw = std.sys.Fs.read_text(temp.join("side-layout.json")?)?
+        for private in ["output-secret", "command-secret", "history-secret", "query-secret", first.folder.clone(), second.folder.clone()] {
+            assert !raw.contains(private)
+        }
+        let restored = layout_fixture()
+        restored.path = s.path.clone()
+        restored.history = s.history.clone()
+        restored.current = 1
+        side_layout_load(mut restored)
+        assert restored.side.open && restored.side.expanded && restored.side.active == 1 && restored.side.tabs.len() == 4
+        assert !side_shell_active(restored.side) && restored.side.tabs[3].query.is_empty()
+        let scene = ui.Scene.open<Event>(256, 785.0, 520.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(restored, mut window, ui.OutlineText {}, side_panel_test_view)
+        let start = ui.key("workspace").child("side-panel").child("stopped").child("start")
+        assert scene.control(start) is .Some(_) && inside_frame(scene, start, 785.0)
+        for i in 1..=2 {
+            let tab = restored.side.tabs[i]
+            assert tab.terminal_number == i && tab.terminal_room == i
+            assert tab.terminal.id == 0 && tab.terminal.history.is_empty() && tab.terminal.transcript.is_empty()
+        }
+        side_update(mut restored, .Select(2), mut cmds, requests)
+        side_update(mut restored, .Toggle(1000.0), mut cmds, requests)
+        side_update(mut restored, .StartTerminal(2, 2, second.folder.clone()), mut cmds, requests)
+        side_update(mut restored, .Toggle(1000.0), mut cmds, requests)
+        side_update(mut restored, .Select(1), mut cmds, requests)
+        side_update(mut restored, .Terminal(0, .Restart), mut cmds, requests)
+        side_update(mut restored, .StartTerminal(2, 2, second.folder), mut cmds, requests)
+        side_update(mut restored, .StartTerminal(1, 1, "stale-folder"), mut cmds, requests)
+        assert requests.len() == 0
+        side_update(mut restored, .StartTerminal(1, 1, first.folder.clone()), mut cmds, requests)
+        let launch = requests.try_recv()?
+        assert launch.action == "open" && launch.folder == first.folder && launch.input.is_empty()
+        side_update(mut restored, .StartTerminal(1, 1, first.folder), mut cmds, requests)
+        assert requests.len() == 0 && !restored.side.tabs[2].terminal.active
+    }
+}
+
+test "side layout preserves unknown profile versions and rejects forged tab types" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-side-unknown")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = layout_fixture()
+        s.path = temp.join("pulse-history.json")?
+        side_layout_load(mut s)
+        assert s.side.layout_writable && s.side.tabs[0].title == "Agents"
+        let file = temp.join("side-layout.json")?
+        assert side_layout_path(s) == file
+        let original = r#"{"version":2,"open":false,"hidden":true,"expanded":false,"active":0,"tabs":[{"kind":"future"}]}"#
+        std.sys.Fs.write_atomic(file, original)?
+        side_layout_load(mut s)
+        assert !s.side.layout_writable && s.side.tabs[0].title == "Agents"
+        side_layout_save(mut s)
+        assert std.sys.Fs.read_text(file)? == original
+        let layout = SavedSideLayout { version: 1, open: false, hidden: true, expanded: false, active: 0, tabs: [SavedSideTab { kind: "https://example.org" }] }
+        assert side_layout_decode(std.json.encode(layout)).is_none()
+        layout.tabs = [SavedSideTab { kind: "Terminal", terminal: 1 }, SavedSideTab { kind: "Terminal", terminal: 1 }]
+        assert side_layout_decode(std.json.encode(layout)).is_none()
+    }
+}

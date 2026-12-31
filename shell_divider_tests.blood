@@ -1,0 +1,55 @@
+namespace pulse
+
+test "shell separators use one point and the active palette around open panes" {
+    let s = layout_fixture()
+    s.side.open = true
+    s.history.preferences.sidebar = true
+    let screen = ui.key("workspace").child("screen")
+    let root = screen.child("root")
+    let rail = root.child("rail")
+    let chat = root.child("chat")
+    let inspector = root.child("side-panel")
+    let daylight = ThemeItem { name: "Daylight", author: "Test", background: "#F3F0E9", foreground: "#302E29",
+        accent: "#275B75", panel: "#FFFFFF", sidebar: "#F3F0E9" }
+    for theme in [blood_theme(), one_dark(), daylight] {
+        use_theme(mut s.history.appearance, theme)
+        let pa = palette(theme, false)
+        let scene = layout_scene(s, 1440.0)
+        assert serum_scene_style(scene, rail).bg == .Some(ink(pa.rail))
+        assert serum_scene_style(scene, root).bg == .Some(ink(pa.bg))
+        assert pa.rail != pa.bg
+        for bg in [pa.bg, pa.rail] {
+            let lighter = std.num.max(luma(bg), luma(pa.line))
+            let darker = std.num.min(luma(bg), luma(pa.line))
+            assert (lighter + 0.05) / (darker + 0.05) >= 1.5
+        }
+        for id in [screen.child("menu-divider"), chat.child("header-divider"), inspector.child("toolbar-divider"),
+            rail.child("brand-divider"), rail.child("projects-divider"), rail.child("project-controls-divider")] {
+            let .Some(line) = scene.rect_of(id) else { assert false; return }
+            assert line.h == 1.0 && line.w > 180.0
+            assert serum_scene_style(scene, id).bg == .Some(ink(pa.line))
+        }
+        for id in [root.child("rail-divider"), root.child("inspector-divider")] {
+            let .Some(line) = scene.rect_of(id) else { assert false; return }
+            assert line.w == 1.0 && line.h > 600.0 && serum_scene_style(scene, id).bg == .Some(ink(pa.line))
+        }
+        let .Some(left) = scene.rect_of(rail) else { assert false; return }
+        let .Some(center) = scene.rect_of(chat) else { assert false; return }
+        let .Some(right) = scene.rect_of(inspector) else { assert false; return }
+        assert left.x + left.w + 1.0 == center.x && center.x + center.w + 1.0 == right.x
+        let new_chat = rail.child("new")
+        let .Some(icon) = scene.rect_of(new_chat.child("icon")) else { assert false; return }
+        let .Some(label) = scene.rect_of(new_chat.child("label")) else { assert false; return }
+        for name in ["Threads", "Space", "Context", "Scheduled"] {
+            let destination = rail.child("destinations").child(name)
+            let .Some(item_icon) = scene.rect_of(destination.child("icon")) else { assert false; return }
+            let .Some(item_label) = scene.rect_of(destination.child("label")) else { assert false; return }
+            assert item_icon.x == icon.x && item_label.x == label.x && item_label.x == item_icon.x + item_icon.w + 8.0
+        }
+    }
+    s.history.preferences.sidebar = false
+    s.side.hidden = true
+    s.side.open = false
+    let compact = layout_scene(s, 760.0)
+    assert compact.rect_of(root.child("rail-divider")).is_none() && compact.rect_of(root.child("inspector-divider")).is_none()
+}

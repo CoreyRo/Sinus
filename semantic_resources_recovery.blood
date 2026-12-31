@@ -1,0 +1,105 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct ResourceRecord {
+    source: str, destination: str, source_id: str, parent_id: str, kind: str
+}
+
+priv fn resource_id(meta: Option<std.sys.Stat>) -> str {
+    let .Some(info) = meta else { return "" }
+    if info.file_id().is_none() { return "" }
+    "${info.dev}-${info.inode_hi}-${info.inode}"
+}
+
+priv fn resource_disk_id(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return "" }
+    resource_id(.Some(info))
+}
+
+priv fn resource_record(op: SemanticResource) -> ResourceRecord {
+    ResourceRecord { source: op.source.clone(), destination: op.destination.clone(), kind: op.kind.clone(),
+        source_id: resource_id(op.original), parent_id: resource_id(op.source_dir) }
+}
+
+priv fn resource_journal(root: str, dir: str) -> str needs { std.sys.Fs } {
+    if !semantic_same_file(resource_parent(dir), root) || !project_allowed(root, dir, true) { return "" }
+    let name = std.path.file_name(dir) ?? ""
+    if !serum.resource_staging_name(name) { return "" }
+    if !resource_absent(std.path.join(dir, "committed")) || !resource_absent(std.path.join(dir, "restored")) { return "" }
+    let file = std.path.join(dir, "operations.json")
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(file, 1048576) else { return "" }
+    data.to_str() ?? ""
+}
+
+priv fn resource_find(mut s: State) needs { std.sys.Fs } {
+    rename_clear(mut s.refactor)
+    let root = s.studio.root
+    if !project_allowed(root, root, true) { return }
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if entry.kind != .Dir || !serum.resource_staging_name(entry.name) { continue }
+        let dir = project_path(std.path.join(root, entry.name))
+        let raw = resource_journal(root, dir)
+        let .Ok(records) = try std.json.decode<Vec<ResourceRecord>>(raw) else { continue }
+        if records.is_empty() || records.len() > 64 { continue }
+        s.refactor.plan_root = root.clone()
+        s.refactor.recovery_dir = dir.clone()
+        s.refactor.recovery_text = raw.clone()
+        s.refactor.recovery_items = move records
+        s.refactor.message = "Review original file locations before recovery."
+        return
+    }
+    s.refactor.message = "No interrupted file operation batch found."
+}
+
+// Recovery is deliberately additive. The staged original can be republished
+// only to its original, still-absent name, in the exact reviewed directory.
+priv fn resource_recover(mut s: State) needs { std.sys.Fs } {
+    let root = s.studio.root
+    let dir = s.refactor.recovery_dir
+    if s.panel != "Refactor" || dir.is_empty() || s.refactor.plan_root != root ||
+        resource_journal(root, dir) != s.refactor.recovery_text { return }
+    let unresolved: u64 = 0
+    for i in 0..s.refactor.recovery_items.len() {
+        let record = s.refactor.recovery_items[i]
+        if record.kind == "create" { continue }
+        if record.kind != "rename" && record.kind != "delete" { unresolved += 1; continue }
+        if record.source_id.is_empty() || resource_id(resource_dir(root, record.source)) != record.parent_id ||
+            record.parent_id.is_empty() { unresolved += 1; continue }
+        let backup = project_path(std.path.join(dir, "$i"))
+        if project_allowed(root, record.source, false) && resource_disk_id(record.source) == record.source_id { continue }
+        if !resource_absent(record.source) || !project_allowed(root, backup, false) || resource_disk_id(backup) != record.source_id ||
+            !resource_link(backup, record.source) { unresolved += 1 }
+    }
+    if unresolved > 0 {
+        s.refactor.message = "$unresolved original locations could not be restored. Existing files and backups were preserved at $dir."
+        return
+    }
+    let mark = std.path.join(dir, "restored")
+    let .Ok(fd) = try std.sys.Fs.open(mark, .CreateNew) else {
+        s.refactor.message = "Originals are in place. Could not mark recovery complete at $dir."
+        return
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    let message = "Restored original locations. Published files and recovery backups were preserved at $dir."
+    rename_clear(mut s.refactor)
+    s.refactor.message = message.clone()
+    s.studio.files = project_list(s.studio.root, s.studio.folder)
+}
+
+priv fn resource_recovery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    caption(pa, mut v, "heading", "Recover interrupted file operations", 21.0, pa.title)
+    caption(pa, mut v, "description", "Restore missing original files. Existing files and published destinations are kept.", 14.0, pa.text)
+    v.row("actions", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "recover", "Restore original locations", pa.selected, pa.title, .Refactor(.RecoverResources))
+        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources))
+    }
+    caption(pa, mut v, "message", s.refactor.message, 14.0, pa.accent)
+    v.scroll("backups", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        for i in 0..s.refactor.recovery_items.len() {
+            let row = s.refactor.recovery_items[i]
+            if !row.source.is_empty() { caption(pa, mut v, "original-$i", row.source, 14.0, pa.text) }
+            if !row.destination.is_empty() { caption(pa, mut v, "destination-$i", "Published destination  ${row.destination}", 14.0, pa.muted) }
+        }
+    }
+}
+

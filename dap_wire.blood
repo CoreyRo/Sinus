@@ -1,0 +1,102 @@
+namespace pulse
+
+priv struct DapMessage {
+    kind: str, name: str, seq: u64, request_seq: u64, success: bool, message: str, body: str
+}
+
+priv struct DapFrame { id: u64, name: str, file: str, line: u64 }
+
+// The stdio transport frames this JSON with its UTF-8 byte length.
+priv fn dap_request(seq: u64, command: str, arguments: str) -> str {
+    "{\"seq\":$seq,\"type\":\"request\",\"command\":${std.json.encode(command)},\"arguments\":$arguments}"
+}
+
+priv fn dap_breakpoint_args(path: str, lines: Vec<u64>) -> str {
+    let points: Vec<str> = []
+    for line in lines {
+        if line > 0 { points.push("{\"line\":$line}") }
+    }
+    "{\"source\":{\"path\":${std.json.encode(path)}},\"breakpoints\":[${std.text.join(points, ",")}]}"
+}
+
+priv fn dap_message(json: str) -> Option<DapMessage> {
+    let stream = std.json.Cursor.new(json)
+    let .Some(item) = stream.next_doc() ?? .None else { return .None }
+    if !stream.at_end() { return .None }
+    let kind = item.str_or("type", "") ?? ""
+    if kind != "event" && kind != "response" && kind != "request" { return .None }
+    let name = item.str_or(if kind == "event" { "event" } else { "command" }, "") ?? ""
+    if name.is_empty() { return .None }
+    let .Some(seq) = item.opt_u64("seq") ?? .None else { return .None }
+    let request_seq: u64 = 0
+    let success = true
+    if kind == "response" {
+        let .Some(request) = item.opt_u64("request_seq") ?? .None else { return .None }
+        let .Some(ok) = item.opt_bool("success") ?? .None else { return .None }
+        request_seq = request
+        success = ok
+    }
+    let key = if kind == "request" { "arguments" } else { "body" }
+    let body = "{}"
+    if (try item.field(key)) is .Ok(payload) {
+        let .Ok(raw) = try payload.raw() else { return .None }
+        body = std.text.from_utf8_slice(raw) ?? "{}"
+    }
+    .Some(DapMessage { kind, name, seq, request_seq, success, message: item.str_or("message", "") ?? "", body })
+}
+
+priv fn dap_frames(body: str) -> Vec<DapFrame> {
+    let frames: Vec<DapFrame> = []
+    let .Ok(items) = try std.json.Cursor.new(body).field("stackFrames") else { return [] }
+    while frames.len() < 100 {
+        let .Some(item) = items.next_elem() ?? .None else { break }
+        let .Some(id) = item.opt_u64("id") ?? .None else { continue }
+        let name = item.str_or("name", "") ?? ""
+        let line = item.u64_or("line", 0) ?? 0
+        let file = if (try item.field("source")) is .Ok(source) { source.str_or("path", "") ?? "" } else { "" }
+        frames.push(DapFrame { id, name, line, file })
+    }
+    frames
+}
+
+priv fn dap_scope(body: str) -> u64 {
+    let .Ok(items) = try std.json.Cursor.new(body).field("scopes") else { return 0 }
+    let fallback: u64 = 0
+    while true {
+        let .Some(item) = items.next_elem() ?? .None else { break }
+        let reference = item.u64_or("variablesReference", 0) ?? 0
+        if reference == 0 { continue }
+        if (item.str_or("presentationHint", "") ?? "") == "locals" || std.text.eq_ignore_ascii_case(item.str_or("name", "") ?? "", "Locals") {
+            return reference
+        }
+        if fallback == 0 && !(item.bool_or("expensive", false) ?? false) { fallback = reference }
+    }
+    fallback
+}
+
+priv struct DapVariable {
+    key: str, label: str, reference: u64 = 0, depth: u64 = 0, expanded: bool = false, request: u64 = 0
+}
+
+priv fn dap_variables(body: str, request: u64, depth: u64) -> Vec<DapVariable> {
+    let variables: Vec<DapVariable> = []
+    let .Ok(items) = try std.json.Cursor.new(body).field("variables") else { return [] }
+    while variables.len() < 100 {
+        let .Some(item) = items.next_elem() ?? .None else { break }
+        let .Some(name) = item.opt_str("name") ?? .None else { continue }
+        let .Some(value) = item.opt_str("value") ?? .None else { continue }
+        variables.push(DapVariable { key: "$request-${variables.len()}", label: "$name = $value",
+            reference: item.u64_or("variablesReference", 0) ?? 0, depth })
+    }
+    variables
+}
+
+priv fn dap_thread(body: str) -> u64 {
+    std.json.Cursor.new(body).u64_or("threadId", 0) ?? 0
+}
+
+priv fn dap_thread_first(body: str) -> u64 {
+    let .Ok(items) = try std.json.Cursor.new(body).field("threads") else { return 0 }
+    let .Some(item) = items.next_elem() ?? .None else { return 0 }
+    item.u64_or("id", 0) ?? 0
+}

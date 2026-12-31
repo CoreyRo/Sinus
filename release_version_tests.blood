@@ -1,0 +1,41 @@
+namespace pulse
+
+test "Sinus version matches the package manifest" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.read_text("package.blood")?
+        assert manifest.contains("version: \"${sinus_version()}\"")
+    }
+}
+
+test "Release status compares each stable version component numerically" {
+    for tag in ["v0.2.1", "0.10.0", "v1.0.0"] {
+        let status = release_status("{\"id\":1,\"tag_name\":\"$tag\",\"draft\":false,\"prerelease\":false}")
+        assert status.starts_with("Update available")
+        assert status.contains(tag)
+    }
+    assert release_status(r#"{"tag_name":"v0.2.0","draft":false,"prerelease":false}"#).contains("up to date")
+}
+
+test "Sinus release transitions distinguish older, current and newer public builds" {
+    let next = r#"{"tag_name":"v1.0.0","draft":false,"prerelease":false}"#
+    let message = release_status(next)
+    assert message.contains("v1.0.0") && message.contains(sinus_version()) && message.contains("Open releases")
+    for tag in ["0.1.99", "v0.0.999"] {
+        let status = release_status("{\"tag_name\":\"$tag\",\"draft\":false,\"prerelease\":false}")
+        assert status.contains("newer than") && status.contains(tag) && status.contains(sinus_version())
+    }
+    assert release_status(r#"{"tag_name":"v1.0.00","draft":false,"prerelease":false}"#).starts_with("Invalid")
+    assert release_status("$next garbage").starts_with("Invalid")
+}
+
+test "Release status rejects incomplete, unpublished and malformed releases" {
+    for raw in ["", "{}", r#"{"tag_name":"v1.0.0"}"#,
+        r#"{"tag_name":"v1.0.0","draft":true,"prerelease":false}"#,
+        r#"{"tag_name":"v1.0.0","draft":false,"prerelease":true}"#,
+        r#"{"tag_name":"v1.0.0","draft":"false","prerelease":false}"#] {
+        assert release_status(raw).starts_with("Invalid")
+    }
+    for tag in ["", "1.0", "v1.0.0.1", "v1.0.0-beta", "v1.0.0+build", "1.02.0", "1.0.", "1.+2.3", "V1.0.0", "1.0.0 ", "18446744073709551616.0.0"] {
+        assert release_status("{\"tag_name\":\"$tag\",\"draft\":false,\"prerelease\":false}").starts_with("Invalid")
+    }
+}

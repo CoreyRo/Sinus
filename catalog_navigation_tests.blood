@@ -1,0 +1,37 @@
+namespace pulse
+
+test "extension catalog filters pages and details reset when switching to local registrations" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Test } {
+        let s = layout_fixture()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move replies)
+        for i in 0..23 {
+            s.lib.remote.push(Extension { agent: "MCP", kind: "Connectors", name: "local connector $i", auth: "Managed by the local host" })
+        }
+        s.lib.remote.push(Extension { agent: "Claude", kind: "Plugins", name: "local plugin" })
+        terminal_consent_event(mut s, .Browse(true), jobs, replies)
+        terminal_consent_event(mut s, .Category("Connectors"), jobs, replies)
+        terminal_consent_event(mut s, .Find("LOCAL"), jobs, replies)
+        assert matching(s.lib.remote, s.lib.kind, s.lib.query).len() == 23
+        terminal_consent_event(mut s, .Page(1), jobs, replies)
+        terminal_consent_event(mut s, .Detail("entry-21"), jobs, replies)
+        let scene = ui.Scene.open<Event>(512, 700.0, 650.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+            v.col("catalog", ui.Box.fill()) { mut v =>
+                extension_rows(palette(blood_theme(), false), state.lib, state.lib.remote, mut v)
+            }
+        })
+        let catalog = ui.key("catalog")
+        let list = catalog.child("list-1-Connectors-true-LOCAL")
+        assert scene.rect_of(list.child("entry-21").child("access")).is_some()
+        assert scene.rect_of(list.child("entry-19")).is_none()
+        assert scene.control(catalog.child("pages").child("prev")).is_some()
+        assert scene.control(catalog.child("pages").child("next")).is_none()
+        terminal_consent_event(mut s, .Browse(false), jobs, replies)
+        assert !s.lib.browse && s.lib.page == 0 && s.lib.detail.is_empty()
+        assert jobs.try_recv().is_err()
+    }
+}

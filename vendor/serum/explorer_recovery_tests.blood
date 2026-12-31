@@ -1,0 +1,20 @@
+namespace serum
+
+test "project explorer hides only root recovery staging directories" {
+    provide { std.sys.MemFs } {
+        let stage = "/src/.sinus-resource-42-7"
+        for path in [stage.clone(), "$stage/sub", "/src/.sinus-resource-docs", "/src/.sinus-resource-01-2", "/src/lib/.sinus-resource-42-7"] {
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.write_atomic("$path/notes", "fixture")?
+        }
+        std.sys.Fs.write_atomic("/src/.sinus-resource-1-2", "regular dotfile")?
+        std.sys.Fs.write_atomic("/src/.env.example", "example")?
+        let names: Vec<str> = []
+        for file in project_list("/src", "/src") { names.push(file.name.clone()) }
+        assert names.len() == 5 && names.contains("lib") && names.contains(".env.example")
+        assert names.contains(".sinus-resource-docs") && names.contains(".sinus-resource-01-2") && names.contains(".sinus-resource-1-2")
+        assert project_list("/src", stage).is_empty() && project_list("/src", "$stage/sub").is_empty()
+        assert project_list("/src", "/src/lib/.sinus-resource-42-7").len() == 1
+        assert project_allowed("/src", "$stage/notes", false)
+    }
+}

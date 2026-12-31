@@ -1,0 +1,226 @@
+namespace pulse
+
+priv fn hf_clean_token(raw: str) -> str {
+    let key = raw.trim()
+    if key.is_empty() || key.len() > 512 { return "" }
+    for c in key.chars() {
+        if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 95 || c == 45) { return "" }
+    }
+    key
+}
+
+priv fn hf_cli_path(explicit: str, hf_home: str, roots: [str; 2]) -> str {
+    let cache = roots[0]; let home = roots[1]
+    let path = if !explicit.is_empty() { explicit.clone() }
+        else if !hf_home.is_empty() { std.path.join(hf_home, "token") }
+        else if !cache.is_empty() { std.path.join(cache, "huggingface/token") }
+        else if !home.is_empty() { std.path.join(home, ".cache/huggingface/token") }
+        else { return "" }
+    let local = project_path(path)
+    if local.starts_with("//") || !std.path.OsPath.from_str(local).is_absolute() { return "" }
+    local
+}
+
+priv fn hf_cli_token(path: str) -> str needs { std.sys.Fs } {
+    if path.is_empty() { return "" }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 1024) else { return "" }
+    hf_clean_token(bytes.to_str() ?? "")
+}
+
+// The fixed helper source contains no credential. Token bytes travel only through pipes.
+priv fn hf_windows_script(action: str) -> str {
+    let invoke = match action {
+        "store" => r#"if (![SinusCredential]::Save([Console]::In.ReadToEnd())) { exit 1 }"#,
+        "clear" => r#"if (![SinusCredential]::Remove()) { exit 1 }"#,
+        _ => r#"[Console]::Write([SinusCredential]::Read())"#
+    }
+    std.text.join([
+        r#"$ErrorActionPreference = 'Stop'"#,
+        r#"Add-Type -TypeDefinition @'"#,
+        r#"using System;"#,
+        r#"using System.Runtime.InteropServices;"#,
+        r#"public static class SinusCredential {"#,
+        r#"    const string Target = "CoreyRo/Sinus/HuggingFace";"#,
+        r#"    [StructLayout(LayoutKind.Sequential, CharSet=CharSet.Unicode)]"#,
+        r#"    struct Credential {"#,
+        r#"        public uint Flags, Type;"#,
+        r#"        public string TargetName, Comment;"#,
+        r#"        public System.Runtime.InteropServices.ComTypes.FILETIME LastWritten;"#,
+        r#"        public int Size;"#,
+        r#"        public IntPtr Blob;"#,
+        r#"        public uint Persist, AttributeCount;"#,
+        r#"        public IntPtr Attributes, Alias, User;"#,
+        r#"    }"#,
+        r#"    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]"#,
+        r#"    static extern bool CredWriteW(ref Credential value, uint flags);"#,
+        r#"    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]"#,
+        r#"    static extern bool CredReadW(string target, uint type, uint flags, out IntPtr ptr);"#,
+        r#"    [DllImport("advapi32.dll", CharSet=CharSet.Unicode, SetLastError=true)]"#,
+        r#"    static extern bool CredDeleteW(string target, uint type, uint flags);"#,
+        r#"    [DllImport("advapi32.dll")] static extern void CredFree(IntPtr ptr);"#,
+        r#"    public static bool Save(string key) {"#,
+        r#"        var c = new Credential { Type=1, TargetName=Target, Size=key.Length * 2, Persist=2 };"#,
+        r#"        c.Blob = Marshal.StringToCoTaskMemUni(key);"#,
+        r#"        try { return CredWriteW(ref c, 0); }"#,
+        r#"        finally { Marshal.ZeroFreeCoTaskMemUnicode(c.Blob); }"#,
+        r#"    }"#,
+        r#"    public static string Read() {"#,
+        r#"        IntPtr p;"#,
+        r#"        if (!CredReadW(Target, 1, 0, out p)) return "";"#,
+        r#"        try {"#,
+        r#"            var c = (Credential)Marshal.PtrToStructure(p, typeof(Credential));"#,
+        r#"            if (c.Size <= 0 || c.Size > 1024 || c.Size % 2 != 0) return "";"#,
+        r#"            return Marshal.PtrToStringUni(c.Blob, c.Size / 2);"#,
+        r#"        } finally { CredFree(p); }"#,
+        r#"    }"#,
+        r#"    public static bool Remove() {"#,
+        r#"        return CredDeleteW(Target, 1, 0) || Marshal.GetLastWin32Error() == 1168;"#,
+        r#"    }"#,
+        r#"}"#,
+        r#"'@"#,
+        invoke], "\n")
+}
+
+priv fn hf_windows_cmd(script: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let root = pulse_windows_root()
+    if root.is_empty() { return std.sys.command("") }
+    let cmd = std.sys.command(pulse_system_tool("powershell"))
+    cmd.cwd = root.clone()
+    cmd.args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-STA", "-Command", script.clone()]
+    let env: Vec<str> = ["SystemRoot=$root", "WINDIR=$root", "PATH=$root\\System32", "PSModulePath=$root\\System32\\WindowsPowerShell\\v1.0\\Modules"]
+    for name in ["TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 15000000000
+    cmd
+}
+
+priv fn hf_linux_cmd(tool: str, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = std.sys.command(tool)
+    cmd.args = args.clone()
+    let env: Vec<str> = []
+    for name in ["HOME", "XDG_RUNTIME_DIR", "DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    cmd.env = .Some(move env)
+    cmd.cwd = "/"
+    cmd.timeout_ns = 15000000000
+    cmd
+}
+
+// Secret Service receives tokens. Never forward them to a network or autolaunch bus.
+priv fn hf_local_bus(address: str, runtime: str) -> str {
+    if address.is_empty() {
+        if !runtime.starts_with("/") || runtime.starts_with("//") { return "" }
+        for c in runtime.chars() {
+            if !(c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 47 || c == 95 || c == 45 || c == 46) { return "" }
+        }
+        return "unix:path=$runtime/bus"
+    }
+    if address.contains(";") || address.contains("\n") || address.contains("\r") { return "" }
+    if address.starts_with("unix:path=/") || address.starts_with("unix:abstract=") { return address.clone() }
+    ""
+}
+
+priv fn hf_linux_vault(action: str, address: str, runtime: str) -> std.sys.Command needs { std.sys.Env } {
+    let bus = hf_local_bus(address, runtime)
+    if bus.is_empty() { return std.sys.command("") }
+    let args: Vec<str> = [action.clone()]
+    if action == "store" { args.push("--label=Sinus Hugging Face") }
+    for item in ["application", "CoreyRo.Sinus", "provider", "huggingface"] { args.push(item.clone()) }
+    let cmd = hf_linux_cmd("/usr/bin/secret-tool", args)
+    let env = cmd.env ?? []
+    env.push("DBUS_SESSION_BUS_ADDRESS=$bus")
+    cmd.env = .Some(move env)
+    cmd
+}
+
+priv fn hf_vault_cmd(action: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    if pulse_windows() { return hf_windows_cmd(hf_windows_script(action)) }
+    hf_linux_vault(action, std.sys.Env.var_non_empty("DBUS_SESSION_BUS_ADDRESS") ?? "", std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") ?? "")
+}
+
+priv fn hf_vault_io(cmd: std.sys.Command, input: str) -> Option<str> needs { std.sys.Process } {
+    if cmd.program.is_empty() { return .None }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return .None }
+    if !input.is_empty() && (try child.write_all(input)).is_err() {
+        child.abort()
+        return .None
+    }
+    child.close_stdin()
+    let data = std.bytes.Bytes.new()
+    loop {
+        let .Ok(count) = try child.read_stdout_some(mut data) else { child.abort(); return .None }
+        if data.len() > 1024 { child.abort(); return .None }
+        if count == 0 { break }
+    }
+    let .Ok(exit) = try child.wait() else { return .None }
+    if exit != (std.sys.Exit.Code { code: 0 }) { return .None }
+    let .Ok(value) = try data.to_str() else { return .None }
+    .Some(move value)
+}
+
+priv struct HfCredential { key: str = "", source: str = "" }
+
+priv fn hf_resolve_local(lookup: std.sys.Command) -> HfCredential needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let saved = hf_clean_token(hf_vault_io(lookup, "") ?? "")
+    if !saved.is_empty() { return HfCredential { key: saved, source: "Sinus" } }
+    let path = hf_cli_path(std.sys.Env.var_non_empty("HF_TOKEN_PATH") ?? "",
+        std.sys.Env.var_non_empty("HF_HOME") ?? "", [std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "",
+        std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? ""])
+    let key = hf_cli_token(path)
+    if key.is_empty() { return HfCredential {} }
+    HfCredential { key, source: "hf CLI" }
+}
+
+priv fn hf_resolve() -> HfCredential needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let env = hf_clean_token(std.sys.Env.var_non_empty("HF_TOKEN") ?? "")
+    if !env.is_empty() { return HfCredential { key: env, source: "HF_TOKEN" } }
+    hf_resolve_local(hf_vault_cmd("lookup"))
+}
+
+priv fn hf_token() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    hf_resolve().key
+}
+
+priv fn hf_key_source() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    hf_resolve().source
+}
+
+priv fn hf_save(key: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let cleaned = hf_clean_token(key)
+    if !key.is_empty() && cleaned.is_empty() { return "Enter a valid Hugging Face token." }
+    let action = if key.is_empty() { "clear" } else { "store" }
+    if hf_vault_io(hf_vault_cmd(action), cleaned).is_none() { return "Could not update the Sinus credential in the system keyring." }
+    ""
+}
+
+priv fn hf_clipboard_cmd() -> Option<std.sys.Command> needs { std.sys.Fs, std.sys.Env } {
+    if pulse_windows() {
+        let cmd = hf_windows_cmd(r#"$text = Get-Clipboard -Raw -Format Text -ErrorAction Stop; if ($text.Length -gt 1024) { exit 1 }; [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Console]::Write($text)"#)
+        return .Some(move cmd)
+    }
+    if std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_some() && (std.sys.Fs.exists("/usr/bin/wl-paste") ?? false) {
+        return .Some(hf_linux_cmd("/usr/bin/wl-paste", ["--no-newline", "--type", "text"]))
+    }
+    if std.sys.Env.var_non_empty("DISPLAY").is_some() && (std.sys.Fs.exists("/usr/bin/xclip") ?? false) {
+        return .Some(hf_linux_cmd("/usr/bin/xclip", ["-selection", "clipboard", "-out"]))
+    }
+    .None
+}
+
+priv fn hf_clipboard_token(raw: str) -> str {
+    let key = hf_clean_token(raw)
+    if key.starts_with("hf_") && key.len() > 3 { return key }
+    ""
+}
+
+priv fn hf_paste() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let .Some(cmd) = hf_clipboard_cmd() else { return "Install wl-clipboard or xclip to read the desktop clipboard." }
+    let key = hf_clipboard_token(hf_vault_io(cmd, "") ?? "")
+    if key.is_empty() { return "Copy a Hugging Face token beginning with hf_ and try again." }
+    hf_save(key)
+}
+

@@ -1,0 +1,140 @@
+namespace pulse
+
+pub struct SideFiles {
+    root: str = ""
+    paths: Vec<str> = []
+    limited: bool = false
+    query: str = ""
+    url: str = ""
+    status: str = ""
+}
+
+priv enum SideFileAction { Refresh, Query(str), Open(str), Url(str), Visit }
+
+priv fn side_web_url(url: str) -> bool {
+    if !url.starts_with("https://") && !url.starts_with("http://") { return false }
+    let start: u64 = if url.starts_with("https://") { 8 } else { 7 }
+    if url.len() <= start || url.byte(start) == 47 || url.byte(start) == 63 || url.byte(start) == 35 { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= 32 || c == 127 || c == 34 || c == 92 { return false }
+    }
+    (try std.url.parse(url)).is_ok()
+}
+
+// Keep directory work out of rendering and bound the cost of a refresh.
+priv fn side_file_index(root: str) -> SideFiles needs { std.sys.Fs } {
+    let index = SideFiles { root: root.clone() }
+    if !project_allowed(root, root, true) {
+        index.status = "Choose an accessible local project folder."
+        return index
+    }
+    let folders: Vec<str> = [root.clone()]
+    let next: u64 = 0
+    while next < folders.len() {
+        for file in project_list(root, folders[next]) {
+            if file.dir {
+                if file.name == "node_modules" || file.name == "target" || file.name == ".venv" { continue }
+                if folders.len() < 128 { folders.push(file.path.clone()) }
+                else { index.limited = true }
+            } else {
+                if index.paths.len() >= 2000 { index.limited = true; return index }
+                index.paths.push(context_relative(root, file.path))
+            }
+        }
+        next += 1
+    }
+    index
+}
+
+priv fn side_file_refresh(mut s: State) needs { std.sys.Fs } {
+    let root = project_path(repository_root(s))
+    let index = side_file_index(root)
+    if root == s.side_files.root { index.query = s.side_files.query.clone() }
+    index.url = s.side_files.url.clone()
+    s.side_files = move index
+}
+
+priv fn side_file_target(root: str, relative: str) -> str needs { std.sys.Fs } {
+    if relative.contains("\\") || relative.contains(":") { return "" }
+    for part in relative.split("/") {
+        if !project_component(part, pulse_windows()) { return "" }
+    }
+    check_file(root, relative)
+}
+
+priv fn side_file_update(mut s: State, move action: SideFileAction, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+    match move action {
+        .Refresh => side_file_refresh(mut s)
+        .Query(query) => s.side_files.query = move query
+        .Url(url) => { s.side_files.url = move url; s.side_files.status = "" }
+        .Visit => {
+            let url = s.side_files.url.trim()
+            if !side_web_url(url) { s.side_files.status = "Enter an HTTP or HTTPS address."; return }
+            if s.explorer.is_empty() { s.side_files.status = "System browser launcher unavailable."; return }
+            s.side_files.status = ""
+            cmds.send(.WebLink(move url))
+        }
+        .Open(relative) => {
+            let root = project_path(repository_root(s))
+            if root != s.side_files.root { side_file_refresh(mut s); return }
+            let path = side_file_target(root, relative)
+            if path.is_empty() { s.side_files.status = "File unavailable. Refresh the file list."; return }
+            if !s.studio.open {
+                if dap_active(s.dap.phase) && root != s.studio.root {
+                    s.side_files.status = "Stop the active debugger before switching projects."
+                    return
+                }
+                studio_action(mut s.studio, root, .Toggle, mut cmds)
+            }
+            if !s.studio.open || s.studio.root != root { s.side_files.status = s.studio.status.clone(); return }
+            s.side_files.status = ""
+            s.panel = ""
+            cmds.send(.Edit(.File(move path)))
+        }
+    }
+}
+
+priv fn side_file_matches(paths: Vec<str>, query: str, limit: u64) -> Vec<str> {
+    let needle = std.text.ascii_lower_str(query.trim().replace("\\", "/"))
+    let results: Vec<str> = []
+    for path in paths {
+        if needle.is_empty() || std.text.ascii_lower_str(path).contains(needle) {
+            results.push(path.clone())
+            if results.len() == limit { break }
+        }
+    }
+    results
+}
+
+priv fn side_file_results(pa: Palette, s: State, query: str, mut v: ui.View<Event>) {
+    if s.side_files.root.is_empty() || s.side_files.root != project_path(repository_root(s)) {
+        button(pa, mut v, "load-files", "Load project files", pa.control, pa.accent, .SideFile(.Refresh))
+        return
+    }
+    let limit: u64 = if s.side.tabs[s.side.active].title == "Files" { 80 } else { 5 }
+    let results = side_file_matches(s.side_files.paths, query, limit + 1)
+    if results.is_empty() { caption(pa, mut v, "empty-files", "No matching files", 13.0, pa.muted) }
+    for i in 0..std.num.min(limit, results.len()) {
+        let path = results[i]
+        button(pa, mut v, "open-$path", path, pa.rail, pa.text, .SideFile(.Open(path.clone())))
+    }
+    if results.len() > limit { caption(pa, mut v, "more-files", "Type more to narrow the results.", 13.0, pa.muted) }
+}
+
+priv fn side_files(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let files = s.side_files
+    let spec = ui.FieldSpec { style: button_style(pa, mut v, pa.control, pa.title), h: .Fixed { pt: 34.0 } }
+    v.row("file-search", ui.Box.row(6.0)) { mut v =>
+        v.field("path", "Search project files", files.query, spec, { move q => Event.SideFile(.Query(move q)) })
+        action_icon(pa, mut v, "refresh-files", "\u{e72c}", "Refresh project files", false, .SideFile(.Refresh))
+    }
+    if files.limited { caption(pa, mut v, "limited", "Showing a partial project index.", 13.0, pa.muted) }
+    v.scroll("file-results", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+        side_file_results(pa, s, files.query, mut v)
+    }
+    if !files.status.is_empty() { caption(pa, mut v, "status", files.status, 13.0, pa.muted) }
+    v.field("web-address", "https://", files.url, spec, { move url => Event.SideFile(.Url(move url)) })
+    // Match the launcher: editing or pressing Enter never opens an external application.
+    button(pa, mut v, "open-browser", "Open in browser", pa.control, pa.accent, .SideFile(.Visit))
+}

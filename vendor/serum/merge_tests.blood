@@ -1,0 +1,50 @@
+namespace serum
+
+test "merge parser keeps unrelated Markdown underlines and comparisons" {
+    let conflict = "<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> topic\n"
+    let prose = "Title\n=====\nAnother title\r\n=======\r\n< 5\n"
+    let text = "$prose$conflict"
+    assert merge_parse(prose).valid && merge_parse(prose).hunks.is_empty()
+    assert merge_parse(text).hunks.len() == 1
+    assert merge_resolve(text, 0, "incoming") == .Some("${prose}right\n")
+    assert merge_resolve("< 5\n< ours\na\n| base\nb\n=\nc\n> theirs", 0, "both") == .Some("< 5\na\nc\n")
+}
+
+test "merge parser preserves byte offsets labels mixed endings and diff3 ancestors" {
+    let a = "<<<< current branch\r\n左\r\n|||| common base\nbase\r\n====\nright\n>>>> incoming branch\r\n"
+    let b = "<< ours\n==\r\n>> theirs"
+    let before = "\u{feff}π\n"
+    let between = "\nunaltered text\r\n"
+    let text = "$before$a$between$b"
+    let plan = merge_parse(text)
+    assert plan.valid && plan.issue.is_empty() && plan.hunks.len() == 2
+    let first = plan.hunks[0]
+    assert first.start == before.len() && text[first.start..first.end] == a
+    assert first.start_line == 1 && first.base_line == 3 && first.divider_line == 5 && first.end_line == 7
+    assert first.current_label == "current branch" && first.base_label == "common base" && first.incoming_label == "incoming branch"
+    assert first.has_base && first.current == "左\r\n" && first.base == "base\r\n" && first.incoming == "right\n"
+    let last = plan.hunks[1]
+    assert !last.has_base && last.end == text.len() && last.current.is_empty() && last.incoming.is_empty()
+    assert merge_resolve(text, 0, "both") == .Some("${before}左\r\nright\n$between$b")
+    assert merge_resolve(text, 1, "incoming") == .Some("$before$a$between")
+    assert merge_resolve(text, 0, "current", true) == .Some("${before}左\r\n$between")
+    assert merge_resolve(text, 0, "incoming", true) == .Some("${before}right\n$between")
+    assert merge_resolve(text, 0, "both", true) == .Some("${before}左\r\nright\n$between")
+    assert merge_resolve(text, 2, "both").is_none() && merge_resolve(text, 0, "base").is_none()
+}
+
+test "merge parser rejects malformed markers throughout the document before resolution" {
+    let clean = "<<<<<<< HEAD\na\n=======\nb\n>>>>>>> theirs\n"
+    for bad in ["<<<<<<< HEAD\nleft", "=======\n", ">>>>>>> last", "||||||| base\n", "<<<<<a\n", "   >>>>>>> next\n",
+        "<<<<<<< A\n<<<< B\n", "<<<< left\n||| base\n", "<<<< left\n==== label\n",
+        "<<<< left\n====\n|||| late\n", "<<<< left\n|||| base\n|||| twice\n", "<<<< left\n====\n>>> mismatch\n"] {
+        let text = "$clean$bad"
+        let plan = merge_parse(text)
+        assert !plan.valid && plan.hunks.is_empty() && !plan.issue.is_empty()
+        assert merge_resolve(text, 0, "current").is_none() && merge_resolve(text, 0, "incoming", true).is_none()
+    }
+    let plain = merge_parse("> a quote\n\nif (a <= b)\n\nend")
+    assert plain.valid && plain.hunks.is_empty() && merge_resolve("plain", 0, "both").is_none()
+    assert merge_resolve("<<<<<<<\n=======\n>>>>>>>", 0, "both") == .Some("")
+    assert merge_resolve("\u{feff}<<< A\nleft\n===\n>>> B", 0, "current") == .Some("\u{feff}left\n")
+}

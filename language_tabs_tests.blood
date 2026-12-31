@@ -1,0 +1,23 @@
+namespace pulse
+
+test "formatter language indentation migrates resets and reaches both LSP requests" {
+    let p = std.json.decode<Preferences>(r#"{"tab_size":8}"#)?
+    assert p.language_tabs.is_empty() && editor_indent(p, "old.go").len() == 8
+    set_preference(mut p, .LanguageTabs("C++", 1))
+    set_preference(mut p, .LanguageTabs("TypeScript", 2))
+    set_preference(mut p, .LanguageTabs("TypeScript", 4))
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    assert restored.language_tabs.len() == 2 && editor_indent(restored, "main.hpp") == "\t"
+    assert editor_indent(restored, "other.ts") == "    " && editor_indent(restored, "other.py").len() == 8
+    for action in ["formatting", "rangeFormatting"] {
+        let cmd = LspCommand { file: "/project/main.cpp", text: "int x;", action: action.clone(), offset: 6 }
+        cmd.indent = editor_indent(restored, cmd.file)
+        assert intel_wire(cmd).contains(r#""tabSize":4,"insertSpaces":false"#)
+        cmd.indent = editor_indent(restored, "other.ts")
+        assert intel_wire(cmd).contains(r#""tabSize":4,"insertSpaces":true"#)
+    }
+    set_preference(mut p, .LanguageTabs("TypeScript", 0))
+    assert p.language_tabs.len() == 1 && editor_indent(p, "other.ts").len() == 8
+    set_preference(mut p, .Reset)
+    assert p.language_tabs.is_empty() && editor_indent(p, "other.ts") == "  " && editor_indent(p, "other.go") == "\t"
+}

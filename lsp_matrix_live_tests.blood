@@ -1,0 +1,82 @@
+namespace pulse
+
+priv fn live_language_server(root: str, file: str, disk: str, draft: str, offset: u64, label: str = "", snippet: bool = true)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic(file, disk)?
+    assert lsp_server("", file, root).is_some()
+    let commands = std.sync.Channel.unbounded<LspCommand>()
+    defer std.sync.Channel.release(move commands)
+    let updates = std.sync.Channel.unbounded<LspUpdate>()
+    defer std.sync.Channel.release(move updates)
+    let cmd = LspCommand { action: "sync", root: root.clone(), file: file.clone(), text: disk.clone(), session: 1, version: 1 }
+    assert commands.try_send(cmd.clone()).is_ok()
+    let completed = 0u64
+    let diagnostics = false
+    let snippets = false
+    let retry_at: u64 = 0
+    let attempts: u64 = 0
+    let failure = ""
+    scope {
+        let worker = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+        let deadline = std.sys.Clock.now()+60000000000
+        while completed < 2 && std.sys.Clock.now()<deadline {
+            // Some servers answer before their workspace index is ready.
+            if retry_at != 0 && std.sys.Clock.now() >= retry_at {
+                retry_at = 0
+                attempts += 1
+                cmd.request += 1
+                assert commands.try_send(cmd.clone()).is_ok()
+            }
+            let .Ok(reply) = updates.recv_timeout(100000000) else { continue }
+            if reply.action == "disconnected" || !reply.text.is_empty() { failure = reply.text.clone(); break }
+            if reply.session != cmd.session || reply.version != cmd.version { continue }
+            if reply.action == "diagnostics" && cmd.version == 1 {
+                cmd.text = draft.clone()
+                cmd.version = 2
+                cmd.request = 11
+                cmd.action = "completion"
+                cmd.offset = offset
+                cmd.anchor = offset
+                assert commands.try_send(cmd.clone()).is_ok()
+                continue
+            }
+            if reply.action == "diagnostics" && cmd.version == 2 {
+                diagnostics = reply.raw.contains("diagnostics")
+                if cmd.action == "sync" {
+                    cmd.action = "completion"
+                    cmd.request = 12
+                    assert commands.try_send(cmd.clone()).is_ok()
+                }
+            } else if reply.action == "completion" && reply.request == cmd.request {
+                let .Ok(result) = try std.json.Cursor.new(reply.raw).field("result") else { break }
+                let items = result.field("items") ?? result
+                for _ in 0..4096 {
+                    let .Some(item) = items.next_elem() ?? .None else { break }
+                    let name = std.text.ascii_lower_str(vscode_field(item, "label"))
+                    if (label.is_empty() || name.contains(std.text.ascii_lower_str(label))) &&
+                        (!snippet || (item.u64_or("insertTextFormat", 0) ?? 0) == 2) { snippets = true; break }
+                }
+                if !snippets && attempts < 6 { retry_at = std.sys.Clock.now() + 350000000 }
+            }
+            if snippets && diagnostics {
+                completed += 1
+                if completed == 2 { break }
+                assert commands.try_send(LspCommand { action: "reset" }).is_ok()
+                diagnostics = false
+                snippets = false
+                retry_at = 0
+                attempts = 0
+                cmd.session = 2
+                cmd.action = "sync"
+                cmd.request = 0
+                assert commands.try_send(cmd.clone()).is_ok()
+            }
+        }
+        commands.close()
+        std.tasks.Task.join_ok(move worker)
+    }
+    if completed != 2 {
+        fail std.sys.IoError { kind: .Invalid, path: "LSP matrix $file session ${cmd.session}, version ${cmd.version}, diagnostics $diagnostics, completion $snippets, retries $attempts. $failure" }
+    }
+    assert (std.sys.Fs.read_text(file) ?? "") == disk
+}

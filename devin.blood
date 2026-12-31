@@ -1,0 +1,9 @@
+namespace pulse
+
+priv fn devin_command(turn: Turn) -> std.sys.Command {
+    let cmd = std.sys.command(pulse_program("devin"))
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    cmd.args = ["-p", "/ask ${turn.prompt}"]
+    cmd
+}

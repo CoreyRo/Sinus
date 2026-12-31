@@ -1,0 +1,28 @@
+namespace pulse
+
+// Fresh sessions and stateless adapters receive the same per-agent transcript.
+// Account for role labels and separators, and always keep the current question intact.
+priv fn replay_prompt(room: Room, agent: str, prompt: str) -> str {
+    let header = "Previous conversation:\n"
+    let question = "\nCurrent question: "
+    let used = header.len() + question.len() + prompt.len()
+    let lines: Vec<str> = []
+    for offset in 1..room.log.len() {
+        if used >= 20000 || lines.len() >= 128 { break }
+        let item = room.log[room.log.len() - offset - 1]
+        if item.demo || item.failed || item.text.is_empty() || !visible(item, agent) { continue }
+        let overhead = item.author.len() + 3
+        if used + overhead >= 20000 { break }
+        let end = item.text.floor_char_boundary(std.num.min(item.text.len(), 20000 - used - overhead))
+        if end == 0 { break }
+        lines.push("${item.author}: ${item.text[0..end]}\n")
+        used += overhead + end
+        if end < item.text.len() { break }
+    }
+    if lines.is_empty() { return prompt.clone() }
+    let result = header.clone()
+    for i in 0..lines.len() { result.push(lines[lines.len() - i - 1]) }
+    result.push(question)
+    result.push(prompt)
+    result
+}

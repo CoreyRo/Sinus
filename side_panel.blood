@@ -1,0 +1,254 @@
+namespace pulse
+
+pub struct SideTab {
+    title: str = "New tab"
+    query: str = ""
+    terminal: ShellState = ShellState {}
+    terminal_number: u64 = 0
+    terminal_room: u64 = 0
+}
+
+pub struct SidePanel {
+    open: bool = false
+    hidden: bool = false
+    expanded: bool = false
+    choosing: bool = false
+    tabs: Vec<SideTab> = [SideTab { title: "Agents" }]
+    active: u64 = 0
+    next_terminal: u64 = 1
+    next_terminal_number: u64 = 1
+    layout_writable: bool = true
+}
+
+priv enum SideAction { Toggle(f32), Expand, New, Close, Choose, Select(u64), Launch(str), Query(str), StartTerminal(u64, u64, str), Terminal(u64, ShellAction) }
+
+priv fn side_visible(side: SidePanel, width: f32) -> bool {
+    side.open || (!side.hidden && width >= 1450.0)
+}
+
+priv fn side_toggle(mut side: SidePanel, width: f32) {
+    side.open = !side_visible(side, width)
+    side.hidden = !side.open
+    side.choosing = false
+    if side.hidden { side.expanded = false }
+}
+
+priv fn side_show(mut side: SidePanel, title: str) {
+    side.open = true
+    side.hidden = false
+    side.choosing = false
+    if title != "New tab" && title != "Terminal" {
+        for i in 0..side.tabs.len() {
+            if side.tabs[i].title == title {
+                if side.active != i && side.tabs[side.active].title == "New tab" {
+                    let _ = side.tabs.remove(side.active) ?? SideTab {}
+                    side.active = if side.active < i { i - 1 } else { i }
+                } else { side.active = i }
+                return
+            }
+        }
+    }
+    if title != "New tab" && side.tabs[side.active].title == "New tab" {
+        side.tabs[side.active].title = title.clone()
+    } else {
+        side.tabs.push(SideTab { title: title.clone() })
+        side.active = side.tabs.len() - 1
+    }
+    if title == "Terminal" {
+        side.tabs[side.active].terminal_number = side.next_terminal_number
+        side.next_terminal_number += 1
+    }
+}
+
+priv fn side_close(mut side: SidePanel) {
+    side.choosing = false
+    if side.tabs.len() == 1 {
+        side = SidePanel { hidden: true, next_terminal: side.next_terminal, next_terminal_number: side.next_terminal_number, layout_writable: side.layout_writable }
+        return
+    }
+    let _ = side.tabs.remove(side.active) ?? SideTab {}
+    side.active = std.num.min(side.active, side.tabs.len() - 1)
+}
+
+priv fn side_activate(mut s: State) needs { std.sys.Fs } {
+    match s.side.tabs[s.side.active].title {
+        "Files" | "New tab" => side_file_refresh(mut s)
+        _ => {}
+    }
+}
+
+priv fn side_update(mut s: State, action: SideAction, mut _cmds: ui.Cmds<Event>, requests: std.sync.Channel<ShellRequest>) needs { std.sys.Fs } {
+    match action {
+        .Toggle(width) => {
+            side_toggle(mut s.side, width)
+            if s.side.open { side_activate(mut s) }
+        }
+        .Expand => {
+            s.side.open = true
+            s.side.expanded = !s.side.expanded
+        }
+        .Close => {
+            let id = s.side.tabs[s.side.active].terminal.id
+            if id != 0 { let _ = requests.try_send(ShellRequest { id, action: "close" }) }
+            side_close(mut s.side)
+            if s.side.open { side_activate(mut s) }
+        }
+        .New => {
+            side_show(mut s.side, "New tab")
+            side_activate(mut s)
+        }
+        .Choose => { s.side.choosing = !s.side.choosing; return }
+        .Select(i) => {
+            if i >= s.side.tabs.len() { return }
+            s.side.choosing = false
+            s.side.active = i
+            side_activate(mut s)
+        }
+        .Launch(title) => {
+            if !side_tab_kind(title) { return }
+            side_show(mut s.side, title)
+            if title == "Terminal" {
+                s.side.tabs[s.side.active].terminal_room = s.history.rooms[s.current].id
+                side_shell_start(mut s, requests)
+            } else { side_activate(mut s) }
+        }
+        .Query(value) => { s.side.tabs[s.side.active].query = value.clone(); return }
+        .StartTerminal(number, room, folder) => {
+            let tab = s.side.tabs[s.side.active]
+            let width = if s.shell.main_width > 0.0 { s.shell.main_width } else { s.history.preferences.width.to_f32() }
+            if s.side.choosing || !side_visible(s.side, width) || s.studio.open || !s.panel.is_empty() || !s.close_error.is_empty() ||
+                tab.title != "Terminal" || tab.terminal_number != number || tab.terminal.id != 0 { return }
+            let index = side_terminal_room(s, tab)
+            if room != s.history.rooms[index].id || folder != s.history.rooms[index].workspace || folder.is_empty() { return }
+            s.side.tabs[s.side.active].terminal_room = room
+            side_shell_start(mut s, requests)
+        }
+        .Terminal(id, command) => {
+            let i = s.side.active
+            if id == 0 || s.side.tabs[i].title != "Terminal" || s.side.tabs[i].terminal.id != id { return }
+            if command is .Restart { side_shell_start(mut s, requests) }
+            else { shell_interact(mut s.side.tabs[i].terminal, command, requests) }
+            return
+        }
+    }
+    side_layout_save(mut s)
+}
+
+priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: str) {
+    let tile = v.style(ui.Style {
+        bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
+        border: .Some(ink(pa.line)), border_w: 1.0, radius: 8.0
+    })
+    v.col(title, ui.Box { w: .Fill, h: .Fixed { pt: 71.0 }, align: .Center, justify: .Center, gap: 4.0, style: tile }) { mut v =>
+        glyph(pa, mut v, icon, pa.accent)
+        let label = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Center), color: .Some(ink(pa.title)) })
+        v.text_box("label", title, .Hug, .Hug, label)
+    }
+    if title == "Page" { v.on_click(.Panel("Space")) } else { v.on_click(.Side(.Launch(title.clone()))) }
+    v.describe_click_label("Open $title")
+}
+
+priv fn side_launcher(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let tab = s.side.tabs[s.side.active]
+    let input = v.style(ui.Style {
+        bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face)
+    })
+    v.scroll("launcher", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+        let hint = "Search files or enter a URL"
+        v.field("address", hint, tab.query, ui.FieldSpec { style: input, h: .Fixed { pt: 38.0 } }, { move value => Event.Side(.Query(move value)) })
+        // The address may be a pasted prompt. Only the separate browser button can send a URL.
+        v.describe_label(hint)
+        if side_web_url(tab.query) {
+            button(pa, mut v, "open-url", "Open in browser", pa.selected, pa.title, .WebLink(tab.query.clone()))
+        } else if !tab.query.trim().is_empty() {
+            side_file_results(pa, s, tab.query, mut v)
+        }
+        v.row("first-row", ui.Box { gap: 8.0 }) { mut v =>
+            side_launch_tile(pa, mut v, "Side chat", "\u{e716}")
+            side_launch_tile(pa, mut v, "Terminal", "\u{e768}")
+        }
+        v.row("second-row", ui.Box { gap: 8.0 }) { mut v =>
+            side_launch_tile(pa, mut v, "Page", "\u{e8ef}")
+            side_launch_tile(pa, mut v, "Files", "\u{e8b7}")
+        }
+        let agents_present = for tab in s.side.tabs { if tab.title == "Agents" { break true } } else { false }
+        if !agents_present { button(pa, mut v, "agents", "Subagents", pa.control, pa.text, .Side(.Launch("Agents"))) }
+    }
+}
+
+priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let side = s.side
+    let width = v.width()
+    let bg = panel(pa, mut v, pa.rail, 0.0)
+    v.col("side-panel", ui.Box { w: if side.expanded || width < 785.0 { .Fill } else { .Fixed { pt: 328.0 } }, h: .Fill, style: bg }) { mut v =>
+        v.row("toolbar", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets.xy(6.0, 5.0) }) { mut v =>
+            let i = side.active
+            let title = side.tabs[i].title
+            if i > 0 {
+                action_icon(pa, mut v, "prev", "\u{e76b}", "Previous tab · ${side.tabs[i - 1].title}", false, .Side(.Select(i - 1)))
+            }
+            let style = v.style(ui.Style { bg: .Some(ink(pa.selected)), color: .Some(ink(pa.title)),
+                radius: 7.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font.sized(13.0, pa.face) })
+            let label = if title == "Agents" { "Subagents" } else if title == "Terminal" {
+                "Terminal ${side.tabs[i].terminal_number}"
+            } else { title.clone() }
+            if side.tabs.len() > 1 {
+                v.button_box("tab-$i", "$label  ▾", .Fill, .Fixed { pt: 30.0 }, style, .Side(.Choose))
+                v.describe_label("Switch side tabs · $label")
+                hover_help(mut v, "Switch tabs (${i + 1} of ${side.tabs.len()})", false)
+            } else {
+                v.text_box("tab-$i", label, .Fill, .Fixed { pt: 30.0 }, style)
+            }
+            action_icon(pa, mut v, "close", "\u{e711}", "Close current tab", false, .Side(.Close))
+            action_icon(pa, mut v, "new-tab", "\u{e710}", "New side tab", false, .Side(.New))
+            if i + 1 < side.tabs.len() {
+                action_icon(pa, mut v, "next", "\u{e76c}", "Next tab · ${side.tabs[i + 1].title}", false, .Side(.Select(i + 1)))
+            }
+            if width >= 785.0 {
+                action_icon(pa, mut v, "expand", if side.expanded { "\u{e89f}" } else { "\u{ea86}" }, if side.expanded { "Restore panel width" } else { "Maximize panel" }, side.expanded, .Side(.Expand))
+            }
+            action_icon(pa, mut v, "hide", "\u{e8a0}", "Hide side panel", false, .Side(.Toggle(width)))
+        }
+        shell_divider(pa, mut v, "toolbar-divider")
+        if side.choosing {
+            v.scroll("switcher", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.all(8.0) }) { mut v =>
+                for i in 0..side.tabs.len() {
+                    let tab = side.tabs[i]
+                    let title = if tab.title == "Agents" { "Subagents" } else if tab.title == "Terminal" {
+                        "Terminal ${tab.terminal_number}"
+                    } else { tab.title.clone() }
+                    let label = if tab.title == "New tab" && !tab.query.is_empty() { tab.query.clone() } else { title }
+                    button(pa, mut v, "select-$i", label, if i == side.active { pa.selected } else { pa.rail }, pa.title, .Side(.Select(i)))
+                }
+            }
+            return
+        }
+        match side.tabs[side.active].title {
+            "Agents" => active_agents(pa, s, mut v)
+            "Side chat" => side_chat(pa, s, mut v)
+            "Terminal" => {
+                let tab = side.tabs[side.active]
+                let terminal = tab.terminal
+                if terminal.id == 0 {
+                    let room = s.history.rooms[side_terminal_room(s, tab)]
+                    v.col("stopped", ui.Box { gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                        caption(pa, mut v, "status", if terminal.status.is_empty() { "Terminal stopped" } else { terminal.status.clone() }, 14.0, pa.text)
+                        if room.workspace.is_empty() { caption(pa, mut v, "folder", "Choose a project to start this terminal.", 13.0, pa.muted) }
+                        else {
+                            caption(pa, mut v, "folder", room.workspace, 13.0, pa.muted)
+                            button(pa, mut v, "start", "Start terminal", pa.selected, pa.title, .Side(.StartTerminal(tab.terminal_number, room.id, room.workspace.clone())))
+                        }
+                    }
+                    return
+                }
+                let id = terminal.id
+                v.scope("terminal-$id", { move event: Event =>
+                    match move event { .Shell(command) => Event.Side(.Terminal(id, move command)), other => move other }
+                }) { mut v => shell_surface(pa, s, terminal, mut v, true) }
+            }
+            "Files" => side_files(pa, s, mut v)
+            _ => side_launcher(pa, s, mut v)
+        }
+    }
+}

@@ -1,0 +1,61 @@
+namespace pulse
+
+priv fn fixture_display(x: f32, y: f32, w: f32, h: f32, scale: f32) -> ui.DisplayMetrics {
+    let m = ui.DisplayMetrics.zero()
+    m.visible = std.simd.f32x4.from_array([x,y,w,h])
+    m.scale = scale
+    m
+}
+
+test "monitor geometry recovers a partially clipped live pane after display removal" {
+    let left = fixture_display(-1440.0, -120.0, 1440.0, 900.0, 1.25)
+    let primary = fixture_display(0.0, 30.0, 1024.0, 700.0, 2.0)
+    let current = DetachedPlace { x: -400.0, y: -50.0, w: 1200.0, h: 850.0 }
+    let old = DetachedPlace { x: -1200.0, y: -100.0, w: 580.0, h: 600.0 }
+    // A drag can legitimately span two attached displays.
+    let assert .Some(drag) = detached_target(current, old, .Some(left), left)
+    assert drag.x == -400.0 && drag.w == 1200.0
+    let assert .Some(fit) = detached_target(current, old, .Some(left), primary)
+    assert fit.x == 0.0 && fit.y == 30.0 && fit.w == 1024.0 && fit.h == 700.0
+    // Geometry may be unavailable on the first callback as the window opens.
+    assert detached_target(current, old, .None, ui.DisplayMetrics.zero()).is_none()
+    let assert .Some(reopened) = detached_target(current, old, .None, left)
+    assert reopened.x == old.x && reopened.y == old.y && reopened.w == old.w && reopened.h == old.h
+}
+
+test "monitor geometry tracks scale-only changes and keeps presets in logical points" {
+    let original = fixture_display(-1200.0, 12.0, 1200.0, 800.0, 1.25)
+    let scaled = fixture_display(-1200.0, 12.0, 1200.0, 800.0, 2.0)
+    assert changed_display(.Some(original), scaled)
+    assert !changed_display(.Some(scaled), scaled)
+    let work = scaled.visible_rect()
+    assert display_window_size(960, 640, work) == (960u64, 640u64)
+    assert display_window_size(1440, 900, work) == (1200u64, 800u64)
+    let primary = fixture_display(0.0, 24.0, 1920.0, 1000.0, 1.0)
+    assert changed_display(.Some(scaled), primary)
+    assert display_window_size(1450, 920, primary.visible_rect()) == (1450u64, 920u64)
+}
+
+test "monitor geometry synchronizes each detached native viewport independently" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<PulseWindow, Event>()
+        defer runner.close()
+        let s = layout_fixture()
+        s.studio.open = true
+        s.studio.chat = true
+        s.history.rooms[s.current].workspace = s.studio.root.clone()
+        s.shell.open = true
+        s.history.preferences.sidebar = true
+        s.history.preferences.sidebar_popout = true
+        s.history.preferences.editor_popout = true
+        s.history.preferences.chat_popout = true
+        s.history.preferences.terminal_popout = true
+        assert runner.next(mut s, pulse_windows_shell, draw_window, { mut _s, move _e, mut _cmds => () })
+        let groups = [PulseWindow.Editor, .Sidebar, .Chat, .Terminal]
+        for i in 0..groups.len() { assert resize_window_viewport(mut runner, groups[i], 700+i*20, 400+i*10) }
+        for i in 0..groups.len() {
+            let assert .Some(info) = runner.window(groups[i])
+            assert info.w == (700+i*20).to_f32() && info.h == (400+i*10).to_f32()
+        }
+    }
+}

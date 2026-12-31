@@ -1,0 +1,209 @@
+namespace pulse
+
+priv fn layout_fixture() -> State {
+    let root = "C:/project"
+    let room = Room { id: 1, workspace: root.clone(), log: [
+        Entry { author: "You", target: "Codex", demo: true, text: "Check the project." },
+        Entry { author: "Codex", target: "Codex", demo: true, text: "The project is ready." }
+    ] }
+    let studio = Studio { root: root.clone(), folder: root.clone(), active: 1, tabs: [
+        source_buffer("C:/project/notes.txt", "Earlier tab"),
+        source_buffer("C:/project/main.blood", "namespace demo\nlet answer = 42")
+    ] }
+    State { path: "", history: History { rooms: [move room] }, studio: move studio }
+}
+
+priv fn layout_scene(s: State, width: f32) -> ui.Scene<Event> {
+    let scene = ui.Scene.open<Event>(512, width, 800.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    scene
+}
+
+priv fn inside_frame(scene: ui.Scene<Event>, key: ui.Id, width: f32) -> bool {
+    let .Some(rect) = scene.rect_of(key) else { return false }
+    rect.w > 0.0 && rect.h > 0.0 && rect.x >= 0.0 && rect.y >= 0.0 &&
+        rect.x + rect.w <= width && rect.y + rect.h <= 800.0
+}
+
+test "layout navigation keeps history and menus together at the left edge" {
+    let scene = layout_scene(layout_fixture(), 960.0)
+    let nav = ui.key("workspace").child("screen").child("navigation")
+    let .Some(bar) = scene.rect_of(nav) else { assert false; return }
+    assert bar.h > 0.0 && bar.h <= 34.0
+    let edge: f32 = 0.0
+    for name in ["rail-toggle", "nav-back", "nav-forward", "File", "Edit", "View", "Help"] {
+        let key = nav.child(name)
+        if name == "nav-back" || name == "nav-forward" {
+            assert scene.control(key) is .None
+        } else {
+            assert scene.control(key) is .Some(_)
+        }
+        let .Some(rect) = scene.rect_of(key) else { assert false; return }
+        assert rect.x >= edge && rect.x <= edge + 6.0
+        assert rect.y >= bar.y && rect.y + rect.h <= bar.y + bar.h
+        assert rect.w > 0.0 && rect.h > 0.0
+        edge = rect.x + rect.w
+    }
+    assert edge <= 94.0 + 4.0 * MENU_HEADER_WIDTH && edge <= 340.0
+    assert scene.rect_of(ui.key("workspace").child("menu-position").child("dropdown")) is .None
+}
+
+test "layout dropdowns open beneath their menu across chat IDE and panels" {
+    let workspace = ui.key("workspace")
+    let nav = workspace.child("screen").child("navigation")
+    let popup = workspace.child("menu-position").child("dropdown")
+    for (name, ide, panel) in [("File", false, ""), ("Edit", true, ""), ("View", false, "Preferences"), ("Help", true, "Window")] {
+        let state = layout_fixture()
+        state.studio.open = ide
+        state.panel = panel.clone()
+        state.menu = name.clone()
+        let scene = layout_scene(state, 960.0)
+        let .Some(bar) = scene.rect_of(nav) else { assert false; return }
+        let .Some(trigger) = scene.rect_of(nav.child(name)) else { assert false; return }
+        let .Some(rect) = scene.rect_of(popup) else { assert false; return }
+        assert inside_frame(scene, popup, 960.0)
+        assert rect.x >= trigger.x - 3.0 && rect.x <= trigger.x + 3.0
+        assert rect.y >= bar.y + bar.h && rect.y <= bar.y + bar.h + 3.0
+    }
+}
+
+test "layout chat keeps transcript composer and IDE entry visible" {
+    let scene = layout_scene(layout_fixture(), 1200.0)
+    let root = ui.key("workspace").child("screen").child("root")
+    let center = root.child("chat").child("center")
+    let composer = center.child("composer")
+    let transcript = center.child("log-1-Codex-2")
+    assert inside_frame(scene, transcript.child("entry-0"), 1200.0)
+    assert inside_frame(scene, transcript.child("entry-1"), 1200.0)
+    assert scene.control(composer.child("draft-1")) is .Some(_)
+    let send = composer.child("tools").child("send")
+    assert inside_frame(scene, send, 1200.0)
+    assert scene.a11y.speak(send).contains("dimmed")
+    assert inside_frame(scene, root.child("rail").child("studio"), 1200.0)
+}
+
+test "layout IDE search shows a result beside the active source file" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.tool = "Find"
+    state.studio.find = "answer"
+    let scene = layout_scene(state, 1200.0)
+    let ide = ui.key("workspace").child("screen").child("ide")
+    let content = ide.child("files").child("content")
+    let source = ide.child("editor").child("source-area").child("source-C:/project/main.blood-0")
+    assert scene.control(content.child("search")) is .Some(_)
+    assert scene.control(content.child("outline-C:/project/main.blood-answer").child("line-1")) is .Some(_)
+    assert scene.control(source.child("row-1").child("line").child("code")) is .Some(_)
+}
+
+test "layout wide IDE centers the send arrow to the right of the chat draft" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = true
+    let scene = layout_scene(state, 1200.0)
+    let composer = ui.key("workspace").child("screen").child("ide").child("chat").child("composer")
+    assert inside_frame(scene, composer.child("draft"), 1200.0)
+    assert inside_frame(scene, composer.child("send"), 1200.0)
+    let .Some(draft) = scene.rect_of(composer.child("draft")) else { assert false; return }
+    let .Some(send) = scene.rect_of(composer.child("send")) else { assert false; return }
+    assert send.x >= draft.x + draft.w
+    let offset = (send.y + send.h / 2.0) - (draft.y + draft.h / 2.0)
+    assert offset >= -0.5 && offset <= 0.5
+}
+
+test "layout narrow IDE exposes extension commands and renders the active syntax preview" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.preview = true
+    state.studio.tool = "Extensions"
+    state.studio.packages = [PlasmaPackage { name: "Tools", version: "1", commands: [
+        PlasmaCommand { title: "Insert todo", action: "insert", text: "// TODO" }
+    ] }]
+    let scene = layout_scene(state, 900.0)
+    let ide = ui.key("workspace").child("screen").child("ide")
+    let content = ide.child("files").child("content")
+    let editor = ide.child("editor")
+    assert scene.control(content.child("actions").child("reload")) is .Some(_)
+    assert scene.control(content.child("packages").child("package-0").child("command-0")) is .Some(_)
+    let line = editor.child("source-area").child("highlight-C:/project/main.blood-0").child("source-1")
+    assert inside_frame(scene, line.child("token-0"), 900.0)
+    assert inside_frame(scene, line.child("token-13"), 900.0)
+    assert scene.rect_of(editor.child("source-area").child("source-C:/project/main.blood-0")) is .None
+    assert scene.rect_of(ide.child("chat")) is .None
+}
+
+test "layout Preferences exposes sidebar and editor settings" {
+    let state = layout_fixture()
+    nav_record(mut state)
+    state.panel = "Preferences"
+    nav_record(mut state)
+    let scene = layout_scene(state, 960.0)
+    let screen = ui.key("workspace").child("screen")
+    let prefs = screen.child("panel").child("preferences")
+    assert scene.control(screen.child("navigation").child("nav-back")) is .Some(_)
+    assert scene.control(prefs.child("pulse").child("Thread sidebar").child("control").child("toggle")) is .Some(_)
+    let larger = prefs.child("plasma").child("size").child("step").child("larger")
+    let .Some(viewport) = scene.rect_of(prefs) else { assert false; return }
+    let .Some(range) = scene.scroll_range_of(prefs) else { assert false; return }
+    let window = ui.Window.headless(.Dark)
+    while scene.control(larger).is_none() {
+        assert scene.eph.scroll_by(prefs, viewport.h / 2.0, range.most, 0u64)
+        scene.invalidate()
+        let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+    }
+    let .Some(rect) = scene.rect_of(larger) else { assert false; return }
+    let .Some(control) = scene.control(larger) else { assert false; return }
+    assert scene.pick(.Control, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) == .Some(control)
+    assert scene.rect_of(screen.child("root")) is .None
+}
+
+test "layout Window shows compact presets and IDE workspace controls" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.panel = "Window"
+    let scene = layout_scene(state, 960.0)
+    let controls = ui.key("workspace").child("screen").child("panel").child("window-controls")
+    let dimensions = controls.child("dimensions")
+    let presets = dimensions.child("presets")
+    for name in ["Compact", "Standard", "Wide"] {
+        assert scene.control(presets.child(name)) is .Some(_)
+        assert inside_frame(scene, presets.child(name), 960.0)
+    }
+    assert scene.control(controls.child("display").child("fullscreen")) is .Some(_)
+    assert scene.control(controls.child("workspace").child("plasma-chat")) is .Some(_)
+    assert inside_frame(scene, controls.child("display").child("fullscreen"), 960.0)
+    assert inside_frame(scene, controls.child("workspace").child("plasma-chat"), 960.0)
+    let narrow = layout_scene(state, 600.0)
+    let .Some(first) = narrow.rect_of(dimensions.child("Compact")) else { assert false; return }
+    let .Some(last) = narrow.rect_of(dimensions.child("Wide")) else { assert false; return }
+    assert last.y >= first.y + first.h
+    assert inside_frame(narrow, dimensions.child("Wide"), 600.0)
+}
+
+test "layout Help allows recovery from an empty search" {
+    let state = layout_fixture()
+    state.panel = "Help"
+    state.help_query = "xyznomatch"
+    let scene = layout_scene(state, 960.0)
+    let help = ui.key("workspace").child("screen").child("panel").child("help-center")
+    assert scene.control(help.child("lookup").child("help-search")) is .Some(_)
+    assert scene.control(help.child("lookup").child("clear")) is .Some(_)
+    assert scene.control(help.child("help-results-xyznomatch").child("reset")) is .Some(_)
+}
+
+test "layout GitHub exposes issue detail and the external link" {
+    let state = layout_fixture()
+    state.panel = "GitHub"
+    state.repo_category = "Issues"
+    state.repo.rows = [GitHubRow { title: "#7 Update docs", detail: "Open", url: "https://github.com/example/project/issues/7" }]
+    state.repo_detail = 1
+    let scene = layout_scene(state, 960.0)
+    let github = ui.key("workspace").child("screen").child("panel").child("github")
+    let issue = github.child("repository-Issues-C:/project").child("result-0")
+    assert scene.control(github.child("repository").child("refresh")) is .Some(_)
+    assert scene.control(github.child("sections-0").child("repo-2")) is .Some(_)
+    assert inside_frame(scene, issue.child("body").child("detail"), 960.0)
+    assert scene.control(issue.child("body").child("open")) is .Some(_)
+}

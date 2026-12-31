@@ -1,0 +1,270 @@
+namespace pulse
+
+test "agent catalog stacks details beside a reachable toggle on narrow screens" {
+    let s = layout_fixture()
+    s.settings = true
+    s.available = ["Codex"]
+    let catalog = ui.key("workspace").child("screen").child("root").child("chat").child("catalog")
+    let scene = layout_scene(s, 800.0)
+    for name in ["Codex", "Claude"] {
+        let row = catalog.child(name)
+        let toggle = row.child("toggle").child("choice")
+        assert inside_frame(scene, toggle, 800.0)
+        let .Some(title) = scene.rect_of(row.child("details").child("name")) else { assert false; return }
+        let .Some(status) = scene.rect_of(row.child("details").child("status")) else { assert false; return }
+        let .Some(action) = scene.rect_of(toggle) else { assert false; return }
+        assert status.y >= title.y + title.h && status.x + status.w <= action.x
+    }
+    let wide = layout_scene(s, 1360.0)
+    assert inside_frame(wide, catalog.child("Codex").child("provider"), 1360.0)
+}
+
+test "model picker splits harnesses and keeps search and refresh accessible at narrow widths" {
+    let s = layout_fixture()
+    s.picker = "Pi"
+    s.available = ["Pi"]
+    let scene = layout_scene(s, 800.0)
+    let picker = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("model-picker")
+    for (row, name) in [("harnesses", "Codex"), ("harnesses-1", "Unfiltered"), ("harnesses-1", "add"), ("lookup", "filter-Pi")] {
+        let key = picker.child(row).child(name)
+        assert scene.control(key) is .Some(_)
+        assert inside_frame(scene, key, 800.0)
+    }
+    assert inside_frame(scene, picker.child("lookup").child("refresh").child("load"), 800.0)
+    s.available = []
+    let missing = layout_scene(s, 800.0)
+    assert missing.control(picker.child("lookup").child("refresh").child("load")) is .None
+    assert missing.control(picker.child("lookup").child("filter-Pi")) is .Some(_)
+}
+
+test "model picker refreshes only visible installed catalog adapters" {
+    let s = layout_fixture()
+    s.available = ["Pi", "Grok", "OpenCode", "Claude", "Codex", "External"]
+    s.picker = "Pi"
+    assert catalog_can_refresh(s, "Pi") && !catalog_can_refresh(s, "OpenCode")
+    s.scanning = ["Pi"]
+    s.picker = "Unfiltered"
+    assert !catalog_can_refresh(s, "Pi") && catalog_can_refresh(s, "OpenCode") && !catalog_can_refresh(s, "Grok")
+    s.available = ["Grok"]
+    assert !catalog_can_refresh(s, "OpenCode")
+    s.picker = "Grok"
+    assert catalog_can_refresh(s, "Grok")
+    for id in ["External", "Claude", "Codex", "Ollama"] {
+        s.picker = id.clone()
+        s.available.push(id.clone())
+        assert !catalog_can_refresh(s, id)
+    }
+}
+
+test "model picker distinguishes CLI defaults presets saved IDs aliases and per-adapter stale results" {
+    let s = layout_fixture()
+    s.available = ["Pi", "Codex", "Claude", "OpenCode"]
+    let room = Room { id: 7, choices: [Choice { agent: "Pi", model: "vendor/model" }] }
+    s.models = [Choice { agent: "OpenCode", model: "vendor/model" }]
+    assert model_identity(s, room, "Pi", "").contains("unknown")
+    assert model_identity(s, room, "Codex", choice(room, "Codex").model).contains("preset")
+    assert model_identity(s, room, "Claude", "sonnet").contains("alias")
+    assert model_identity(s, room, "Pi", "vendor/model").contains("Saved ID")
+    assert model_identity(s, room, "OpenCode", "vendor/model").contains("Listed by OpenCode")
+    assert model_scope(s, "Grok").contains("unavailable")
+    s.scanning = ["OpenCode"]
+    receive_models(mut s, message("OpenCode", ""))
+    assert model_scope(s, "OpenCode").contains("last known") && s.models.len() == 1
+    assert model_identity(s, room, "OpenCode", "vendor/model").contains("Last known")
+    receive_models(mut s, message("OpenCode", "late/duplicate"))
+    assert s.models[0].model == "vendor/model"
+    s.scanning = ["OpenCode"]
+    receive_models(mut s, message("OpenCode", "vendor/new"))
+    assert s.stale_catalogs.is_empty() && s.models.len() == 1 && s.models[0].model == "vendor/new"
+    assert choice(room, "Pi").model == "vendor/model"
+}
+
+test "model picker rejects partial and failed catalogs and filters malformed IDs by adapter" {
+    let out = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: std.text.into_bytes("vendor/model").into_vec() }
+    assert catalog_output(out) == "vendor/model"
+    out.timed_out = true
+    assert catalog_output(out).is_empty()
+    out.timed_out = false
+    out.truncated = true
+    assert catalog_output(out).is_empty()
+    out.truncated = false
+    out.status = .Code { code: 1 }
+    assert catalog_output(out).is_empty()
+    out.status = .Code { code: 0 }
+    out.stdout = [255]
+    assert catalog_output(out).is_empty()
+    let data = "a/id\na/id\nb/id\n/tmp\n--file/path\nowner/\nowner//broken"
+    assert read_models("OpenCode", data) == ["a/id", "b/id"]
+    assert read_models("External", data).is_empty() && read_models("Claude", data).is_empty()
+    assert read_models("Grok", "- default\n- --help\n* model-x\n- model-x") == ["model-x"]
+    assert read_models("Codex", r#"{"models":[{"slug":"-x"},{"slug":"safe"},{"slug":"safe"}]}"#) == ["safe"]
+    for bad in ["", "-bad", "bad name", "bad\u{1b}x", "bad\u{0}id"] { assert !model_id_allowed(bad) }
+    assert model_id_allowed("openrouter/provider/v2.3:free")
+}
+
+test "legacy history keeps the OpenCode model and built-in defaults until explicitly cleared" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("old.json", "{\"rooms\":[{\"id\":1,\"model\":\" provider/old \"}]}")?
+        let s = load("old.json")
+        assert s.warning.is_empty()
+        let room = s.history.rooms[0].clone()
+        assert choice(room, "OpenCode").model == "provider/old"
+        assert choice(room, "Codex").model == "gpt-6.2-sol"
+        assert choice(room, "Claude").effort == "low"
+        assert choice(room, "Grok").effort == "low"
+        assert choose(mut room, Choice { agent: "OpenCode" })
+        assert room.model.is_empty()
+        assert choose(mut room, Choice { agent: "Codex" })
+        room.log.push(message("You", "hello"))
+        let cmd = command(request(room, "Codex"), "")
+        assert !cmd.args.contains("--model")
+        assert !cmd.args.contains("-c")
+    }
+}
+
+test "picking an agent at capacity permits replacement and rejects an eighth participant" {
+    let room = Room { id: 1, enabled: ["Codex", "Claude", "Grok", "Copilot", "Cursor", "Devin", "Pi"] }
+    assert choose(mut room, Choice { agent: "Pi", model: "a/first" })
+    assert choose(mut room, Choice { agent: "Pi", model: "a/second", effort: "high" })
+    assert !choose(mut room, Choice { agent: "OpenCode", model: "b/new" })
+    assert !choose(mut room, Choice { agent: "Cursor" })
+    assert room.enabled.len() == 7
+    assert room.choices.len() == 1
+    assert room.target == "Pi"
+    assert choice(room, "Pi").model == "a/second"
+    assert room.model.is_empty()
+}
+
+test "saved choices route independently to each enabled agent on a broadcast" {
+    provide { std.sys.MemFs } {
+        let s = load("history.json")
+        assert choose(mut s.history.rooms[0], Choice { agent: "Pi", model: "provider/a", effort: "off" })
+        assert choose(mut s.history.rooms[0], Choice { agent: "OpenCode", model: "provider/b", effort: "high" })
+        assert s.history.rooms[0].target == "OpenCode"
+        assert s.history.rooms[0].model == "provider/b"
+        save(mut s)
+        assert s.warning.is_empty()
+        let restored = load("history.json")
+        assert restored.warning.is_empty()
+        restored.history.rooms[0].target = "All agents"
+        restored.history.rooms[0].draft = "hello"
+        restored.tools = Tools { node: "node.exe", script: "cli.js", opencode: "local-oc.exe" }
+        restored.history.preferences.max_workers = 3
+        let jobs = std.sync.Channel.new<Job>(AGENT_JOB_CAPACITY)
+        let permits = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move permits)
+        submit(mut restored, jobs)
+        assert jobs.len() == 3 && restored.held_jobs.len() == 2
+        for name in ["Codex", "Claude", "Grok", "Pi", "OpenCode"] {
+            let job = jobs.try_recv()?
+            assert job.turn.agent == name
+            if name == "Pi" {
+                assert job.turn.model == "provider/a"
+                assert job.turn.effort == "off"
+                assert job.turn.tools.script == "cli.js"
+            } else if name == "OpenCode" {
+                assert job.turn.model == "provider/b"
+                assert job.turn.effort == "high"
+                assert job.turn.tools.opencode == "local-oc.exe"
+            } else { assert job.turn.effort == "low" }
+            receive_permit(mut restored, RunPermit { worker: 1, ticket: job.ticket, project: job.worker_project.clone(),
+                id: job.id, run: job.run_id, agent: job.turn.agent.clone() })
+            permit_jobs(mut restored, permits, permits, permits)
+            assert permits.try_recv()?.permit
+            release_worker(mut restored, 1)
+            dispatch_held_agents(mut restored, jobs)
+        }
+        assert jobs.try_recv().is_err() && restored.held_jobs.is_empty() && restored.awaiting_workers == 0
+    }
+}
+
+test "chosen models and effort use each CLI's flags and preserve literal prompts" {
+    let room = Room { id: 1, workspace: "D:/team project", log: [message("You", "--help")], choices: [
+        Choice { agent: "Codex", model: "custom", effort: "high" },
+        Choice { agent: "Claude", model: "opus", effort: "medium" },
+        Choice { agent: "Grok", model: "grok-example", effort: "high" },
+        Choice { agent: "Pi", model: "vendor/model", effort: "off" },
+        Choice { agent: "OpenCode", model: "provider/model", effort: "minimal" }
+    ] }
+    check_args(command(request(room, "Codex"), "id"), ["exec", "--json", "--sandbox", "read-only",
+        "--model", "custom", "-c", "model_reasoning_effort=\"high\"", "resume", "--", "id", "--help"])
+    check_args(command(request(room, "Claude"), "id"), ["--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "plan",
+        "--model", "opus", "--effort", "medium", "--session-id", "id", "--", "--help"])
+    check_args(command(request(room, "Grok"), "id"), ["--output-format", "json", "--permission-mode", "plan", "--model", "grok-example",
+        "--reasoning-effort", "high", "--no-subagents", "--session-id", "id", "--single=--help"])
+    let pi = request(room, "Pi")
+    assert command(pi, "id").program == (if pulse_windows() { "pi.exe" } else { "pi" })
+    pi.tools = Tools { node: "local-node.exe", script: "cli.js" }
+    let cmd = command(pi, "id")
+    assert cmd.program == "local-node.exe"
+    check_args(cmd, ["cli.js", "--print", "--mode", "json", "--no-extensions", "--no-mcp", "--tools", "read,grep,find,ls",
+        "--session-id", "id", "--model", "vendor/model", "--thinking", "off", "--", "--help"])
+    let oc = request(room, "OpenCode")
+    oc.tools.opencode = "local-oc.exe"
+    let run = command(oc, "")
+    assert run.program == "local-oc.exe"
+    check_args(run, ["run", "--format", "json", "--agent", "plan", "--model", "provider/model",
+        "--variant", "minimal", "--", "--help"])
+}
+
+test "discovery reads visible Codex slugs, Grok bullets, Pi tables and OpenCode paths" {
+    let cache = "{\"models\":[{\"slug\":\"public\"},{\"slug\":\"hidden\",\"visibility\":\"hide\"}]}"
+    let codex = read_models("Codex", cache)
+    assert codex.len() == 1
+    assert codex[0] == "public"
+    assert read_models("Codex", "{broken").is_empty()
+    let grok = read_models("Grok", "Available models\n - default\n - grok-example (active)\n")
+    assert grok.len() == 1
+    assert grok[0] == "grok-example"
+    let pi = read_models("Pi", "provider model context max thinking images\nacme   test  128k 32k yes no\nother text 32k 8k no yes\nshort line")
+    assert pi.len() == 2
+    assert pi[0] == "acme/test"
+    assert pi[1] == "other/text"
+    let oc = read_models("OpenCode", "loading /tmp\r\nplain\r\nopenrouter/vendor/model\r\n")
+    assert oc.len() == 1
+    assert oc[0] == "openrouter/vendor/model"
+}
+
+test "a discovery reply updates only its agent and keeps previous models on failure" {
+    let s = State { history: History {}, path: "", scanning: ["Pi", "Grok"], pending: [1],
+        models: [Choice { agent: "Pi", model: "vendor/old" }, Choice { agent: "Grok", model: "old" }] }
+    accept(mut s, ResultMessage { id: 0, entry: message("Grok", "- new") })
+    assert s.scanning.len() == 1
+    assert s.scanning.contains("Pi")
+    accept(mut s, ResultMessage { id: 0, entry: message("Pi", "") })
+    assert s.scanning.is_empty()
+    assert s.models.len() == 2
+    assert s.models[0].model == "vendor/old"
+    assert s.models[1].model == "new"
+    assert s.pending.contains(1)
+    assert s.history.rooms[0].log.is_empty()
+}
+
+test "model discovery restricts adapters, validates bundled files and uses fixed list arguments" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let root = if pulse_windows() { "C:/test tools" } else { "/test tools" }
+        std.sys.Fs.make_dir_all(root)?
+        let node = std.path.join(root, "node.exe")
+        let script = std.path.join(root, "bundle.js")
+        let exe = std.path.join(root, "opencode.exe")
+        let tools = Tools { node: node.clone(), script: script.clone(), opencode: exe.clone() }
+        assert discovery_command("unconfigured", tools).is_none() && discovery_command("Claude", tools).is_none()
+        assert discovery_command("OpenCode", tools).is_none()
+        std.sys.Fs.write_atomic(node, "")?
+        assert discovery_command("Pi", tools).is_none()
+        std.sys.Fs.write_atomic(script, "")?
+        std.sys.Fs.write_atomic(exe, "")?
+        std.sys.Env.Test.set("NODE_OPTIONS", "--require=unrequested-module")
+        std.sys.Env.Test.set("NODE_PATH", "alternate_modules")
+        std.sys.Env.Test.set("HOME", "fixture-home")
+        let .Some(pi) = discovery_command("Pi", tools) else { assert false; return }
+        assert pi.program == node && pi.args == [script.clone(), "--no-extensions", "--no-mcp", "--list-models"]
+        assert pi.timeout_ns == 20000000000 && pi.raw_win_args.is_none()
+        assert (pi.env ?? []) == ["HOME=fixture-home"]
+        let .Some(oc) = discovery_command("OpenCode", tools) else { assert false; return }
+        assert oc.program == exe && oc.args == ["models"]
+        tools.script = "./bundle.js"
+        assert discovery_command("Pi", tools).is_none()
+    }
+}

@@ -1,0 +1,109 @@
+namespace pulse
+
+test "side panel follows window width until explicitly opened or hidden" {
+    let side = SidePanel {}
+    assert !side_visible(side, 1449.0)
+    assert side_visible(side, 1450.0)
+    side_toggle(mut side, 1450.0)
+    assert !side_visible(side, 1920.0)
+    side_toggle(mut side, 1024.0)
+    assert side_visible(side, 1024.0)
+    side_close(mut side)
+    assert !side_visible(side, 1920.0)
+    side_show(mut side, "Files")
+    assert side_visible(side, 1024.0)
+}
+
+test "side panel launcher preserves independent search drafts when selecting and closing tabs" {
+    let side = SidePanel {}
+    assert !side.open && side.tabs[0].title == "Agents"
+    side_show(mut side, "New tab")
+    side.tabs[side.active].query = "notes"
+    side_show(mut side, "New tab")
+    side.tabs[side.active].query = "other"
+    side_show(mut side, "Terminal")
+    assert side.open && side.active == 2 && side.tabs.len() == 3
+    assert side.tabs[1].query == "notes" && side.tabs[2].title == "Terminal"
+    side_close(mut side)
+    assert side.active == 1 && side.tabs[1].query == "notes"
+    side_show(mut side, "Agents")
+    assert side.active == 0 && side.tabs.len() == 1
+    side.expanded = true
+    side_close(mut side)
+    assert !side.open && !side.expanded && side.tabs[0].title == "Agents"
+}
+
+test "side panel selects an existing tool after removing an earlier launcher" {
+    let side = SidePanel {}
+    side_show(mut side, "New tab")
+    side_show(mut side, "New tab")
+    side_show(mut side, "Files")
+    side.active = 1
+    side_show(mut side, "Files")
+    assert side.active == 1 && side.tabs.len() == 2 && side.tabs[1].title == "Files"
+}
+
+priv fn side_panel_test_view(s: State, mut v: ui.View<Event>) {
+    let pa = palette(active_theme(s.history.appearance), false)
+    v.row("workspace", ui.Box { h: .Fill }) { mut v =>
+        if v.width() >= 785.0 { v.spacer("chat", .Fill, .Fill) }
+        side_panel(pa, s, mut v)
+    }
+}
+
+priv fn inside_side_panel(scene: ui.Scene<Event>, key: ui.Id) -> bool {
+    let .Some(rect) = scene.rect_of(key) else { return false }
+    inside_frame(scene, key, 785.0) && rect.x >= 785.0 - 328.0 && rect.y + rect.h <= 520.0
+}
+
+test "side panel launcher fits search and all four native tiles in the panel" {
+    let state = layout_fixture()
+    side_show(mut state.side, "New tab")
+    let scene = ui.Scene.open<Event>(256, 785.0, 520.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, side_panel_test_view)
+    let panel = ui.key("workspace").child("side-panel")
+    let toolbar = panel.child("toolbar")
+    for key in ["close", "new-tab", "expand", "hide"] {
+        assert scene.control(toolbar.child(key)) is .Some(_)
+        assert inside_side_panel(scene, toolbar.child(key))
+    }
+    let launcher = panel.child("launcher")
+    assert scene.control(launcher.child("address")) is .Some(_)
+    for (row, title) in [("first-row", "Side chat"), ("first-row", "Terminal"), ("second-row", "Page"), ("second-row", "Files")] {
+        let tile = launcher.child(row).child(title)
+        assert scene.control(tile) is .Some(_)
+        assert inside_side_panel(scene, tile)
+    }
+}
+
+test "side panel keeps the selected tool and actions reachable among many tabs" {
+    let state = layout_fixture()
+    for title in ["Files", "Side chat", "Terminal", "New tab", "New tab"] {
+        side_show(mut state.side, title)
+    }
+    state.side.active = 2
+    let scene = ui.Scene.open<Event>(512, 785.0, 520.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, side_panel_test_view)
+    let toolbar = ui.key("workspace").child("side-panel").child("toolbar")
+    for name in ["prev", "tab-2", "close", "new-tab", "next", "expand", "hide"] {
+        let key = toolbar.child(name)
+        assert scene.control(key) is .Some(_)
+        assert inside_side_panel(scene, key)
+    }
+    let .Some(tab) = scene.rect_of(toolbar.child("tab-2")) else { assert false; return }
+    assert tab.w >= 100.0
+    state.side.choosing = true
+    let compact = ui.Scene.open<Event>(256, 320.0, 520.0)
+    compact.prefer(.Instant)
+    let _ = compact.step_with(state, mut window, ui.OutlineText {}, side_panel_test_view)
+    assert compact.control(toolbar.child("expand")) is .None
+    for i in 0..state.side.tabs.len() {
+        let choice = ui.key("workspace").child("side-panel").child("switcher").child("select-$i")
+        assert compact.control(choice) is .Some(_)
+        assert inside_frame(compact, choice, 320.0)
+    }
+}

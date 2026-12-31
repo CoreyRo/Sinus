@@ -1,0 +1,245 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct Preferences {
+    shortcuts: Shortcuts = Shortcuts {}
+    font_size: u64 = 14
+    ligatures: bool = true
+    tab_size: u64 = 0
+    language_tabs: Vec<LanguageTabs> = []
+    numbers: bool = true
+    highlight: bool = true
+    soft_wrap: bool = false
+    show_whitespace: bool = false
+    autosave_root: str = ""
+    tips: bool = true
+    delay: u64 = 700
+    chat: bool = true
+    sidebar: bool = true
+    sidebar_right: bool = false
+    terminal_top: bool = false
+    editor_popout: bool = false
+    detached_places: Vec<DetachedPlace> = []
+    sidebar_popout: bool = false
+    chat_popout: bool = false
+    terminal_popout: bool = false
+    confirm_delete: bool = true
+    max_workers: u64 = 3
+    project_workers: Vec<ProjectWorkerLimit> = []
+    width: u64 = 1100
+    height: u64 = 740
+    compact: bool = false
+    auto_indent: bool = true
+    semantic_root: str = ""
+    language_services: bool = false
+    auto_suggest: bool = true
+    always_on_top: bool = false
+    shell: str = "Auto"
+}
+
+pub enum PrefAction {
+    Shortcut(ShortcutAction, str), ResetShortcuts,
+    ProjectWorkers(str, u64),
+    LanguageTabs(str, u64),
+    FontSize(u64), Ligatures, TabSize(u64), Numbers, Highlight, SoftWrap, Whitespace, Tips, Delay(u64), Chat, Sidebar,
+    SidebarRight, TerminalTop, SidebarPopout, ChatPopout, TerminalPopout, EditorPopout(bool), ResetLayout,
+    ConfirmDelete, MaxWorkers(u64), Window(u64, u64), Compact, AutoIndent, LanguageServices, SemanticRoot(str), AutoSuggest, Shell(str), AutoSave(str), Reset
+}
+
+priv fn sanitize_preferences(mut p: Preferences) {
+    p.shortcuts = checked_shortcuts(p.shortcuts)
+    p.font_size = std.num.max(10, std.num.min(24, p.font_size))
+    if p.tab_size != 1 && p.tab_size != 2 && p.tab_size != 4 && p.tab_size != 8 { p.tab_size = 0 }
+    p.max_workers = std.num.max(1, std.num.min(3, p.max_workers))
+    p.delay = std.num.min(2000, p.delay)
+    p.width = std.num.max(960, std.num.min(2560, p.width))
+    p.height = std.num.max(640, std.num.min(1600, p.height))
+    if p.shell != "Bash" && p.shell != "PowerShell" && p.shell != "System" { p.shell = "Auto" }
+}
+
+priv fn set_preference(mut p: Preferences, action: PrefAction) {
+    match action {
+        .Shortcut(command, binding) => assign_shortcut(mut p.shortcuts, command, binding)
+        .ResetShortcuts => { p.shortcuts = Shortcuts {} }
+        .FontSize(size) => { p.font_size = size }
+        .Ligatures => { p.ligatures = !p.ligatures }
+        .TabSize(size) => { p.tab_size = size }
+        .LanguageTabs(name, size) => set_language_tabs(mut p, name, size)
+        .Numbers => { p.numbers = !p.numbers }
+        .Highlight => { p.highlight = !p.highlight }
+        .SoftWrap => p.soft_wrap = !p.soft_wrap
+        .Whitespace => { p.show_whitespace = !p.show_whitespace }
+        .Tips => { p.tips = !p.tips }
+        .Delay(ms) => { p.delay = ms }
+        .Chat => { p.chat = !p.chat }
+        .Sidebar => { p.sidebar = !p.sidebar }
+        .SidebarRight => { p.sidebar_right = !p.sidebar_right }
+        .TerminalTop => { p.terminal_top = !p.terminal_top }
+        .EditorPopout(detach) => { p.editor_popout = detach }
+        .SidebarPopout => {
+            p.sidebar_popout = !p.sidebar_popout
+            if p.sidebar_popout { p.sidebar = true }
+        }
+        .ChatPopout => {
+            p.chat_popout = !p.chat_popout
+            if p.chat_popout { p.chat = true }
+        }
+        .TerminalPopout => { p.terminal_popout = !p.terminal_popout }
+        .ResetLayout => {
+            p.detached_places.clear()
+            p.sidebar = true
+            p.chat = true
+            p.sidebar_right = false
+            p.terminal_top = false
+            p.editor_popout = false
+            p.sidebar_popout = false
+            p.chat_popout = false
+            p.terminal_popout = false
+        }
+        .ConfirmDelete => { p.confirm_delete = !p.confirm_delete }
+        .MaxWorkers(count) => { p.max_workers = count }
+        .ProjectWorkers(root, count) => { set_project_workers(mut p, root, count) }
+        .Window(w, h) => { p.width = w; p.height = h }
+        .Compact => { p.compact = !p.compact }
+        .AutoIndent => { p.auto_indent = !p.auto_indent }
+        .AutoSave(root) => { p.autosave_root = root.clone() }
+        .LanguageServices => { p.language_services = !p.language_services }
+        .SemanticRoot(root) => { p.semantic_root = root.clone() }
+        .AutoSuggest => { p.auto_suggest = !p.auto_suggest }
+        .Shell(name) => { p.shell = name.clone() }
+        .Reset => { p = Preferences {} }
+    }
+    sanitize_preferences(mut p)
+}
+
+priv fn preference_choices(mut v: ui.View<Event>, key: str, min_width: f32, body: |mut ui.View<Event>| -> ()) {
+    if v.width() < min_width { v.col(key, ui.Box.col(6.0), body) }
+    else { v.row(key, ui.Box.row(6.0), body) }
+}
+
+priv fn preference_choice(pa: Palette, mut v: ui.View<Event>, label: str, selected: bool, move event: Event) {
+    let style = button_style(pa, mut v, if selected { pa.selected } else { pa.control }, if selected { pa.accent } else { pa.text })
+    v.button_box(label, if selected { "✓  $label" } else { label.clone() }, .Fill, .Fixed { pt: 32.0 }, style, move event)
+}
+
+priv fn preference_toggle(pa: Palette, mut v: ui.View<Event>, title: str, detail: str, enabled: bool, move event: Event) {
+    v.row(title, ui.Box { gap: 10.0, align: .Center }) { mut v =>
+        v.col("description", ui.Box { gap: 3.0 }) { mut v =>
+            caption(pa, mut v, "title", title, 15.0, pa.title)
+            caption(pa, mut v, "detail", detail, 13.0, pa.muted)
+        }
+        v.col("control", ui.Box { w: .Fixed { pt: 88.0 } }) { mut v =>
+            button(pa, mut v, "toggle", if enabled { "✓  On" } else { "Off" }, if enabled { pa.selected } else { pa.control }, if enabled { pa.accent } else { pa.text }, move event)
+        }
+    }
+}
+
+priv fn preferences_view(pa: Palette, p: Preferences, mut v: ui.View<Event>, root: str = "", project: str = "", language: str = "") {
+    let card = panel(pa, mut v, pa.surface, 12.0)
+    let section = ui.Box { style: card, gap: 14.0, pad: ui.Insets.all(16.0) }
+    v.scroll("preferences", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        caption(pa, mut v, "headline", "Preferences", 27.0, pa.title)
+        v.col("pulse", section) { mut v =>
+            caption(pa, mut v, "heading", "Sinus", 19.0, pa.accent)
+            preference_toggle(pa, mut v, "Thread sidebar", "Show the thread list beside the conversation.", p.sidebar, .Preference(.Sidebar))
+            preference_toggle(pa, mut v, "Confirm thread deletion", "Ask before permanently deleting a conversation.", p.confirm_delete, .Preference(.ConfirmDelete))
+            caption(pa, mut v, "parallel", "Maximum agent jobs across all projects", 15.0, pa.title)
+            preference_choices(mut v, "workers", 480.0) { mut v =>
+                for count in [1u64, 2, 3] {
+                    preference_choice(pa, mut v, "$count", p.max_workers == count, .Preference(.MaxWorkers(count)))
+                }
+            }
+            project_workers_view(pa, p, mut v, project)
+            caption(pa, mut v, "queue-capacity", "Up to ${AGENT_JOB_CAPACITY} jobs can run or wait. Each selected agent uses one slot.", 13.0, pa.muted)
+            preference_toggle(pa, mut v, "Tooltips", "Show help when the pointer rests on a control.", p.tips, .Preference(.Tips))
+            if p.tips {
+                caption(pa, mut v, "delay", "Tooltip delay  ·  ${p.delay} ms", 14.0, pa.text)
+                preference_choices(mut v, "delays", 660.0) { mut v =>
+                    for ms in [0u64, 300, 700, 1200, 2000] {
+                        preference_choice(pa, mut v, if ms == 0 { "Instant" } else { "$ms ms" }, p.delay == ms, .Preference(.Delay(ms)))
+                    }
+                }
+            }
+        }
+        v.col("shortcuts", section) { mut v => shortcuts_view(pa, p.shortcuts, mut v) }
+        v.col("plasma", section) { mut v =>
+            caption(pa, mut v, "heading", "Serum IDE", 19.0, pa.accent)
+            v.row("size", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+                caption(pa, mut v, "label", "Editor font size  ·  ${p.font_size} pt", 15.0, pa.title)
+                v.row("step", ui.Box { w: .Fixed { pt: 126.0 }, gap: 6.0 }) { mut v =>
+                    button(pa, mut v, "smaller", "A−", pa.control, pa.text, .Preference(.FontSize(p.font_size - 1)))
+                    button(pa, mut v, "larger", "A+", pa.control, pa.text, .Preference(.FontSize(p.font_size + 1)))
+                }
+            }
+            preference_toggle(pa, mut v, "Programming ligatures", "Use Fira Code to join operators like != and =>.", p.ligatures, .Preference(.Ligatures))
+            caption(pa, mut v, "indent", "Indentation", 15.0, pa.title)
+            preference_choices(mut v, "tabs", 700.0) { mut v =>
+                for spaces in [0u64, 1, 2, 4, 8] {
+                    let label = match spaces { 0 => "Language", 1 => "Tab", _ => "$spaces spaces" }
+                    preference_choice(pa, mut v, label, p.tab_size == spaces, .Preference(.TabSize(spaces)))
+                }
+            }
+            if !language.is_empty() {
+                caption(pa, mut v, "language-indent", "$language indentation", 15.0, pa.title)
+                let chosen = language_tabs(p, language)
+                preference_choices(mut v, "language-tabs", 700.0) { mut v =>
+                    for spaces in [0u64, 1, 2, 4, 8] {
+                        let label = match spaces { 0 => "Use editor", 1 => "Tab", _ => "$spaces spaces" }
+                        preference_choice(pa, mut v, label, chosen == spaces, .Preference(.LanguageTabs(language.clone(), spaces)))
+                    }
+                }
+            }
+            preference_toggle(pa, mut v, "Auto-indent", "Carry indentation onto the next line.", p.auto_indent, .Preference(.AutoIndent))
+            if !root.is_empty() {
+                let enabled = root == p.autosave_root
+                preference_toggle(pa, mut v, "Autosave in this project", "Write new edits after 2–4 seconds of inactivity. Recovered drafts require a manual save.", enabled, .Preference(.AutoSave(if enabled { "" } else { root.clone() })))
+                caption(pa, mut v, "autosave-folder", root, 13.0, pa.muted)
+            } else {
+                caption(pa, mut v, "autosave-disabled", "Open a trusted project in Serum to enable autosave.", 13.0, pa.muted)
+            }
+            preference_toggle(pa, mut v, "Automatic suggestions", "Show code completions as you type.", p.auto_suggest, .Preference(.AutoSuggest))
+            preference_toggle(pa, mut v, "Local language servers", "Servers can run project code. Enable only for trusted projects.", p.language_services, .Preference(.LanguageServices))
+            if p.language_services && !root.is_empty() {
+                let enabled = p.semantic_root == root
+                preference_toggle(pa, mut v, "Semantic highlighting in this project", "Color names using the local language server.", enabled, .Preference(.SemanticRoot(if enabled { "" } else { root.clone() })))
+            }
+            preference_toggle(pa, mut v, "Compact spacing", "Tighten spacing in chat and the editor.", p.compact, .Preference(.Compact))
+            preference_toggle(pa, mut v, "Line numbers", "Show line numbers beside the code.", p.numbers, .Preference(.Numbers))
+            preference_toggle(pa, mut v, "Highlight current line", "Mark the line where the cursor sits.", p.highlight, .Preference(.Highlight))
+            preference_toggle(pa, mut v, "Wrap long lines", "Continue source lines at the pane edge.", p.soft_wrap, .Preference(.SoftWrap))
+            preference_toggle(pa, mut v, "Show whitespace", "Mark spaces (·) and tabs (→). The active line shows counts below the editor.", p.show_whitespace, .Preference(.Whitespace))
+            preference_toggle(pa, mut v, "Serum chat", if p.chat_popout { "Show chat in its own window." } else { "Dock chat when at least 730 points remain beside the sidebar." }, p.chat, .Preference(.Chat))
+            caption(pa, mut v, "terminal", "Terminal shell", 15.0, pa.title)
+            preference_choices(mut v, "shells", 620.0) { mut v =>
+                for name in ["Auto", "Bash", "PowerShell", "System"] {
+                    preference_choice(pa, mut v, name, p.shell == name, .Preference(.Shell(name.clone())))
+                }
+            }
+        }
+        v.col("layout", section) { mut v =>
+            caption(pa, mut v, "heading", "Serum layout", 19.0, pa.accent)
+            preference_toggle(pa, mut v, "Sidebar on the right", "Dock the project sidebar to the right of the editor.", p.sidebar_right, .Preference(.SidebarRight))
+            preference_toggle(pa, mut v, "Terminal at the top", "Dock the terminal above the editor.", p.terminal_top, .Preference(.TerminalTop))
+            preference_toggle(pa, mut v, "Pop out sidebar", "Open the project sidebar in its own window.", p.sidebar_popout, .Preference(.SidebarPopout))
+            preference_toggle(pa, mut v, "Pop out chat", "Open chat in its own window.", p.chat_popout, .Preference(.ChatPopout))
+            preference_toggle(pa, mut v, "Pop out terminal", "Open the terminal in its own window.", p.terminal_popout, .Preference(.TerminalPopout))
+            button(pa, mut v, "reset-layout", "Reset layout", pa.control, pa.title, .Preference(.ResetLayout))
+        }
+        v.col("window", section) { mut v =>
+            caption(pa, mut v, "heading", "Window", 19.0, pa.accent)
+            preference_toggle(pa, mut v, "Always on top", "Keep Sinus above other windows.", p.always_on_top, .AlwaysOnTop)
+            caption(pa, mut v, "next", "Saved window size  ·  ${p.width} × ${p.height}", 14.0, pa.text)
+            preference_choices(mut v, "sizes", 520.0) { mut v =>
+                for (w, h) in [(960u64, 640u64), (1100, 740), (1440, 900)] {
+                    preference_choice(pa, mut v, "$w × $h", p.width == w && p.height == h, .WindowSize(w, h))
+                }
+            }
+        }
+        v.row("defaults", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+            caption(pa, mut v, "scope", "Reset all preferences on this page.", 13.0, pa.muted)
+            v.col("reset", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v =>
+                button(pa, mut v, "restore", "Restore defaults", pa.control, pa.title, .Preference(.Reset))
+            }
+        }
+    }
+}

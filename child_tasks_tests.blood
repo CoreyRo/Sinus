@@ -1,0 +1,500 @@
+namespace pulse
+
+priv fn child_test_state() -> State {
+    let folder = if pulse_windows() { "C:/Project" } else { "/project" }
+    State { history: History { rooms: [Room { id: 1, workspace: move folder, draft: "parent draft",
+        log: [Entry { author: "You", target: "Codex", text: "private parent context", demo: false }] }] },
+        available: ["Codex", "Claude"], path: "tasks.json" }
+}
+
+priv fn child_test_form(mut s: State, scope: str) {
+    s.child_editor = ChildEditor { parent: 1, turn: s.history.rooms[0].log.len(), owner: "Codex", scope: scope.clone(),
+        criteria: "Return a count" }
+}
+
+test "child task joins only its scoped turn and reports exactly once to its parent" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Count tests")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let job = jobs.try_recv()?
+        assert job.id == 2 && job.run_id == 1 && job.turn.prompt.contains("Count tests")
+        assert !job.turn.prompt.contains("private parent context") && job.turn.session.is_empty()
+        assert s.history.rooms[0].draft == "parent draft" && s.current == 0 && jobs.try_recv().is_err()
+        let entry = Entry { author: "Claude", target: "", text: "wrong author", demo: false }
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: entry.clone() })
+        assert s.history.rooms[1].waiting == ["Codex"]
+        entry.author = "Codex"
+        entry.failed = true
+        entry.text = "first attempt failed"
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: entry.clone() })
+        assert s.history.children[0].status == "Failed" && s.history.rooms[0].log.len() == 3
+        child_update(mut s, .Start(2, 1), jobs)
+        child_update(mut s, .Start(2, 1), jobs)
+        assert jobs.try_recv()?.run_id == 2 && jobs.try_recv().is_err()
+        entry.failed = false
+        entry.text = "stale"
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: entry.clone() })
+        assert s.history.children[0].status == "Running" && s.pending.contains(2)
+        entry.text = "17 tests"
+        accept(mut s, ResultMessage { id: 2, run_id: 2, entry: entry.clone() })
+        accept(mut s, ResultMessage { id: 2, run_id: 2, entry: move entry })
+        assert s.history.children.len() == 1 && s.history.children[0].status == "Completed"
+        assert s.history.children[0].parent_turn == 2
+        assert s.history.rooms[0].log.len() == 3 && s.history.rooms[0].log[2].text.contains("17 tests")
+        assert s.history.rooms[1].log.len() == 4 && s.history.rooms[1].waiting.is_empty()
+    }
+}
+
+test "child task dependencies gate dispatch and restart recovers just the interrupted child" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "First")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        child_test_form(mut s, "Second")
+        child_update(mut s, .Dependency(1, 2), jobs)
+        child_update(mut s, .Assign(1, 2, 3), jobs)
+        assert jobs.try_recv()?.id == 2 && jobs.try_recv().is_err()
+        assert s.history.children[1].status == "Blocked"
+        child_update(mut s, .Start(3, 0), jobs)
+        assert jobs.try_recv().is_err()
+        accept(mut s, ResultMessage { id: 2, run_id: 1, entry: Entry { author: "Codex", target: "", text: "first result", demo: false } })
+        child_update(mut s, .Start(3, 0), jobs)
+        assert jobs.try_recv().is_err()
+        child_update(mut s, .ReviewNote(2, 1, "Checked count against 17 test cases"), jobs)
+        child_update(mut s, .ReviewCheck(2, 1, "Passed"), jobs)
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        child_update(mut s, .Start(3, 0), jobs)
+        assert jobs.try_recv()?.id == 3
+        let restored = load(s.path)
+        restored.available = ["Codex"]
+        assert restored.history.children[0].status == "Completed" && restored.history.children[1].status == "Interrupted"
+        child_update(mut restored, .Start(2, 1), jobs)
+        child_update(mut restored, .Start(3, 1), jobs)
+        let resumed = jobs.try_recv()?
+        assert resumed.id == 3 && resumed.run_id == 2 && jobs.try_recv().is_err()
+    }
+}
+
+test "child task stale assignment and unavailable owner preserve draft without dispatch" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Only this")
+        s.history.rooms[0].log.push(Entry { author: "You", target: "Codex", text: "New request", demo: false })
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        assert s.child_editor.notice.contains("changed") && s.history.children.is_empty()
+        child_test_form(mut s, "Only this")
+        s.available = []
+        child_update(mut s, .Assign(1, 2, 2), jobs)
+        assert s.child_editor.scope == "Only this" && s.history.children.is_empty() && jobs.try_recv().is_err()
+    }
+}
+
+test "child task cancellation ignores late completion and an expired stop cannot cancel a retry" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Count")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        child_cancel(mut s, first.id, first.run_id)
+        assert s.history.children[0].status == "Cancelled"
+        s.pending.clear()
+        s.history.rooms[1].waiting.clear()
+        child_update(mut s, .Start(2, first.run_id), jobs)
+        let second = jobs.try_recv()?
+        child_cancel(mut s, first.id, first.run_id)
+        accept(mut s, ResultMessage { id: first.id, run_id: first.run_id,
+            entry: Entry { author: "Codex", target: "", text: "Cancelled reply", demo: false } })
+        assert s.history.children[0].status == "Running" && s.history.children[0].run_id == second.run_id
+        assert s.history.rooms[0].log.len() == 2 && s.pending.contains(2)
+    }
+}
+
+test "child task parent reviews evidence on the matching run before automatic dependent dispatch" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Count")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        child_test_form(mut s, "Summarize")
+        child_update(mut s, .Dependency(1, 2), jobs)
+        child_update(mut s, .AutoStart(1), jobs)
+        child_update(mut s, .Assign(1, 2, 3), jobs)
+        accept(mut s, ResultMessage { id: first.id, run_id: first.run_id, entry: message("Codex", "Tests passed!") })
+        assert jobs.try_recv().is_err() && !child_ready(s.history, s.history.children[1])
+        s.current = 1
+        child_update(mut s, .ReviewNote(2, 1, "Child tries self approval"), jobs)
+        child_update(mut s, .ReviewCheck(2, 1, "Passed"), jobs)
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        assert s.history.children[0].reviewed_run == 0
+        s.current = 0
+        child_update(mut s, .ReviewNote(2, 1, "Missing case 3"), jobs)
+        child_update(mut s, .ReviewCheck(2, 1, "Failed"), jobs)
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        assert s.history.children[0].reviewed_run == 0
+        child_update(mut s, .Decide(2, 1, false), jobs)
+        assert s.history.children[0].status == "Changes requested" && jobs.try_recv().is_err()
+        child_update(mut s, .Start(2, 1), jobs)
+        let retry = jobs.try_recv()?
+        assert retry.run_id == 2 && retry.turn.prompt.contains("Missing case 3")
+        accept(mut s, ResultMessage { id: 2, run_id: 2, entry: message("Codex", "Case 3 included") })
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        assert jobs.try_recv().is_err()
+        child_update(mut s, .ReviewNote(2, 2, "Compared case 3 output with fixture"), jobs)
+        child_update(mut s, .ReviewCheck(2, 2, "Passed"), jobs)
+        child_update(mut s, .Decide(2, 2, true), jobs)
+        let dependent = jobs.try_recv()?
+        assert dependent.id == 3 && dependent.run_id == 1
+        child_update(mut s, .Decide(2, 2, true), jobs)
+        let restored = load(s.path)
+        assert restored.history.children[0].reviewed_run == 2 && restored.history.children[0].review_check == "Passed"
+        assert restored.history.children[0].evidence.contains("fixture") && jobs.try_recv().is_err()
+    }
+}
+
+test "child task review save failure preserves evidence draft and allows retry without duplicate entries" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-child-review")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = child_test_state()
+        let path = temp.join("history.json")?
+        s.path = path.clone()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Count")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        accept(mut s, ResultMessage { id: 2, run_id: first.run_id, entry: message("Codex", "Counted") })
+        child_update(mut s, .ReviewNote(2, 1, "Compared source"), jobs)
+        child_update(mut s, .ReviewCheck(2, 1, "Passed"), jobs)
+        let original = std.json.encode(s.history.children[0])
+        let parent_log = s.history.rooms[0].log.len()
+        let child_log = s.history.rooms[1].log.len()
+        s.path = std.path.join(path, "invalid.json")
+        for approve in [true, false] {
+            child_update(mut s, .Decide(2, 1, approve), jobs)
+            assert !s.warning.is_empty() && std.json.encode(s.history.children[0]) == original
+            assert s.history.rooms[0].log.len() == parent_log && s.history.rooms[1].log.len() == child_log
+            assert s.child_editor.review_note == "Compared source" && s.child_editor.review_check == "Passed"
+        }
+        s.path = path
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        let restored = load(s.path)
+        assert child_approved(restored.history.children[0])
+        assert restored.history.rooms[0].log.len() == parent_log + 1 && restored.history.rooms[1].log.len() == child_log + 1
+    }
+}
+
+test "child task recovery restores a review draft and distinguishes partial work from manual completion" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        child_test_form(mut s, "Ship")
+        child_update(mut s, .Dependency(1, 2), jobs)
+        child_update(mut s, .AutoStart(1), jobs)
+        child_update(mut s, .Assign(1, 2, 3), jobs)
+        let restored = load(s.path)
+        restored.available = ["Codex"]
+        assert restored.history.children[0].status == "Interrupted"
+        child_update(mut restored, .Retry(2, first.run_id, "Failed"), jobs)
+        assert jobs.try_recv().is_err()
+        child_update(mut restored, .ReviewNote(2, 1, "Only two of three criteria were met"), jobs)
+        child_update(mut restored, .ReviewCheck(2, 1, "Failed"), jobs)
+        child_update(mut restored, .SaveReview(2, 1), jobs)
+        let review = load(s.path)
+        review.available = ["Codex"]
+        assert review.history.children[0].draft_note.contains("two of three")
+        child_update(mut review, .Decide(2, 1, true), jobs)
+        assert !child_approved(review.history.children[0])
+        child_update(mut review, .Partial(2, 1), jobs)
+        assert review.history.children[0].status == "Partial" && review.history.children[0].draft_run == 0
+        child_update(mut review, .Retry(2, 1, "Interrupted"), jobs)
+        assert jobs.try_recv().is_err()
+        child_update(mut review, .ReviewNote(2, 1, "Parent completed and checked the third criterion"), jobs)
+        child_update(mut review, .ReviewCheck(2, 1, "Passed"), jobs)
+        child_update(mut review, .Decide(2, 1, true), jobs)
+        let dependent = jobs.try_recv()?
+        assert dependent.id == 3 && dependent.run_id == 1 && jobs.try_recv().is_err()
+        let final_state = load(s.path)
+        assert child_approved(final_state.history.children[0]) && final_state.history.children[0].manual_completion
+        let count = final_state.history.rooms[0].log.len()
+        accept(mut final_state, ResultMessage { id: 2, run_id: first.run_id, entry: message("Codex", "Late") })
+        child_update(mut final_state, .Retry(2, first.run_id, "Partial"), jobs)
+        assert final_state.history.rooms[0].log.len() == count && jobs.try_recv().is_err()
+    }
+}
+
+test "child task recovery refuses manual approval during worker teardown and clears draft on retry" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Check")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        child_update(mut s, .AskStop(2, first.run_id), jobs)
+        assert stop_assignment(mut s, 2, first.run_id)
+        s.running_jobs.push(RunPermit { worker: 1, id: 2, run: 1, agent: "Codex" })
+        child_update(mut s, .ReviewCheck(2, 1, "Passed"), jobs)
+        child_update(mut s, .ReviewNote(2, 1, "Still stopping"), jobs)
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        assert s.history.children[0].status == "Cancelled"
+        release_worker(mut s, 1)
+        child_update(mut s, .ReviewNote(2, 1, "Need another inspection"), jobs)
+        child_update(mut s, .SaveReview(2, 1), jobs)
+        assert s.history.children[0].draft_run == 1
+        child_update(mut s, .Retry(2, 1, "Cancelled"), jobs)
+        assert jobs.try_recv()?.run_id == 2
+        let restored = load(s.path)
+        restored.available = ["Codex"]
+        assert restored.history.children[0].draft_run == 0 && restored.history.children[0].draft_note.is_empty()
+        child_update(mut restored, .Retry(2, 1, "Interrupted"), jobs)
+        child_update(mut restored, .SaveReview(2, 1), jobs)
+        assert jobs.try_recv().is_err() && restored.history.children[0].run_id == 2
+    }
+}
+
+test "child task recovery preserves interrupted attempt and saved review when retry cannot be saved" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-retry-recovery")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = child_test_state()
+        let path = temp.join("history.json")?
+        s.path = path.clone()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        let restored = load(path)
+        restored.available = ["Codex"]
+        child_update(mut restored, .ReviewNote(2, 1, "Evidence from first attempt"), jobs)
+        child_update(mut restored, .SaveReview(2, 1), jobs)
+        restored.path = std.path.join(path, "invalid.json")
+        child_update(mut restored, .Retry(2, first.run_id, "Interrupted"), jobs)
+        assert jobs.try_recv().is_err()
+        assert restored.history.children[0].run_id == 1 && restored.history.children[0].status == "Interrupted"
+        assert restored.history.children[0].draft_note == "Evidence from first attempt"
+        restored.path = path
+        child_update(mut restored, .Retry(2, first.run_id, "Interrupted"), jobs)
+        assert jobs.try_recv()?.run_id == 2 && restored.history.children[0].draft_run == 0
+    }
+}
+
+test "child task recovery panel exposes partial and manual decisions after reopening a review" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let _ = jobs.try_recv()?
+        let restored = load(s.path)
+        child_update(mut restored, .ReviewNote(2, 1, "Manual count equals expected total"), jobs)
+        child_update(mut restored, .ReviewCheck(2, 1, "Passed"), jobs)
+        child_update(mut restored, .SaveReview(2, 1), jobs)
+        let reopened = load(s.path)
+        let scene = ui.Scene.open<Event>(256, 328.0, 920.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(reopened, mut window, ui.OutlineText {}, { state, mut v =>
+            child_panel(palette(blood_theme(), false), state, mut v)
+        })
+        let card = ui.key("delegations").child("child-2")
+        for key in ["approve-report", "partial", "return-report", "start-1"] {
+            assert scene.control(card.child(key)).is_some() && inside_frame(scene, card.child(key), 328.0)
+        }
+    }
+}
+
+test "child task recovery rejects a real offline CLI completion arriving after the retried process" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-child-cli")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let fixture = temp.join("fixture.cjs")?
+        std.sys.Fs.write_atomic(fixture, r#"const fs = require("node:fs");
+if (fs.existsSync("started")) {
+    console.log("Result of retry");
+} else {
+    fs.writeFileSync("started", "1");
+    process.stdout.write("R");
+    process.stdin.once("data", () => { console.log("Late original result"); process.stdin.destroy(); });
+}"#)?
+        let s = child_test_state()
+        s.path = temp.join("history.json")?
+        s.history.rooms[0].workspace = temp.path().clone()
+        s.history.rooms[0].enabled = ["Fixture"]
+        s.available = ["Fixture"]
+        let adapter = Harness { name: "Fixture", executable: node.clone(), args: [fixture, "{prompt}"] }
+        s.custom = [adapter.clone()]
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        child_test_form(mut s, "Inspect fixture")
+        s.child_editor.owner = "Fixture"
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let old = jobs.try_recv()?
+        {
+            let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+            let original = std.sys.spawn_io(command(old.turn, ""), options)?
+            defer original.abort()
+            let ready = std.bytes.Bytes.new()
+            assert original.read_stdout_within(mut ready, 5000000000)? == 1 && ready.to_str()? == "R"
+            let restored = load(s.path)
+            restored.available = ["Fixture"]
+            restored.custom = [adapter.clone()]
+            let interrupted = restored.history.children[0].status == "Interrupted"
+            child_update(mut restored, .Retry(2, 1, "Interrupted"), jobs)
+            let replied = false
+            if jobs.try_recv() is .Ok(retry) {
+                let limits = AccountQuota {}
+                let result = respond(retry.turn, mut limits, retry.id, retry.run_id, stops, replies)
+                replied = !result.failed && result.text == "Result of retry"
+                accept(mut restored, ResultMessage { id: retry.id, run_id: retry.run_id, entry: move result })
+            }
+            assert interrupted && replied
+            original.write_all(std.bytes.of_str("release"))?
+            original.close_stdin()
+            let output = std.bytes.Bytes.new()
+            while original.read_stdout_within(mut output, 5000000000)? > 0 { }
+            assert original.wait_within(5000000000)? == .Some(std.sys.Exit.Code { code: 0 })
+            assert output.to_str()?.trim() == "Late original result"
+            accept(mut restored, ResultMessage { id: old.id, run_id: old.run_id, entry: message("Fixture", output.to_str()?.trim()) })
+            save(mut restored)
+            let final_state = load(s.path)
+            assert final_state.history.children[0].run_id == 2 && final_state.history.children[0].report_entry == 4
+            assert final_state.history.rooms[0].log.len() == 4 && final_state.history.rooms[0].log[3].text.ends_with("Result of retry")
+        }
+    }
+}
+
+test "child review controls expose disabled decisions and a single selected check at narrow widths" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let _ = jobs.try_recv()?
+        let restored = load(s.path)
+        let scene = ui.Scene.open<Event>(384, 228.0, 1100.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let card = ui.key("delegations").child("child-2")
+        for stage in 0..3 {
+            if stage == 1 {
+                child_update(mut restored, .ReviewCheck(2, 1, "Failed"), jobs)
+                child_update(mut restored, .ReviewNote(2, 1, "Result differs"), jobs)
+            }
+            if stage == 2 { child_update(mut restored, .ReviewCheck(2, 1, "Not applicable"), jobs) }
+            scene.invalidate()
+            let _ = scene.step_with(restored, mut window, ui.OutlineText {}, { state, mut v =>
+                child_panel(palette(blood_theme(), false), state, mut v)
+            })
+            for key in ["approve-report", "return-report", "check-Not applicable"] { assert inside_frame(scene, card.child(key), 228.0) }
+            assert scene.a11y.speak(card.child("approve-report")).contains("dimmed") == (stage != 2)
+            assert scene.a11y.speak(card.child("return-report")).contains("dimmed") == (stage == 0)
+            if stage == 0 { assert scene.rect_of(card.child("review-cue")).is_some() }
+            assert scene.a11y.speak(card.child("check-Failed")).contains("checked") == (stage == 1)
+            assert scene.a11y.speak(card.child("check-Not applicable")).contains("checked") == (stage == 2)
+        }
+        restored.history.children[0].owner = "An exceptionally long custom agent name"
+        restored.history.children[0].status = "Completed"
+        assert child_dependency_label(restored.history, 2).starts_with("#2 · awaiting parent review\n")
+    }
+}
+
+test "child task restart preserves both attempts for each interrupted child in its parent" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        for scope in ["Alpha", "Beta"] {
+            child_test_form(mut s, scope)
+            child_update(mut s, .Assign(1, s.history.rooms[0].log.len(), s.history.next), jobs)
+        }
+        let first = load(s.path)
+        first.available = ["Codex"]
+        for id in [2u64, 3u64] { child_update(mut first, .Retry(id, 1, "Interrupted"), jobs) }
+        let second = load(s.path)
+        let rows = second.history.rooms[0].log
+        let reports: Vec<str> = []
+        for row in rows {
+            if row.author == "Child report" {
+                assert !row.failed && visible(row, "Codex") && !visible(row, "Claude")
+                reports.push(row.text.clone())
+            }
+        }
+        assert reports.len() == 4
+        for i in 0..4 {
+            let scope = if i % 2 == 0 { "Alpha" } else { "Beta" }
+            assert reports[i].contains("Scope: $scope") && reports[i].contains("run #${i / 2 + 1}")
+            assert reports[i].contains("parent turn #${i % 2 + 2}") && reports[i].contains("Interrupted")
+        }
+        save(mut second)
+        assert load(s.path).history.rooms[0].log.len() == rows.len()
+    }
+}
+
+priv fn child_keyboard_draw(s: State, mut v: ui.View<Event>) {
+    v.col("review", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+        child_report_controls(palette(blood_theme(), false), s, s.history.children[0], mut v)
+    }
+}
+
+priv fn child_keyboard_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .Child(action) {
+        if action is .Decide(id, run, approve) { s.warning = "$id/$run/$approve" }
+    }
+    move cmds
+}
+
+test "child review evidence shortcuts address only the focused eligible attempt" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let seed = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut seed, "Check release")
+        child_update(mut seed, .Assign(1, 1, 2), jobs)
+        let s = load(seed.path)
+        child_update(mut s, .ReviewNote(2, 1, "Recorded evidence"), jobs)
+        child_update(mut s, .ReviewCheck(2, 1, "Passed"), jobs)
+        let scene = ui.Scene.open<Event>(256, 280.0, 400.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, child_keyboard_draw)
+        let assert .Some(field) = scene.rect_of(ui.key("review").child("evidence-note"))
+        scene.input_with(mut s, .Down { x: field.x + 8.0, y: field.y + 8.0 }, child_keyboard_draw, child_keyboard_event)
+        scene.input_with(mut s, .Up { x: field.x + 8.0, y: field.y + 8.0 }, child_keyboard_draw, child_keyboard_event)
+        assert scene.focused() == ui.key("review").child("evidence-note")
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, child_keyboard_draw, child_keyboard_event)
+        assert s.warning == "2/1/true"
+        child_update(mut s, .ReviewCheck(2, 1, "Failed"), jobs)
+        s.warning = ""
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, child_keyboard_draw)
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true } }, child_keyboard_draw, child_keyboard_event)
+        assert s.warning.is_empty()
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods { cmd: true, shift: true } }, child_keyboard_draw, child_keyboard_event)
+        assert s.warning == "2/1/false"
+    }
+}

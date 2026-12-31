@@ -1,0 +1,55 @@
+namespace pulse
+
+pub struct DebugBuild { status: str, file: str = "" }
+
+priv fn debug_artifact(root: str, path: str) -> bool needs { std.sys.Fs } {
+    if !project_allowed(root, path, false) { return false }
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return false }
+    info.kind == .File && info.len > 0
+}
+
+priv fn debug_build_result(root: str, folder: str, out: std.sys.Output) -> DebugBuild needs { std.sys.Fs } {
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) {
+        return DebugBuild { status: project_report("Blood", "debug build", out) }
+    }
+    let file = project_path(std.path.join(folder, pulse_program("program.exe")))
+    if !debug_artifact(root, file) {
+        return DebugBuild { status: "Blood produced no usable ${std.path.file_name(file) ?? "executable"}. Choose an executable package for this platform." }
+    }
+    if !pulse_windows() && !debug_executable(file) {
+        return DebugBuild { status: "Blood did not produce an executable Linux ELF program. Check the compiler and file permissions." }
+    }
+    if pulse_windows() && !debug_artifact(root, project_path(std.path.join(folder, "program.pdb"))) {
+        return DebugBuild { status: "Missing or unusable program.pdb. Use a Windows Blood compiler with --symbols support." }
+    }
+    DebugBuild { status: "Debug build ready. Select Launch debugger.", file }
+}
+
+priv fn debug_build(compiler: str, root: str) -> DebugBuild needs { std.sys.Fs, std.sys.Process, std.sys.Random } {
+    let base = project_path(root)
+    if !project_allowed(base, project_path(std.path.join(base, "package.blood")), false) {
+        return DebugBuild { status: "Choose an absolute Blood project folder with package.blood and no linked paths." }
+    }
+    let exe = project_path(compiler)
+    let parent = std.path.parent(exe) ?? ""
+    if !lsp_host_path(exe, base) || !project_allowed(parent, exe, false) {
+        return DebugBuild { status: "Set up Blood with a local compiler before building." }
+    }
+
+    // Reserve a new directory exclusively so a stale build can never pass the artifact checks.
+    let .Ok(bytes) = try std.sys.Random.bytes(12) else {
+        return DebugBuild { status: "Could not choose a unique debug output folder." }
+    }
+    let folder = project_path(std.path.join(base, ".pulse-debug-${std.enc.hex_str(bytes)}"))
+    if (try std.sys.Fs.create_dir_mode(folder, 448)).is_err() || !project_allowed(base, folder, true) {
+        return DebugBuild { status: "Could not create a fresh debug folder in this project." }
+    }
+    let cmd = std.sys.command(exe)
+    cmd.args = ["build", "--dev", "--symbols", "--offline", "-o", std.path.join(folder, pulse_program("program.exe"))]
+    cmd.cwd = base.clone()
+    cmd.timeout_ns = 300000000000
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else {
+        return DebugBuild { status: "Could not run Blood build. Check the compiler and project folder." }
+    }
+    debug_build_result(base, folder, out)
+}

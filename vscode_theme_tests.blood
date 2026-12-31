@@ -1,0 +1,134 @@
+namespace pulse
+
+test "VS Code theme imports standalone JSONC colors and ignores unscoped rules" {
+    let raw = r##"{
+        "include": "../base.json",
+        "tokenColors": [{"settings":{"foreground":"#abcdef"}}],
+        "colors": {
+            // Palette supplied by this file.
+            "editor.background": "#112233ff",
+            "editor.foreground": "#Cde",
+            "activityBarBadge.background": "#aabbcc",
+            "sideBar.background": "#234f",
+            "panel.background": "#121212",
+        },
+    }"##
+    let .Some(item) = vscode_theme(raw, "Dusk", "Corey") else { assert false; return }
+    assert item.name == "Dusk" && item.author == "Corey"
+    assert item.background == "#112233" && item.foreground == "#CCddee"
+    assert item.accent == "#aabbcc" && item.sidebar == "#223344" && item.panel == "#121212"
+    assert item.syntax.is_empty()
+    let pkg = PlasmaPackage { name: "Pack", version: "1", themes: [move item] }
+    assert plasma_manifest(std.json.encode(pkg)) is .Some(_)
+}
+
+test "VS Code theme falls back to readable ink and alternative workbench colors" {
+    let raw = r##"{"colors":{"editor.background":"#fff","editor.foreground":"#zzzzzz",
+        "focusBorder":"#123456","activityBar.background":"#444444","editorGroupHeader.tabsBackground":"#eeeeee"}}"##
+    let .Some(item) = vscode_theme(raw, "Day", "Test") else { assert false; return }
+    assert item.foreground == "#202020" && item.accent == "#123456"
+    assert item.sidebar == "#444444" && item.panel == "#eeeeee"
+    let .Some(dark) = vscode_theme(r##"{"colors":{"editor.background":"#101010"}}"##, "Night", "Test") else { assert false; return }
+    assert dark.foreground == "#f4f4f4" && dark.accent == dark.foreground
+    assert dark.sidebar.is_empty() && dark.panel.is_empty()
+}
+
+test "VS Code theme rejects invalid documents, inherited-only palettes and invalid labels" {
+    for raw in ["{}", r#"{"include":"./base.json"}"#, r##"{"colors":{"editor.foreground":"#aaa"}}"##,
+        r##"{"colors":{"editor.background":"#12345Z"}}"##, r##"{"colors":{"editor.background":"#123"},"bad":}"##,
+        r##"{"colors":{"editor.background":"#123"}} {}"##] {
+        assert vscode_theme(raw, "Night", "Test") is .None
+    }
+    let valid = r##"{"colors":{"editor.background":"#123456"}}"##
+    assert vscode_theme(valid, " Night", "Test") is .None
+    assert vscode_theme(valid, "Night", "Test\nName") is .None
+}
+
+test "VS Code theme inherits local JSONC palette and token rules before child overrides" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack/themes")?
+        std.sys.Fs.write_atomic("/pack/package.json", r#"{"name":"pack","version":"1","contributes":{"themes":[{"label":"Dawn","path":"./themes/day.json"}]}}"#)?
+        std.sys.Fs.write_atomic("/pack/themes/base.json", r##"{
+            // Shared defaults
+            "colors":{"editor.background":"#111","editor.foreground":"#ddd","sideBar.background":"#222"},
+            "tokenColors":[{"scope":["keyword.control","string.quoted"],"settings":{"foreground":"#ffaaaa"}}]
+        }"##)?
+        std.sys.Fs.write_atomic("/pack/themes/day.json", r##"{"include":"./base.json",
+            "colors":{"editor.foreground":"#eee"},
+            "tokenColors":[{"scope":"keyword, entity.name.function","settings":{"foreground":"#aef"}}]}"##)?
+        let .Some(pkg) = vscode_import("/pack").package_data else { assert false; return }
+        let .Some(saved) = plasma_manifest(std.json.encode(pkg)) else { assert false; return }
+        let item = saved.themes[0]
+        assert item.background == "#111111" && item.sidebar == "#222222" && item.foreground == "#eeeeee"
+        let pa = palette(item, false)
+        assert syntax_color(pa, .Keyword) == 0xaaeeff && syntax_color(pa, .Function) == 0xaaeeff
+        assert syntax_color(pa, .String) == 0xffaaaa && syntax_color(pa, .Comment) == pa.muted
+    }
+}
+
+test "VS Code theme include rejects escaping paths links and cycles" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack")?
+        std.sys.Fs.write_atomic("/outside.json", r##"{"colors":{"editor.background":"#abc"}}"##)?
+        std.sys.Fs.symlink("/outside.json", "/pack/link.json")?
+        std.sys.Fs.write_atomic("/pack/base.json", r##"{"include":"child.json","colors":{"editor.background":"#fff"}}"##)?
+        std.sys.Fs.write_atomic("/pack/child.json", r#"{"include":"base.json"}"#)?
+        for path in ["../outside.json", "/outside.json", "https://host/theme.json", "\\\\host\\theme.json", "link.json", "base.json"] {
+            let raw = "{\"include\":${std.json.encode(path)}}"
+            assert vscode_theme_file("/pack", "child.json", raw, "Unsafe", "Test") is .None
+        }
+    }
+}
+
+test "VS Code theme maps token roles independently and falls back for invalid or invisible ink" {
+    let raw = r##"{"colors":{"editor.background":"#101010"},"tokenColors":[
+        {"scope":"keyword.operator","settings":{"foreground":"#aabbcc"}},
+        {"scope":"constant.numeric","settings":{"foreground":"#bbccdd"}},
+        {"scope":"comment","settings":{"foreground":"#111111"}},
+        {"scope":"entity.name.type","settings":{"foreground":"#zzzzzz"}},
+        {"scope":"markup.inserted","settings":{"foreground":"#ccddff"}}
+    ]}"##
+    let .Some(item) = vscode_theme(raw, "Custom", "Test") else { assert false; return }
+    let pa = palette(item, false)
+    assert syntax_color(pa, .Operator) == 0xaabbcc && syntax_color(pa, .Number) == 0xbbccdd
+    assert syntax_color(pa, .Added) == 0xccddff && syntax_color(pa, .String) == pa.green
+    assert syntax_color(pa, .Comment) == pa.muted && syntax_color(pa, .TypeName) == pa.yellow
+    assert !syntax_valid_colors(["#12345g"]) && !syntax_valid_colors(Vec.filled<str>(13, ""))
+}
+
+test "VS Code theme inheritance preserves each lexer role through appearance persistence" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/chain")?
+        std.sys.Fs.write_atomic("/chain/base.json", r##"{"colors":{"editor.background":"#000","editor.foreground":"#ddd"},
+            "tokenColors":[
+                {"scope":"keyword.control","settings":{"foreground":"#f01"}},
+                {"scope":"constant.numeric","settings":{"foreground":"#f02"}},
+                {"scope":"string.quoted","settings":{"foreground":"#f03"}},
+                {"scope":"comment.line","settings":{"foreground":"#f04"}},
+                {"scope":"entity.name.type","settings":{"foreground":"#f05"}},
+                {"scope":"support.function","settings":{"foreground":"#f06"}},
+                {"scope":"variable.other.property","settings":{"foreground":"#f07"}},
+                {"scope":"keyword.operator","settings":{"foreground":"#f08"}},
+                {"scope":"markup.heading","settings":{"foreground":"#f09"}},
+                {"scope":"markup.inserted","settings":{"foreground":"#f0a"}},
+                {"scope":"markup.deleted","settings":{"foreground":"#f0b"}}
+            ]}"##)?
+        std.sys.Fs.write_atomic("/chain/middle.json", r##"{"include":"base.json","tokenColors":[
+            {"scope":["keyword","comment"],"settings":{"foreground":"#fcd"}}
+        ]}"##)?
+        let raw = r##"{"include":"middle.json","tokenColors":[
+            {"scope":"keyword","settings":{"foreground":"#ff0"}},
+            {"scope":"keyword","settings":{"foreground":"#xyz"}}
+        ]}"##
+        let .Some(theme) = vscode_theme_file("/chain", "child.json", raw, "My palette", "Test") else { assert false; return }
+        let settings = Appearance { theme: "My palette", author: "Test", saved: [move theme] }
+        let restored = std.json.decode<Appearance>(std.json.encode(settings))?
+        let pa = palette(active_theme(restored), false)
+        assert syntax_color(pa, .Plain) == 0xdddddd && syntax_color(pa, .Keyword) == 0xffff00
+        assert syntax_color(pa, .Number) == 0xff0022 && syntax_color(pa, .String) == 0xff0033
+        assert syntax_color(pa, .Comment) == 0xffccdd && syntax_color(pa, .TypeName) == 0xff0055
+        assert syntax_color(pa, .Function) == 0xff0066 && syntax_color(pa, .Property) == 0xff0077
+        assert syntax_color(pa, .Operator) == 0xff0088 && syntax_color(pa, .Heading) == 0xff0099
+        assert syntax_color(pa, .Added) == 0xff00aa && syntax_color(pa, .Removed) == 0xff00bb
+    }
+}

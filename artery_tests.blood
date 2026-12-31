@@ -1,0 +1,98 @@
+namespace pulse
+
+test "Aorta chat requires a regular Blood manifest before opening the project shell" {
+    provide { std.sys.MemFs } {
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        let replies = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        let base = if pulse_windows() { "C:/project" } else { "/project" }
+        for marker in ["package.blood", "workspace.blood"] {
+            let root = std.path.join(base, marker)
+            std.sys.Fs.make_dir_all(std.path.join(root, marker))?
+            let s = State { history: History { rooms: [Room { id: 1, artery_tab: true, workspace: root.clone() }] }, path: "",
+                artery: ArterySession { installed: true, owner: 1, selected: true } }
+            artery_action(mut s, .Start, requests, replies)
+            assert requests.len() == 0 && !s.artery.terminal.active
+            assert s.artery.terminal.status.contains("Choose a Blood project")
+            let other = if marker == "package.blood" { "workspace.blood" } else { "package.blood" }
+            std.sys.Fs.write_atomic(std.path.join(root, other), "")?
+            artery_action(mut s, .Start, requests, replies)
+            let open = requests.try_recv()?
+            assert open.action == "open" && open.preference == "Aorta" && open.folder == root
+        }
+    }
+}
+
+test "Aorta chat binds input and edit decisions to a fresh visible prompt" {
+    provide { std.sys.Host } {
+        let s = State { history: History { rooms: [Room { id: 1, artery_tab: true, workspace: "project" }] }, path: "",
+            artery: ArterySession { installed: true, owner: 1, selected: true,
+                terminal: ShellState { open: true, active: true, id: 7, folder: "project", preference: "Aorta" } } }
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        let replies = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        assert replies.try_send(ShellUpdate { id: 6, prompt: "edit", text: "Apply edit? [y/N]" }).is_ok()
+        assert replies.try_send(ShellUpdate { id: 7, text: "quoted output\nApply edit? [y/N]" }).is_ok()
+        artery_action(mut s, .Poll, requests, replies)
+        artery_action(mut s, .Decide(0, true), requests, replies)
+        assert !s.artery.ready && requests.len() == 0
+
+        let chat = ShellUpdate { id: 7, prompt: "chat", text: "aorta>" }
+        assert replies.try_send(chat.clone()).is_ok()
+        artery_action(mut s, .Poll, requests, replies)
+        let first = s.artery.generation
+        artery_action(mut s, .Input(first, "one\ntwo"), requests, replies)
+        artery_action(mut s, .Send(first), requests, replies)
+        assert s.artery.ready && requests.len() == 0
+        artery_action(mut s, .Input(first, "review"), requests, replies)
+        artery_action(mut s, .Send(first), requests, replies)
+        let message = requests.try_recv()?
+        assert message.input == "review" && message.prompt == "chat"
+        assert replies.try_send(chat.clone()).is_ok()
+        artery_action(mut s, .Poll, requests, replies)
+        artery_action(mut s, .Input(first, "y"), requests, replies)
+        artery_action(mut s, .Send(first), requests, replies)
+        assert !s.artery.ready && s.artery.terminal.input.is_empty() && requests.len() == 0
+
+        assert replies.try_send(ShellUpdate { id: 7, prompt: "edit", text: "Edit first\nApply edit? [y/N]" }).is_ok()
+        artery_action(mut s, .Poll, requests, replies)
+        let edit = s.artery.generation
+        artery_action(mut s, .Decide(first, true), requests, replies)
+        artery_action(mut s, .Input(edit, "y"), requests, replies)
+        artery_action(mut s, .Send(edit), requests, replies)
+        assert edit != first && s.artery.ready && requests.len() == 0
+        artery_action(mut s, .Decide(edit, false), requests, replies)
+        let decline = requests.try_recv()?
+        assert decline.input == "n" && decline.prompt == "edit"
+        assert replies.try_send(ShellUpdate { id: 7, prompt: "edit", text: "Edit second\nApply edit? [y/N]" }).is_ok()
+        artery_action(mut s, .Poll, requests, replies)
+        artery_action(mut s, .Decide(edit, true), requests, replies)
+        assert requests.len() == 0
+        let second = s.artery.generation
+        artery_action(mut s, .Decide(second, true), requests, replies)
+        artery_action(mut s, .Decide(second, true), requests, replies)
+        let approval = requests.try_recv()?
+        assert approval.input == "y" && approval.prompt == "edit" && requests.len() == 0
+    }
+}
+
+test "Aorta chat keeps its disabled worktree pane selected and closes the local session" {
+    provide { std.sys.Host } {
+        let s = State { history: History { rooms: [Room { id: 1, artery_tab: true, workspace: "project", tree: "tree-id" }] }, path: "",
+            artery: ArterySession { installed: true, owner: 1, selected: true, ready: true,
+                terminal: ShellState { open: true, active: true, id: 7, folder: "project", preference: "Aorta", prompt: "edit" } } }
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        let replies = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        artery_action(mut s, .Decide(0, true), requests, replies)
+        artery_reconcile(mut s, requests)
+        let close = requests.try_recv()?
+        assert close.action == "close" && close.id == 7
+        artery_action(mut s, .Start, requests, replies)
+        artery_reconcile(mut s, requests)
+        assert s.artery.selected && !s.artery.terminal.active && !s.artery.ready && requests.len() == 0
+    }
+}

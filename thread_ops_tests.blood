@@ -1,0 +1,74 @@
+namespace pulse
+
+test "thread operations rename by ID and ignore blank names and missing rooms" {
+    let s = State { path: "", history: History { rooms: [Room { id: 9, title: "Old" }] } }
+    test_board_update(mut s, .Actions(9))
+    test_board_update(mut s, .Rename(9))
+    assert s.board.name == "Old"
+    test_board_update(mut s, .Name("   "))
+    test_board_update(mut s, .SaveName(9))
+    assert s.history.rooms[0].title == "Old"
+    test_board_update(mut s, .Name("  Revised  "))
+    test_board_update(mut s, .SaveName(9))
+    assert s.history.rooms[0].title == "Revised"
+    test_board_update(mut s, .Fork(99))
+    assert s.history.rooms.len() == 1
+}
+
+test "thread operations fork a detached snapshot without replaying jobs" {
+    let room = Room { id: 7, title: "Plan", workspace: "D:/Project", tree: "old", pinned: true,
+        waiting: ["Codex"], unread: true, needs_reply: true, draft: "unsent", archived: true,
+        log: [Entry { author: "Codex", target: "You", demo: false, text: "Notes", session: "old" }] }
+    let s = State { path: "", panel: "Threads", pending: [7], history: History { rooms: [room], next: 7 } }
+    test_board_update(mut s, .Fork(7))
+    assert s.history.rooms.len() == 2 && s.current == 1 && s.panel.is_empty()
+    let child = s.history.rooms[1]
+    assert child.id == 8 && child.parent_id == 7 && s.history.next == 9
+    assert child.workspace == "D:/Project" && valid_worktree_key(child.tree) && child.tree != "old" && child.log[0].text == "Notes"
+    assert child.log[0].session.is_empty() && request(child, "Codex").session.is_empty()
+    assert !child.unread && !child.pinned && !child.needs_reply && !child.archived
+    assert child.waiting.is_empty() && child.draft.is_empty() && s.pending.len() == 1
+    assert s.history.rooms[0].log[0].session == "old" && s.history.rooms[0].tree == "old"
+}
+
+test "thread operations guard archive and restore the original grouping" {
+    let s = State { path: "", pending: [3], history: History { rooms: [Room { id: 3, pinned: true }] } }
+    test_board_update(mut s, .Archive(3))
+    assert !s.history.rooms[0].archived
+    s.pending.clear()
+    s.history.rooms[0].waiting.push("Codex")
+    test_board_update(mut s, .Archive(3))
+    assert !s.history.rooms[0].archived
+    s.history.rooms[0].waiting.clear()
+    s.history.schedule.entries.push(ScheduledPrompt { due: 5, room: 3, title: "", project: "", tree: "",
+        agent: "Codex", model: "", effort: "", adapter: "", prompt: "Later" })
+    test_board_update(mut s, .Archive(3))
+    assert !s.history.rooms[0].archived
+    s.history.schedule.entries[0].status = "Paused · overdue at startup"
+    test_board_update(mut s, .Archive(3))
+    assert !s.history.rooms[0].archived
+    s.history.schedule.entries[0].status = "Sent"
+    test_board_update(mut s, .Archive(3))
+    assert thread_indices(s, "Archived", "").len() == 1 && thread_indices(s, "Pinned", "").is_empty()
+    test_board_update(mut s, .Restore(3))
+    assert thread_indices(s, "Archived", "").is_empty() && thread_indices(s, "Pinned", "").len() == 1
+}
+
+test "thread operations expose contextual controls and hide a deleted parent link" {
+    let s = State { path: "", history: History { rooms: [Room { id: 3 }, Room { id: 8, parent_id: 3 }] } }
+    let scene = ui.Scene.open<Event>(384, 450.0, 700.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let groups = ui.key("thread-board").child("thread-groups")
+    let actions = groups.child("actions-8")
+    test_board_update(mut s, .Actions(8))
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, thread_board_test_view)
+    for key in ["rename", "fork", "archive", "parent"] { assert scene.control(actions.child(key)) is .Some(_) }
+    let _ = s.history.rooms.remove(0) ?? Room { id: 0 }
+    test_board_update(mut s, .Archive(8))
+    test_board_update(mut s, .Actions(8))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, thread_board_test_view)
+    assert scene.control(actions.child("parent")).is_none()
+    assert scene.control(actions.child("restore")) is .Some(_)
+}

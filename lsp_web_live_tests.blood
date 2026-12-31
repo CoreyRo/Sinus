@@ -1,0 +1,25 @@
+namespace pulse
+
+// Enable only where all three standard VS Code language-server launchers
+// resolve to actual installed servers.
+priv fn live_web_server(extension: str, draft: str) needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    if std.sys.Env.var("SINUS_LIVE_WEB_LSP") != .Some("1") { return }
+    let temp = std.r#test.TempDir.with_prefix("sinus-web-lsp")?
+    defer temp.close_quiet()
+    let root = project_path(temp.path())
+    let file = project_path(temp.join("sample.$extension")?)
+    let disk = if extension == "json" { "{}" } else if extension == "css" { "body {}" } else { "<p>saved</p>" }
+    live_language_server(root, file, disk, draft, draft.len())?
+}
+
+test "installed HTML server changes and reopens an unsaved draft with snippet completions" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { live_web_server("html", "<div ")? }
+}
+
+test "installed CSS server changes and reopens an unsaved draft with snippet completions" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { live_web_server("css", "body { col")? }
+}
+
+test "installed JSON server changes and reopens an unsaved draft with snippet completions" {
+    provide { std.sys.Host, std.tasks.PoolTasks } { live_web_server("json", "[{\"name\":{\"x\":2}}, {")? }
+}

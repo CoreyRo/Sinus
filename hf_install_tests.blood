@@ -1,0 +1,55 @@
+namespace pulse
+
+test "HF installer restricts each redirect and sends bearer only to Hub" {
+    let token = "hf_example"
+    let origin = hf_download_config("https://huggingface.co/org/model/resolve/abc/a.gguf", token)
+    assert origin.contains("header = \"Authorization: Bearer hf_example\"")
+    let signed = "https://cas-bridge.xethub.hf.co/foo?Signature=ab%2Bcd&Expires=8"
+    assert hf_download_config(signed, token) == "url = \"$signed\"\n"
+    for bad in ["http://huggingface.co/a", "https://huggingface.co@other.test/x",
+        "https://huggingface.co.other.test/x", "https://other.test/a",
+        "https://huggingface.co:444/x", "https://huggingface.co/foo\noutput = file",
+        "https://cas-bridge.xethub.hf.co/\"x", "https://huggingface.co\\@other.test/x"] {
+        assert hf_download_config(bad, token).is_empty()
+    }
+    assert hf_download_config("https://huggingface.co/a", "one\ntwo").is_empty()
+}
+
+test "HF installer compares complete SHA256 rows on Linux and Windows" {
+    let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    assert hf_hash_matches(std.bytes.of_str("${digest}  model.gguf\n"), digest)
+    assert hf_hash_matches(std.bytes.of_str("SHA256 hash of model.gguf:\r\n${digest}\r\nCertUtil: OK\r\n"), digest)
+    assert !hf_hash_matches(std.bytes.of_str("${digest}  other.gguf\n"), digest)
+    assert !hf_hash_matches(std.bytes.of_str("x${digest}\n"), digest)
+}
+
+test "HF installer verifies actual file length and digest offline" {
+    provide { std.sys.Host } {
+        let stops = std.sync.Channel.unbounded<u64>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let temp = std.r#test.TempDir.with_prefix("sinus-hf-check")?
+        defer temp.close_quiet()
+        std.sys.Fs.write_atomic(std.path.join(temp.path(), "model.gguf"), "abc")?
+        let tool = if pulse_windows() { pulse_system_tool("certutil") } else { "/usr/bin/sha256sum" }
+        let item = ModelFile { repo: "a/model", size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+        assert hf_verify(temp.path(), item, tool, 1, stops, replies).is_empty()
+        item.size = 2
+        assert hf_verify(temp.path(), item, tool, 1, stops, replies).contains("size differs")
+        item.size = 3
+        item.sha256 = "ca7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert hf_verify(temp.path(), item, tool, 1, stops, replies).contains("SHA-256 mismatch")
+    }
+}
+
+test "HF installer encodes pinned artifact path components" {
+    let item = ModelFile { repo: "owner/model", revision: "1234567890123456789012345678901234567890",
+        file: "folder/name with space.gguf", size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+    assert hf_artifact_url(item) == "https://huggingface.co/owner/model/resolve/1234567890123456789012345678901234567890/folder/name%20with%20space.gguf"
+    item.file = "../name.gguf"
+    assert hf_artifact_url(item).is_empty()
+    item.file = "name.gguf"
+    item.revision = "main"
+    assert hf_artifact_url(item).is_empty()
+}

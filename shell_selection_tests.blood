@@ -1,0 +1,43 @@
+namespace pulse
+
+priv fn shell_select_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .Shell(action) { shell_update(mut s.shell, action) }
+    move cmds
+}
+
+test "terminal selection drags backward across Unicode output and follows pending text after release" {
+    let s = layout_fixture()
+    s.shell = ShellState { id: 9, open: true, active: true, rows: 3, transcript: "one\nA界e\u{301}Z\nfinal", input: "draft" }
+    let scene = ui.Scene.open<Event>(256, 328.0, 460.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, shell_headless_pane)
+    let .Some(rect) = scene.rect_of(ui.key("terminal").child("scrollback-0").child("screen")) else { assert false; return }
+    let x = rect.x + 7.0
+    let y = rect.y + 22.0
+    scene.input_with(mut s, .Down { x: rect.x + 250.0, y: y + 18.0 }, shell_headless_pane, shell_select_event)
+    scene.input_with(mut s, .Move { x, y }, shell_headless_pane, shell_select_event)
+    scene.input_with(mut s, .Up { x, y }, shell_headless_pane, shell_select_event)
+    assert shell_selected_text(s.shell) == "界e\u{301}Z\nfinal"
+    shell_receive(mut s.shell, ShellUpdate { id: 9, text: "new output" })
+    assert shell_selected_text(s.shell) == "界e\u{301}Z\nfinal"
+    scene.input_with(mut s, .Key { key: .Char { ch: 99 }, mods: ui.Mods { cmd: true } }, shell_headless_pane, shell_select_event)
+    assert s.shell.copy_requested && s.shell.input == "draft"
+    shell_update(mut s.shell, .Deselect)
+    assert s.shell.transcript == "new output" && !s.shell.copy_requested && shell_selected_text(s.shell).is_empty()
+}
+
+test "terminal selection stays on grapheme boundaries and clears on paging or running" {
+    let line = "a界e\u{301}z"
+    assert shell_hit(line, 0, 0) == 0 && shell_hit(line, 1, 0) == 1
+    assert shell_hit(line, 2, 0) == 4 && shell_hit(line, 3, 0) == 4
+    assert shell_hit(line, 4, 0) == 7 && shell_hit(line, 99, 0) == line.len()
+    let shell = ShellState { rows: 1, transcript: "earlier\nnow", selection_start: 0, selection_end: 3 }
+    assert shell_selected_text(shell) == "now"
+    shell_update(mut shell, .Page(true))
+    assert shell_selected_text(shell).is_empty()
+    shell.selection_end = 3
+    assert shell_selected_text(shell) == "ear"
+    shell_record(mut shell)
+    assert shell_selected_text(shell).is_empty() && shell.offset == 0
+}

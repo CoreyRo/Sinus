@@ -1,0 +1,51 @@
+namespace pulse
+
+// Decode one segment at a time so an escape cannot introduce a separator.
+priv fn lsp_file_path(uri: str) -> Option<str> {
+    if uri.contains("?") || uri.contains("#") { return .None }
+    if uri.len() < 6 || uri.byte(5) != 47 { return .None }
+    let authority = uri.len() >= 7 && uri.byte(6) == 47
+    let .Ok(start) = try uri.find_from("/", if authority { 7 } else { 5 }) else { return .None }
+    let prefix = std.text.ascii_lower_str(uri[0..start].clone())
+    if prefix != "file:" && prefix != "file://" && prefix != "file://localhost" { return .None }
+    let windows = pulse_windows()
+    let parts = uri[start + 1..uri.len()].clone().split("/")
+    let path = if windows { "" } else { "/" }
+    for i in 0..parts.len() {
+        let part = ""
+        if (try std.url.decode_segment(parts[i], mut part)) is .Err(_) { return .None }
+        if windows && i == 0 {
+            if part.len() != 2 || part.byte(1) != 58 { return .None }
+            let drive = harness_fold(part.byte(0))
+            if drive < 97 || drive > 122 { return .None }
+        } else if !project_component(part, windows) { return .None }
+        if i > 0 { path.push("/") }
+        path.push(part)
+    }
+    if windows && parts.len() < 2 { return .None }
+    .Some(path)
+}
+
+// Edit ranges must land on an actual scalar boundary, including at EOL.
+priv fn lsp_byte_offset(text: str, line: u64, column: u64) -> Option<u64> {
+    let at: u64 = 0
+    let row: u64 = 0
+    while row < line {
+        if at == text.len() { return .None }
+        let c = text.byte(at)
+        at += 1
+        if c == 13 || c == 10 {
+            if c == 13 && at < text.len() && text.byte(at) == 10 { at += 1 }
+            row += 1
+        }
+    }
+    let units: u64 = 0
+    while units < column {
+        if at == text.len() || text.byte(at) == 13 || text.byte(at) == 10 { return .None }
+        let scalar = std.text.decode_char(text, at)
+        units += if scalar.len == 4 { 2 } else { 1 }
+        at += scalar.len
+    }
+    if units != column { return .None }
+    .Some(at)
+}

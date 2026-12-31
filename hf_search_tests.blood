@@ -1,0 +1,57 @@
+namespace pulse
+
+test "Hugging Face search encodes the query and restricts curl to the Hub" {
+    let executable = if pulse_windows() { "D:/Windows/System32/curl.exe" } else { "/usr/bin/curl" }
+    let cmd = hf_catalog_request(executable, " a+b&sort=oops ", "")
+    assert project_path(cmd.cwd) == (if pulse_windows() { "D:/Windows/System32" } else { "/usr/bin" })
+    let env = cmd.env ?? ["unexpected environment inheritance"]
+    if pulse_windows() {
+        assert env.len() == 1 && env[0].replace("\\", "/") == "SystemRoot=D:/Windows"
+    } else { assert env.is_empty() }
+    let args = std.text.join(cmd.args, " ")
+    assert cmd.args[0] == "--disable" && args.contains("--proto =https")
+    assert args.contains("--header @-") && !args.contains("Authorization")
+    assert args.contains("--max-redirs 0") && !args.contains("--location")
+    assert args.contains("https://huggingface.co/api/models?filter=gguf&")
+    assert args.ends_with("&search=a%2Bb%26sort%3Doops")
+    assert std.text.join(hf_catalog_request("curl", "", "org/test.Q").args, " ").ends_with("/api/models/org/test.Q?blobs=true")
+    for repo in ["../bad", "/root", "a//b", "a/b/c", "x/y?q", "a/%2e", "https://evil", "a\\b"] {
+        assert hf_catalog_request("curl", "", repo).args.is_empty()
+    }
+}
+
+test "Hugging Face search accepts safe repository IDs and redacts server failures" {
+    let response = r#"[{"id":"org/model-GGUF","downloads":23},{"id":"../escape"}]"#
+    let found = hf_catalog_response("$response\n200", "")
+    assert found.items.len() == 1 && found.items[0].repo == "org/model-GGUF"
+    assert found.items[0].file.is_empty()
+    for raw in ["[]\n200", "broken\n200", "secret\n403", "secret\n429", "$response\n302"] {
+        let result = hf_catalog_response(raw, "")
+        assert result.items.is_empty() && !result.note.is_empty() && !result.note.contains("secret")
+    }
+}
+
+test "Hugging Face file metadata pins GGUF files to the commit and LFS digest" {
+    let sha = "1234567890abcdef1234567890abcdef12345678"
+    let digest = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    let raw = r#"{"sha":"COMMIT","siblings":[
+        {"rfilename":"README.md","size":52},
+        {"rfilename":"quants/model.Q4.gguf","size":5000000001,"lfs":{"sha256":"DIGEST","size":5000000001}},
+        {"rfilename":"bad.gguf","size":12,"lfs":{"sha256":"bad"}},
+        {"rfilename":"../bad.gguf","size":12,"lfs":{"sha256":"DIGEST"}},
+        {"rfilename":"empty.gguf","size":12}
+    ]}"#.replace("COMMIT", sha).replace("DIGEST", digest)
+    let result = hf_catalog_response("$raw\n200", "org/model")
+    assert result.items.len() == 1
+    let item = result.items[0]
+    assert item.repo == "org/model" && item.file == "quants/model.Q4.gguf"
+    assert item.revision == sha && item.sha256 == digest && item.size == 5000000001
+    assert hf_catalog_response("$raw\n200".replace(sha, "main"), "org/model").items.is_empty()
+}
+
+test "model storage reports license declarations from pinned Hub metadata" {
+    assert hf_declared_license(r#"{"cardData":{"license":"apache-2.0"}}"#) == "apache-2.0"
+    assert hf_declared_license(r#"{"cardData":{"license":["mit","apache-2.0"]}}"#) == "mit, apache-2.0"
+    assert hf_declared_license(r#"{"cardData":{"license":"notice\nunsafe"}}"#).is_empty()
+    assert hf_declared_license("{}").is_empty()
+}

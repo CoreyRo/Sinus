@@ -1,0 +1,68 @@
+namespace pulse
+
+// Opt in with PULSE_LIVE_CLANGD=1. No server command is executed. A typed
+// diagnostic must yield a declarative edit that passes the normal review.
+test "Rename installed clangd offers an unsaved UTF16 typo fix with guarded preview apply and undo" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("PULSE_LIVE_CLANGD") != .Some("1") { return }
+        let tmp = std.r#test.TempDir.with_prefix("pulse-typo-review")?
+        defer tmp.close_quiet()
+        let root = project_path(tmp.path())
+        let file = project_path(tmp.join("diagnostic.cpp")?)
+        let on_disk = "int main() { return 0; }\r\n"
+        let draft = "int local_count = 3;\r\nint main() { /* 🧪 */ return local_cout; }\r\n"
+        let expected = draft.replace("local_cout", "local_count")
+        std.sys.Fs.write_atomic(file, on_disk)?
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let first = draft.find("local_cout")?
+        let cmd = LspCommand { session: 3, request: 12, version: 1, action: "sync",
+            root: root.clone(), file: file.clone(), text: draft.clone(), offset: first+10, anchor: first }
+        assert commands.try_send(cmd.clone()).is_ok()
+        let raw = ""
+        let failure = ""
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now() + 30000000000
+            while std.sys.Clock.now() < deadline && raw.is_empty() {
+                let .Ok(reply) = updates.recv_timeout(100000000) else { continue }
+                if !reply.text.is_empty() { failure = reply.text.clone(); break }
+                if reply.action == "diagnostics" && cmd.action == "sync" && reply.raw.contains("local_cout") {
+                    let .Ok(params) = try std.json.Cursor.new(reply.raw).field("params") else { continue }
+                    let .Ok(diagnostics) = try params.field("diagnostics") else { continue }
+                    let .Ok(bytes) = try diagnostics.raw() else { continue }
+                    cmd.diagnostics = std.text.from_utf8_slice(bytes) ?? "[]"
+                    cmd.action = "codeAction"
+                    cmd.request = 13
+                    let _ = commands.try_send(cmd.clone())
+                } else if reply.request == 13 && reply.action == "codeAction" { raw = reply.raw.clone() }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        if !failure.is_empty() { std.sys.Stdio.eprintln(failure) }
+        assert failure.is_empty() && !raw.is_empty()
+        let actions = intel_actions(raw)
+        let s = layout_fixture()
+        s.studio = Studio { open: true, root, tabs: [source_buffer(file, draft)] }
+        s.studio.tabs[0].original = on_disk.clone()
+        s.studio.tabs[0].dirty = true
+        s.intel.opened = [CompatDocument { file: file.clone(), text: draft.clone(), version: 1 }]
+        for action in actions {
+            if !action.edit.contains("local_count") { continue }
+            s.intel.actions = [action.clone()]
+            intel_event(mut s, "applyAction", "0")
+            if s.refactor.plan.len() == 1 && s.refactor.plan[0].edit.content == expected { break }
+        }
+        if s.refactor.plan.is_empty() { std.sys.Stdio.eprintln(raw) }
+        assert s.panel == "Refactor" && s.refactor.plan.len() == 1 && buffer_text(s.studio.tabs[0]) == draft
+        assert s.refactor.plan[0].edit.content == expected && std.sys.Fs.read_text(file)? == on_disk
+        refactor_dispatch(mut s, .Accept)
+        assert buffer_text(s.studio.tabs[0]) == expected && s.studio.tabs[0].dirty && s.refactor.undo.len() == 1
+        refactor_dispatch(mut s, .Undo)
+        assert buffer_text(s.studio.tabs[0]) == draft && s.studio.tabs[0].dirty && s.refactor.undo.is_empty()
+        assert std.sys.Fs.read_text(file)? == on_disk
+    }
+}

@@ -1,0 +1,154 @@
+namespace pulse
+
+pub struct AgentLog {
+    path: str = ""
+    session: u64 = 0
+    sequence: u64 = 0
+    dropped: u64 = 0
+}
+
+@derive(std.Json)
+priv struct AgentLogRecord {
+    timestamp_unix_s: u64
+    session: u64
+    sequence: u64
+    component: str
+    event: str
+    result: str
+    correlation_id: u64
+    duration_ms: u64
+    run_id: u64 = 0
+    dropped_before: u64 = 0
+}
+
+priv struct AgentLogQuery {
+    limit: u64 = 30
+    event: str = ""
+    result: str = ""
+    room: Option<u64> = .None
+    run: Option<u64> = .None
+    session: Option<u64> = .None
+}
+
+priv const AGENT_LOG_LIMIT: u64 = 1048576
+
+priv fn agent_log_configured(folder: str) -> AgentLog needs { std.sys.Env, std.sys.Clock } {
+    if std.sys.Env.var_non_empty("SINUS_AGENT_LOG") == .Some("0") { return AgentLog {} }
+    agent_log_open(folder)
+}
+
+priv fn agent_log_open(folder: str) -> AgentLog needs { std.sys.Clock } {
+    if folder.is_empty() { return AgentLog {} }
+    AgentLog { path: std.path.join(folder, "events.jsonl"), session: std.sys.Clock.now() }
+}
+
+priv fn agent_log_component(code: str) -> bool {
+    match code {
+        "app" | "chat" | "codex" | "claude" | "grok" | "cursor" | "copilot" | "devin" |
+        "opencode" | "pi" | "custom" | "aorta" | "lsp" | "git" | "github" | "extensions" |
+        "editor" | "terminal" | "debugger" | "workspace" | "help" | "scheduler" |
+        "ollama" | "models" | "dictation" => true,
+        _ => false,
+    }
+}
+
+priv fn agent_log_kind(event: str) -> bool {
+    match event {
+        "startup" | "shutdown" | "load" | "save" | "recovery" | "turn" | "request" |
+        "sync" | "rename" | "review" | "launch" | "session" | "edit" | "write" | "read" |
+        "install" | "command" | "diagnostics" | "schedule" | "credentials" | "model" | "usage" => true,
+        _ => false,
+    }
+}
+
+priv fn agent_log_result(result: str) -> bool {
+    match result {
+        "ok" | "started" | "queued" | "failed" | "rejected" | "cancelled" | "timeout" |
+        "disconnected" | "missing" | "conflict" | "closed" | "accepted" | "declined" => true,
+        _ => false,
+    }
+}
+
+priv fn agent_log_codes(component: str, event: str, result: str) -> bool {
+    agent_log_component(component) && agent_log_kind(event) && agent_log_result(result)
+}
+
+// The sibling lock serializes rotation and appends across Sinus processes.
+// Contention and filesystem failures drop only the diagnostic.
+priv fn agent_log_append(path: str, line: str) -> bool needs { std.sys.Fs } {
+    let .Ok(candidate) = try std.sys.Fs.try_lock_path(path) else { return false }
+    let .Some(lock) = candidate else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    if (try std.sys.Fs.lstat(path)) is .Ok(info) {
+        if info.kind != .File || info.nlink > 1 || info.len > AGENT_LOG_LIMIT { return false }
+        if info.len > AGENT_LOG_LIMIT - line.len() {
+            if (try std.sys.Fs.rename(path, "$path.1")).is_err() { return false }
+        }
+    }
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, 384) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
+    if info.kind != .File || info.nlink > 1 || info.len > AGENT_LOG_LIMIT - line.len() { return false }
+    let written = std.sys.Fs.write_at(fd, info.len, line) ?? 0
+    if written != line.len() {
+        std.sys.Fs.truncate(fd, info.len) ?? ()
+        return false
+    }
+    true
+}
+
+priv fn agent_log_event(mut log: AgentLog, component: str, event: str, result: str,
+    correlation_id: u64 = 0, duration_ms: u64 = 0, run_id: u64 = 0) needs { std.sys.Clock, std.sys.Fs } {
+    let code = if component == "artery" { "aorta" } else { component.clone() }
+    if log.path.is_empty() || !agent_log_codes(code, event, result) { return }
+    let next = log.sequence + 1
+    let record = AgentLogRecord { timestamp_unix_s: pulse_seconds(), session: log.session,
+        sequence: next, component: move code, event: event.clone(), result: result.clone(),
+        correlation_id, duration_ms, run_id, dropped_before: log.dropped }
+    if agent_log_append(log.path, "${std.json.encode(record)}\n") {
+        log.sequence = next
+        log.dropped = 0
+    } else {
+        log.dropped += 1
+    }
+}
+
+priv fn agent_log_matches(record: AgentLogRecord, component: str, query: AgentLogQuery) -> bool {
+    if !component.is_empty() && record.component != component { return false }
+    if !query.event.is_empty() && record.event != query.event { return false }
+    if !query.result.is_empty() && record.result != query.result { return false }
+    if query.room is .Some(id) && record.correlation_id != id { return false }
+    if query.run is .Some(run) && record.run_id != run { return false }
+    if query.session is .Some(session) && record.session != session { return false }
+    agent_log_codes(record.component, record.event, record.result)
+}
+
+// Collect newest first, then put matching records back in chronological order.
+// Decode and re-encode so unexpected fields on disk can never enter the output.
+priv fn agent_log_tail(folder: str, component: str, query: AgentLogQuery = AgentLogQuery {}) -> str needs { std.sys.Fs } {
+    if folder.is_empty() || (!component.is_empty() && !agent_log_component(component)) { return "" }
+    let rows: Vec<str> = []
+    for name in ["events.jsonl", "events.jsonl.1"] {
+        let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(folder, name), AGENT_LOG_LIMIT) else { continue }
+        let end = raw.len()
+        while end > 0 && rows.len() < query.limit {
+            let start = end
+            while start > 0 && raw.byte(start - 1) != 10 { start -= 1 }
+            if end - start > 0 && end - start <= 512 {
+                let line = raw.to_str_range(start, end) ?? ""
+                if (try std.json.decode<AgentLogRecord>(line)) is .Ok(record) {
+                    if record.component == "artery" { record.component = "aorta" }
+                    if agent_log_matches(record, component, query) {
+                        rows.push(std.json.encode(record))
+                    }
+                }
+            }
+            if start == 0 { break }
+            end = start - 1
+        }
+        if rows.len() == query.limit { break }
+    }
+    if rows.is_empty() { return "" }
+    rows.reverse()
+    "${std.text.join(rows, "\n")}\n"
+}

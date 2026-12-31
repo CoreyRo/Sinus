@@ -1,0 +1,20 @@
+namespace pulse
+
+test "registry lifecycle guidance distinguishes local remote and dual distribution without exposing headers" {
+    let catalog = Catalog {}
+    let payload = r#"{"servers":[{"server":{"name":"example/host","remotes":[{"type":"streamable-http","headers":[{"name":"Authorization","value":"fixture-private"}]}]}},{"server":{"name":"example/local","packages":[{"registryType":"npm"}]}},{"server":{"name":"example/both","remotes":[{}],"packages":[{}]}},{"server":{"name":"example/unspecified"}}]}"#
+    catalog_connectors(mut catalog, payload)
+    assert catalog.items.len() == 4 && catalog.missing.is_empty()
+    assert catalog.items[0].auth.contains("Register the hosted endpoint")
+    assert catalog.items[1].auth.contains("install the server package")
+    assert catalog.items[2].auth.contains("Choose a hosted endpoint")
+    assert catalog.items[3].auth.contains("setup method")
+    for item in catalog.items { assert item.auth.contains("tool approval, invocation and removal") && !item.auth.contains("fixture-private") }
+}
+
+test "Open VSX later page accepts the registry zero offset sentinel and rejects different nonzero offsets" {
+    let item = market_fixture()
+    let page = market_parse("{\"extensions\":[$item],\"offset\":0,\"totalSize\":76}", 30)
+    assert page.rows.len() == 1 && page.offset == 30 && page.more
+    assert market_parse("{\"extensions\":[$item],\"offset\":60,\"totalSize\":76}", 30).rows.is_empty()
+}

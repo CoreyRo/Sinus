@@ -1,0 +1,97 @@
+namespace pulse
+
+priv struct ChangedLine {
+    added: bool
+    number: u64
+    preview: str
+}
+
+priv fn changed_line(added: bool, index: u64, line: str) -> ChangedLine {
+    let end = line.floor_char_boundary(std.num.min(240, line.len()))
+    let preview = if line.is_empty() { "⟨empty line⟩" }
+        else if end < line.len() { "${line[0..end]}…" } else { line.clone() }
+    ChangedLine { added, number: index + 1, preview: move preview }
+}
+
+// Trim the common tail, then look for the closest matching line within
+// 16 edits. Larger unmatched regions fall back to paired replacements.
+priv fn changed_lines(b: Buffer) -> Vec<ChangedLine> {
+    let rows: Vec<ChangedLine> = []
+    let current = buffer_text(b)
+    if current == b.original { return rows }
+    let old: Vec<str> = if b.original.is_empty() { [] } else { serum.source_lines(b.original) }
+    let new: Vec<str> = if current.is_empty() { [] } else { serum.source_lines(current) }
+    let a = old.len()
+    let z = new.len()
+    while a > 0 && z > 0 && old[a-1] == new[z-1] {
+        a = a - 1
+        z = z - 1
+    }
+    let i: u64 = 0
+    let j: u64 = 0
+    while (i < a || j < z) && rows.len() < 101 {
+        if i < a && j < z && old[i] == new[j] {
+            i = i + 1
+            j = j + 1
+            continue
+        }
+        let remove = std.num.min(a - i, 1)
+        let add = std.num.min(z - j, 1)
+        if i < a && j < z {
+            let found = false
+            for distance in 1..17 {
+                for left in 0..(distance + 1) {
+                    let right = distance - left
+                    if i + left < a && j + right < z && old[i + left] == new[j + right] {
+                        remove = left
+                        add = right
+                        found = true
+                        break
+                    }
+                }
+                if found { break }
+            }
+        }
+        for n in i..(i + remove) {
+            rows.push(changed_line(false, n, old[n]))
+            if rows.len() == 101 { return rows }
+        }
+        for n in j..(j + add) {
+            rows.push(changed_line(true, n, new[n]))
+            if rows.len() == 101 { return rows }
+        }
+        i = i + remove
+        j = j + add
+    }
+    rows
+}
+
+priv fn blood_diff_row(pa: Palette, mut v: ui.View<Event>, key: str, added: bool, content: str) {
+    let background = v.style(ui.Style { bg: .Some(ink(if added { 0x192017 } else { 0x261215 })) })
+    v.row(key, ui.Box { style: background, w: .Fill, gap: 4.0 }) { mut v =>
+        let marker = v.style(ui.Style { font: ui.Font.aligned(13.0, 18, .Center),
+            color: .Some(ink(if added { pa.green } else { pa.accent })) })
+        v.text_box("mark", if added { "+" } else { "-" }, .Fixed { pt: 20.0 }, .Hug, marker)
+        let body = v.style(ui.Style { font: ui.Font.sized(13.0, 18), color: .Some(ink(pa.text)) })
+        v.text_box("content", content, .Fill, .Hug, body)
+    }
+}
+
+priv fn changes_view(pa: Palette, b: Buffer, mut v: ui.View<Event>) {
+    let rows = changed_lines(b)
+    v.scroll("changes-${b.path}", ui.Box { h: .Fill, gap: if pa.blood { 0.0 } else { 3.0 } }) { mut v =>
+        if rows.is_empty() { caption(pa, mut v, "clean", "No unsaved changes", 13.0, pa.muted) }
+        for i in 0..std.num.min(rows.len(), 100) {
+            let row = rows[i]
+            if pa.blood {
+                blood_diff_row(pa, mut v, "change-$i", row.added, "${row.number}   ${row.preview}")
+                continue
+            }
+            let mark = if row.added { "+" } else { "−" }
+            let color = if row.added { pa.green } else { pa.warning }
+            let style = v.style(ui.Style { font: ui.Font.sized(13.0, 18), color: .Some(ink(color)) })
+            v.text_box("change-$i", "$mark ${row.number}   ${row.preview}", .Fill, .Hug, style)
+        }
+        if rows.len() > 100 { caption(pa, mut v, "limit", "Showing first 100 changed lines", 12.0, pa.muted) }
+    }
+}

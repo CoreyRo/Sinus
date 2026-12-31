@@ -1,0 +1,50 @@
+namespace cyclops.html
+
+fn example(html: str, events: Vec<str>) -> Reply {
+    let raw = std.json.encode(Request { version: 1, kind: "panel", entry: "panel.html", source: html.clone(), events: events.clone() })
+    std.json.decode<Reply>(render(raw)) ?? Reply {}
+}
+
+test "Cyclops local panel consumes real tag tokens, Unicode and encoded script as inert text" {
+    let result = example("<H1>News &amp; notes</h1><p>Ω界 &#x1f680; &lt;script&gt; &quot;x&quot;</p>", [])
+    assert result.ok && result.nodes.len() == 2
+    assert result.nodes[0].tag == "heading" && result.nodes[0].text == "News & notes"
+    assert result.nodes[1].tag == "text" && result.nodes[1].text == "Ω界 🚀 <script> \"x\""
+    assert result.nodes[1].id.is_empty() && result.nodes[1].action.is_empty()
+}
+
+test "Cyclops disclosure replays only visible actions and refuses hidden or unknown buttons" {
+    let panel = "<button id=open aria-controls=info>More</button><div id=info hidden><p>Private details</p><button id=check>Apply</button></div>"
+    let initial = example(panel, [])
+    assert initial.ok && initial.nodes.len() == 1 && initial.nodes[0].text == "More [off]"
+    assert initial.nodes[0].action == "open" && initial.nodes[0].id == "open"
+    let shown = example(panel, ["open", "check"])
+    assert shown.ok && shown.nodes.len() == 3 && shown.nodes[1].text == "Private details" && shown.nodes[2].text == "Apply [on]"
+    let hidden = example(panel, ["open", "check", "open"])
+    assert hidden.ok && hidden.nodes.len() == 1 && hidden.nodes[0].text == "More [off]"
+    assert !example(panel, ["check"]).ok && !example(panel, ["unknown"]).ok
+    assert !example(panel, ["open", "open", "check"]).ok && !example(panel, ["info"]).ok
+    assert !example(panel, ["open", "command:run"]).ok && !example(panel, Vec.filled<str>(33, "open")).ok
+}
+
+test "Cyclops local panel rejects active resources and malformed or ambiguous capabilities" {
+    for html in ["<script>bad()</script>", "<sCript/>", "<a href='file:///a'>a</a>", "<x>unknown</x>",
+        "<img src='https://example.invalid'/>", "<section style='color:red'>bad</section>", "<iframe></iframe>",
+        "<form></form>", "<button id=a onclick='go()'>go</button>", "<button id=a><p>x</p></button>",
+        "<button id=a ID=b>ambiguous</button>", "<button id=a></button>", "<button>missing</button>", "<button id=a>A</button><p id=a>dup</p>",
+        "<button id=a aria-controls=missing>go</button>", "<div id=d><button id=a aria-controls=d>loop</button></div>",
+        "<button id='bad token'>bad</button>", "<p>unclosed", "<p>mismatch</b>", "<p>one</p><script",
+        "<body><p>hi</p></body><img", "<p>bad &#1;</p>", "<p>a\u{202e}b</p>", "<p>bad\u{0}</p>"] {
+        assert !example(html, []).ok
+    }
+}
+
+test "Cyclops local panel bounds pages and refuses JavaScript manifests and path traversal" {
+    assert example("x".repeat(8192), []).ok && !example("x".repeat(8193), []).ok
+    assert example("<p>x</p>".repeat(128), []).ok && !example("<p>x</p>".repeat(129), []).ok
+    assert !example("<div>".repeat(25), []).ok
+    for name in ["", ".", "../a", "/test", "https://other", "C:/tmp", "a/../q", "x//y", "a".repeat(257)] { assert !virtual_entry(name) }
+    let bad = std.json.encode(Request { version: 1, kind: "manifest", entry: "browser.js", source: "<p>unreviewed</p>", events: [] })
+    assert render(bad).contains("\"ok\":false")
+    assert render("not json").contains("\"ok\":false")
+}

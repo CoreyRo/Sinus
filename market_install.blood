@@ -1,0 +1,136 @@
+namespace pulse
+
+pub struct MarketInstall { folder: str = "", status: str = "", id: str = "", version: str = "" }
+
+priv fn market_key(id: str, version: str) -> str {
+    std.text.ascii_lower_str("vsix-${id}@${version}")
+}
+
+priv fn market_metadata(root: str) -> Option<VscodeMetadata> needs { std.sys.Fs } {
+    let .Some(raw) = vscode_read(root, "package.json", 262144) else { return .None }
+    let .Ok(meta) = try std.json.decode<VscodeMetadata>(jsonc_clean(raw)) else { return .None }
+    if !market_token(meta.publisher, false) || !market_token(meta.name, false) || !market_token(meta.version, true) { return .None }
+    .Some(move meta)
+}
+
+priv fn market_installed(folder: str) -> Vec<MarketInstall> needs { std.sys.Fs } {
+    let root = project_path(std.path.join(folder, "open-vsx"))
+    let rows: Vec<MarketInstall> = []
+    if !project_allowed(root, root, true) { return rows }
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if entry.kind != .Dir || !entry.name.starts_with("vsix-") { continue }
+        let path = "$root/${entry.name}"
+        if !project_allowed(root, path, true) { continue }
+        let .Some(meta) = market_metadata(path) else { continue }
+        let id = "${meta.publisher}.${meta.name}"
+        if entry.name == market_key(id, meta.version) {
+            rows.push(MarketInstall { folder: path.clone(), id, version: meta.version.clone() })
+        }
+    }
+    rows
+}
+
+priv fn market_matches(folder: str, pkg: MarketInstall) -> bool needs { std.sys.Fs } {
+    let base = project_path(folder)
+    let key = market_key(pkg.id, pkg.version)
+    if !project_file_name(key) || pkg.folder != "$base/open-vsx/$key" || !project_allowed(base, pkg.folder, true) { return false }
+    let .Some(meta) = market_metadata(pkg.folder) else { return false }
+    pkg.id == "${meta.publisher}.${meta.name}" && pkg.version == meta.version
+}
+
+priv fn market_uninstall(folder: str, pkg: MarketInstall) -> str needs { std.sys.Fs } {
+    if !market_matches(folder, pkg) { return "Package changed or unavailable. Refresh Installed and review again." }
+    let active = market_current(folder, pkg)
+    if (try std.sys.Fs.remove_tree(pkg.folder)).is_err() { return "Could not fully remove ${pkg.folder}. Check file permissions." }
+    if active is .Some(current) {
+        if current.version == pkg.version {
+            let dir = market_conversion(folder, pkg.id)
+            if (vscode_read(dir, "plasma.json", 65536) ?? "") != std.json.encode(current) ||
+                (try std.sys.Fs.remove("$dir/plasma.json")).is_err() {
+                return "Removed the source folder. The converted manifest could not be safely removed."
+            }
+            // A nonrecursive remove preserves any unrelated files in this directory.
+            if (try std.sys.Fs.remove(dir)).is_err() { return "Uninstalled ${pkg.id} v${pkg.version}. The conversion folder was retained." }
+        }
+    }
+    "Uninstalled ${pkg.id} v${pkg.version}."
+}
+
+// Ignore ZIP permissions. Accept only ordinary files and empty directory records.
+// Validate the whole archive, including metadata outside the extension subtree.
+priv fn market_safe_entry(path: str, attrs: u32, size: u64) -> bool {
+    let kind = attrs & 0xf0000000u32
+    let dir = path.ends_with("/")
+    if (attrs & 0x400u32) != 0 || path.is_empty() || path.len() > 512 { return false }
+    if dir {
+        if size != 0 || kind != 0 && kind != 0x40000000u32 { return false }
+    } else if (attrs & 16) != 0 || kind != 0 && kind != 0x80000000u32 { return false }
+    let name = if dir { path[0..path.len() - 1].clone() } else { path.clone() }
+    let parts = name.split("/")
+    if parts.len() > 32 { return false }
+    for part in parts { if !project_file_name(part) { return false } }
+    true
+}
+
+priv fn market_extract(bytes: [u8], stage: str, item: MarketItem) -> bool needs { std.sys.Fs } {
+    let limits = zip.Options {
+        max_entries: 8192, max_archive_bytes: 33554432, max_entry_bytes: 16777216,
+        max_inflated_bytes: 134217728, max_inflate_bytes: 16777216
+    }
+    let .Ok(archive) = try zip.Archive.from_bytes_with(bytes, limits) else { return false }
+    if archive.find("extension/package.json").is_none() { return false }
+    for entry in archive.entries() {
+        if !market_safe_entry(entry.path, entry.external_attrs, entry.uncompressed_size) { return false }
+        if entry.path == "extension/package.json" && entry.uncompressed_size > 262144 { return false }
+    }
+    let root = "$stage/extension"
+    if (try std.sys.Fs.create_dir_mode(root, 448)).is_err() || !project_allowed(stage, root, true) { return false }
+    for entry in archive.entries() {
+        if !entry.path.starts_with("extension/") || entry.path.ends_with("/") { continue }
+        let path = "$stage/${entry.path}"
+        let .Ok(parent) = try std.path.parent(path) else { return false }
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() || !project_allowed(root, project_path(parent), true) { return false }
+        let .Ok(data) = try archive.bytes(entry.path, limits) else { return false }
+        let .Ok(fd) = try std.sys.Fs.open(path, .CreateNew) else { return false }
+        let written = try std.sys.Fs.write_all(fd, data)
+        let closed = try std.sys.Fs.close(move fd)
+        if written.is_err() || closed.is_err() { return false }
+    }
+    let .Some(meta) = market_metadata(root) else { return false }
+    harness_equal(meta.publisher, item.publisher) && harness_equal(meta.name, item.name) && meta.version == item.version
+}
+
+priv fn market_publish(bytes: [u8], stage: str, dest: str, item: MarketItem) -> MarketInstall needs { std.sys.Fs } {
+    if !market_extract(bytes, stage, item) {
+        return MarketInstall { status: "Invalid, unsafe or oversized VSIX, mismatched manifest, or extraction failed." }
+    }
+    if (try std.sys.Fs.lstat(dest)).is_ok() || (try std.sys.Fs.rename("$stage/extension", dest)).is_err() {
+        return MarketInstall { status: "Could not publish this version. Existing installs are preserved." }
+    }
+    MarketInstall { folder: dest.clone(), status: "Installed locally. No extension code has run.", id: item.id.clone(), version: item.version.clone() }
+}
+
+priv fn market_install(folder: str, curl: str, item: MarketItem) -> MarketInstall needs { std.sys.Fs, std.sys.Process } {
+    let key = market_key(item.id, item.version)
+    if !market_valid_download(item) || !project_file_name(key) || !std.path.OsPath.from_str(curl).is_absolute() {
+        return MarketInstall { status: "Invalid Open VSX release or system download tool." }
+    }
+    let base = project_path(folder)
+    let root = "$base/open-vsx"
+    let failure = MarketInstall { status: "Cannot access the private Open VSX folder." }
+    if !project_allowed(base, base, true) { return failure }
+    if !(std.sys.Fs.exists(root) ?? false) { let _ = (try std.sys.Fs.create_dir_mode(root, 448)).ok() }
+    if !project_allowed(base, root, true) { return failure }
+    let dest = "$root/$key"
+    if (try std.sys.Fs.lstat(dest)).is_ok() { return MarketInstall { status: "Version already present. See Installed." } }
+    let .Ok(temp) = try std.r#test.TempDir.new_in(root, "download") else { return failure }
+    defer temp.close_quiet()
+    let stage = project_path(temp.path())
+    if !project_allowed(root, stage, true) { return failure }
+    if nerd_run(curl, ["--disable", "--fail", "--silent", "--show-error", "--location", "--max-redirs", "4", "--proto", "=https", "--proto-redir", "=https", "--max-time", "90", "--max-filesize", "33554432", "--output", "package.vsix", item.download_url.clone()], stage).is_none() {
+        return MarketInstall { status: "VSIX download failed or exceeded 32 MiB." }
+    }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow("$stage/package.vsix", 33554432) else { return failure }
+    market_publish(bytes, stage, dest, item)
+}
+

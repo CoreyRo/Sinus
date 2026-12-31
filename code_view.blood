@@ -1,0 +1,176 @@
+namespace pulse
+
+priv fn code_range(b: Buffer) -> (u64, u64) {
+    code_page_range(b.lines.len(), b.page, b.anchor, b.located)
+}
+
+priv fn code_page_range(count: u64, page: u64, anchor: u64, located: bool) -> (u64, u64) {
+    let top = page * 100
+    let end = std.num.min(top + 100, count)
+    let first = if located && anchor >= top && anchor < end { anchor } else { top }
+    (first, end)
+}
+
+priv fn split_code_range(ed: Studio, b: Buffer, same_peer: bool) -> (u64, u64) {
+    if !same_peer { return code_range(b) }
+    let page = std.num.min(ed.split_view.page, (b.lines.len()-1)/100)
+    code_page_range(b.lines.len(), page, ed.split_view.anchor, ed.split_view.located)
+}
+
+priv fn code_metrics(p: Preferences) -> (f32, f32, f32, f32) {
+    let size = p.font_size.to_f32()
+    let pad: f32 = if p.compact { 0.0 } else { 2.0 }
+    (size, pad, size + 5.0 + pad * 2.0, (size - 2.0) * 4.0)
+}
+
+priv fn code_gutter(pa: Palette, ed: Studio, b: Buffer, i: u64, p: Preferences, mut v: ui.View<Event>, side: Option<bool> = .None, same_peer: bool = false) {
+    let (size, _, height, width) = code_metrics(p)
+    let number = i + 1
+    let stopped = ed.debug_line == number && project_path(ed.debug_path) == project_path(b.path)
+    let marked = dap_lines(ed.breakpoints, b.path).contains(number)
+    if diagnostic_at(ed, b.path, i) is .Some(index) {
+        let d = ed.diagnostics[index]
+        let tint = match d.severity { 1 => pa.warning, 2 => pa.yellow, 3 => pa.blue, _ => pa.muted }
+        let indicator = v.style(ui.Style { color: .Some(ink(tint)), hover_bg: .Some(ink(pa.hover)), font: ui.Font.aligned(size, 18, .Center) })
+        let glyph = match d.severity { 1 => "×", 2 => "!", 3 => "i", _ => "?" }
+        v.button_box("diagnostic", glyph, .Fixed { pt: 14.0 }, .Fixed { pt: height }, indicator, .Intel("diagnostic", "$index"))
+        let label = diagnostic_label(d)
+        v.describe_label(label)
+        hover_help(mut v, "${d.message}  (column ${d.column + 1})", false)
+    } else if !ed.diagnostics.is_empty() {
+        v.spacer("no-diagnostic", .Fixed { pt: 14.0 }, .Fixed { pt: height })
+    }
+    let current = p.highlight && i == (if same_peer { ed.split_view.caret } else { b.caret })
+    let color = if stopped { pa.yellow } else if marked { pa.warning } else if current { pa.accent } else { pa.muted }
+    let style = v.style(ui.Style { color: .Some(ink(color)), hover_bg: .Some(ink(pa.hover)), font: ui.Font.aligned(size - 2.0, 18, .Right) })
+    let mark = if stopped && marked { "▶●" } else if stopped { "▶" } else if marked { "●" } else { "" }
+    let label = if p.numbers { "$mark $number" } else if mark.is_empty() { "·" } else { mark.clone() }
+    let click = if side is .Some(right) { Event.PaneBreakpoint(right, number) } else { Event.Breakpoint(number) }
+    v.button_box("breakpoint", label, .Fixed { pt: if p.numbers { width + 14.0 } else { 24.0 } }, .Fixed { pt: height }, style, move click)
+    v.describe_click_label(if marked { "Remove breakpoint on line $number" } else { "Add breakpoint on line $number" })
+}
+
+priv fn code_view(pa: Palette, b: Buffer, ed: Studio, p: Preferences, width: f32, mut v: ui.View<Event>, side: Option<bool> = .None) {
+    let inactive = if side is .Some(right) { right != ed.split_right } else { false }
+    let same_peer = inactive && b.path == ed.tabs[ed.active].path
+    let page = if same_peer { std.num.min(ed.split_view.page, (b.lines.len()-1)/100) } else { b.page }
+    let (first, end) = split_code_range(ed, b, same_peer)
+    let (plan, snapshot) = inline_merge_plan(b)
+    if !plan.hunks.is_empty() || !b.merge_undo.is_empty() || !b.merge_redo.is_empty() {
+        v.col("merge-toolbar", ui.Box { gap: 3.0 }) { mut v =>
+            if !plan.hunks.is_empty() { button(pa, mut v, "open-merge", "Resolve in Merge Editor", pa.control, pa.title, .Merge(.Open(b.path.clone()))) }
+            if !b.merge_undo.is_empty() || !b.merge_redo.is_empty() {
+                v.row("history", ui.Box.row(4.0)) { mut v =>
+                    if !b.merge_undo.is_empty() { button(pa, mut v, "undo-merge", "Undo merge change", pa.surface, pa.text, .Merge(.BufferUndo(b.path.clone()))) }
+                    if !b.merge_redo.is_empty() { button(pa, mut v, "redo-merge", "Redo merge change", pa.surface, pa.text, .Merge(.BufferRedo(b.path.clone()))) }
+                }
+            }
+        }
+    }
+    v.row("source-area", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+        if !inactive && ed.preview { syntax_view(pa, b, p, ed, true, mut v) }
+        else { editable_source(pa, b, ed, p, first, end, side, same_peer, plan, snapshot, width - 51.0, mut v) }
+        minimap(pa, ed, b, mut v, side)
+    }
+    if p.show_whitespace && (inactive || !ed.preview) {
+        let caret = if same_peer { ed.split_view.caret } else { b.caret }
+        if caret < b.lines.len() {
+            let summary = whitespace_summary(b.lines[caret].value)
+            caption(pa, mut v, "whitespace", "Line ${caret+1} · $summary", 12.0, pa.muted)
+        }
+    }
+    v.row("range", ui.Box.row(8.0)) { mut v =>
+        caption(pa, mut v, "count", "${first+1}–$end of ${b.lines.len()} lines", 12.0, pa.muted)
+        if first > page * 100 { button(pa, mut v, "top", "Page top", pa.surface, pa.text, split_edit_event(side, .Page(page))) }
+        if page > 0 { button(pa, mut v, "prev", "Previous", pa.surface, pa.text, split_edit_event(side, .Page(page-1))) }
+        if end < b.lines.len() { button(pa, mut v, "next", "Next", pa.surface, pa.text, split_edit_event(side, .Page(page+1))) }
+    }
+}
+
+priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, first: u64, end: u64, side: Option<bool>, same_peer: bool, plan: serum.MergePlan, snapshot: str, width: f32, mut v: ui.View<Event>) {
+    let (size, pad, height, _) = code_metrics(p)
+    let tokens = syntax_page(b, first, end)
+    let themed = syntax_language_palette(pa, b.path)
+    let provider = syntax_provider_current(p, ed, b)
+    let search = ui.key("workspace").child("screen").child("ide").child("files").child("content")
+    let finding = ed.tool == "Find" && (ed.last_source_focus == search.child("search") ||
+        ed.last_source_focus == search.child("replacement"))
+    let active_bg = if pa.blood { pa.surface } else { pa.selected }
+    let field_bg = if p.highlight { active_bg } else { pa.bg }
+    let clear_style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()),
+        caret_ink: .Some(ink(syntax_field_ink(pa.bg, pa.bg))), font: ui.Font.sized(size, 18), pad: ui.Insets.xy(4.0, pad) })
+    let selected = v.style(ui.Style { bg: .Some(ink(active_bg)) })
+    let clipped = v.style(ui.Style { clip_children: true })
+    let indent = editor_indent(p, b.path)
+    let parent = v.scope_id()
+    v.scroll("source-${b.path}-$first", ui.Box { h: .Fill }) { mut v =>
+        let h: u64 = 0
+        for i in first..end {
+            let line = b.lines[i].clone()
+            if same_peer {
+                let sel = ed.split_view.selections.lookup(i) ?? PaneSelection {}
+                line.select(sel.anchor, sel.caret)
+            }
+            let current = i == (if same_peer { ed.split_view.caret } else { b.caret })
+            let line_height: ui.Sizing = if p.soft_wrap { .Hug } else { .Fixed { pt: height } }
+            let row = ui.Box { h: line_height, gap: 6.0 }
+            let row_bg = if current { field_bg } else { pa.bg }
+            if p.highlight && current { row.style = selected }
+            while h < plan.hunks.len() && plan.hunks[h].end_line < i { h += 1 }
+            if h < plan.hunks.len() && i >= plan.hunks[h].start_line {
+                let hunk = plan.hunks[h]
+                if i == std.num.max(first, hunk.start_line) {
+                    inline_merge_actions(pa, b.path, h, snapshot, width, mut v)
+                }
+                let base = hunk.has_base && i >= hunk.base_line && i < hunk.divider_line
+                let color = if base { pa.yellow } else if i < hunk.divider_line { pa.green } else { pa.blue }
+                row_bg = mix(pa.bg, color, if current && p.highlight { 0.33 } else { 0.20 })
+                row.style = v.style(ui.Style { bg: .Some(ink(row_bg)) })
+            }
+            v.row("row-$i", row) { mut v =>
+                code_gutter(pa, ed, b, i, p, mut v, side, same_peer)
+                v.stack("line", ui.Box { h: if p.soft_wrap { .Hug } else { .Fill }, style: clipped }) { mut v =>
+                    // A focused native field owns its caret, scroll, composition and selection.
+                    // Reuse the syntax row only after focus has moved to a known Find field.
+                    let native = p.soft_wrap || current && !finding || !line.marked_line.is_empty() || line.selection.anchor != line.selection.caret
+                    let painted = syntax_paint_row(themed, b, i, tokens[i-first], syntax_find_needle(ed), native, provider, size, mut v)
+                    if !native {
+                        v.row("colors", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(4.0, pad) }) { mut v =>
+                            for paint in painted {
+                                syntax_token(line.value, paint.run, paint.style, p.show_whitespace, mut v)
+                            }
+                        }
+                    }
+                    let style = if native {
+                        let color = syntax_field_color(themed, line.value, tokens[i-first], row_bg)
+                        let caret = syntax_field_ink(row_bg, row_bg)
+                        v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(color)), caret_ink: .Some(ink(caret)),
+                            font: ui.Font.sized(size, 18), pad: ui.Insets.xy(4.0, pad) })
+                    } else { clear_style }
+                    v.text_field("code", "Line ${i+1}", line, ui.FieldSpec { style, h: line_height, soft_wrap: p.soft_wrap, wrap_whitespace: p.show_whitespace }, { move change => split_edit_event(side, .Change(i, move change, parent)) })
+                    if native && line.marked_line.is_empty() {
+                        source_field_inks(line.value, painted, mut v)
+                    }
+                    if current && !same_peer && !b.snippet.stops.is_empty() {
+                        v.on_key(.Tab, ui.Mods {}, split_edit_event(side, .Snippet(false, false, parent)))
+                        v.on_key(.Tab, ui.Mods { shift: true }, split_edit_event(side, .Snippet(true, false, parent)))
+                        if !b.snippet.stops[b.snippet.index].choices.is_empty() {
+                            v.on_key(.Down, ui.Mods { opt: true }, split_edit_event(side, .Snippet(false, true, parent)))
+                        }
+                    } else { v.on_key(.Tab, ui.Mods {}, split_edit_event(side, .Indent(i, indent.clone(), parent))) }
+                    let suggest = if side is .Some(right) { Event.PaneSuggest(right) } else { Event.Suggest }
+                    v.on_key(.Space, ui.Mods { cmd: true }, move suggest)
+                    v.on_key(.Enter, ui.Mods {}, split_edit_event(side, .Newline(i, parent, p.auto_indent)))
+                    if i > 0 {
+                        v.on_key(.Up, ui.Mods {}, split_edit_event(side, .Jump(i-1, parent)))
+                        if line.selection.anchor == 0 && line.selection.caret == 0 { v.on_key(.Backspace, ui.Mods {}, split_edit_event(side, .Join(i, parent))) }
+                    }
+                    if i+1 < b.lines.len() { v.on_key(.Down, ui.Mods {}, split_edit_event(side, .Jump(i+1, parent))) }
+                    v.on_key(.PageUp, ui.Mods {}, split_edit_event(side, .Jump(i - std.num.min(i, 100), parent)))
+                    v.on_key(.PageDown, ui.Mods {}, split_edit_event(side, .Jump(std.num.min(i + 100, b.lines.len() - 1), parent)))
+                    v.on_key(.Char { ch: 115 }, ui.Mods { cmd: true }, split_edit_event(side, .Save))
+                }
+            }
+        }
+    }
+}

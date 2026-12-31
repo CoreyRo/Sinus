@@ -1,0 +1,73 @@
+namespace pulse
+
+priv struct ContextDropScope { room: u64 = 0, root: str = "", generation: u64 = 0, window: u64 = 0 }
+
+priv fn context_drop_path(raw: str, windows: bool) -> Option<str> {
+    let path = ""
+    if windows {
+        if raw.len() < 3 || raw.byte(1) != 58 || (raw.byte(2) != 47 && raw.byte(2) != 92) { return .None }
+        let drive = raw.byte(0)
+        if !(drive >= 65 && drive <= 90 || drive >= 97 && drive <= 122) { return .None }
+        path = raw.replace("\\", "/")
+    } else {
+        let start = if raw.starts_with("file:///") { 7u64 } else if raw.starts_with("file://localhost/") { 16u64 } else { return .None }
+        let escaped = raw[start..raw.len()]
+        if escaped.contains("?") || escaped.contains("#") { return .None }
+        let .Ok(bytes) = try std.enc.percent_decode_bytes(std.bytes.of_str(escaped)) else { return .None }
+        let .Ok(decoded) = try std.text.from_utf8(bytes) else { return .None }
+        if !decoded.starts_with("/") || decoded.starts_with("//") || decoded.contains("\\") { return .None }
+        path = move decoded
+    }
+    if path.len() > 4096 { return .None }
+    for c in 0..path.len() { if path.byte(c) < 32 || path.byte(c) == 127 { return .None } }
+    for part in path.split("/") { if part == ".." || part == "." { return .None } }
+    .Some(move path)
+}
+
+// Decode the entire transfer before pinning. A mixed remote/local or malformed list
+// should never silently pin only the first file.
+priv fn context_drop_files(raw: str, windows: bool) -> Option<Vec<str>> {
+    let paths: Vec<str> = []
+    for record in raw.split("\n") {
+        let line = if record.ends_with("\r") { record[0..record.len()-1].clone() } else { record.clone() }
+        if line.is_empty() || (!windows && line.starts_with("#")) { continue }
+        let .Some(path) = context_drop_path(line, windows) else { return .None }
+        if paths.len() == 4 { return .None }
+        paths.push(move path)
+    }
+    if paths.is_empty() { .None } else { .Some(move paths) }
+}
+
+priv fn context_receive_drop(mut s: State, transfer: str, windows: bool) needs { std.sys.Fs } {
+    if s.panel != "Context" { return }
+    let .Some(paths) = context_drop_files(transfer, windows) else {
+        s.context_browser.notice = "Drop up to four local file paths."
+        return
+    }
+    let rejected = ""
+    for path in paths {
+        context_update(mut s, .DropFile(path.clone()))
+        if !s.context_browser.notice.is_empty() { rejected = s.context_browser.notice.clone() }
+    }
+    if !rejected.is_empty() { s.context_browser.notice = move rejected }
+}
+
+priv fn context_poll_drop(mut s: State, mut scope: ContextDropScope, window: u64) -> bool needs { std.sys.Fs, ui.FileDropHost } {
+    let visible = s.panel == "Context" && !s.confirm && s.close_error.is_empty() && window != 0
+    let room = if visible { s.history.rooms[s.current].id } else { 0u64 }
+    let root = if visible { s.history.rooms[s.current].workspace.clone() } else { "" }
+    if scope.room != room || scope.root != root || scope.window != window {
+        scope.room = room
+        scope.root = root.clone()
+        scope.window = window
+        scope.generation += 1
+        let _ = ui.FileDropHost.arm(window, if room == 0 || root.is_empty() { 0 } else { scope.generation })
+        return false
+    }
+    if room == 0 || root.is_empty() { return false }
+    let .Some(data) = ui.take_file_drop(window, scope.generation) else { return false }
+    let prior = s.history.rooms[s.current].context.pins.len()
+    context_receive_drop(mut s, data, pulse_windows())
+    if s.history.rooms[s.current].context.pins.len() != prior { save(mut s) }
+    true
+}

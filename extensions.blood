@@ -1,0 +1,141 @@
+namespace pulse
+
+pub struct Library {
+    project_revision: u64 = 0
+    project: ExtProject = ExtProject {}
+    home: str = ""
+    path: str = ""
+    browse: bool = false
+    kind: str = "All"
+    query: str = ""
+    detail: str = ""
+    page: u64 = 0
+    local: Vec<Extension> = []
+    remote: Vec<Extension> = []
+    status: str = ""
+}
+
+priv fn index_local(mut lib: Library) needs { std.sys.Fs } {
+    let list: Vec<Extension> = []
+    for name in skills() {
+        list.push(Extension { name: name.clone(), agent: "Sinus", kind: "Skills", installed: true, description: skill_description(name), auth: "Built in" })
+    }
+    let entries = installed_extensions(lib.home)
+    for item in entries { list.push(item.clone()) }
+    lib.local = move list
+    lib.page = 0
+    lib.detail = ""
+}
+
+priv fn cache_extensions(mut lib: Library, data: Catalog) needs { std.sys.Fs } {
+    let items = data.items.clone()
+    lib.status = "Catalog updated"
+    if !data.missing.is_empty() {
+        lib.status = "Unavailable: ${std.text.join(data.missing, ", ")}. Kept any cached entries."
+        for item in lib.remote {
+            if data.missing.contains("${item.agent} ${item.kind}") { items.push(item.clone()) }
+        }
+    }
+    if items.is_empty() { lib.status = "Refresh failed. Check GitHub CLI and network access."; return }
+    lib.remote = move items
+    lib.page = 0
+    lib.detail = ""
+    if (try std.sys.Fs.write_atomic(lib.path, std.json.encode(lib.remote))).is_err() { lib.status = "Catalog loaded but could not save the local cache." }
+}
+
+priv fn matching(items: Vec<Extension>, kind: str, text: str) -> Vec<u64> {
+    let matches: Vec<u64> = []
+    let q = std.text.ascii_lower_str(text.trim())
+    for i in 0..items.len() {
+        let item = items[i]
+        if kind != "All" && item.kind != kind { continue }
+        if !q.is_empty() && !std.text.contains(std.text.ascii_lower_str("${item.agent} ${item.name} ${item.description}"), q) { continue }
+        matches.push(i)
+    }
+    matches
+}
+
+priv fn extensions_view(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
+    let lib = s.lib
+    let busy = s.scanning.contains("Extensions")
+    let themes = lib.kind == "Themes"
+    let fonts = lib.kind == "Fonts"
+    v.row("library", ui.Box.row(6.0)) { mut v =>
+        caption(pa, mut v, "heading", "Extensions", 25.0, pa.title)
+        if lib.kind != "Project" {
+            button(pa, mut v, "installed", "Installed", if lib.browse { pa.surface } else { pa.selected }, pa.text, .Browse(false))
+            button(pa, mut v, "browse", "Browse", if lib.browse { pa.selected } else { pa.surface }, pa.text, .Browse(true))
+            if themes && lib.browse {
+                button(pa, mut v, "go", "Search themes", pa.control, pa.accent, .Look(.Search(lib.query.trim(), 1)))
+            } else if fonts || themes {
+                let defaults = Appearance {}
+                button(pa, mut v, "default", "Restore default", pa.control, pa.accent, if themes { .Look(.Install(blood_theme())) } else { .Look(.Font(move defaults.font)) })
+            } else {
+                button(pa, mut v, "scan", if !lib.browse { "Rescan" } else if busy { "Refreshing…" } else { "Refresh catalogs" }, pa.control, pa.accent, .Refresh(if lib.browse { "Extensions" } else { "Installed" }))
+            }
+        }
+    }
+    v.row("filters", ui.Box.row(6.0)) { mut v =>
+        for kind in ["All", "Project", "Plugins", "Skills", "Connectors", "Themes", "Fonts"] {
+            button(pa, mut v, kind, kind, if lib.kind == kind { pa.selected } else { pa.surface }, if lib.kind == kind { pa.accent } else { pa.muted }, .Category(kind.clone()))
+        }
+    }
+    if lib.kind == "Project" { project_extensions_view(pa, s, room, mut v); return }
+    let style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 8.0, pad: ui.Insets.xy(10.0, 6.0) })
+    v.field("find-${lib.kind}", if fonts { "Search Google Fonts and Nerd Fonts" } else if themes { "Enter a theme name or browse all themes" } else { "Search by name, harness or description" }, lib.query, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, { move t => Event.Find(move t) })
+    hover_help(mut v, "Search within the selected category.", false)
+    if themes || fonts {
+        if themes && lib.browse { v.on_key(.Enter, ui.Mods {}, .Look(.Search(lib.query.trim(), 1))) }
+        if !s.gallery.status.is_empty() { caption(pa, mut v, "progress", s.gallery.status, 13.0, pa.accent) }
+        if themes { theme_rows(pa, s, mut v) } else { font_rows(pa, s, mut v) }
+        return
+    }
+    if !room.skill.is_empty() { button(pa, mut v, "clear", "✓   ${room.skill}    ·    Remove from thread", pa.selected, pa.accent, .Skill("")) }
+    if lib.browse {
+        let status = if lib.status.is_empty() { "Refresh reads public GitHub and MCP listings. No plugins are installed." } else { lib.status.clone() }
+        caption(pa, mut v, "status", status, 12.0, pa.muted)
+        extension_rows(pa, lib, lib.remote, mut v)
+    } else {
+        caption(pa, mut v, "status", "Choose a Sinus skill for this thread. Manage other entries in their own CLI.", 13.0, pa.muted)
+        extension_rows(pa, lib, lib.local, mut v)
+    }
+}
+
+priv fn extension_rows(pa: Palette, lib: Library, items: Vec<Extension>, mut v: ui.View<Event>) {
+    let hits = matching(items, lib.kind, lib.query)
+    let start = lib.page * 20
+    let end = std.num.min(start + 20, hits.len())
+    v.scroll("list-${lib.page}-${lib.kind}-${lib.browse}-${lib.query}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        if hits.is_empty() { caption(pa, mut v, "empty", "No entries. Try another filter or refresh the list.", 15.0, pa.muted) }
+        for n in start..end {
+            let item = items[hits[n]]
+            let key = "entry-$n"
+            let expanded = lib.detail == key
+            let style = panel(pa, mut v, pa.surface, 9.0)
+            v.col(key, ui.Box { style, gap: 6.0, pad: ui.Insets.all(9.0) }) { mut v =>
+                v.row("title", ui.Box.row(10.0)) { mut v =>
+                    button(pa, mut v, "name", item.name, pa.control, pa.title, .Detail(if expanded { "" } else { key.clone() }))
+                    caption(pa, mut v, "type", "${item.agent}   ·   ${item.kind}", 13.0, tint(pa, item.agent))
+                    v.col("action", ui.Box { w: .Fixed { pt: 100.0 } }) { mut v =>
+                        if item.agent == "Sinus" && item.installed {
+                            button(pa, mut v, "use", "Use skill", pa.selected, pa.accent, .Skill(item.name.clone()))
+                        } else {
+                            button(pa, mut v, "show", if expanded { "Close" } else { "Details" }, pa.selected, pa.text, .Detail(if expanded { "" } else { key.clone() }))
+                        }
+                    }
+                }
+                if expanded {
+                    caption(pa, mut v, "name-full", item.name, 15.0, pa.title)
+                    if !item.description.is_empty() { caption(pa, mut v, "desc", item.description, 14.0, pa.text) }
+                    caption(pa, mut v, "access", item.auth, 13.0, pa.accent)
+                    if !item.url.is_empty() { caption(pa, mut v, "source", item.url, 12.0, pa.accent) }
+                }
+            }
+        }
+    }
+    v.row("pages", ui.Box.row(10.0)) { mut v =>
+        caption(pa, mut v, "total", "${hits.len()} results    ·    Page ${lib.page + 1}", 13.0, pa.muted)
+        if start > 0 { button(pa, mut v, "prev", "‹   Previous", pa.control, pa.text, .Page(lib.page - 1)) }
+        if end < hits.len() { button(pa, mut v, "next", "Next   ›", pa.control, pa.text, .Page(lib.page + 1)) }
+    }
+}

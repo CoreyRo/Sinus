@@ -1,0 +1,147 @@
+namespace pulse
+
+pub struct AgentRun {
+    room: u64, agent: str, since: u64, first_reply: u64
+    working: bool = false, seconds: u64 = 0, failed: bool = false, cancelled: bool = false, run_id: u64 = 0
+}
+
+pub struct AgentActivity {
+    active: Vec<AgentRun> = []
+    recent: Vec<AgentRun> = []
+}
+
+priv fn activity_room(history: History, id: u64) -> Option<u64> {
+    for i in 0..history.rooms.len() {
+        if history.rooms[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn activity_elapsed(now: u64, since: u64) -> u64 {
+    if now > since { now - since } else { 0 }
+}
+
+priv fn activity_started(mut s: State, id: u64, agent: str) {
+    for i in 0..s.activity.active.len() {
+        let run = s.activity.active[i]
+        if run.room == id && run.agent == agent && !run.working {
+            s.activity.active[i].working = true
+            s.activity.active[i].since = s.now
+            s.activity.active[i].seconds = 0
+            return
+        }
+    }
+}
+
+// The list is capped at eight so a completion shifts at most seven small records.
+priv fn record_recent_run(mut activity: AgentActivity, move done: AgentRun) {
+    if activity.recent.len() == 8 { let _ = (try activity.recent.remove(0)).ok() }
+    activity.recent.push(move done)
+}
+
+priv fn activity_update(mut s: State) {
+    // Room indices shift on deletion. Keep the stable ID until the row is drawn.
+    let count = s.activity.recent.len()
+    for offset in 0..count {
+        let i = count - 1 - offset
+        if activity_room(s.history, s.activity.recent[i].room).is_none() {
+            let _ = (try s.activity.recent.remove(i)).ok()
+        }
+    }
+    let active = s.activity.active.len()
+    for offset in 0..active {
+        let i = active - 1 - offset
+        let run = s.activity.active[i]
+        let index = activity_room(s.history, run.room)
+        if index is .Some(current) {
+            if s.history.rooms[current].waiting.contains(run.agent) { continue }
+        }
+        let .Ok(done) = try s.activity.active.remove(i) else { continue }
+        let .Some(n) = index else { continue }
+        let room = s.history.rooms[n]
+        for j in done.first_reply..room.log.len() {
+            if room.log[j].author != done.agent { continue }
+            if child_index(s.history, done.room) is .Some(child) {
+                let task = s.history.children[child]
+                done.cancelled = done.run_id != 0 && done.run_id == task.run_id && task.status == "Cancelled"
+            }
+            done.failed = room.log[j].failed && !done.cancelled
+            done.seconds = activity_elapsed(s.now, done.since)
+            record_recent_run(mut s.activity, move done)
+            break
+        }
+    }
+    for room in s.history.rooms {
+        for name in room.waiting {
+            let known = for run in s.activity.active {
+                if run.room == room.id && run.agent == name { break true }
+            } else { false }
+            if !known {
+                s.activity.active.push(AgentRun { room: room.id, agent: name.clone(), since: s.now, first_reply: room.log.len(), run_id: child_run_id(s.history, room.id) })
+            }
+        }
+    }
+}
+
+priv fn activity_tick(mut s: State) {
+    for i in 0..s.activity.active.len() {
+        s.activity.active[i].seconds = activity_elapsed(s.now, s.activity.active[i].since)
+    }
+}
+
+priv fn activity_time(seconds: u64) -> str {
+    if seconds < 60 { return "${seconds}s" }
+    if seconds < 3600 { return "${seconds / 60}m ${seconds % 60}s" }
+    "${seconds / 3600}h ${seconds / 60 % 60}m"
+}
+
+priv fn activity_run_label(run: AgentRun, recent: bool) -> str {
+    if !recent { return if run.working { "Working" } else { "Queued" } }
+    if run.cancelled { return "Cancelled" }
+    if run.failed { "Failed" } else { "Completed" }
+}
+
+priv fn activity_row(pa: Palette, s: State, mut v: ui.View<Event>, key: str, run: AgentRun, recent: bool) {
+    let .Some(index) = activity_room(s.history, run.room) else { return }
+    let room = s.history.rooms[index]
+    let status = activity_run_label(run, recent)
+    let tone = if recent { if run.failed { pa.warning } else { pa.muted } } else if run.working { pa.green } else { pa.yellow }
+    let card = v.style(ui.Style { hover_bg: .Some(ink(pa.hover)), radius: 7.0 })
+    v.row(key, ui.Box { style: card, pad: ui.Insets.xy(6.0, 7.0), align: .Center, gap: 8.0 }) { mut v =>
+        agent_avatar(mut v, "avatar", run.agent, 22.0)
+        v.col("details", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            caption(pa, mut v, "agent", run.agent, 13.0, pa.title)
+            let end = room.title.floor_char_boundary(std.num.min(23, room.title.len()))
+            let title = if end < room.title.len() { "${room.title[0..end]}…" } else { room.title.clone() }
+            caption(pa, mut v, "room", title, 12.0, pa.muted)
+        }
+        v.col("progress", ui.Box { w: .Hug, gap: 3.0, align: .End }) { mut v =>
+            let label = v.style(ui.Style { color: .Some(ink(tone)), font: ui.Font.sized(12.0, pa.face) })
+            let clock = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.sized(12.0, pa.face) })
+            v.text_box("elapsed", activity_time(run.seconds), .Hug, .Hug, clock)
+            v.text_box("status", status, .Hug, .Hug, label)
+        }
+    }
+    v.on_click(.Open(index))
+    v.describe_click_label("Open ${room.title} · ${run.agent} · $status")
+}
+
+priv fn active_agents(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let a = s.activity
+    v.scroll("activity", ui.Box { h: .Fill, gap: 4.0, pad: ui.Insets.xy(12.0, 12.0) }) { mut v =>
+        child_panel(pa, s, mut v)
+        caption(pa, mut v, "active", "Active · ${a.active.len()}", 13.0, pa.muted)
+        if a.active.is_empty() {
+            caption(pa, mut v, "idle", "No agents running", 13.0, pa.muted)
+        }
+        for i in 0..a.active.len() {
+            activity_row(pa, s, mut v, "active-$i", a.active[i], false)
+        }
+        if !a.recent.is_empty() {
+            caption(pa, mut v, "recent", "Recent · ${a.recent.len()}", 13.0, pa.muted)
+            for i in 0..a.recent.len() {
+                activity_row(pa, s, mut v, "recent-$i", a.recent[a.recent.len() - i - 1], true)
+            }
+        }
+    }
+}

@@ -1,0 +1,459 @@
+namespace pulse
+
+@derive(Copy, Eq)
+priv enum SyntaxKind { Plain, Keyword, Number, String, Comment, TypeName, Function, Property, Operator, Heading, Added, Removed }
+
+@derive(Copy)
+priv struct SyntaxRun { kind: SyntaxKind, start: u64, end: u64, found: bool = false }
+
+priv struct SyntaxState {
+    close: str = "", open: str = "", depth: u64 = 0, kind: SyntaxKind = .Plain,
+    escape: bool = false, multiline: bool = false, line_fence: bool = false, doubled: bool = false
+}
+
+priv fn syntax_digit(c: u8) -> bool { c >= 48 && c <= 57 }
+priv fn syntax_letter(c: u8) -> bool {
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95 || c >= 128
+}
+
+priv fn syntax_at(line: str, at: u64, token: str) -> bool {
+    if token.is_empty() || at + token.len() > line.len() { return false }
+    for j in 0..token.len() { if line.byte(at+j) != token.byte(j) { return false } }
+    true
+}
+
+priv fn syntax_space_end(line: str, start: u64) -> u64 {
+    let i = start
+    while i < line.len() && (line.byte(i) == 32 || line.byte(i) == 9) { i += 1 }
+    i
+}
+
+priv fn syntax_key_follows(line: str, end: u64) -> bool {
+    let i = syntax_space_end(line, end)
+    i < line.len() && (line.byte(i) == 58 || line.byte(i) == 61)
+}
+
+priv fn syntax_word_kind(line: str, start: u64, end: u64, r: SyntaxRules) -> SyntaxKind {
+    let next = syntax_space_end(line, end)
+    if r.name == "Blood" && next < line.len() && line.byte(next) == 58 { return .Property }
+    if (r.config || r.markup) && syntax_key_follows(line, end) { return .Property }
+    if r.markup && start > 0 && (line.byte(start-1) == 60 || syntax_at(line, start-1, "/") && start >= 2 && line.byte(start-2) == 60) { return .TypeName }
+    if r.name == "LaTeX" && start > 0 && line.byte(start-1) == 92 { return .Keyword }
+    if end - start <= 32 {
+        let word = if r.folded { std.text.ascii_lower_str(line[start..end].clone()) } else { line[start..end].clone() }
+        if " true false null nil None True False NULL NA TRUE FALSE undefined ".contains(" $word ") { return .Keyword }
+        if " bool byte char decimal double f32 f64 float i8 i16 i32 i64 int long short str string u8 u16 u32 u64 void ".contains(" $word ") { return .TypeName }
+        if r.name == "Blood" {
+            if " type where self view linear loop trait impl for with use as enum pub priv fn match move mut fails needs provide catch ".contains(" $word ") { return .Keyword }
+            if line.byte(start) >= 65 && line.byte(start) <= 90 { return .TypeName }
+        }
+        if next < line.len() && line.byte(next) == 40 && !syntax_keyword(word, r.name) { return .Function }
+        if r.words.contains(" $word ") { return .Keyword }
+    }
+    if next < line.len() && line.byte(next) == 40 { return .Function }
+    .Plain
+}
+
+priv fn syntax_number_end(line: str, start: u64) -> u64 {
+    let i = start
+    if syntax_at(line, i, "0x") || syntax_at(line, i, "0X") {
+        i += 2
+        while i < line.len() {
+            let c = line.byte(i)
+            if !(syntax_digit(c) || c >= 65 && c <= 70 || c >= 97 && c <= 102 || c == 95) { break }
+            i += 1
+        }
+        return i
+    }
+    if syntax_at(line, i, "0b") || syntax_at(line, i, "0o") { i += 2 }
+    while i < line.len() && (syntax_digit(line.byte(i)) || line.byte(i) == 95) { i += 1 }
+    if i+1 < line.len() && line.byte(i) == 46 && syntax_digit(line.byte(i+1)) {
+        i += 1
+        while i < line.len() && (syntax_digit(line.byte(i)) || line.byte(i) == 95) { i += 1 }
+    }
+    if i < line.len() && (line.byte(i) == 69 || line.byte(i) == 101) {
+        let exponent = i+1
+        if exponent < line.len() && (line.byte(exponent) == 43 || line.byte(exponent) == 45) { exponent += 1 }
+        if exponent < line.len() && syntax_digit(line.byte(exponent)) {
+            i = exponent+1
+            while i < line.len() && syntax_digit(line.byte(i)) { i += 1 }
+        }
+    }
+    i
+}
+
+priv fn syntax_until(line: str, start: u64, mut state: SyntaxState) -> u64 {
+    let i = start
+    if state.line_fence {
+        i = syntax_space_end(line, start)
+        if syntax_at(line, i, state.close) {
+            i += state.close.len()
+            let fence = state.close.byte(0)
+            while i < line.len() && line.byte(i) == fence { i += 1 }
+            if syntax_space_end(line, i) == line.len() { state = SyntaxState {} }
+        }
+        return line.len()
+    }
+    if state.open.is_empty() && !state.escape && !state.doubled {
+        let end = line.find_from(state.close, start) ?? line.len()
+        if end == line.len() {
+            if !state.multiline { state = SyntaxState {} }
+            return end
+        }
+        i = end + state.close.len()
+        state = SyntaxState {}
+        return i
+    }
+    while i < line.len() {
+        if syntax_at(line, i, state.close) {
+            i += state.close.len()
+            state.depth -= 1
+            if state.doubled && syntax_at(line, i, state.close) {
+                state.depth += 1
+                i += state.close.len()
+            } else if state.depth == 0 {
+                state = SyntaxState {}
+                return i
+            }
+        } else if syntax_at(line, i, state.open) {
+            state.depth += 1
+            i += state.open.len()
+        } else if state.escape && line.byte(i) == 92 {
+            i = std.num.min(i+2, line.len())
+        } else { i += 1 }
+    }
+    if !state.multiline { state = SyntaxState {} }
+    i
+}
+
+priv fn syntax_line_kind(line: str, r: SyntaxRules) -> SyntaxKind {
+    if r.name == "Diff" {
+        if line.starts_with("+") { return .Added }
+        if line.starts_with("-") { return .Removed }
+        if line.starts_with("@@") || line.starts_with("diff ") { return .Heading }
+    }
+    let i = syntax_space_end(line, 0)
+    if r.name == "Markdown" && syntax_at(line, i, "#") {
+        let end = i
+        while end < line.len() && line.byte(end) == 35 { end += 1 }
+        if end-i <= 6 && (end == line.len() || syntax_space_end(line, end) > end) { return .Heading }
+    }
+    if r.name == "reStructuredText" && (syntax_at(line, i, "===") || syntax_at(line, i, "---") || syntax_at(line, i, ".. ")) { return .Heading }
+    if (r.name == "INI" || r.name == "Git Config" || r.name == "TOML") && syntax_at(line, i, "[") { return .Heading }
+    .Plain
+}
+
+priv fn syntax_scan(line: str, r: SyntaxRules, mut state: SyntaxState, emit: bool) -> Vec<SyntaxRun> {
+    let runs: Vec<SyntaxRun> = []
+    if line.is_empty() { return runs }
+    if state.depth == 0 {
+        let kind = if emit { syntax_line_kind(line, r) } else { SyntaxKind.Plain }
+        if r.name == "Plain Text" || kind != .Plain {
+            if emit { runs.push(SyntaxRun { kind, start: 0, end: line.len() }) }
+            return runs
+        }
+        // Fast path when locating the start state of a later page.
+        if !emit && (r.block.is_empty() || !line.contains(r.block)) && (r.triple.is_empty() || !line.contains(r.triple)) &&
+            (!r.triple_single || !line.contains("'''")) && (!r.backtick || !line.contains("`")) &&
+            (r.name != "Markdown" || !line.contains("```") && !line.contains("~~~")) &&
+            (r.name != "Lua" || !line.contains("[[")) && (r.name != "Rust" || !line.contains("r#") && !line.contains("r\"")) &&
+            (r.name != "PowerShell" || !line.contains("@\"") && !line.contains("@'")) && (r.name != "C#" || !line.contains("@\"")) &&
+            (r.name != "D" || !line.contains("/+")) && (r.name != "SQL" || !line.contains("'")) &&
+            (r.name != "Shell" && r.name != "Ruby" && r.name != "CSV" || !line.contains("'") && !line.contains("\"")) { return runs }
+    }
+    let i: u64 = 0
+    let first = syntax_space_end(line, 0)
+    while i < line.len() {
+        let start = i
+        let c = line.byte(i)
+        let kind = SyntaxKind.Plain
+        if state.depth > 0 {
+            kind = state.kind
+            i = syntax_until(line, i, mut state)
+        } else if syntax_at(line, i, r.block) {
+            kind = .Comment
+            state = SyntaxState { close: r.close.clone(), open: if r.nested { r.block.clone() } else { "" }, kind, depth: 1, multiline: true }
+            i = syntax_until(line, i+r.block.len(), mut state)
+        } else if r.name == "Rust" && c == 114 && (syntax_at(line, i, "r#") || syntax_at(line, i, "r\"")) {
+            i += 1
+            let hashes = i
+            while i < line.len() && line.byte(i) == 35 { i += 1 }
+            if i < line.len() && line.byte(i) == 34 {
+                kind = .String
+                let close = "\""
+                close.push(line[hashes..i])
+                state = SyntaxState { close, kind, depth: 1, multiline: true }
+                i = syntax_until(line, i+1, mut state)
+            } else { i = start+1 }
+        } else if r.name == "PowerShell" && c == 64 && (syntax_at(line, i, "@\"") || syntax_at(line, i, "@'")) && syntax_space_end(line,i+2) == line.len() {
+            kind = .String
+            let close = if line.byte(i+1) == 34 { "\"@" } else { "'@" }
+            state = SyntaxState { close, kind, depth: 1, multiline: true, line_fence: true }
+            i = line.len()
+        } else if r.name == "D" && syntax_at(line, i, "/+") {
+            kind = .Comment
+            state = SyntaxState { close: "+/", open: "/+", kind, depth: 1, multiline: true }
+            i = syntax_until(line, i+2, mut state)
+        } else if r.name == "Batch" && (c == 82 || c == 114) && i == first && i+3 <= line.len() && line.is_char_boundary(i+3) && std.text.ascii_lower_str(line[i..i+3].clone()) == "rem" && (i+3 == line.len() || syntax_space_end(line,i+3) > i+3) ||
+            r.name != "Batch" && syntax_at(line, i, r.comment) || r.name == "PHP" && c == 35 {
+            kind = .Comment
+            i = line.len()
+        } else if r.name == "Markdown" && i == first && (syntax_at(line, i, "```") || syntax_at(line, i, "~~~")) {
+            kind = .String
+            let fence = i
+            while i < line.len() && line.byte(i) == c { i += 1 }
+            state = SyntaxState { close: line[fence..i].clone(), kind, depth: 1, multiline: true, line_fence: true }
+            i = line.len()
+        } else if syntax_at(line, i, r.triple) || r.triple_single && syntax_at(line, i, "'''") {
+            kind = .String
+            state = SyntaxState { close: line[i..i+3].clone(), kind, depth: 1, escape: c != 39 || r.name != "TOML", multiline: true }
+            i = syntax_until(line, i+3, mut state)
+        } else if r.name == "Lua" && syntax_at(line, i, "[[") || r.name == "C#" && syntax_at(line, i, "@\"") {
+            kind = .String
+            state = SyntaxState { close: if c == 91 { "]]" } else { "\"" }, kind, depth: 1, multiline: true, doubled: c == 64 }
+            i = syntax_until(line, i+2, mut state)
+        } else if r.name == "Rust" && c == 39 && i+1 < line.len() && syntax_letter(line.byte(i+1)) {
+            // A lifetime has no closing quote. An identifier-like char literal does.
+            i += 2
+            while i < line.len() && (syntax_letter(line.byte(i)) || syntax_digit(line.byte(i))) { i += 1 }
+            if i < line.len() && line.byte(i) == 39 {
+                kind = .String
+                i += 1
+            } else { kind = .TypeName }
+        } else if c == 34 || c == 39 && r.name != "CSV" && r.name != "JSON" && r.name != "Markdown" && r.name != "reStructuredText" || c == 96 && (r.backtick || r.name == "Markdown" || r.name == "reStructuredText") {
+            kind = .String
+            state = SyntaxState { close: line[i..i+1].clone(), kind, depth: 1, escape: !(r.name == "Go" && c == 96 || r.name == "SQL" || r.name == "Shell" && c == 39),
+                doubled: r.name == "SQL" || r.name == "CSV",
+                multiline: c == 96 && r.backtick || c == 39 && r.name == "SQL" || r.name == "Shell" || r.name == "Ruby" || r.name == "CSV" }
+            i = syntax_until(line, i+1, mut state)
+            if emit && r.config && syntax_key_follows(line, i) { kind = .Property }
+        } else if r.name == "Blood" && c == 64 && i+1 < line.len() && syntax_letter(line.byte(i+1)) {
+            kind = .Function
+            i += 2
+            while i < line.len() && (syntax_letter(line.byte(i)) || syntax_digit(line.byte(i))) { i += 1 }
+        } else if syntax_letter(c) {
+            i += 1
+            while i < line.len() && (syntax_letter(line.byte(i)) || syntax_digit(line.byte(i))) { i += 1 }
+            if emit { kind = syntax_word_kind(line, start, i, r) }
+        } else if syntax_digit(c) {
+            i = syntax_number_end(line, i)
+            kind = .Number
+        } else {
+            i += 1
+            if c != 9 && c != 32 { kind = .Operator }
+        }
+        if emit {
+            // Keep native scene size bounded even for minified files. Continue scanning
+            // the tail so an opening delimiter still affects the next visible line.
+            if runs.len() >= 127 { kind = .Plain }
+            if !runs.is_empty() && runs[runs.len()-1].kind == kind { runs[runs.len()-1].end = i }
+            else { runs.push(SyntaxRun { kind, start, end: i }) }
+        }
+    }
+    runs
+}
+
+priv fn syntax_runs(line: str, language: str, comment: str) -> Vec<SyntaxRun> {
+    let state = SyntaxState {}
+    syntax_scan(line, syntax_rules(language, comment), mut state, true)
+}
+
+priv fn syntax_find_needle(ed: Studio) -> str {
+    if ed.tool == "Find" { std.text.ascii_lower_str(ed.find) } else { "" }
+}
+
+// ASCII folding preserves UTF-8 byte offsets. A match can cover several lexer runs.
+priv fn syntax_mark_find(line: str, needle: str, move runs: Vec<SyntaxRun>, scene_nodes: bool = true) -> Vec<SyntaxRun> {
+    if needle.is_empty() { return move runs }
+    let folded = std.text.ascii_lower_str(line)
+    let hit = folded.find(needle) ?? line.len()
+    if hit == line.len() { return move runs }
+    let marked: Vec<SyntaxRun> = []
+    for run in runs {
+        let pos = run.start
+        while pos < run.end {
+            // Find should obey the same per-line scene budget as the lexer.
+            if scene_nodes && marked.len() >= 127 {
+                marked.push(SyntaxRun { start: pos, end: line.len(), kind: .Plain })
+                return marked
+            }
+            let found = pos >= hit && hit < line.len()
+            let boundary = if found { hit + needle.len() } else { hit }
+            let end = std.num.min(boundary, run.end)
+            if found && !marked.is_empty() && marked[marked.len()-1].found && marked[marked.len()-1].kind == run.kind {
+                marked[marked.len()-1].end = end
+            } else { marked.push(SyntaxRun { start: pos, end, kind: run.kind, found }) }
+            pos = end
+            if found && pos == boundary { hit = folded.find_from(needle, pos) ?? line.len() }
+        }
+    }
+    marked
+}
+
+priv fn syntax_token(line: str, run: SyntaxRun, style: ui.StyleId, show_whitespace: bool, mut v: ui.View<Event>) {
+    if show_whitespace && (line[run.start..run.end].contains(" ") || line[run.start..run.end].contains("\t")) {
+        let token = line[run.start..run.end].clone()
+        let display = whitespace_marks(token)
+        syntax_token_text(display, run, style, mut v)
+    } else { syntax_token_text(line[run.start..run.end], run, style, mut v) }
+}
+
+priv fn syntax_token_text(display: str, run: SyntaxRun, style: ui.StyleId, mut v: ui.View<Event>) {
+    // The row clips at the viewport edge. Hug can shrink individual runs into
+    // ellipses, including matches in the middle of an otherwise readable line.
+    let width = ui.Sizing.Fixed { pt: v.measure_text(display, v.lookup_style(style).font) }
+    if run.found {
+        v.row("match-${run.start}", ui.Box { w: width, h: .Hug, style }) { mut v =>
+            v.text_box("text", display, width, .Hug, style)
+        }
+    } else {
+        v.text_box("token-${run.start}", display, width, .Hug, style)
+    }
+}
+
+priv fn syntax_find_style(pa: Palette, size: f32, face: u8, mut v: ui.View<Event>) -> ui.StyleId {
+    let bg = if pa.match_custom { pa.match_bg } else { pa.accent }
+    let fg = if pa.match_custom { pa.match_ink } else { pa.on_accent }
+    v.style(ui.Style { bg: .Some(ink(bg)), color: .Some(ink(syntax_field_ink(bg, fg))), font: ui.Font.sized(size, face) })
+}
+
+priv fn syntax_legible(surface: f32, color: f32, ratio: f32) -> bool {
+    (surface + 0.05) >= ratio * (color + 0.05) || (color + 0.05) >= ratio * (surface + 0.05)
+}
+
+// Blood UI 0.0.28 paints a 32% blue selection over the field (slab/field.blood).
+// Keep the same ink when selecting, even while the native field owns a drag.
+priv fn syntax_field_ink(bg: u32, requested: u32) -> u32 {
+    let surface = luma(bg)
+    let selection = surface * 0.68 + luma(0x5884ff) * 0.32
+    let target: u32 = if surface > 0.18 { 0x000000 } else { 0xffffff }
+    let color = requested
+    for step in 0..8 {
+        let y = luma(color)
+        if syntax_legible(surface, y, 4.5) && syntax_legible(selection, y, 3.0) { return color }
+        color = mix(requested, target, (step+1).to_f32() / 8.0)
+    }
+    target
+}
+
+// Native fields accept one foreground. Keep indentation neutral when deciding
+// the line's role. A mixed line uses editor text and stays a single IME target.
+priv fn syntax_field_color(pa: Palette, line: str, runs: Vec<SyntaxRun>, bg: u32) -> u32 {
+    let role: Option<SyntaxKind> = .None
+    for run in runs {
+        if run.kind == .Plain && line[run.start..run.end].trim().is_empty() { continue }
+        if role is .Some(kind) && kind != run.kind { return syntax_field_ink(bg, pa.text) }
+        role = .Some(run.kind)
+    }
+    syntax_field_ink(bg, syntax_color(pa, role ?? .Plain))
+}
+
+priv fn syntax_page(b: Buffer, first: u64, end: u64, needle: str = "") -> Vec<Vec<SyntaxRun>> {
+    let language = language_for(b.path)
+    let rules = syntax_rules(language.name, language.comment)
+    let state = SyntaxState {}
+    let page: Vec<Vec<SyntaxRun>> = []
+    for i in 0..std.num.min(end, b.lines.len()) {
+        let runs = syntax_scan(b.lines[i].value, rules, mut state, i >= first)
+        if i >= first { page.push(syntax_mark_find(b.lines[i].value, needle, move runs)) }
+    }
+    page
+}
+
+// Stable slots in saved themes. Missing or unreadable colors use the palette.
+priv fn syntax_slot(kind: SyntaxKind) -> u64 {
+    match kind {
+        .Plain => 0, .Keyword => 1, .Number => 2, .String => 3, .Comment => 4, .TypeName => 5,
+        .Function => 6, .Property => 7, .Operator => 8, .Heading => 9, .Added => 10, .Removed => 11
+    }
+}
+
+priv fn syntax_valid_colors(colors: Vec<str>) -> bool {
+    if colors.len() > syntax_kinds().len() { return false }
+    for color in colors { if !color.is_empty() && !plasma_color(color) { return false } }
+    true
+}
+
+priv fn syntax_color(pa: Palette, kind: SyntaxKind) -> u32 {
+    if pa.blood {
+        return match kind {
+            .Plain | .Function | .Property => 0xe3e1dd, .Keyword | .Removed => 0xff4057,
+            .Number | .String => 0xe9b873, .Comment => 0x948f91, .TypeName => 0xc3aa94,
+            .Operator => 0xa69f9e, .Heading => 0xffddd4, .Added => 0xc6c097
+        }
+    }
+    let slot = syntax_slot(kind)
+    if slot < pa.syntax.len() && pa.syntax[slot] != pa.bg { return pa.syntax[slot] }
+    match kind {
+        .Plain => pa.text, .Keyword => pa.violet, .Number => pa.orange, .String | .Added => pa.green,
+        .Comment => pa.muted, .TypeName | .Heading => pa.yellow, .Function => pa.blue,
+        .Property => pa.accent, .Operator => pa.title, .Removed => pa.warning
+    }
+}
+
+priv fn syntax_kinds() -> Vec<SyntaxKind> {
+    [.Plain, .Keyword, .Number, .String, .Comment, .TypeName, .Function, .Property, .Operator, .Heading, .Added, .Removed]
+}
+
+priv fn syntax_language_palette(pa: Palette, path: str) -> Palette {
+    let result = pa.clone()
+    if pa.rules.is_empty() { return result }
+    let language = vscode_language_id(language_for(path).name)
+    let count = syntax_kinds().len()
+    result.syntax_faces = Vec.filled<u8>(count, 18)
+    if result.syntax.is_empty() { result.syntax = Vec.filled<u32>(count, pa.bg) }
+    for semantic in [false, true] {
+        for scoped in [false, true] {
+            for rule in pa.rules {
+                if !rule.context.is_empty() || rule.semantic != semantic || rule.slot >= count || scoped != !rule.language.is_empty() ||
+                    scoped && rule.language != language { continue }
+                if !rule.foreground.is_empty() && rule.slot < result.syntax.len() {
+                    let color = rgb_value(rule.foreground, pa.bg)
+                    result.syntax[rule.slot] = readable(pa.bg, color, result.syntax[rule.slot])
+                }
+                if !rule.font.is_empty() {
+                    result.syntax_faces[rule.slot] = match rule.font {
+                        "bold" => 20, "italic" => 21, "bold italic" => 22, _ => 18
+                    }
+                }
+            }
+        }
+    }
+    result
+}
+
+priv fn syntax_styles(pa: Palette, size: f32, mut v: ui.View<Event>) -> Map<u32, ui.StyleId> {
+    let styles: Map<u32, ui.StyleId> = Map.new()
+    for kind in syntax_kinds() {
+        let color = syntax_color(pa, kind)
+        let slot = syntax_slot(kind)
+        let face: u8 = if slot < pa.syntax_faces.len() { pa.syntax_faces[slot] } else { 18 }
+        let style = v.style(ui.Style { color: .Some(ink(color)), font: ui.Font.sized(size, face) })
+        styles.insert(slot.to_u32(), style)
+    }
+    styles
+}
+
+priv fn syntax_view(pa: Palette, b: Buffer, p: Preferences, ed: Studio, interactive: bool, mut v: ui.View<Event>) {
+    let (first, end) = code_range(b)
+    let (size, _, height, width) = code_metrics(p)
+    let page = syntax_page(b, first, end)
+    let themed = syntax_language_palette(pa, b.path)
+    let provider = syntax_provider_current(p, ed, b)
+    let gutter = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.aligned(size - 2.0, 18, .Right) })
+    let active = v.style(ui.Style { bg: .Some(ink(if pa.blood { pa.surface } else { pa.selected })) })
+    v.scroll("highlight-${b.path}-$first", ui.Box { h: .Fill }) { mut v =>
+        for i in first..end {
+            let line = b.lines[i].value
+            let row = ui.Box { h: .Fixed { pt: height }, align: .Center }
+            if p.highlight && i == b.caret { row.style = active }
+            v.row("source-$i", row) { mut v =>
+                if interactive { code_gutter(pa, ed, b, i, p, mut v) }
+                else if p.numbers { v.text_box("number", "${i+1}  ", .Fixed { pt: width + 8.0 }, .Hug, gutter) }
+                for paint in syntax_paint_row(themed, b, i, page[i-first], syntax_find_needle(ed), false, provider, size, mut v) {
+                    syntax_token(line, paint.run, paint.style, p.show_whitespace, mut v)
+                }
+            }
+        }
+    }
+}

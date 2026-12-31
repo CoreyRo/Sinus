@@ -1,0 +1,34 @@
+namespace pulse
+
+test "extension trust review displays bundled helper and privilege disclosures before confirmation" {
+    let s = layout_fixture()
+    s.panel = "Import"
+    s.studio.open = true
+    s.import_folder = "C:/extensions/example"
+    s.import_commands = [CompatCommand { id: "example.run", title: "Run example" }]
+    let row = ui.key("workspace").child("screen").child("panel").child("import").child("import-content").child("commands").child("command-0")
+    let preview = layout_scene(s, 1080.0)
+    assert preview.control(row.child("confirm").child("run")).is_none()
+    s.import_confirm = "example.run"
+    let review = layout_scene(s, 1080.0)
+    assert review.control(row.child("action").child("append")).is_some()
+    for key in ["trust", "trusted-root", "bundled-peers", "context", "shared-tab-0"] { assert review.rect_of(row.child(key)).is_some() }
+    assert review.control(row.child("confirm").child("run")).is_some()
+    assert inside_frame(review, row.child("confirm").child("run"), 1080.0)
+    s.import_review.followup = "example.run"
+    s.import_review.followups = ["example.run", "example.run", "example.run", "example.run", "example.run", "example.run"]
+    let scene = layout_scene(s, 1080.0)
+    let content = ui.key("workspace").child("screen").child("panel").child("import").child("import-content")
+    assert scene.control(row.child("action").child("append")).is_none()
+    let assert .Some(range) = scene.scroll_range_of(content)
+    let window = ui.Window.headless(.Dark)
+    if range.most > 0.0 {
+        assert scene.eph.scroll_by(content, range.most, range.most, 0u64)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    }
+    assert scene.rect_of(row.child("step-8")).is_some()
+    assert scene.control(row.child("remove-last")).is_some()
+    assert scene.control(row.child("confirm").child("run")).is_some()
+    assert inside_frame(scene, row.child("confirm").child("run"), 1080.0)
+}

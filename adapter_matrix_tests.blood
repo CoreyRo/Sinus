@@ -1,0 +1,147 @@
+namespace pulse
+
+// Exercise the same command builder and final decoder as the worker, without starting a process.
+priv fn adapter_fixture(agent: str) -> str {
+    match agent {
+        "Codex" => r#"{"type":"thread.started","thread_id":"child-id"}
+{"type":"item.completed","item":{"type":"agent_message","text":"Answer"}}"#
+        "Claude" => r#"{"type":"result","subtype":"success","is_error":false,"session_id":"child-id","result":"Answer"}"#
+        "Grok" => r#"{"text":"Answer","sessionId":"child-id"}"#
+        "Cursor" => r#"{"type":"result","subtype":"success","is_error":false,"session_id":"child-id","result":"Answer"}"#
+        "OpenCode" => r#"{"type":"text","sessionID":"child-id","part":{"type":"text","text":"Answer"}}"#
+        "Pi" => r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"Answer"}]}}"#
+        _ => "Answer"
+    }
+}
+
+priv fn adapter_pair(args: Vec<str>, flag: str, value: str) -> bool {
+    for i in 1..args.len() { if args[i - 1] == flag && args[i] == value { return true } }
+    false
+}
+
+priv fn adapter_command_check(turn: Turn, session: str) needs { std.test.Asserts } {
+    let cmd = command(turn, session)
+    let args = cmd.args
+    assert cmd.cwd == turn.workspace && cmd.timeout_ns == 300000000000
+    assert !args.contains("--dangerously-skip-permissions") && !args.contains("--allow-all-tools")
+    assert !args.contains("--force") && !args.contains("--dangerously-bypass-approvals-and-sandbox")
+    if selectable(turn.agent) { assert adapter_pair(args, "--model", "fixture-model") }
+    match turn.agent {
+        "Codex" => {
+            assert adapter_pair(args, "--sandbox", "read-only")
+            assert args.contains("resume") == !turn.session.is_empty()
+            if !turn.session.is_empty() { assert adapter_pair(args, "--", session) }
+            assert args[args.len() - 1] == turn.prompt
+        }
+        "Claude" | "Grok" => {
+            assert adapter_pair(args, "--permission-mode", "plan")
+            assert adapter_pair(args, if turn.session.is_empty() { "--session-id" } else { "--resume" }, session)
+            if turn.agent == "Grok" {
+                assert args.contains("--no-subagents") && args.contains("--single=${turn.prompt}")
+            } else { assert adapter_pair(args, "--", turn.prompt) }
+        }
+        "Cursor" => {
+            assert adapter_pair(args, "--mode", "ask") && adapter_pair(args, "--", turn.prompt)
+            assert args.contains("--resume") == !turn.session.is_empty()
+            if !turn.session.is_empty() { assert adapter_pair(args, "--resume", session) }
+        }
+        "Copilot" => {
+            assert adapter_pair(args, "--session-id", session) && args.contains("--prompt=${turn.prompt}")
+            assert args.contains("--available-tools=view") && args.contains("--deny-tool=write,shell,url,memory")
+            assert args.contains("--disable-builtin-mcps") && args.contains("--no-ask-user")
+        }
+        "Devin" => { assert args == ["-p", "/ask ${turn.prompt}"] }
+        "OpenCode" => {
+            assert adapter_pair(args, "--agent", "plan") && adapter_pair(args, "--", turn.prompt)
+            assert args.contains("--session") == !turn.session.is_empty()
+            if !turn.session.is_empty() { assert adapter_pair(args, "--session", session) }
+        }
+        "Pi" => {
+            assert adapter_pair(args, "--session-id", session) && adapter_pair(args, "--", turn.prompt)
+            assert args.contains("--no-extensions") && args.contains("--no-mcp")
+            assert adapter_pair(args, "--tools", "read,grep,find,ls")
+        }
+        _ => assert false
+    }
+}
+
+test "adapter matrix builds isolated fresh and resumed turns under each CLI permission policy" {
+    provide { std.sys.MemFs } {
+        for name in agents() {
+            let room = Room { id: 2, parent_id: 1, workspace: "/project", choices: [Choice { agent: name.clone(), model: "fixture-model" }], log: [
+                Entry { author: "You", target: name.clone(), demo: false, text: "Earlier" },
+                Entry { author: "You", target: "Other", audience: [name.clone()], demo: false, text: "Private" },
+                Entry { author: "Other", target: "", demo: false, text: "Hidden", session: "foreign-id" },
+                Entry { author: name.clone(), target: "", demo: false, text: "Rejected", failed: true, session: "failed-id" },
+                Entry { author: "You", target: name.clone(), demo: false, text: "--literal & {prompt}" }
+            ] }
+            let first = request(room, name)
+            assert first.session.is_empty() && first.prompt.contains("Earlier")
+            assert !first.prompt.contains("Private") && !first.prompt.contains("Hidden") && !first.prompt.contains("Rejected")
+            let allocated = match name {
+                "Claude" | "Grok" | "Copilot" | "Pi" => "child-id"
+                _ => ""
+            }
+            adapter_command_check(first, allocated)
+            let fixture = AgentOutput { stdout: adapter_fixture(name), status: .Code { code: 0 } }
+            let limits = AccountQuota {}
+            let reply = adapter_result(first, allocated.clone(), fixture, mut limits)
+            assert !reply.failed && reply.text == "Answer" && reply.author == name && reply.requested_model == "fixture-model"
+            assert reply.session == (if name == "Devin" { "" } else { "child-id" })
+            room.log.push(move reply)
+            room.log.push(Entry { author: "You", target: name.clone(), demo: false, text: "--next & literal" })
+            let next = request(room, name)
+            if name == "Devin" {
+                assert next.session.is_empty() && next.prompt.contains("Answer") && !next.prompt.contains("Private")
+            } else {
+                assert next.session == "child-id" && next.prompt == "--next & literal"
+            }
+            adapter_command_check(next, next.session)
+            let resumed = adapter_result(next, next.session.clone(), fixture, mut limits)
+            assert !resumed.failed && resumed.text == "Answer" && resumed.session == next.session
+        }
+    }
+}
+
+test "adapter matrix rejects incomplete answers and never adopts a session on failed exit" {
+    provide { std.sys.MemFs } {
+        for name in agents() {
+            let turn = Turn { agent: name.clone(), workspace: "/project", session: "original", prompt: "Question" }
+            let limits = AccountQuota {}
+            let broken = if name == "Devin" || name == "Copilot" { "   " } else { "{broken" }
+            let out = AgentOutput { stdout: move broken, status: .Code { code: 0 }, partial: "Saved fragment" }
+            let invalid = adapter_result(turn, "other", out, mut limits)
+            assert invalid.failed && invalid.session == "original" && invalid.text.contains("Saved fragment")
+            out.stdout = adapter_fixture(name)
+            out.status = .Code { code: 1 }
+            let rejected = adapter_result(turn, "other", out, mut limits)
+            assert rejected.failed && rejected.session == "original"
+            out.timed_out = true
+            let expired = adapter_result(turn, "other", out, mut limits)
+            assert expired.failed && expired.session == "original" && expired.text.contains("Saved fragment")
+        }
+    }
+}
+
+test "adapter matrix ignores malformed session frames and rolls back explicit provider errors" {
+    provide { std.sys.MemFs } {
+        for name in ["Codex", "OpenCode", "Claude", "Grok", "Cursor", "Pi"] {
+            let turn = Turn { agent: name.clone(), workspace: "/project", session: "prior", prompt: "Question" }
+            let limits = AccountQuota {}
+            let malformed = adapter_fixture(name).replace("child-id", "wrong").replace("\n", " junk\n")
+            let out = AgentOutput { stdout: "$malformed trailing", status: .Code { code: 0 } }
+            let bad = adapter_result(turn, "wrong", out, mut limits)
+            assert bad.failed && bad.session == "prior" && !bad.text.contains("Answer")
+            out.stdout = match name {
+                "Codex" => r#"{"type":"turn.failed","error":{"message":"Denied"}}"#
+                "OpenCode" => r#"{"type":"error","sessionID":"wrong","error":{"name":"Denied"}}"#
+                "Claude" => r#"{"type":"result","session_id":"wrong","subtype":"error","is_error":true,"result":"Denied"}"#
+                "Grok" => r#"{"type":"error","message":"Denied"}"#
+                "Cursor" => r#"{"type":"result","subtype":"error","is_error":true,"session_id":"wrong","result":"Denied"}"#
+                _ => r#"{"type":"message_end","message":{"role":"assistant","stopReason":"error","content":[]}}"#
+            }
+            let denied = adapter_result(turn, "wrong", out, mut limits)
+            assert denied.failed && denied.session == "prior"
+        }
+    }
+}

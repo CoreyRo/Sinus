@@ -1,0 +1,33 @@
+namespace pulse
+
+test "Pi token usage sums completed assistant messages and keeps only final text" {
+    let update = r#"{"type":"message_update","usage":{"input":42,"output":99}}"#
+    let tool = r#"{"type":"message_end","message":{"role":"assistant","stopReason":"toolUse","content":[{"type":"text","text":"Working"}],"usage":{"input":4,"output":5,"cacheRead":3,"cacheWrite":2,"cost":{"total":0.01}}}}"#
+    let result = r#"{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"private"}],"usage":{"input":45,"output":60}}}"#
+    let final = r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"thinking","thinking":"hidden"},{"type":"text","text":"First"},{"type":"text","text":"Second"}],"usage":{"input":6,"output":8,"reasoning":2,"cost":{"total":0.02}}}}"#
+    let duplicate = final.replace("message_end", "turn_end")
+    let reply = Entry { author: "Pi", target: "", demo: false, text: "" }
+    pi_result("$update\n$tool\n$result\n$final\n$duplicate\n", mut reply)?
+    assert !reply.failed && reply.text == "First\nSecond"
+    assert reply.usage.reported && reply.usage.input == 15 && reply.usage.output == 13
+    assert reply.usage.cached == 3 && reply.usage.reasoning == 2 && reply.usage.cost_usd == "0.03"
+}
+
+test "Pi token usage rejects invalid counts independently of the answer" {
+    let raw = r#"{"type":"message_end","message":{"role":"assistant","stopReason":"stop","content":[{"type":"text","text":"OK"}],"usage":{"input":1,"output":3}}}"#
+    let reply = Entry { author: "Pi", target: "", demo: false, text: "" }
+    pi_result(raw, mut reply)?
+    assert reply.usage.reported && reply.usage.cost_usd.is_empty()
+    let no_usage = raw.replace("usage", "missing")
+    pi_result("$raw\n$no_usage", mut reply)?
+    assert !reply.failed && reply.text == "OK" && !reply.usage.reported
+    pi_result(raw.replace("1", "-1"), mut reply)?
+    assert !reply.failed && reply.text == "OK" && !reply.usage.reported
+    pi_result(raw.replace("1", "18446744073709551615"), mut reply)?
+    assert !reply.usage.reported
+    let error = raw.replace("stop", "error")
+    pi_result("$raw\n$error", mut reply)?
+    assert reply.failed
+    pi_result(r#"{"type":"message_update","usage":{"input":4,"output":3}}"#, mut reply)?
+    assert reply.failed && reply.text.is_empty() && !reply.usage.reported
+}

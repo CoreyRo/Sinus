@@ -1,0 +1,62 @@
+namespace pulse
+
+test "create project file accepts a Windows leaf name and rejects device names" {
+    for name in [".env", "First draft.txt", "café.blood", "COM10", "auxiliary", "com1a"] {
+        assert project_file_name(name)
+    }
+    for name in ["", ".", "..", ".GIT", "a/b", "a\\b", "C:log", "a:b", "bad.", "a ", "a\n",
+        "a*", "?", "<", ">", "|", "\"", "CON", "PrN.md", "aux .txt", "nul.log", "CONIN$", "conout$.txt",
+        "com1", "COM9.txt", "lpt2", "LPT³.dat", "com¹"] {
+        assert !project_file_name(name)
+    }
+}
+
+test "create project file creates empty files without overwriting existing entries" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/docs")?
+        assert create_project_file("/src/", "/src/docs/", "New file.txt").is_empty()
+        assert project_read("/src", "/src/docs/New file.txt") == .Some("")
+        std.sys.Fs.write_atomic("/src/docs/New file.txt", "keep")?
+        assert !create_project_file("/src", "/src/docs", "New file.txt").is_empty()
+        assert std.sys.Fs.read_text("/src/docs/New file.txt")? == "keep"
+        assert !create_project_file("/src", "/src", "docs").is_empty()
+    }
+}
+
+test "create project file rejects outside folders, links and traversal" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/src2")?
+        std.sys.Fs.symlink("/src2", "/src/link")?
+        std.sys.Fs.symlink("/src2/new", "/src/dangling")?
+        for folder in ["/src2", "/src/link", "/src/../src2", "/src/.git", "/src/missing"] {
+            assert !create_project_file("/src", folder, "new").is_empty()
+        }
+        assert !create_project_file("/src", "/src", "../src2/new").is_empty()
+        assert !create_project_file("/src", "/src", "dangling").is_empty()
+        assert !std.sys.Fs.exists("/src2/new")?
+    }
+}
+
+test "Linux project files preserve native names and case boundaries" {
+    if pulse_windows() { return }
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-paths")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("Work")?
+        let outside = temp.join("work")?
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(outside)?
+        for leaf in ["Name", "name", "draft:1", "a\\b", "CON", "done."] {
+            assert create_project_file(root, root, leaf).is_empty()
+            assert project_read(root, "$root/$leaf") == .Some("")
+        }
+        std.sys.Fs.symlink(outside, "$root/link")?
+        assert project_list(root, root).len() == 6
+        assert !create_project_file(root, "$root/link", "outside").is_empty()
+        assert !create_project_file(root, outside, "outside").is_empty()
+        assert !create_project_file(root, root, "../work/outside").is_empty()
+        assert !std.sys.Fs.exists("$outside/outside")?
+        assert !project_allowed("C:/work", "C:/work", true)
+    }
+}

@@ -1,0 +1,139 @@
+namespace pulse
+
+@derive(std.Eq)
+pub struct TreeReviewRequest {
+    room: u64, run: u64, workspace: str, tree: str, owner: str, base: str
+    serial: u64 = 0
+    action: str = "inspect", expected: str = "", target: str = "", destination: str = ""
+}
+
+pub struct TreeReviewResult {
+    request: TreeReviewRequest, head: str = "", target: str = "", base: str = "", path: str = ""
+    diff: str = "", notice: str = "", ready: bool = false, integrated: bool = false
+}
+
+priv fn tree_checkout_issue(path: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(status) = worktree_git(path, ["--no-optional-locks", "status", "--porcelain=v1", "--untracked-files=all", "--ignore-submodules=none"]) else { return "Could not read status." }
+    if !status.is_empty() { return status[0..status.floor_char_boundary(std.num.min(8192, status.len()))].clone() }
+    let .Some(dir) = worktree_git(path, ["rev-parse", "--absolute-git-dir"]) else { return "Could not verify Git operation status." }
+    for marker in ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer", "BISECT_START"] {
+        let file = std.path.join(dir, marker)
+        let .Ok(present) = try std.sys.Fs.exists(file) else { return "Could not verify Git operation status." }
+        if present { return "Finish the Git operation ($marker)." }
+    }
+    ""
+}
+
+priv fn tree_review_still_current(tree: OwnedTree, base: str, head: str, target: str, merging: bool) -> bool needs { std.sys.Process, std.sys.Env } {
+    if !tree_registered(tree) { return false }
+    if !tree_review_refs_match(tree, base, head, target) { return false }
+    !merging || worktree_git(tree.root, ["symbolic-ref", "HEAD"]) == .Some("refs/heads/$base")
+}
+
+priv fn tree_review_refs_match(tree: OwnedTree, base: str, head: str, target: str) -> bool needs { std.sys.Process, std.sys.Env } {
+    let .Some(revisions) = worktree_git(tree.root, ["rev-parse", "refs/heads/${tree.branch}", "refs/heads/$base"]) else { return false }
+    revisions.lines() == [head.clone(), target.clone()]
+}
+
+priv fn tree_cleanup_complete(tree: OwnedTree, base: str, head: str, target: str) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if std.sys.Fs.exists(tree.path) ?? true { return false }
+    let .Some(records) = worktree_git(tree.root, ["worktree", "list", "--porcelain", "-z"]) else { return false }
+    worktree_registration(records, tree.path, tree.branch).is_none() && tree_review_refs_match(tree, base, head, target)
+}
+
+priv fn tree_review_execute(request: TreeReviewRequest) -> TreeReviewResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let r = TreeReviewResult { request: request.clone(), notice: "Could not verify this owner's registered worktree." }
+    let .Some(tree) = owned_tree(request.workspace, request.tree, request.owner) else { return r }
+    let stored = worktree_git(tree.root, ["config", "--local", "--get", "branch.${tree.branch}.sinusBase"])
+    if !tree_registered(tree) {
+        let .Some(records) = worktree_git(tree.root, ["worktree", "list", "--porcelain", "-z"]) else { return r }
+        let issue = worktree_registration(records, tree.path, tree.branch)
+        if issue is .Some(reason) {
+            r.notice = if reason.is_empty() {
+                "Git still registers ${tree.branch} at ${tree.path}, but the checkout cannot be verified. Restore the directory or repair its Git registration."
+            } else { reason.clone() }
+        } else if stored.is_none() && worktree_git(tree.root, ["config", "--local", "--get", "sinus-tree.${tree.branch}.base"]).is_some() {
+            r.notice = "The recorded owner branch is missing. Restore ${tree.branch} and its registered checkout before continuing."
+        } else if stored.is_some() && (std.sys.Fs.exists(tree.path) ?? false) {
+            r.notice = "Git no longer registers the checkout, but ${tree.path} still exists. Inspect and move the remaining files aside before retrying."
+        }
+        if issue.is_none() && request.action == "cleanup" && stored == .Some(request.destination.clone()) &&
+            !request.expected.is_empty() && !request.target.is_empty() {
+            if !tree_review_refs_match(tree, request.destination, request.expected, request.target) {
+                r.notice = "The owner or base revision changed after cleanup. Inspect both branches before retrying."
+            } else if worktree_git(tree.root, ["merge-base", "--is-ancestor", request.expected.clone(), request.target.clone()]).is_some() {
+                if tree_cleanup_complete(tree, request.destination, request.expected, request.target) {
+                    r.notice = "The integrated checkout is already absent. Local branch ${tree.branch} is retained."
+                }
+            }
+        }
+        return r
+    }
+    if stored.is_none() && worktree_git(tree.root, ["config", "--local", "--get", "sinus-tree.${tree.branch}.base"]).is_some() {
+        r.notice = "The recorded owner branch was renamed or replaced. Restore its original branch before continuing."
+        return r
+    }
+    r.path = tree.path.clone()
+    // Older threads predate branch metadata. Review names the local destination explicitly.
+    let .Some(base) = tree_base_branch(tree.root, if stored is .Some(name) { name.clone() } else { request.base.clone() }) else {
+        r.notice = if stored is .Some(name) { "The recorded base branch $name is missing. Restore the base branch before reviewing." }
+            else { "Select an existing local base branch." }
+        return r
+    }
+    r.base = base.clone()
+    let .Some(target) = worktree_git(tree.root, ["rev-parse", "--verify", "refs/heads/${base}^{commit}"]) else { return r }
+    let .Some(head) = worktree_git(tree.path, ["rev-parse", "--verify", "HEAD^{commit}"]) else { return r }
+    r.target = target.clone()
+    r.head = head.clone()
+    if request.action != "inspect" && (request.expected != head || request.target != target || request.destination != base) {
+        r.notice = "The owner or base revision changed, or a different destination was selected. Review both revisions again."
+        return r
+    }
+    let diff = git_invoke(pulse_program("git"), tree.root, ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "${target}...${head}", "--"], false)
+    if !diff.ok { r.notice = diff.output.clone(); return r }
+    let limit = diff.output.floor_char_boundary(std.num.min(131072, diff.output.len()))
+    r.diff = diff.output[0..limit].clone()
+    if limit < diff.output.len() { r.notice = "Diff exceeds 128 KiB. Split the changes for complete review."; return r }
+    let check = git_invoke(pulse_program("git"), tree.root, ["diff", "--check", "${target}...${head}", "--"], false)
+    if !check.ok { r.notice = "git diff --check failed. ${check.output}"; return r }
+    let owner_issue = tree_checkout_issue(tree.path)
+    if !owner_issue.is_empty() { r.notice = "Resolve pending work in ${tree.path}, then review again.\n$owner_issue"; return r }
+    r.integrated = worktree_git(tree.root, ["merge-base", "--is-ancestor", head.clone(), target.clone()]).is_some()
+    if request.action == "cleanup" {
+        if !r.integrated { r.notice = "The base does not contain the owner revision."; return r }
+        let .Some(files) = worktree_git(tree.path, ["--no-optional-locks", "status", "--porcelain=v1", "--ignored", "--untracked-files=all"]) else { return r }
+        if !files.is_empty() { r.notice = "Move or preserve untracked and ignored files before removing the worktree.\n${files[0..files.floor_char_boundary(std.num.min(8192, files.len()))]}"; return r }
+        if !tree_review_still_current(tree, base, head, target, false) {
+            r.integrated = false; r.notice = "Worktree ownership or revisions changed during the checks. Review again."; return r
+        }
+        let remove = git_invoke(pulse_program("git"), tree.root, ["worktree", "remove", "--", tree.path.clone()], false)
+        r.notice = if !remove.ok { remove.output.clone() }
+            else if tree_cleanup_complete(tree, base, head, target) { "Removed the integrated checkout. Local branch ${tree.branch} was retained." }
+            else { "Cleanup ran, but the checkout registration or retained revisions changed. Inspect the repository before retrying." }
+        r.integrated = false
+        return r
+    }
+    if r.integrated { r.notice = "The base contains this revision. git diff --check passed."; return r }
+    let .Some(active) = worktree_git(tree.root, ["symbolic-ref", "HEAD"]) else { r.notice = "Check out the base branch in the destination."; return r }
+    if active != "refs/heads/$base" { r.notice = "Check out $base in ${tree.root} before merging."; return r }
+    let target_issue = tree_checkout_issue(tree.root)
+    if !target_issue.is_empty() { r.notice = "Preserve pending changes in the destination before merging.\n$target_issue"; return r }
+    if !worktree_git(tree.root, ["merge-base", "--is-ancestor", target.clone(), head.clone()]).is_some() {
+        r.notice = "Branches diverged. Integrate $base in ${tree.path}, resolve conflicts there, and review the new revision."
+        return r
+    }
+    if request.action == "merge" {
+        if !tree_review_still_current(tree, base, head, target, true) {
+            r.notice = "Worktree ownership or revisions changed during the checks. Review again."; return r
+        }
+        let merge = git_invoke(pulse_program("git"), tree.root, ["merge", "--ff-only", "--no-overwrite-ignore", head.clone()], false)
+        r.integrated = merge.ok && tree_review_still_current(tree, base, head, head, true)
+        r.target = if r.integrated { head.clone() } else { target.clone() }
+        r.notice = if !merge.ok { merge.output.clone() } else if r.integrated { "Merged $head into $base." }
+            else { "Git completed the merge, but the checkout or revisions changed during completion. Review the current branches again." }
+        return r
+    }
+    r.ready = request.action == "inspect"
+    r.notice = "git diff --check passed. Both checkouts are clean and $base can fast-forward."
+    r
+}

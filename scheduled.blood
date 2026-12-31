@@ -1,0 +1,364 @@
+namespace pulse
+
+priv fn schedule_interrupted() -> str { "Dispatch interrupted · check conversation before retrying" }
+
+@derive(std.Json)
+pub struct ScheduledPrompt {
+    id: u64 = 0
+    due: u64
+    interval: u64 = 0
+    runs: u64 = 1
+    sent: u64 = 0
+    room: u64
+    title: str
+    project: str
+    tree: str
+    agent: str
+    model: str
+    effort: str
+    adapter: str
+    prompt: str
+    check: str = ""
+    outcomes: Vec<str> = []
+    status: str = "Scheduled"
+}
+
+@derive(std.Json)
+pub struct ScheduledState { next: u64 = 1, entries: Vec<ScheduledPrompt> = [] }
+
+pub struct ScheduleEditor {
+    expanded: Option<u64> = .None
+    editing: bool = false
+    prompt: str = ""
+    minutes: str = "15"
+    interval: str = ""
+    runs: str = "1"
+    check: str = ""
+    preview: Option<ScheduledPrompt> = .None
+    notice: str = ""
+    started: bool = false
+}
+
+priv enum ScheduleAction { EditPrompt(bool), Prompt(str), Minutes(str), Interval(str), Runs(str), Check(str), Review, Confirm, Back, TogglePrompt(u64), Pause(u64), Remove(u64), SendNow(u64) }
+
+priv fn schedule_adapter(s: State, agent: str) -> str {
+    for adapter in s.custom {
+        if adapter.name == agent { return custom_snapshot(adapter) }
+    }
+    if agents().contains(agent) || agent == "Ollama" { "" } else { "unregistered" }
+}
+
+// A stored prompt must never supply a second recipient through the chat composer.
+priv fn schedule_prompt_valid(prompt: str) -> bool {
+    let message = prompt.trim()
+    !message.is_empty() && !message.starts_with("@") && message != "-" && message.len() <= 24000
+}
+
+priv fn schedule_target(s: State, entry: ScheduledPrompt) -> Option<u64> {
+    if entry.agent.is_empty() || entry.agent == "All agents" || !schedule_prompt_valid(entry.prompt) { return .None }
+    if child_index(s.history, entry.room).is_some() { return .None }
+    for i in 0..s.history.rooms.len() {
+        let room = s.history.rooms[i]
+        if room.id != entry.room { continue }
+        let selected = choice(room, room.target)
+        if !room.archived && room.target == entry.agent && room.enabled.contains(entry.agent)
+            && room.workspace.trim() == entry.project && room.tree == entry.tree
+            && selected.model == entry.model && selected.effort == entry.effort
+            && schedule_adapter(s, entry.agent) == entry.adapter { return .Some(i) }
+    }
+    .None
+}
+
+priv fn schedule_time(due: u64) -> str {
+    if due > 9223372036 { return "Invalid due time" }
+    std.time.format_rfc3339(std.time.Timestamp { ns: due.to_i64() * 1000000000 })
+}
+
+priv fn schedule_review(mut s: State) {
+    s.schedule_editor.preview = .None
+    let room = s.history.rooms[s.current]
+    let prompt = s.schedule_editor.prompt.trim()
+    let minutes = std.num.parse_u64(s.schedule_editor.minutes.trim()) ?? 0
+    let interval = std.num.parse_u64(s.schedule_editor.interval.trim()) ?? 0
+    let runs = std.num.parse_u64(s.schedule_editor.runs.trim()) ?? 0
+    let check = s.schedule_editor.check.trim()
+    if s.path.is_empty() || s.now == 0 || s.now > 9223372036 - 525600 * 60 {
+        s.schedule_editor.notice = "A working history file and clock are required."
+    } else if !schedule_prompt_valid(prompt) {
+        s.schedule_editor.notice = "Enter a prompt of up to 24,000 bytes. Choose its agent in the conversation and omit any leading @mention or single dash."
+    } else if minutes == 0 || minutes > 525600 {
+        s.schedule_editor.notice = "Enter a delay between 1 and 525600 whole minutes."
+    } else if runs == 0 || runs > 100 || (runs == 1 && !s.schedule_editor.interval.trim().is_empty()) {
+        s.schedule_editor.notice = "For one send, leave the interval blank. For repeats, enter 2 to 100 total sends."
+    } else if runs > 1 && (interval == 0 || interval > 525600) {
+        s.schedule_editor.notice = "Enter a repeat interval between 1 and 525600 whole minutes."
+    } else if check.len() > 160 || check.contains("\n") || check.contains("\r") {
+        s.schedule_editor.notice = "Enter one reply line up to 160 bytes, or leave the stop check blank."
+    } else if child_index(s.history, room.id).is_some() {
+        s.schedule_editor.notice = "Use Subagents to start or retry a delegated assignment."
+    } else if room.archived || room.target == "All agents" || !room.enabled.contains(room.target) || !s.available.contains(room.target)
+        || !std.path.OsPath.from_str(room.workspace.trim()).is_absolute() {
+        s.schedule_editor.notice = "Choose a project folder and one installed agent in the conversation."
+    } else {
+        let selected = choice(room, room.target)
+        s.schedule_editor.preview = .Some(ScheduledPrompt { due: s.now + minutes * 60, room: room.id,
+            interval, runs, check,
+            title: room.title.clone(), project: room.workspace.trim(), tree: room.tree.clone(), agent: room.target.clone(),
+            model: selected.model.clone(), effort: selected.effort.clone(), adapter: schedule_adapter(s, room.target), prompt: move prompt })
+        s.schedule_editor.notice = ""
+    }
+}
+
+// Only a scheduled send can hold this room's pending turn. Manual sends and
+// other schedules cannot enter it until accept receives the final reply.
+priv fn schedule_result(mut s: State, room: u64, reply: Entry) {
+    for item in mut s.history.schedule.entries {
+        if item.room != room || item.agent != reply.author || item.outcomes.is_empty() { continue }
+        let last = item.outcomes.len() - 1
+        if item.outcomes[last] != "Waiting for reply" { continue }
+        if reply.failed || reply.demo {
+            item.outcomes[last] = "Failed"
+        } else if item.check.is_empty() {
+            item.outcomes[last] = "Completed"
+        } else if reply.text.trim() == item.check {
+            item.outcomes[last] = "Check passed"
+            item.status = "Stopped · reply check passed"
+        } else {
+            item.outcomes[last] = "Check pending"
+        }
+        return
+    }
+}
+
+priv fn schedule_dispatch(mut s: State, index: u64, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    let entry = s.history.schedule.entries[index].clone()
+    if !schedule_prompt_valid(entry.prompt) || entry.runs == 0 || entry.runs > 100 || entry.sent >= entry.runs
+        || (entry.runs == 1 && entry.interval != 0)
+        || (entry.runs > 1 && (entry.interval == 0 || entry.interval > 525600))
+        || s.now == 0 || s.now > 9223372036 - 525600 * 60 {
+        s.history.schedule.entries[index].status = "Invalid schedule · review and schedule again"
+        save(mut s)
+        return
+    }
+    let .Some(i) = schedule_target(s, entry) else {
+        s.history.schedule.entries[index].status = "Paused · target changed"
+        save(mut s)
+        return
+    }
+    if s.pending.contains(entry.room) || !s.history.rooms[i].waiting.is_empty() || !s.available.contains(entry.agent) {
+        s.history.schedule.entries[index].status = "Paused · room busy or agent unavailable"
+        save(mut s)
+        return
+    }
+    // Commit a terminal marker before enqueueing. An interrupted dispatch must never replay.
+    s.history.schedule.entries[index].status = schedule_interrupted()
+    save(mut s)
+    if s.path.is_empty() || !s.warning.is_empty() {
+        s.history.schedule.entries[index].status = "Paused · cannot save history"
+        return
+    }
+    let previous = s.current
+    let draft = s.history.rooms[i].draft.clone()
+    s.current = i
+    s.history.rooms[i].draft = entry.prompt.clone()
+    submit_context(mut s, jobs)
+    s.history.rooms[i].draft = move draft
+    s.current = previous
+    if s.pending.contains(entry.room) {
+        entry.sent += 1
+        entry.outcomes.push("Waiting for reply")
+        if entry.sent < entry.runs {
+            // One dispatch per tick, even after sleep or an overdue manual approval.
+            entry.due = s.now + entry.interval * 60
+            entry.status = "Scheduled"
+        } else { entry.status = "Sent" }
+    } else { entry.status = "Failed to queue" }
+    s.history.schedule.entries[index] = move entry
+    save(mut s)
+}
+
+priv fn schedule_tick(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.now == 0 { return }
+    let first = !s.schedule_editor.started
+    s.schedule_editor.started = true
+    for i in 0..s.history.schedule.entries.len() {
+        let item = s.history.schedule.entries[i].clone()
+        if first && !item.outcomes.is_empty() && item.outcomes[item.outcomes.len() - 1] == "Waiting for reply" {
+            let last = item.outcomes.len() - 1
+            s.history.schedule.entries[i].outcomes[last] = "Outcome unknown after restart"
+            save(mut s)
+        }
+        if item.status != "Scheduled" { continue }
+        if first {
+            let overdue = item.due <= s.now
+            s.history.schedule.entries[i].status = if overdue { "Paused · overdue at startup" } else { "Paused · reopened in another session" }
+            save(mut s)
+        } else if item.due <= s.now { schedule_dispatch(mut s, i, jobs) }
+    }
+}
+
+priv fn schedule_update(mut s: State, move action: ScheduleAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    match move action {
+        .EditPrompt(open) => {
+            s.schedule_editor.editing = open
+            s.schedule_editor.preview = .None
+            s.schedule_editor.notice = ""
+        }
+        .Prompt(value) => { s.schedule_editor.prompt = move value; s.schedule_editor.preview = .None; s.schedule_editor.notice = "" }
+        .Minutes(value) => { s.schedule_editor.minutes = move value; s.schedule_editor.preview = .None; s.schedule_editor.notice = "" }
+        .Interval(value) => { s.schedule_editor.interval = move value; s.schedule_editor.preview = .None; s.schedule_editor.notice = "" }
+        .Runs(value) => { s.schedule_editor.runs = move value; s.schedule_editor.preview = .None; s.schedule_editor.notice = "" }
+        .Check(value) => { s.schedule_editor.check = move value; s.schedule_editor.preview = .None; s.schedule_editor.notice = "" }
+        .Back => { s.schedule_editor.preview = .None }
+        .Review => { s.schedule_editor.editing = true; schedule_review(mut s) }
+        .Confirm => {
+            let .Some(entry) = s.schedule_editor.preview.clone() else { return }
+            s.schedule_editor.preview = .None
+            if entry.due <= s.now || schedule_target(s, entry) != .Some(s.current) || !s.available.contains(entry.agent) {
+                s.schedule_editor.notice = "The time or target changed. Review the schedule again."
+                return
+            }
+            entry.id = s.history.schedule.next
+            s.history.schedule.next += 1
+            s.history.schedule.entries.push(move entry)
+            save(mut s)
+            if s.warning.is_empty() && !s.path.is_empty() {
+                s.schedule_editor.editing = false
+                s.schedule_editor.prompt = ""
+                s.schedule_editor.interval = ""
+                s.schedule_editor.runs = "1"
+                s.schedule_editor.check = ""
+                s.schedule_editor.notice = "Prompt scheduled."
+            } else {
+                let _ = (try s.history.schedule.entries.pop()).ok()
+                s.schedule_editor.notice = "Could not save the schedule."
+            }
+        }
+        .TogglePrompt(id) => {
+            s.schedule_editor.expanded = if s.schedule_editor.expanded == .Some(id) { .None } else { .Some(id) }
+        }
+        .Pause(id) => {
+            for i in 0..s.history.schedule.entries.len() {
+                if s.history.schedule.entries[i].id != id || s.history.schedule.entries[i].status != "Scheduled" { continue }
+                s.history.schedule.entries[i].status = "Paused by you"
+                save(mut s)
+                if s.path.is_empty() || !s.warning.is_empty() {
+                    s.schedule_editor.notice = "Paused in this session. Restore history access to save the change."
+                } else { s.schedule_editor.notice = "" }
+                break
+            }
+        }
+        .Remove(id) => {
+            for i in 0..s.history.schedule.entries.len() {
+                if s.history.schedule.entries[i].id == id {
+                    let .Ok(removed) = try s.history.schedule.entries.remove(i) else { return }
+                    save(mut s)
+                    if s.path.is_empty() || !s.warning.is_empty() {
+                        if removed.status == "Scheduled" { removed.status = "Paused · cancellation could not be saved" }
+                        s.history.schedule.entries.push(move removed)
+                        s.schedule_editor.notice = "Could not save this change. Restore access to the history file and try again."
+                    } else { s.schedule_editor.notice = "" }
+                    break
+                }
+            }
+        }
+        .SendNow(id) => {
+            for i in 0..s.history.schedule.entries.len() {
+                let item = s.history.schedule.entries[i].clone()
+                if item.id == id && item.status.starts_with("Paused") {
+                    schedule_dispatch(mut s, i, jobs)
+                    break
+                }
+            }
+        }
+    }
+}
+
+priv fn schedule_details(pa: Palette, item: ScheduledPrompt, mut v: ui.View<Event>, preview: bool = false) {
+    caption(pa, mut v, "target", "${item.title} (#${item.room})  ·  ${item.agent}", 16.0, pa.title)
+    let model = if item.model.is_empty() { "Agent default" } else { item.model.clone() }
+    let effort = if item.effort.is_empty() { "Agent default" } else { item.effort.clone() }
+    caption(pa, mut v, "settings", "Model: ${model}  ·  Effort: ${effort}", 14.0, pa.text)
+    caption(pa, mut v, "project", item.project, 14.0, pa.text)
+    if !item.tree.is_empty() { caption(pa, mut v, "tree", "Worktree: ${item.tree}", 14.0, pa.text) }
+    caption(pa, mut v, "due", "Due ${schedule_time(item.due)}", 14.0, pa.muted)
+    if item.runs > 1 {
+        caption(pa, mut v, "repeat", "Every ${item.interval} min · ${item.sent} of ${item.runs} sent", 14.0, pa.text)
+    } else {
+        caption(pa, mut v, "once", "Send once", 14.0, pa.text)
+    }
+    let message = if preview { outline_preview(item.prompt.replace("\r", " ").replace("\n", " "), "") } else { item.prompt.clone() }
+    caption(pa, mut v, "message", message, 15.0, pa.text)
+    if !item.check.is_empty() {
+        caption(pa, mut v, "check", "Stop on exact successful reply: ${item.check}", 14.0, pa.text)
+    }
+}
+
+priv fn schedule_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let card = panel(pa, mut v, pa.surface, 12.0)
+    let field = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(15.0, pa.face) })
+    v.scroll("scheduled", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        caption(pa, mut v, "heading", "Scheduled", 24.0, pa.title)
+        caption(pa, mut v, "scope", "Restarting pauses schedules. Pause and cancel stop future sends. A queued turn can finish. Approving sends now and continues remaining repeats.", 14.0, pa.muted)
+        v.col("editor", ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
+            if !s.history.schedule.entries.is_empty() && !s.schedule_editor.editing {
+                let label = if s.schedule_editor.prompt.is_empty() { "New schedule" } else { "Continue draft" }
+                button(pa, mut v, "new", label, pa.control, pa.accent, .Schedule(.EditPrompt(true)))
+            } else if s.schedule_editor.preview is .Some(item) {
+                caption(pa, mut v, "review", "Review scheduled prompt", 18.0, pa.title)
+                schedule_details(pa, item, mut v)
+                v.row("actions", ui.Box.row(8.0)) { mut v =>
+                    button(pa, mut v, "back", "Edit", pa.control, pa.text, .Schedule(.Back))
+                    button(pa, mut v, "confirm", "Confirm schedule", pa.accent, pa.on_accent, .Schedule(.Confirm))
+                }
+            } else {
+                caption(pa, mut v, "prompt-label", "Prompt for ${s.history.rooms[s.current].target}", 16.0, pa.title)
+                v.field("prompt", "Message", s.schedule_editor.prompt, ui.FieldSpec { style: field, h: .Fixed { pt: 40.0 } }, { move t => Event.Schedule(.Prompt(move t)) })
+                caption(pa, mut v, "minutes-label", "Send after (minutes)", 14.0, pa.text)
+                v.field("minutes", "15", s.schedule_editor.minutes, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Minutes(move t)) })
+                caption(pa, mut v, "interval-label", "Repeat every (minutes, optional)", 14.0, pa.text)
+                v.field("interval", "Leave blank to send once", s.schedule_editor.interval, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Interval(move t)) })
+                caption(pa, mut v, "runs-label", "Total sends including the first (1–100)", 14.0, pa.text)
+                v.field("runs", "1", s.schedule_editor.runs, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Runs(move t)) })
+                caption(pa, mut v, "check-label", "Stop when a successful reply exactly matches (optional)", 14.0, pa.text)
+                v.field("check", "Ask the agent to reply with this line when done", s.schedule_editor.check, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Check(move t)) })
+                button(pa, mut v, "review", "Review schedule", pa.control, pa.accent, .Schedule(.Review))
+                if !s.history.schedule.entries.is_empty() {
+                    button(pa, mut v, "hide", "Hide editor", pa.control, pa.text, .Schedule(.EditPrompt(false)))
+                }
+            }
+            if !s.schedule_editor.notice.is_empty() { caption(pa, mut v, "notice", s.schedule_editor.notice, 14.0, pa.text) }
+        }
+        if s.history.schedule.entries.is_empty() { caption(pa, mut v, "empty", "No scheduled prompts.", 15.0, pa.muted) }
+        for offset in 0..s.history.schedule.entries.len() {
+            let item = s.history.schedule.entries[s.history.schedule.entries.len() - 1 - offset]
+            v.col("scheduled-${item.id}", ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
+                caption(pa, mut v, "status", item.status, 15.0, pa.accent)
+                let long_prompt = item.prompt.len() > 96 || item.prompt.contains("\n") || item.prompt.contains("\r")
+                schedule_details(pa, item, mut v, long_prompt)
+                v.row("actions", ui.Box.row(8.0)) { mut v =>
+                    if item.status == "Scheduled" {
+                        button(pa, mut v, "pause", "Pause", pa.control, pa.text, .Schedule(.Pause(item.id)))
+                    }
+                    if item.status.starts_with("Paused") && schedule_target(s, item).is_some() {
+                        button(pa, mut v, "send", "Approve and send now", pa.selected, pa.accent, .Schedule(.SendNow(item.id)))
+                    }
+                    let label = if item.status == "Scheduled" || item.status.starts_with("Paused") { "Cancel schedule" } else { "Dismiss" }
+                    button(pa, mut v, "remove", label, pa.control, pa.text, .Schedule(.Remove(item.id)))
+                    if long_prompt {
+                        let toggle = if s.schedule_editor.expanded == .Some(item.id) { "Hide full prompt" } else { "View full prompt" }
+                        button(pa, mut v, "details", toggle, pa.control, pa.text, .Schedule(.TogglePrompt(item.id)))
+                    }
+                }
+                if long_prompt && s.schedule_editor.expanded == .Some(item.id) {
+                    caption(pa, mut v, "full-prompt", item.prompt, 15.0, pa.text)
+                }
+                for i in 0..item.outcomes.len() {
+                    let run = item.sent - std.num.min(item.sent, item.outcomes.len()) + i + 1
+                    caption(pa, mut v, "run-${run}", "Run ${run} · ${item.outcomes[i]}", 14.0, pa.muted)
+                }
+            }
+        }
+    }
+}

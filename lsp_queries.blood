@@ -1,0 +1,82 @@
+namespace pulse
+
+priv fn intel_feature(action: str) -> str {
+    match action {
+        "completion" | "hover" | "rename" | "definition" | "declaration" | "references" | "formatting" | "rangeFormatting" => action.clone(),
+        "symbols" => "documentSymbol",
+        "workspaceSymbols" => "workspaceSymbol",
+        "signature" => "signatureHelp",
+        "codeAction" | "organizeImports" | "resolveAction" => "codeAction",
+        _ => "",
+    }
+}
+
+priv fn intel_provider(action: str) -> str {
+    if action == "formatting" { return "documentFormattingProvider" }
+    if action == "rangeFormatting" { return "documentRangeFormattingProvider" }
+    let feature = intel_feature(action)
+    if feature.is_empty() { return "" }
+    "${feature}Provider"
+}
+
+priv fn intel_position(text: str, offset: u64) -> str {
+    let (line, column) = lsp_position(text, offset)
+    "{\"line\":$line,\"character\":$column}"
+}
+
+priv fn intel_selection(text: str, offset: u64, anchor: u64) -> str {
+    let start = intel_position(text, std.num.min(anchor, offset))
+    let end = intel_position(text, std.num.max(anchor, offset))
+    "{\"start\":$start,\"end\":$end}"
+}
+
+priv fn intel_wire(cmd: LspCommand) -> str {
+    if cmd.action == "semanticTokens" {
+        let uri = std.json.encode(lsp_uri(cmd.file))
+        return "{\"jsonrpc\":\"2.0\",\"id\":${cmd.request},\"method\":\"textDocument/semanticTokens/full\",\"params\":{\"textDocument\":{\"uri\":$uri}}}"
+    }
+    if cmd.action == "outlinePreview" {
+        if intel_family(cmd.file) != "clangd" || !cmd.argument.is_empty() { return "" }
+        let uri = std.json.encode(lsp_uri(cmd.file))
+        let selection = intel_selection(cmd.text, cmd.offset, cmd.anchor)
+        let args = "[{\"file\":$uri,\"selection\":$selection,\"tweakID\":\"DefineOutline\"}]"
+        return "{\"jsonrpc\":\"2.0\",\"id\":${cmd.request},\"method\":\"workspace/executeCommand\",\"params\":{\"command\":\"clangd.applyTweak\",\"arguments\":$args}}"
+    }
+    if cmd.action == "resolveAction" {
+        if cmd.argument.len() > 65536 { return "" }
+        let candidates = intel_actions("{\"result\":[${cmd.argument}]}", true)
+        if candidates.len() != 1 || candidates[0].unresolved != cmd.argument { return "" }
+        return "{\"jsonrpc\":\"2.0\",\"id\":${cmd.request},\"method\":\"codeAction/resolve\",\"params\":${cmd.argument}}"
+    }
+    let feature = intel_feature(cmd.action)
+    if feature.is_empty() { return "" }
+    let method = "textDocument/$feature"
+    let params = ""
+    if cmd.action == "workspaceSymbols" {
+        method = "workspace/symbol"
+        params.push("\"query\":${std.json.encode(cmd.argument)}")
+    } else {
+        let uri = std.json.encode(lsp_uri(cmd.file))
+        params.push("\"textDocument\":{\"uri\":$uri}")
+        if feature == "formatting" || feature == "rangeFormatting" {
+            let indent = if cmd.indent.is_empty() { language_for(cmd.file).indent.clone() } else { cmd.indent.clone() }
+            let spaces = indent != "\t"
+            let width = if spaces && !indent.is_empty() { indent.len() } else { 4 }
+            params.push(",\"options\":{\"tabSize\":$width,\"insertSpaces\":$spaces}")
+        }
+        if feature == "codeAction" || feature == "rangeFormatting" {
+            let start = intel_position(cmd.text, std.num.min(cmd.anchor, cmd.offset))
+            let end = intel_position(cmd.text, std.num.max(cmd.anchor, cmd.offset))
+            params.push(",\"range\":{\"start\":$start,\"end\":$end}")
+        }
+        if feature == "codeAction" {
+            let only = if cmd.action == "organizeImports" { r#","only":["source.organizeImports"]"# } else { "" }
+            params.push(",\"context\":{\"diagnostics\":${cmd.diagnostics}$only}")
+        } else if cmd.action != "symbols" && feature != "formatting" && feature != "rangeFormatting" {
+            params.push(",\"position\":${intel_position(cmd.text, cmd.offset)}")
+            if cmd.action == "references" { params.push(r#","context":{"includeDeclaration":true}"#) }
+            if cmd.action == "rename" { params.push(",\"newName\":${std.json.encode(cmd.argument)}") }
+        }
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":${cmd.request},\"method\":\"$method\",\"params\":{$params}}"
+}

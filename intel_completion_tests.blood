@@ -1,0 +1,131 @@
+namespace pulse
+
+test "completion picker ranks matches and server preferences before trimming suggestions" {
+    let items: Vec<str> = []
+    for i in 0..12 { items.push("{\"label\":\"Other$i\",\"sortText\":\"00\"}") }
+    items.push(r#"{"label":"WidgetB","sortText":"02"}"#)
+    items.push(r#"{"label":"WidgetA","sortText":"01"}"#)
+    items.push(r#"{"label":"makeWidget","filterText":"Widget","preselect":true}"#)
+    items.push(r#"{"label":"widgetLower","sortText":"00"}"#)
+    let body = std.text.join(items, ",")
+    let words = intel_completions("{\"result\":[$body]}", "Wi", 2)
+    assert words.len() == 10
+    assert words[0] == "makeWidget" && words[1] == "WidgetA" && words[2] == "WidgetB" && words[3] == "widgetLower"
+}
+
+test "completion picker inserts single line plain text and consumes stale selections" {
+    let raw = r#"{"result":[{"label":"make","insertText":"mód.make()"},{"label":"break","insertText":"a\nb"}]}"#
+    let words = intel_completions(raw, "ma", 2)
+    assert words.len() == 1 && words[0] == "mód.make()"
+    let b = source_buffer("example.py", "ma")
+    b.lines[0].select(2, 2)
+    assert intel_complete(mut b, words[0], raw, "ma", 2)
+    assert buffer_text(b) == "mód.make()" && b.lines[0].selection.caret == words[0].len()
+    assert intel_complete(mut b, words[0], raw, "ma", 2)
+    assert buffer_text(b) == "mód.make()"
+}
+
+test "auto import applies edits to the draft and tracks the byte caret across inserted lines" {
+    let raw = r#"{"result":{"items":[{"label":"Widget","additionalTextEdits":[{"range":{"start":{"line":2,"character":4},"end":{"line":2,"character":4}},"newText":"!"},{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"import Widget\n"}]}]}}"#
+    let draft = "# draft\r\n😀.Wi\r\ntail"
+    let b = source_buffer("app.py", draft)
+    b.original = "# saved"
+    b.dirty = true
+    b.caret = 1
+    b.lines[1].select(7, 7)
+    let at = lsp_buffer_offset(b)
+    let words = intel_completions(raw, draft, at)
+    assert words.len() == 1 && words[0] == "Widget"
+    assert intel_complete(mut b, words[0], raw, draft, at)
+    assert buffer_text(b) == "import Widget\r\n# draft\r\n😀.Widget\r\ntail!"
+    assert b.caret == 2 && b.lines[2].selection.caret == 11 && b.lines[2].selection.anchor == 11
+    assert b.dirty && b.original == "# saved"
+}
+
+test "auto import excludes unsafe ranges malformed edits and ambiguous same-name imports" {
+    let text = "😀\nWi"
+    let add = r#"{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}},"newText":"import Widget\n"}"#
+    let item = "{\"label\":\"Widget\",\"additionalTextEdits\":[$add]}"
+    let raw = "{\"result\":[$item]}"
+    for bad in [raw.replace("\"character\":0", "\"character\":1"), raw.replace("\"line\":0", "\"line\":2"),
+        raw.replace("\"line\":0", "\"line\":1"), raw.replace("\"newText\"", "\"other\""),
+        raw.replace(add, "$add,$add"), raw.replace("\"label\"", "\"command\":{},\"label\""),
+        raw.replace("\"label\"", "\"insertTextFormat\":3,\"label\""), raw.replace("import Widget", "\\u0000")] {
+        assert intel_completions(bad, text, text.len()).is_empty()
+    }
+    let other = item.replace("import Widget", "from other import Widget")
+    assert intel_completions("{\"result\":[$item,$other]}", text, text.len()).is_empty()
+    assert intel_completions("{\"result\":[$item,$item]}", text, text.len()).len() == 1
+    let b = source_buffer("app.py", text)
+    b.caret = 1
+    b.lines[1].select(2, 2)
+    b.lines[0].value = "changed"
+    assert intel_complete(mut b, "Widget", raw, text, text.len())
+    assert buffer_text(b) == "changed\nWi"
+    assert !intel_complete(mut b, "local", raw, text, text.len())
+}
+
+test "snippet completion selects choices navigates numbered stops and updates mirrors" {
+    let raw = r#"{"result":[{"label":"make","insertTextFormat":2,"insertText":"\u00242\n\u0024{1|red,blue|}(\u0024{2:name},\u00241)\u00240"}]}"#
+    let draft = "#\r\nma"
+    let b = source_buffer("app.py", draft)
+    b.caret = 1
+    b.lines[1].select(2, 2)
+    let words = intel_completions(raw, draft, draft.len())
+    assert words.len() == 1 && words[0] == "make"
+    assert intel_complete(mut b, "make", raw, draft, draft.len())
+    assert buffer_text(b) == "#\r\nname\r\nred(name,red)"
+    assert b.caret == 2 && b.lines[2].selection.anchor == 0 && b.lines[2].selection.caret == 3
+    assert intel_snippet_choice(mut b)
+    assert buffer_text(b) == "#\r\nname\r\nblue(name,blue)"
+    assert intel_snippet_step(mut b, false)
+    assert b.caret == 1 && b.lines[1].selection.caret == 4
+    b.lines[1].value = "名"
+    b.lines[1].select(3, 3)
+    assert intel_snippet_step(mut b, true)
+    assert buffer_text(b) == "#\r\n名\r\nblue(名,blue)"
+    assert intel_snippet_step(mut b, false)
+    assert intel_snippet_step(mut b, false)
+    assert b.snippet.stops.is_empty() && b.caret == 2 && b.lines[2].selection.caret == b.lines[2].value.len()
+}
+
+test "accepted completion routes only argument free parameter hints and consumes stale picks" {
+    let raw = r#"{"result":[{"label":"sample","command":{"command":"editor.action.triggerParameterHints","arguments":[]}}]}"#
+    let b = source_buffer("app.py", "sa")
+    b.lines[0].select(2,2)
+    let hints = false
+    assert intel_complete_with_hint(mut b, "sample", raw, "sa", 2, mut hints)
+    assert hints && buffer_text(b) == "sample"
+    assert intel_complete_with_hint(mut b, "sample", raw, "sa", 2, mut hints)
+    assert !hints && buffer_text(b) == "sample"
+    assert intel_completions(raw.replace("[]", "[42]"), "sa", 2).is_empty()
+    assert intel_completions(raw.replace("editor.action.triggerParameterHints", "run"), "sa", 2).is_empty()
+}
+
+test "snippet completion rejects unsupported syntax commands and stale mirror updates" {
+    let raw = r#"{"result":[{"label":"sample","insertTextFormat":2,"insertText":"foo(\u0024{1:x}, \u00241)"}]}"#
+    let b = source_buffer("app.py", "sa")
+    b.lines[0].select(2,2)
+    assert intel_complete(mut b, "sample", raw, "sa", 2)
+    b.lines[0].value = "foo(x, unrelated)"
+    assert !intel_snippet_step(mut b, false)
+    assert buffer_text(b) == "foo(x, unrelated)" && b.snippet.stops.is_empty()
+    assert intel_completions(raw.replace("\"insertTextFormat\"", "\"command\":{},\"insertTextFormat\""), "sa", 2).is_empty()
+    assert intel_completions(raw.replace("1:x", "1/a/b/g"), "sa", 2).is_empty()
+}
+
+test "auto import caps the number of extra edits without partially applying an oversized item" {
+    let edits: Vec<str> = []
+    for i in 0..33 {
+        edits.push("{\"range\":{\"start\":{\"line\":0,\"character\":$i},\"end\":{\"line\":0,\"character\":$i}},\"newText\":\"x\"}")
+    }
+    let text = "abcdefghijklmnopqrstuvwxyz0123456789\nWi"
+    let payload = std.text.join(edits, ",")
+    let raw = "{\"result\":[{\"label\":\"Widget\",\"additionalTextEdits\":[$payload]}]}"
+    assert intel_completions(raw, text, text.len()).is_empty()
+    let b = source_buffer("app.py", text)
+    b.caret = 1
+    b.lines[1].select(2, 2)
+    assert !intel_complete(mut b, "Widget", raw, text, text.len())
+    assert buffer_text(b) == text && !b.dirty
+}

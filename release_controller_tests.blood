@@ -1,0 +1,76 @@
+namespace pulse
+
+// The resolver normally supplies system curl. This fixture supplies a local
+// executable at that same dependency boundary and records the actual argv.
+@target(os: "windows")
+test "Windows update controller routes curl output from a queued check to the Help status" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-update-controller")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let script = temp.join("fixture.cs")?
+        let exe = temp.join("fixture.exe")?
+        std.sys.Fs.write_atomic(script, r#"using System;
+using System.IO;
+class Fixture {
+    static int Main(string[] args) {
+        string dir = AppDomain.CurrentDomain.BaseDirectory;
+        File.AppendAllText(Path.Combine(dir, "calls"), "call\n");
+        File.WriteAllText(Path.Combine(dir, "argv"), String.Join("\n", args));
+        string scenario = File.ReadAllText(Path.Combine(dir, "scenario"));
+        if (scenario == "offline") return 7;
+        Console.Write("fixture-only response\n" + scenario);
+        return 0;
+    }
+}"#)?
+        let csc = std.path.join(pulse_windows_root(), "Microsoft.NET/Framework64/v4.0.30319/csc.exe")
+        let compile = std.sys.command(csc)
+        compile.cwd = temp.path()
+        compile.args = ["/nologo", "/noconfig", "/target:exe", "/out:$exe", script.clone()]
+        compile.timeout_ns = 20000000000
+        assert std.sys.Process.run_status(compile)?.status == (std.sys.Exit.Code { code: 0 })
+
+        let s = layout_fixture()
+        s.setup_paths.curl = exe.clone()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let model_stops = std.sync.Channel.unbounded<u64>()
+        let dap = std.sync.Channel.unbounded<DapCommand>()
+        let dap_out = std.sync.Channel.unbounded<DapUpdate>()
+        let shell = std.sync.Channel.unbounded<ShellRequest>()
+        let shell_out = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move model_stops)
+        defer std.sync.Channel.release(move dap)
+        defer std.sync.Channel.release(move dap_out)
+        defer std.sync.Channel.release(move shell)
+        defer std.sync.Channel.release(move shell_out)
+        let cmds = ui.Cmds.new<Event>()
+        let panel = ui.key("workspace").child("screen").child("panel").child("help-center").child("updates")
+        let calls = ""
+        for (scenario, expected) in [
+            ("offline", "Could not reach GitHub. Check your connection."),
+            ("429", "GitHub's rate limit was reached. Try again later."),
+            ("404", "No public release found. Sinus may be private or unpublished.")
+        ] {
+            std.sys.Fs.write_atomic(temp.join("scenario")?, scenario)?
+            let jobs = std.sync.Channel.unbounded<Job>()
+            defer std.sync.Channel.release(move jobs)
+            for _ in 0..2 {
+                update(mut s, .Panel("Updates"), mut cmds, jobs, jobs, jobs, replies, dap, dap_out, shell, shell_out)
+            }
+            assert s.panel == "Help" && s.scanning.contains("Update check")
+            assert layout_scene(s, 1100.0).control(panel.child("retry-update")).is_none()
+            jobs.close()
+            worker([], jobs, replies, 1, stops, model_stops)
+            update(mut s, .Poll, mut cmds, jobs, jobs, jobs, replies, dap, dap_out, shell, shell_out)
+            assert !s.scanning.contains("Update check") && s.update_notice == expected
+            let screen = layout_scene(s, 1100.0)
+            assert screen.a11y.speak(panel.child("status")).contains(expected)
+            assert screen.control(panel.child("retry-update")).is_some() && screen.control(panel.child("releases")).is_some()
+            calls.push("call\n")
+            assert std.sys.Fs.read_text(temp.join("calls")?)? == calls
+            assert std.sys.Fs.read_text(temp.join("argv")?)? == std.text.join(release_request(exe).args, "\n")
+        }
+    }
+}

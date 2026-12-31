@@ -1,0 +1,94 @@
+namespace pulse
+
+test "language server initialization retains the server error and rejects malformed capabilities" {
+    let denied = r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32002,"message":"Workspace unavailable"}}"#
+    let .Err(detail) = try lsp_check_initialization(denied) else { fail std.NotFound {} }
+    assert detail.path.contains("Workspace unavailable")
+    assert (try lsp_check_initialization(r#"{"result":{"capabilities":null}}"#)).is_err()
+    assert (try lsp_check_initialization(r#"{"result":{"capabilities":{"positionEncoding":"utf-8"}}}"#)).is_err()
+    assert (try lsp_check_initialization(r#"{"result":{"capabilities":{}}}"#)).is_ok()
+}
+
+test "language server initialization backpressure preserves every accepted document change in order" {
+    let commands = std.sync.Channel.unbounded<LspCommand>()
+    defer std.sync.Channel.release(move commands)
+    let s = LspConnection { root: "/fixture", family: "python", compiler: "", session: 1 }
+    for i in 0..130 { assert commands.try_send(LspCommand { version: i + 1, action: "sync" }).is_ok() }
+    for _ in 0..128 {
+        let .Some(cmd) = lsp_next_command(mut s, commands) else { fail std.NotFound {} }
+        s.deferred.push(move cmd)
+    }
+    assert lsp_next_command(mut s, commands).is_none()
+    s.init = "{}"
+    s.deferred.reverse()
+    for i in 0..130 {
+        let .Some(cmd) = lsp_next_command(mut s, commands) else { fail std.NotFound {} }
+        assert cmd.version == i + 1
+    }
+    assert lsp_next_command(mut s, commands).is_none()
+}
+
+test "language server sessions group compatible documents by server" {
+    assert intel_family("one.c") == intel_family("two.hpp")
+    assert intel_family("view.tsx") == intel_family("model.js")
+    assert intel_family("view.tsx") != intel_family("main.go")
+    assert intel_family("data.json") == intel_family("settings.jsonc")
+}
+
+test "language server providers accept option objects and enabled booleans" {
+    let init = r#"{"result":{"capabilities":{"definitionProvider":true,"completionProvider":{},"hoverProvider":false}}}"#
+    assert lsp_provider_available(init, "definition") && lsp_provider_available(init, "completion")
+    assert !lsp_provider_available(init, "hover") && !lsp_provider_available(init, "rename")
+    assert !lsp_provider_available(init, "unknown")
+}
+
+test "language server diagnostics preserve the editor version and ignore closed or stale buffers" {
+    let root = if pulse_windows() { "C:/fixture" } else { "/fixture" }
+    let file = "${root}/module.py"
+    let uri = lsp_uri(file)
+    let doc = LspDocument { file: file.clone(), uri: uri.clone(), text: "pass", version: 7 }
+    let s = LspConnection { root, family: "python", compiler: "", session: 4, documents: [doc] }
+    let raw = "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":${std.json.encode(uri)},\"version\":7,\"diagnostics\":[]}}"
+    let .Some(update) = lsp_diagnostics_update(s, std.json.Cursor.new(raw), raw) else { fail std.NotFound {} }
+    assert update.action == "diagnostics" && update.version == 7 && update.session == 4 && update.file == file && update.raw == raw
+    let stale = raw.replace("\"version\":7", "\"version\":6")
+    assert lsp_diagnostics_update(s, std.json.Cursor.new(stale), stale).is_none()
+    let unknown = raw.replace("module.py", "other.py")
+    assert lsp_diagnostics_update(s, std.json.Cursor.new(unknown), unknown).is_none()
+}
+
+test "language server startup failure reports one disconnect for a 64 tab batch and answers queries" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-lsp-batch")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let cmd = LspCommand { session: 3, action: "sync", root: root.clone(), version: 1 }
+        for i in 0..64 {
+            cmd.file = project_path(temp.join("doc$i.blood")?)
+            std.sys.Fs.write_atomic(cmd.file, "")?
+            assert commands.try_send(cmd.clone()).is_ok()
+        }
+        cmd.action = "hover"
+        cmd.request = 10
+        assert commands.try_send(cmd.clone()).is_ok()
+        assert commands.try_send(LspCommand { action: "reset" }).is_ok()
+        cmd.session = 4
+        cmd.request = 11
+        assert commands.try_send(cmd.clone()).is_ok()
+        assert commands.try_send(LspCommand { action: "stop" }).is_ok()
+        lsp_worker(commands, updates)
+        let .Ok(first) = updates.try_recv() else { fail std.NotFound {} }
+        let .Ok(hover) = updates.try_recv() else { fail std.NotFound {} }
+        let .Ok(retry) = updates.try_recv() else { fail std.NotFound {} }
+        let .Ok(second) = updates.try_recv() else { fail std.NotFound {} }
+        assert first.session == 3 && first.action == "disconnected"
+        assert hover.request == 10 && hover.text == first.text && hover.text.contains("No installed")
+        assert retry.session == 4 && retry.request == 11 && retry.text == first.text
+        assert second.session == 4 && second.action == "disconnected"
+        assert updates.try_recv().is_err()
+    }
+}

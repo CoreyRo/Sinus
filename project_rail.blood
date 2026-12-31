@@ -1,0 +1,99 @@
+namespace pulse
+
+pub struct ProjectRail {
+    pinned_closed: bool = false
+    closed: Vec<str> = []
+}
+
+pub enum RailAction { TogglePinned, ToggleProject(str) }
+
+pub fn rail_update(mut s: State, move action: RailAction) {
+    match action {
+        .TogglePinned => { s.rail.pinned_closed = !s.rail.pinned_closed }
+        .ToggleProject(path) => {
+            for i in 0..s.rail.closed.len() {
+                if s.rail.closed[i] == path {
+                    let _ = s.rail.closed.remove(i) ?? ""
+                    return
+                }
+            }
+            s.rail.closed.push(path.clone())
+        }
+    }
+}
+
+pub struct RailGroup {
+    path: str = ""
+    label: str
+    pinned: bool = false
+    collapsed: bool = false
+    active: bool = false
+    unread: bool = false
+    rooms: Vec<u64> = []
+}
+
+priv fn rail_project_name(path: str) -> str {
+    if path.is_empty() { return "Playground" }
+    let flavor = std.path.host_flavor()
+    if path.starts_with("\\\\") || (path.len() >= 2 && path.byte(1) == 58) { flavor = .Windows }
+    let normalized = if flavor == .Windows { path.replace("\\", "/") } else { path.clone() }
+    let end = normalized.len()
+    while end > 1 && normalized.byte(end - 1) == 47 { end -= 1 }
+    let base = normalized[0..end]
+    std.path.file_name_in(flavor, base) ?? base.clone()
+}
+
+priv fn rail_destination(pa: Palette, s: State, name: str, mut v: ui.View<Event>) {
+    let active = s.panel == name
+    let row = rail_action_style(pa, mut v, if active { pa.selected } else { pa.rail }, 6.0)
+    let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Left) })
+    let create = name == "New chat"
+    v.row(if create { "new" } else { name }, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, style: row, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(if active { pa.accent } else { pa.title }) }
+            let points: Vec<(f32, f32)> = match name {
+                "Threads" => [(1.5, 2.5), (14.5, 2.5), (14.5, 10.5), (7.0, 10.5), (3.0, 14.0), (3.0, 10.5), (1.5, 10.5), (1.5, 2.5)]
+                "Space" => [(1.5, 2.5), (14.5, 2.5), (14.5, 13.5), (1.5, 13.5), (1.5, 2.5), (1.5, 10.0), (5.5, 6.0), (9.0, 9.5), (11.0, 7.5), (14.5, 11.0)]
+                "Context" => [(3.0, 1.5), (9.5, 1.5), (13.0, 5.0), (13.0, 14.5), (3.0, 14.5), (3.0, 1.5)]
+                "New chat" => [(2.0, 8.0), (14.0, 8.0)]
+                _ => [(8.0, 4.0), (8.0, 8.0), (11.5, 9.5)]
+            }
+            if name == "Scheduled" { ctx.arc(ui.canvas.Pt { x: 8.0, y: 8.0 }, 6.5, 0.0, 6.283185, pen) }
+            if name == "Context" { ctx.line(ui.canvas.Pt { x: 5.5, y: 8.0 }, ui.canvas.Pt { x: 10.5, y: 8.0 }, pen) }
+            if create { ctx.line(ui.canvas.Pt { x: 8.0, y: 2.0 }, ui.canvas.Pt { x: 8.0, y: 14.0 }, pen) }
+            for i in 1..points.len() {
+                let (x, y) = points[i-1]
+                let (nx, ny) = points[i]
+                ctx.line(ui.canvas.Pt { x, y }, ui.canvas.Pt { x: nx, y: ny }, pen)
+            }
+        }
+        v.text_box("label", name, .Fill, .Hug, label)
+    }
+    if create { v.on_click(.New) } else { v.on_click(.Panel(name.clone())) }
+    v.describe_click_label(if create { name } else { "Open $name" })
+    if active { v.describe(ui.SELECTED, "") }
+}
+
+pub fn rail_groups(s: State) -> Vec<RailGroup> {
+    let groups: Vec<RailGroup> = [RailGroup { label: "Pinned", pinned: true, collapsed: s.rail.pinned_closed }]
+    for off in 0..s.history.rooms.len() {
+        let i = s.history.rooms.len() - 1 - off
+        let room = s.history.rooms[i]
+        if room.archived { continue }
+        let path = room.workspace.trim()
+        let group: u64 = if room.pinned { 0 } else {
+            for n in 1..groups.len() {
+                if groups[n].path == path { break n }
+            } else {
+                let label = rail_project_name(path)
+                groups.push(RailGroup { path: path.clone(), label, collapsed: s.rail.closed.contains(path) })
+                groups.len() - 1
+            }
+        }
+        groups[group].rooms.push(i)
+        if i == s.current { groups[group].active = true }
+        if room.unread || room.needs_reply { groups[group].unread = true }
+    }
+    if groups[0].rooms.is_empty() { let _ = (try groups.remove(0)).ok() }
+    groups
+}

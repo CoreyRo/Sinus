@@ -1,0 +1,58 @@
+namespace pulse
+
+test "Serum insert replaces the located selection across pages and saves the original line endings" {
+    provide { std.sys.MemFs } {
+        let raw = r#"{"name":"Notes","version":"1","commands":[{"title":"Add note","action":"insert","text":"first\nsecond"}]}"#
+        let .Some(pkg) = plasma_manifest(raw) else { assert false; return }
+        let prefix = Vec.filled<str>(99, "line\r\n")
+        let before = std.text.join(prefix, "")
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/app.PY", "${before}éold!\r\n")?
+        let ed = Studio { root: "/src", folder: "/src", open: true, preview: true }
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut ed, "/src", .File("/src/app.PY"), mut cmds)
+        studio_action(mut ed, "/src", .Locate(99), mut cmds)
+        assert ed.tabs[0].located && ed.tabs[0].caret == 99 && !ed.tabs[0].dirty
+        ed.tabs[0].lines[99].select(2, 5)
+        studio_action(mut ed, "/src", .Insert(pkg.commands[0].text.clone()), mut cmds)
+        assert ed.tabs[0].caret == 100 && ed.tabs[0].page == 1
+        assert ed.tabs[0].dirty && !ed.preview
+        assert buffer_text(ed.tabs[0]) == "${before}éfirst\r\nsecond!\r\n"
+        assert language_for(ed.tabs[0].path).name == "Python"
+        studio_action(mut ed, "/src", .Comment, mut cmds)
+        assert ed.tabs[0].lines[100].value == "# second!"
+        studio_action(mut ed, "/src", .Comment, mut cmds)
+        studio_action(mut ed, "/src", .Save, mut cmds)
+        assert std.sys.Fs.read_text("/src/app.PY")? == "${before}éfirst\r\nsecond!\r\n"
+        assert !ed.tabs[0].dirty
+    }
+}
+
+test "Serum locate skips invalid rows and comment respects the active file language" {
+    provide { std.sys.MemFs } {
+        let ed = Studio { tabs: [source_buffer("a.blood", "one"), source_buffer("b.json", "{}")], active: 1 }
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut ed, "/src", .Comment, mut cmds)
+        assert !ed.tabs[1].dirty && buffer_text(ed.tabs[1]) == "{}"
+        assert !ed.status.is_empty()
+        studio_action(mut ed, "/src", .Tab(0), mut cmds)
+        studio_action(mut ed, "/src", .Locate(1), mut cmds)
+        assert !ed.tabs[0].located && ed.tabs[0].caret == 0
+        studio_action(mut ed, "/src", .Comment, mut cmds)
+        assert buffer_text(ed.tabs[0]) == "// one" && ed.tabs[0].dirty
+        assert !ed.tabs[1].dirty
+    }
+}
+
+test "Serum theme refresh updates the active palette without duplicating saved themes" {
+    let raw = r##"{"name":"Night","version":"1","themes":[{"name":"Dusk","author":"Corey","background":"#101820","foreground":"#FFFFFF","accent":"#dd6600"}]}"##
+    let .Some(pkg) = plasma_manifest(raw) else { assert false; return }
+    let appearance = Appearance {}
+    use_theme(mut appearance, pkg.themes[0])
+    assert active_theme(appearance).name == "Dusk" && appearance.author == "Corey"
+    assert palette(active_theme(appearance), false).bg == 0x101820
+    let .Some(updated) = plasma_manifest(raw.replace("#101820", "#112233")) else { assert false; return }
+    use_theme(mut appearance, updated.themes[0])
+    assert appearance.saved.len() == 1
+    assert palette(active_theme(appearance), false).bg == 0x112233
+}

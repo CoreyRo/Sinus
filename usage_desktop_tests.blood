@@ -1,0 +1,230 @@
+namespace pulse
+
+// Real dispatch and UI events. The worker channels stay local and never have a
+// process attached. Every provider frame, filesystem and clock below is synthetic.
+priv fn usage_offline_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.Clock.Fixed } {
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move replies)
+        let dap_requests = std.sync.Channel.unbounded<DapCommand>()
+        defer std.sync.Channel.release(move dap_requests)
+        let dap_updates = std.sync.Channel.unbounded<DapUpdate>()
+        defer std.sync.Channel.release(move dap_updates)
+        let shell_requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move shell_requests)
+        let shell_updates = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move shell_updates)
+        let picking = event is .Pick(_)
+        dispatch(mut s, move event, mut cmds, jobs, jobs, jobs, replies, dap_requests, dap_updates, shell_requests, shell_updates)
+        if picking && s.picker.is_empty() {
+            // Reopen what dispatch saved before allowing the next click.
+            let restored = load(s.path)
+            assert restored.warning.is_empty() && restored.history.rooms.len() == s.history.rooms.len()
+            s.current = restored.current
+            s.history = move restored.history
+        }
+        while jobs.try_recv() is .Ok(probe) {
+            let agent = probe.turn.agent
+            assert probe.id == 0 && probe.turn.prompt.is_empty() && probe.turn.workspace.is_empty()
+            let frame = if agent == "OpenCode" && s.stale_catalogs.contains(agent) { "fixture/new-unfiltered" } else { "" }
+            let entry = Entry { author: agent.clone(), target: "", text: frame, demo: false }
+            let limits = AccountQuota {}
+            if agent == "Codex limits" {
+                assert s.scanning.contains(agent)
+                limits = codex_quota_parse(r#"{"result":{"rateLimits":{"primary":{"usedPercent":28,"windowDurationMins":300,"resetsAt":6300}}}}"#)
+                limits.checked = s.now
+            } else { assert agent == "OpenCode" }
+            assert replies.try_send(ResultMessage { id: 0, entry: move entry, limits: move limits }).is_ok()
+        }
+        dispatch(mut s, .Poll, mut cmds, jobs, jobs, jobs, replies, dap_requests, dap_updates, shell_requests, shell_updates)
+    }
+    move cmds
+}
+
+priv fn usage_offline_click(mut scene: ui.Scene<Event>, mut s: State, key: ui.Id) -> bool {
+    let .Some(rect) = scene.rect_of(key) else { return false }
+    let x = rect.x + rect.w/2.0
+    let y = rect.y + rect.h/2.0
+    scene.input_with(mut s, .Down { x, y }, draw, usage_offline_event)
+    scene.input_with(mut s, .Up { x, y }, draw, usage_offline_event)
+    true
+}
+
+test "desktop picker recovers a stale catalog and saves effort on the selected provider and thread" {
+    let s = layout_fixture()
+    s.path = "fixture.json"
+    s.available = ["OpenCode"]
+    s.models = [Choice { agent: "OpenCode", model: "fixture/old" },
+        Choice { agent: "Pi", model: "fixture/new-unfiltered" }, Choice { agent: "Codex", model: "fixture/uncensored" }]
+    s.history.rooms[0].target = "OpenCode"
+    s.history.rooms[0].enabled = ["OpenCode", "Pi"]
+    s.history.rooms.push(Room { id: 2, target: "Pi", enabled: ["Pi"],
+        choices: [Choice { agent: "Pi", model: "other/fixed", effort: "low" }] })
+    s.history.next = 3
+    let center = ui.key("workspace").child("screen").child("root").child("chat").child("center")
+    let keys = center.child("composer").child("tools")
+    let picker = center.child("model-picker")
+    let scene = ui.Scene.open<Event>(1024, 1360.0, 840.0)
+    let host = ui.Window.headless(.Dark)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert usage_offline_click(mut scene, mut s, keys.child("models"))
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    let load_button = picker.child("lookup").child("refresh").child("load")
+    assert usage_offline_click(mut scene, mut s, load_button)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert s.stale_catalogs.contains("OpenCode") && s.scanning.is_empty()
+    assert scene.control(picker.child("results-OpenCode-").child("OpenCode/fixture/old")).is_some()
+    assert usage_offline_click(mut scene, mut s, load_button)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert !s.stale_catalogs.contains("OpenCode") && s.scanning.is_empty()
+    assert scene.control(picker.child("results-OpenCode-").child("OpenCode/fixture/old")).is_none()
+    assert usage_offline_click(mut scene, mut s, picker.child("harnesses").child("Unfiltered"))
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    let results = picker.child("results-Unfiltered-")
+    assert scene.control(results.child("Codex/fixture/uncensored")).is_none()
+    assert scene.control(results.child("Pi/fixture/new-unfiltered")).is_some()
+    assert usage_offline_click(mut scene, mut s, results.child("OpenCode/fixture/new-unfiltered"))
+    assert s.history.rooms[0].target == "OpenCode" && s.picker.is_empty()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert usage_offline_click(mut scene, mut s, keys.child("level"))
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert usage_offline_click(mut scene, mut s, picker.child("levels").child("High"))
+    let selected = choice(s.history.rooms[0], "OpenCode")
+    assert s.picker.is_empty() && selected.model == "fixture/new-unfiltered" && selected.effort == "high"
+    assert choice(s.history.rooms[0], "Pi").model.is_empty()
+    assert choice(s.history.rooms[1], "Pi").model == "other/fixed" && choice(s.history.rooms[1], "Pi").effort == "low"
+    let actual = request(s.history.rooms[0], "OpenCode")
+    assert actual.model == selected.model && actual.effort == selected.effort
+    let cmd = command(actual, "")
+    assert cmd.args.contains("--model") && cmd.args.contains("fixture/new-unfiltered") && cmd.args.contains("--variant") && cmd.args.contains("high")
+}
+
+priv fn usage_desktop_draw(s: State, mut v: ui.View<Event>) {
+    let pa = palette(blood_theme(), false)
+    let room = s.history.rooms[s.current]
+    v.row("inspection", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("transcript", ui.Box { w: .Fill, h: .Fill }) { mut v => pulse_transcript(pa, room, true, mut v) }
+        v.col("panel", ui.Box { w: .Fill, h: .Fill }) { mut v => usage_view(pa, s, mut v) }
+    }
+}
+
+test "desktop usage compares turn and thread text after replay retries missing counters and a model switch" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        let room = Room { id: 17, target: "Codex", enabled: ["Codex"], title: "Offline comparison" }
+        room.log.push(Entry { author: "You", target: "Codex", text: "fixture", demo: false })
+        let step = r#"{"type":"turn.completed","usage":{"input_tokens":100,"cached_input_tokens":60,"output_tokens":30,"reasoning_output_tokens":12}}"#
+        let second = r#"{"type":"turn.completed","usage":{"input_tokens":40,"output_tokens":6}}"#
+        let incomplete = r#"{"type":"turn.completed","usage":{"input_tokens":900}}"#
+        let turn = Turn { agent: "Codex", workspace: "", session: "reused", prompt: "fixture", model: "first" }
+        let limits = AccountQuota {}
+        for (model, event) in [("first", "$step\n$step"), ("second", second), ("third", incomplete)] {
+            turn.model = model.clone()
+            let out = AgentOutput { stdout: "${adapter_fixture("Codex")}\n$event", status: .Code { code: 0 } }
+            let reply = adapter_result(turn, "", out, mut limits)
+            assert !reply.failed && reply.requested_model == model
+            room.log.push(move reply)
+        }
+        let demo = room.log[1].clone()
+        demo.demo = true
+        room.log.push(move demo)
+        assert reply_usage(room.log[1]) == "first · 100 in · 30 out · 60 cached · 12 reasoning"
+        assert reply_usage(room.log[2]) == "second · 40 in · 6 out"
+        assert reply_usage(room.log[3]).is_empty() && reply_usage(room.log[4]).is_empty()
+        let expected = "2 of 3 replies · 140 in · 36 out · 60 cached · 12 reasoning"
+        assert thread_usage(room, "Codex") == expected
+        let other = Room { id: 18, log: [room.log[1].clone()] }
+        assert thread_usage(other, "Codex") == "1 of 1 replies · 100 in · 30 out · 60 cached · 12 reasoning"
+        room.choices = [Choice { agent: "Codex", model: "just-selected" }]
+        s.history.rooms[0] = move room
+        let scene = ui.Scene.open<Event>(1024, 1460.0, 1090.0)
+        let host = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, usage_desktop_draw)
+        let left = ui.key("inspection").child("transcript").child("log-17-Codex-5")
+        for i in 1..5 {
+            let key = left.child("entry-$i").child("body").child("usage")
+            if i < 3 {
+                // OutlineText substitutes unsupported glyphs, including the separators.
+                let label = scene.a11y.speak(key)
+                for field in reply_usage(s.history.rooms[0].log[i]).split(" · ") { assert label.contains(field) }
+            } else { assert scene.rect_of(key).is_none() }
+        }
+        let root = ui.key("inspection").child("panel").child("usage")
+        let totals = scene.a11y.speak(root.child("agent-Codex").child("totals"))
+        for field in expected.split(" · ") { assert totals.contains(field) }
+        assert scene.a11y.speak(root.child("scope")).contains("quota")
+    }
+}
+
+test "desktop usage keeps only the latest Claude session across resume and model changes while preserving costs" {
+    provide { std.sys.MemFs } {
+        let old = r#"{"type":"result","subtype":"success","session_id":"fixture","result":"ok","is_error":false,"usage":{"input_tokens":11,"cache_read_input_tokens":3,"output_tokens":5},"total_cost_usd":0.03}"#
+        let next = r#"{"type":"result","subtype":"success","session_id":"fixture","result":"ok","is_error":false,"usage":{"input_tokens":15,"cache_read_input_tokens":9,"cache_creation_input_tokens":6,"output_tokens":9},"total_cost_usd":0.25}"#
+        let turn = Turn { agent: "Claude", session: "", prompt: "", workspace: "", model: "sonnet" }
+        let limits = AccountQuota {}
+        let room = Room { id: 3 }
+        for (label, frame) in [("sonnet", old), ("opus", next.clone()), ("opus", next.clone())] {
+            turn.model = label.clone()
+            let reply = adapter_result(turn, "fixture", AgentOutput { stdout: frame.clone(), status: .Code { code: 0 } }, mut limits)
+            assert reply.usage.reported && reply.session == "fixture" && reply.requested_model == label
+            turn.session = reply.session.clone()
+            room.log.push(move reply)
+        }
+        assert reply_usage(room.log[0]).contains("sonnet · 14 in · 5 out")
+        assert reply_usage(room.log[1]).contains("opus · 30 in · 9 out · 9 cached · est. USD 0.25")
+        assert thread_usage(room, "Claude") == "Latest session report · 30 in · 9 out · 9 cached · est. USD 0.25"
+    }
+}
+
+test "desktop usage refresh replaces account snapshots and hides expired bars without inferring a reset" {
+    let s = layout_fixture()
+    s.now = 2700
+    s.panel = "Usage"
+    s.codex_limits = AccountQuota { checked: 2600, note: "Previous plan", windows: [QuotaWindow { label: "7d", used: 97 }] }
+    let scene = ui.Scene.open<Event>(1024, 970.0, 860.0)
+    let host = ui.Window.headless(.Dark)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    let base = ui.key("workspace").child("screen").child("panel").child("usage")
+    let account = base.child("account-Codex")
+    assert usage_offline_click(mut scene, mut s, account.child("head").child("refresh"))
+    assert s.codex_limits.checked == 2700 && s.codex_limits.note.is_empty()
+    assert s.codex_limits.windows.len() == 1 && s.codex_limits.windows[0].used == 28
+    assert s.scanning.is_empty() && s.claude_limits.windows.is_empty()
+    let row = account.child("window-0")
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(row.child("status")).contains("28%")
+    assert scene.rect_of(row.child("track")).is_some()
+    s.now = 6300
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert !scene.a11y.speak(row.child("status")).contains("28%") && scene.rect_of(row.child("track")).is_none()
+    assert scene.a11y.speak(base.child("quota-source")).contains("switching accounts")
+    s.codex_limits = codex_quota_parse(r#"{"error":{"message":"private provider output"}}"#)
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert scene.rect_of(row.child("track")).is_none() && !s.codex_limits.note.contains("private")
+    assert scene.control(account.child("head").child("refresh")).is_some()
+}
+
+test "desktop usage provider fallbacks stay searchable and keep browser routes distinct from CLI quota" {
+    for agent in ["Grok", "Cursor", "Copilot", "Devin", "Aorta"] {
+        assert usage_fallback(agent, "").contains(if agent == "Copilot" { "GitHub" } else { agent.clone() })
+        let found = for topic in help_topics() { if help_matches(topic, "$agent billing") { break true } } else { false }
+        assert found
+    }
+    for name in ["Pi", "OpenCode"] {
+        assert usage_fallback(name, "openrouter/vendor/model").contains("Earlier turns")
+        assert usage_fallback(name, "private/host").contains("unknown")
+        assert usage_links(name, "private/host").is_empty() && usage_links(name, "").is_empty()
+    }
+    assert usage_links("Aorta", "").is_empty()
+    assert usage_links("Ollama", "").is_empty()
+    let guide = help_topics()
+    for query in ["Codex Claude Refresh limits", "quota token counts", "OpenRouter Pi OpenCode", "Refresh model effort"] {
+        assert (for topic in guide { if help_matches(topic, query) { break true } } else { false })
+    }
+}

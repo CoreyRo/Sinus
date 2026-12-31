@@ -1,0 +1,58 @@
+namespace pulse
+
+test "Open VSX pages count raw registry entries even when files are unsupported" {
+    let raw = market_fixture()
+    let page = market_parse("{\"totalSize\":61,\"extensions\":[${raw},{\"namespace\":\"pub\",\"name\":\"skip\",\"version\":\"2\"}]}", 30)
+    assert page.offset == 30 && page.more && page.rows.len() == 1
+    assert !market_parse("{\"totalSize\":61,\"extensions\":[${raw}]}", 60).more
+    assert market_search_url("a&b", 30).contains("&offset=30&query=a%26b")
+}
+
+test "Open VSX updates pin identity and compare numeric versions before review" {
+    let pkg = MarketInstall { id: "Pub.tool", version: "1.2.2" }
+    let raw = market_fixture()
+    assert market_candidate(pkg, raw).rows.len() == 1
+    assert market_candidate(pkg, raw.replace("1.2.3", "1.2.10")).rows.len() == 1
+    assert market_candidate(pkg, raw.replace("1.2.3", "1.2.1")).rows.is_empty()
+    assert market_candidate(pkg, raw.replace("1.2.3", "1.2.3-beta")).rows.is_empty()
+    assert market_candidate(pkg, raw.replace("tool", "other")).rows.is_empty()
+    assert market_candidate(pkg, "{}").rows.is_empty()
+}
+
+priv fn market_fixture() -> str {
+    r#"{"namespace":"pub","name":"tool","version":"1.2.3","displayName":"Tool","description":"First\nline","downloadCount":123,"files":{"download":"https://open-vsx.org/api/pub/tool/1.2.3/file/pub.tool-1.2.3.vsix"}}"#
+}
+
+test "Open VSX renders exact release metadata and distinguishes empty and invalid responses" {
+    let raw = market_fixture()
+    let result = market_parse("{\"extensions\":[${raw}]}")
+    assert result.rows.len() == 1
+    let item = result.rows[0]
+    assert item.id == "pub.tool" && item.title == "Tool" && item.description == "First line"
+    assert item.version == "1.2.3" && item.downloads == 123
+    assert market_parse(r#"{"extensions":[]}"#).status.contains("No matching")
+    assert market_parse("{}").status.contains("unreadable")
+    let detail = raw.replace(r#""name":"tool""#, r#""name":"tool","license":"MIT""#)
+    assert market_detail_parse(item, detail).license == "MIT"
+    assert market_detail_parse(item, detail.replace("1.2.3", "2.0.0")).license == "Not specified"
+}
+
+test "Open VSX encodes search terms and validates the selected package identity and platform" {
+    assert market_search_url(" a&b/é ") == "https://open-vsx.org/api/-/search?size=30&targetPlatform=${market_platform()}&query=a%26b%2F%C3%A9"
+    let item = MarketItem { id: "pub.tool", name: "tool", publisher: "pub", version: "1.2.3" }
+    let platform = market_platform()
+    let other = if pulse_windows() { "linux-x64" } else { "win32-x64" }
+    let native_url = "https://open-vsx.org/api/pub/tool/${platform}/1.2.3/file/pub.tool-1.2.3@${platform}.vsix"
+    item.download_url = native_url.clone()
+    assert market_valid_download(item)
+    let alternate = market_fixture().replace("/1.2.3/file/pub.tool-1.2.3.vsix", "/darwin-x64/1.2.3/file/pub.tool-1.2.3@darwin-x64.vsix")
+    let result = market_parse("{\"extensions\":[${alternate}]}")
+    assert result.rows.len() == 1 && result.rows[0].download_url == native_url
+    for bad in [other, "darwin-arm64", ".."] {
+        item.download_url = native_url.replace(platform, bad)
+        assert !market_valid_download(item)
+    }
+    item.download_url = "https://other.example/api/pub/tool/1.2.3/file/pub.tool-1.2.3.vsix"
+    assert !market_valid_download(item)
+}
+

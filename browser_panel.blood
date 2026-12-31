@@ -1,0 +1,197 @@
+namespace pulse
+
+@derive(std.Json, Eq)
+pub struct BrowserProposal { title: str, html: str }
+
+@derive(std.Json)
+priv struct BrowserRequest {
+    version: u64 = 1, kind: str = "panel", entry: str = "panel.html"
+    source: str, events: Vec<str> = [], command: str = ""
+}
+
+@derive(std.Json)
+pub struct BrowserNode { tag: str, id: str = "", text: str, action: str = "" }
+
+@derive(std.Json)
+priv struct BrowserWireReply { version: u64, ok: bool, nodes: Vec<BrowserNode> = [] }
+
+pub struct BrowserRendered { serial: u64, ok: bool = false, nodes: Vec<BrowserNode> = [] }
+
+priv struct BrowserReview {
+    serial: u64 = 0, ticket: u64 = 0, workspace: str = "", folder: str = ""
+    package_data: Option<CommandPackage> = .None
+    entry: Option<BrowserEntry> = .None, command: str = ""
+    proposal: Option<BrowserProposal> = .None, busy: bool = false, opened: bool = false
+    events: Vec<str> = [], nodes: Vec<BrowserNode> = [], notice: str = ""
+}
+
+priv enum BrowserAction { Review(u64, str), Open(u64), Click(u64, str), Close(u64) }
+
+priv fn browser_proposal_ok(p: BrowserProposal) -> bool {
+    plasma_label(p.title) && !p.html.is_empty() && p.html.len() <= 8192 && formatter_text(p.html)
+}
+
+priv fn browser_token(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 { return false }
+    for c in id.chars() {
+        if !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) && c != 95 && c != 45 { return false }
+    }
+    true
+}
+
+priv fn browser_decode(raw: str, serial: u64) -> BrowserRendered {
+    let denied = BrowserRendered { serial }
+    if raw.len() > 65536 { return denied }
+    let .Ok(reply) = try std.json.decode<BrowserWireReply>(raw) else { return denied }
+    if reply.version != 1 || !reply.ok || reply.nodes.len() > 128 { return denied }
+    let ids = Set.new<str>()
+    let size: u64 = 0
+    for n in reply.nodes {
+        size += n.text.len()
+        if size > 8192 || !formatter_text(n.text) { return denied }
+        if n.tag == "button" {
+            if !browser_token(n.id) || n.action != n.id || n.text.trim().is_empty() || ids.contains(n.id) { return denied }
+            ids.insert(n.id.clone())
+        } else if (n.tag != "text" && n.tag != "heading") || !n.action.is_empty() || !n.id.is_empty() { return denied }
+    }
+    BrowserRendered { serial, ok: true, nodes: reply.nodes.clone() }
+}
+
+priv fn browser_execute(request: BrowserRequest, serial: u64) -> BrowserRendered needs { std.sys.Process, std.sys.Fs } {
+    let denied = BrowserRendered { serial }
+    let .Ok(program) = try std.sys.Process.self_path() else { return denied }
+    let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), program) else { return denied }
+    browser_render_in(parent, request, serial)
+}
+
+priv fn browser_render_in(parent: str, request: BrowserRequest, serial: u64) -> BrowserRendered needs { std.sys.Process, std.sys.Fs } {
+    let denied = BrowserRendered { serial }
+    let root = project_path(parent)
+    if !std.path.OsPath.from_str(root).is_absolute() { return denied }
+    let path = project_path(std.path.join(root, if pulse_windows() { "sinus-webview.exe" } else { "sinus-webview" }))
+    if !project_allowed(root, path, false) { return denied }
+    let cmd = std.sys.command(path)
+    cmd.cwd = root.clone()
+    cmd.env = .Some([])
+    cmd.timeout_ns = 3000000000
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return denied }
+    if (try child.write_all(std.json.encode(request))).is_err() { child.abort(); return denied }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let .Ok(count) = try child.read_stdout_some(mut bytes) else { child.abort(); return denied }
+        if bytes.len() > 65536 { child.abort(); return denied }
+        if count == 0 { break }
+    }
+    let .Ok(exit) = try child.wait() else { return denied }
+    if exit != (std.sys.Exit.Code { code: 0 }) { return denied }
+    let .Ok(raw) = try bytes.to_str() else { return denied }
+    browser_decode(raw, serial)
+}
+
+priv fn browser_reset(mut s: State) {
+    s.browser = BrowserReview { serial: s.browser.serial + 1 }
+}
+
+priv fn browser_current(s: State) -> bool needs { std.sys.Fs } {
+    if s.browser.entry is .Some(ext) {
+        return s.browser.entry == s.import_data.browser && ext.commands.contains(s.browser.command) &&
+            browser_entry_current(ext, s.import_folder)
+    }
+    s.studio.open && s.browser.workspace == s.studio.root && s.browser.folder == s.import_folder &&
+        s.browser.package_data.is_some() && command_package(s.browser.folder) == s.browser.package_data
+}
+
+priv fn browser_offer(mut s: State, reply: ResultMessage, edit: FileEdit) needs { std.sys.Fs } {
+    if reply.browser_ticket == 0 || reply.browser_ticket != s.browser.ticket { return }
+    s.browser.ticket = 0
+    let .Some(proposal) = reply.browser_panel else { return }
+    if !browser_proposal_ok(proposal) || !browser_current(s) || s.studio.active >= s.studio.tabs.len() { return }
+    let tab = s.studio.tabs[s.studio.active]
+    if tab.path != reply.edit_path || buffer_text(tab) != edit.original { return }
+    s.browser.proposal = .Some(proposal.clone())
+    s.studio.output.push("\nOpen Import to review the proposed interactive panel.")
+}
+
+priv fn browser_update(mut s: State, action: BrowserAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.panel != "Import" { return }
+    match action {
+        .Review(serial, command) => { browser_review_entry(mut s, serial, command); return }
+        .Close(serial) => { if serial == s.browser.serial { browser_reset(mut s) }; return }
+        .Open(serial) => { if serial != s.browser.serial || s.browser.busy || s.browser.opened { return } }
+        .Click(serial, id) => {
+            if serial != s.browser.serial || s.browser.busy || !s.browser.opened || s.browser.events.len() >= 32 { return }
+            let allowed = false
+            for node in s.browser.nodes { if node.tag == "button" && node.action == id { allowed = true; break } }
+            if !allowed { return }
+            s.browser.events.push(id.clone())
+        }
+    }
+    let .Some(proposal) = s.browser.proposal else { return }
+    if !browser_current(s) { browser_reset(mut s); s.import_status = "The extension changed. Preview the folder again."; return }
+    s.browser.serial += 1
+    let request = BrowserRequest { source: proposal.html.clone(), events: s.browser.events.clone() }
+    if s.browser.entry is .Some(ext) {
+        request.kind = "browser"
+        request.entry = ext.entry.clone()
+        request.command = s.browser.command.clone()
+        request.source = ext.source.clone()
+    }
+    let turn = Turn { agent: "Extension panel", session: "", prompt: "", workspace: "" }
+    let job = Job { id: 0, ticket: s.browser.serial, turn: move turn, browser_render: .Some(move request) }
+    if jobs.try_send(move job).is_err() { browser_reset(mut s); s.import_status = "The renderer queue is full. Request the panel again."; return }
+    s.browser.busy = true
+}
+
+priv fn browser_receive(mut s: State, result: BrowserRendered) needs { std.sys.Fs } {
+    if result.serial != s.browser.serial || !s.browser.busy || s.panel != "Import" { return }
+    if !result.ok || !browser_current(s) {
+        browser_reset(mut s)
+        s.import_status = "The local renderer is unavailable, the script or panel uses unsupported content, or the extension changed."
+        return
+    }
+    s.browser.busy = false
+    s.browser.opened = true
+    s.browser.nodes = result.nodes.clone()
+}
+
+priv fn browser_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let serial = s.browser.serial
+    let .Some(proposal) = s.browser.proposal else {
+        if s.import_confirm.is_empty() && s.import_data.browser is .Some(ext) {
+            v.col("browser-commands", ui.Box { gap: 6.0 }) { mut v =>
+                caption(pa, mut v, "heading", "Browser commands", 18.0, pa.title)
+                for i in 0..ext.commands.len() {
+                    let command = ext.commands[i]
+                    button(pa, mut v, "review-$i", "Review $command", pa.control, pa.text, .Browser(.Review(serial, command.clone())))
+                }
+            }
+        }
+        return
+    }
+    v.col("browser-panel", ui.Box { gap: 6.0 }) { mut v =>
+        caption(pa, mut v, "title", proposal.title, 18.0, pa.title)
+        if !s.browser.opened {
+            if s.browser.entry is .Some(ext) {
+                caption(pa, mut v, "path", std.path.join(ext.folder, ext.entry), 14.0, pa.title)
+                caption(pa, mut v, "review", "Check the script and command ID. This limited script can show a message or panel. It has no file, network or credential APIs.", 14.0, pa.text)
+            } else {
+                caption(pa, mut v, "review", "The local renderer receives the markup below. Buttons can change this panel only.", 14.0, pa.text)
+            }
+            caption(pa, mut v, "source", proposal.html, 13.0, pa.muted)
+            if !s.browser.busy {
+                let label = if s.browser.entry.is_some() { "Run this browser command once" } else { "Open this panel once" }
+                button(pa, mut v, "open", label, pa.selected, pa.accent, .Browser(.Open(serial)))
+            }
+        } else {
+            for i in 0..s.browser.nodes.len() {
+                let node = s.browser.nodes[i]
+                if node.tag == "button" && !s.browser.busy && s.browser.events.len() < 32 {
+                    button(pa, mut v, "control-$i", node.text, pa.control, pa.text, .Browser(.Click(serial, node.action.clone())))
+                } else { caption(pa, mut v, "text-$i", node.text, if node.tag == "heading" { 18.0 } else { 14.0 }, pa.text) }
+            }
+        }
+        button(pa, mut v, "close", if s.browser.entry.is_some() { "Dismiss browser command" } else { "Dismiss panel" }, pa.control, pa.text, .Browser(.Close(serial)))
+    }
+}

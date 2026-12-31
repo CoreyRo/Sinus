@@ -1,0 +1,45 @@
+namespace pulse
+
+test "semantic coloring binds requests to the opted-in project and current document version" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "", studio: Studio { open: true, root: "/project" } }
+        s.studio.tabs.push(source_buffer("/project/main.py", "cat"))
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        s.history.preferences.semantic_root = "/project"
+        intel_send(mut s, commands)
+        assert commands.try_recv().is_err()
+        s.history.preferences.language_services = true
+        s.history.preferences.semantic_root = "/other"
+        intel_send(mut s, commands)
+        assert commands.try_recv()?.action == "sync" && commands.try_recv().is_err()
+        s.history.preferences.semantic_root = "/project"
+        intel_request(mut s, "hover", "")
+        intel_send(mut s, commands)
+        let foreground = commands.try_recv()?
+        let first = commands.try_recv()?
+        assert foreground.action == "hover" && first.action == "semanticTokens" && first.request != foreground.request
+        let old = lsp_ticket(first)
+        old.legend = ["function"]
+        old.raw = r#"{"result":{"data":[0,0,3,0,0]}}"#
+        s.studio.tabs[0].lines[0].value = "dog"
+        intel_accept(mut s, old)
+        assert s.studio.tabs[0].semantic_tokens.is_empty() && s.intel.pending
+        intel_send(mut s, commands)
+        assert commands.try_recv()?.action == "sync"
+        let next = commands.try_recv()?
+        assert next.version != first.version && next.request != first.request
+        intel_accept(mut s, old)
+        let fresh = lsp_ticket(next)
+        fresh.legend = ["variable"]
+        fresh.raw = old.raw.clone()
+        intel_accept(mut s, fresh)
+        assert s.studio.tabs[0].semantic_source == "dog" && s.studio.tabs[0].semantic_tokens.len() == 1
+        assert s.studio.tabs[0].semantic_tokens[0].kind == "variable" && s.intel.pending
+        intel_send(mut s, commands)
+        assert commands.try_recv().is_err()
+        intel_stop(mut s, commands)
+        intel_accept(mut s, fresh)
+        assert s.studio.tabs[0].semantic_tokens.is_empty()
+    }
+}

@@ -1,0 +1,109 @@
+namespace pulse
+
+test "model download cancels the matching operation after measured progress" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let folder = std.r#test.TempDir.with_prefix("sinus-model-progress")?
+        defer folder.close_quiet()
+        let cmd = std.sys.command(node)
+        cmd.cwd = folder.path().clone()
+        cmd.env = .Some(hf_system_env())
+        cmd.args = ["-e", "require('fs').writeFileSync('model.gguf','part');setTimeout(()=>{},10000)"]
+        cmd.timeout_ns = 5000000000
+        let stops = std.sync.Channel.unbounded<u64>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        assert stops.try_send(10).is_ok()
+        scope {
+            let task = fork { model_process(cmd, "", "download", 8, 11, stops, replies) }
+            let received = false
+            for _ in 0..3 {
+                let .Ok(progress) = replies.recv_timeout(2000000000) else { break }
+                if progress.run_id == 11 && progress.progress && progress.entry.text.contains("4 / 8 bytes") { received = true; break }
+            }
+            let sent = stops.try_send(11).is_ok()
+            let out = std.tasks.Task.join_ok(move task)
+            assert received && sent && out.cancelled && !out.ok
+        }
+    }
+}
+
+test "model download cancellation removes partial staging and keeps sibling files" {
+    provide { std.sys.Host } {
+        let base = std.r#test.TempDir.with_prefix("sinus-model-cancel")?
+        defer base.close_quiet()
+        let stage = std.path.join(base.path(), "stage")
+        std.sys.Fs.make_dir_all(stage)?
+        std.sys.Fs.write_atomic(std.path.join(stage, "model.gguf"), "partial")?
+        std.sys.Fs.write_atomic(std.path.join(base.path(), "keep"), "other")?
+        let stops = std.sync.Channel.unbounded<u64>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        assert stops.try_send(9).is_ok()
+        assert hf_finish_stage(stage, ModelFile { repo: "" }, "", "", "", 9, stops, replies).contains("cancelled")
+        assert !std.sys.Fs.exists(stage)?
+        assert std.sys.Fs.read_text(std.path.join(base.path(), "keep"))? == "other"
+    }
+}
+
+test "model download parses numeric pull progress and ignores stale or late events" {
+    assert model_percent("12%\r99% private") == .Some(99)
+    assert model_percent("101% private") is .None
+    let s = layout_fixture()
+    s.panel = "Models"
+    s.library.busy = true
+    s.library.transfer = true
+    s.library.serial = 7
+    let entry = Entry { author: "Model library", target: "", text: "new", demo: false }
+    models_accept(mut s, ResultMessage { id: 0, run_id: 6, progress: true, entry: entry.clone() })
+    assert s.library.note.is_empty() && s.library.busy
+    models_accept(mut s, ResultMessage { id: 0, run_id: 7, progress: true, entry: entry.clone() })
+    assert s.library.note == "new" && s.library.busy
+    let stops = std.sync.Channel.unbounded<u64>()
+    defer std.sync.Channel.release(move stops)
+    model_stop(mut s, 7, stops)
+    model_stop(mut s, 7, stops)
+    assert stops.len() == 1 && s.library.stopping
+    models_accept(mut s, ResultMessage { id: 0, run_id: 7, progress: true, entry: entry.clone() })
+    assert s.library.note.contains("Cancelling")
+    models_accept(mut s, ResultMessage { id: 0, run_id: 7, models: ModelResults { note: "Finished" }, entry: entry.clone() })
+    assert !s.library.busy && !s.library.transfer && s.library.note == "Finished"
+}
+
+test "model download recovers only recognized private stages after interruption" {
+    provide { std.sys.MemFs } {
+        let base = "/profile/model-staging"
+        let stale = "$base/sinus-gguf-0123456789abcdef0123456789abcdef"
+        std.sys.Fs.make_dir_all(stale)?
+        std.sys.Fs.write_atomic("$stale/model.gguf", "partial")?
+        std.sys.Fs.make_dir_all("$base/personal")?
+        std.sys.Fs.write_atomic("$base/personal/work", "keep")?
+        assert hf_clear_staging(base)
+        assert !std.sys.Fs.exists(stale)? && std.sys.Fs.exists("$base/personal/work")?
+        std.sys.Fs.make_dir_all(stale)?
+        std.sys.Fs.write_atomic("$stale/unknown", "keep")?
+        assert !hf_clear_staging(base)
+        assert std.sys.Fs.exists("$stale/unknown")?
+    }
+}
+
+test "model process requires a bounded operation and explicit child environment" {
+    provide { std.sys.Host } {
+        let stops = std.sync.Channel.unbounded<u64>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let cmd = std.sys.command("unresolved-program")
+        cmd.timeout_ns = 1000000000
+        cmd.args = ["list"]
+        assert !model_process(cmd, "", "test", 0, 7, stops, replies).ok
+        cmd.program = "/missing/no-process"
+        assert !model_process(cmd, "", "test", 0, 7, stops, replies).ok
+        cmd.env = .Some([])
+        cmd.timeout_ns = 0
+        assert !model_process(cmd, "", "test", 0, 7, stops, replies).ok
+        assert replies.try_recv().is_err()
+    }
+}

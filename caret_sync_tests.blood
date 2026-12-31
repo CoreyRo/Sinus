@@ -1,0 +1,33 @@
+namespace pulse
+
+test "source selection follows native pointer and keyboard without modifying text" {
+    let state = layout_fixture()
+    state.studio.open = true
+    let scene = layout_scene(state, 1200.0)
+    let scope = ui.key("workspace").child("screen").child("ide").child("editor").child("source-area")
+    let id = source_field_id(scope, state.studio.tabs[1], 1)
+    let .Some(rect) = scene.rect_of(id) else { assert false; return }
+    let x = rect.x + 40.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut state, .Down { x, y }, draw, apply_source_caret_event)
+    scene.input_with(mut state, .Up { x, y }, draw, apply_source_caret_event)
+    assert scene.focused() == id
+    assert sync_source_selection(mut state.studio, scene)
+    assert state.studio.tabs[1].caret == 1
+    let at = state.studio.tabs[1].lines[1].selection.caret
+    assert at > 0
+    let window = ui.Window.headless(.Dark)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+    scene.input_with(mut state, .Key { key: .Left, mods: ui.Mods { shift: true } }, draw, apply_source_caret_event)
+    assert sync_source_selection(mut state.studio, scene)
+    let selected = state.studio.tabs[1].lines[1].selection
+    assert selected.anchor == at && selected.caret == at - 1
+    let buffer = state.studio.tabs[1]
+    let (line, character) = lsp_position(buffer_text(buffer), lsp_buffer_offset(buffer))
+    assert line == 1 && character == selected.caret
+    assert !state.studio.tabs[1].dirty
+    state.studio.tabs[1].lines[1].select(0, 0)
+    assert !sync_source_selection(mut state.studio, scene)
+    assert state.studio.tabs[1].lines[1].selection.caret == 0
+}

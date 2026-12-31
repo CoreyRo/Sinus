@@ -1,0 +1,234 @@
+namespace pulse
+
+test "Space document slide editing retains other slides and image references" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "history.json", now: 45, history: History { spaces: SpaceLibrary {
+            next: 2, items: [SpaceItem { id: 1, title: "Demo", kind: "Slides", body: "First\n---\nSecond" }]
+        } }, space: SpaceState { selected: 1 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Present, mut cmds)
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        space_doc_update(mut s, .Edit, mut cmds)
+        assert s.space_doc.presenting && !s.space_doc.editing
+        space_doc_update(mut s, .Page(1), mut cmds)
+        space_doc_update(mut s, .Present, mut cmds)
+        assert !s.space_doc.presenting && s.space_doc.page == 1
+        space_doc_update(mut s, .Edit, mut cmds)
+        space_doc_update(mut s, .Title("Weekly demo"), mut cmds)
+        space_doc_update(mut s, .Image(" art/chart.png "), mut cmds)
+        space_doc_update(mut s, .Page(0), mut cmds)
+        assert s.space_doc.page == 1 && s.space_doc.editing
+        space_doc_update(mut s, .Save, mut cmds)
+        let stored = std.json.decode<History>(std.sys.Fs.read_text("history.json")?)?
+        let item = stored.spaces.items[0]
+        assert item.title == "Weekly demo" && item.updated == 45
+        assert space_doc_slide(item.body, 0).text == "First"
+        assert space_doc_slide(item.body, 1).text == "Second"
+        assert space_doc_slide(item.body, 1).image == "art/chart.png"
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        assert s.space_doc.page == 2 && s.space_doc.editing
+        assert space_slides(s.history.spaces.items[0].body).len() == 2
+        space_doc_update(mut s, .Image("discard.png"), mut cmds)
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert s.space_doc.page == 1 && !s.space_doc.editing
+        assert s.history.spaces.items[0].body == item.body
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        assert s.space_doc.image.is_empty()
+        space_doc_update(mut s, .Image("third.png"), mut cmds)
+        space_doc_update(mut s, .Save, mut cmds)
+        assert space_slides(s.history.spaces.items[0].body).len() == 3
+        assert space_doc_slide(s.history.spaces.items[0].body, 2).image == "third.png"
+        assert space_doc_slide(s.history.spaces.items[0].body, 1).image == "art/chart.png"
+    }
+}
+
+test "Space document canceling an added slide leaves history untouched from any page" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "untouched.json", now: 45, history: History { spaces: SpaceLibrary {
+            items: [SpaceItem { id: 1, title: "Demo", kind: "Slides", body: "First\n---\nSecond", updated: 12 }]
+        } }, space: SpaceState { selected: 1 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert s.space_doc.page == 0 && s.history.spaces.items[0].updated == 12
+        assert s.history.spaces.items[0].body == "First\n---\nSecond"
+        assert !std.sys.Fs.exists(s.path)?
+        s.path = "/missing/profile/history.json"
+        space_doc_update(mut s, .AddSlide, mut cmds)
+        space_doc_update(mut s, .Save, mut cmds)
+        assert !s.warning.is_empty() && s.space_doc.editing
+        assert s.history.spaces.items[0].updated == 12 && space_slides(s.history.spaces.items[0].body).len() == 2
+        s.path = "retry.json"
+        space_doc_update(mut s, .Save, mut cmds)
+        assert !s.space_doc.editing && space_slides(s.history.spaces.items[0].body).len() == 3
+    }
+}
+
+test "Space document canceled draft preserves original text and empty decks have one slide" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "", history: History { spaces: SpaceLibrary { next: 2,
+            items: [SpaceItem { id: 1, title: "Planning", kind: "Meeting", body: "Agenda\nDecisions" }]
+        } }, space: SpaceState { selected: 1 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Edit, mut cmds)
+        assert buffer_text(s.space_doc.draft) == "Agenda\nDecisions"
+        space_doc_update(mut s, .Source(.Split(0, ui.Id.none())), mut cmds)
+        space_doc_update(mut s, .Title("New title"), mut cmds)
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert !s.space_doc.editing && s.history.spaces.items[0].body == "Agenda\nDecisions"
+        assert s.history.spaces.items[0].title == "Planning"
+        assert space_slides("").len() == 1
+    }
+}
+
+test "Space sheets preserve CSV quoting Unicode line breaks and empty cells" {
+    let rows = space_sheet_rows("Name,Notes,Qty\r\n\"雪, café\",\"line 1\nline \"\"2\"\"\",\r\n")
+    assert rows.len() == 2 && rows[1].len() == 3
+    assert rows[1][0] == "雪, café" && rows[1][1] == "line 1\nline \"2\"" && rows[1][2] == ""
+    assert space_sheet_rows("a,").get_cloned(0) == .Some(["a", ""])
+    assert space_sheet_width(space_sheet_rows("A,B\n1,2,3\n4")) == 3
+    assert space_sheet_rows("\"\",\"a\"\"b\",\"\"")[0] == ["", "a\"b", ""]
+}
+
+test "Space sheet cell edits preserve other source bytes and return to the current columns" {
+    provide { std.sys.MemFs } {
+        let before = "\"Name\",B,C,D,Notes\r\n雪,\"quoted\", ,3,"
+        let after = ",still here\n1,2\r\n"
+        let s = State { path: "sheet.json", now: 123, history: History { spaces: SpaceLibrary {
+            items: [SpaceItem { id: 2, title: "Sales", kind: "Sheet", body: "${before}\"one\r\ntwo\"$after" }]
+        } }, space: SpaceState { selected: 2 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Column(4), mut cmds)
+        space_doc_update(mut s, .Cell(2, 1, 4), mut cmds)
+        assert s.space_doc.editing && buffer_text(s.space_doc.draft) == "one\r\ntwo"
+        space_doc_update(mut s, .Title("Unexpected title"), mut cmds)
+        space_doc_update(mut s, .Cell(2, 1, 1), mut cmds)
+        assert buffer_text(s.space_doc.draft) == "one\r\ntwo"
+        s.space_doc.draft.lines[0].value = "café, \"one\""
+        space_doc_update(mut s, .Save, mut cmds)
+        let stored = std.json.decode<History>(std.sys.Fs.read_text(s.path)?)?
+        assert stored.spaces.items[0].body == "${before}\"café, \"\"one\"\"\r\ntwo\"$after"
+        assert stored.spaces.items[0].updated == 123 && stored.spaces.items[0].title == "Sales"
+        assert !s.space_doc.editing && s.space_doc.column == 4
+    }
+}
+
+test "Space sheet rejects malformed stale and missing cells and keeps a failed save retryable" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "/missing/profile/sheet.json", history: History { spaces: SpaceLibrary {
+            items: [SpaceItem { id: 2, title: "Sales", kind: "Sheet", body: "a,\"unterminated" }]
+        } }, space: SpaceState { selected: 2 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Cell(2, 0, 0), mut cmds)
+        assert !s.space_doc.editing && !s.warning.is_empty()
+        s.history.spaces.items[0].body = "a,b\n1,"
+        space_doc_update(mut s, .Cell(2, 1, 2), mut cmds)
+        space_doc_update(mut s, .Cell(9, 1, 1), mut cmds)
+        assert !s.space_doc.editing
+        space_doc_update(mut s, .Cell(2, 1, 1), mut cmds)
+        s.space_doc.draft.lines[0].value = "note"
+        s.history.spaces.items[0].body = "newer"
+        space_doc_update(mut s, .Save, mut cmds)
+        assert s.history.spaces.items[0].body == "newer" && s.space_doc.editing
+        space_doc_update(mut s, .Cancel, mut cmds)
+        space_doc_update(mut s, .Cell(2, 0, 0), mut cmds)
+        s.space_doc.draft.lines[0].value = "retry"
+        space_doc_update(mut s, .Save, mut cmds)
+        assert s.history.spaces.items[0].body == "newer" && s.space_doc.editing
+        s.path = "retry-sheet.json"
+        space_doc_update(mut s, .Save, mut cmds)
+        assert s.history.spaces.items[0].body == "retry" && !s.space_doc.editing
+        assert space_sheet_rows(space_sheet_encode("")) == [[""]]
+    }
+}
+
+test "Space sheets page rows independently while review actions are blocked during cell edits" {
+    provide { std.sys.MemFs } {
+        let data = ""
+        for i in 0..52 { data.push("$i,2,3,4,5\r\n") }
+        let s = State { path: "", history: History { spaces: SpaceLibrary {
+            items: [SpaceItem { id: 1, title: "Totals", kind: "Sheet", body: data.clone() }]
+        } }, space: SpaceState { selected: 1 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Row(50), mut cmds)
+        space_doc_update(mut s, .Column(4), mut cmds)
+        space_doc_update(mut s, .Row(100), mut cmds)
+        space_doc_update(mut s, .Cell(1, 51, 4), mut cmds)
+        space_doc_update(mut s, .Row(0), mut cmds)
+        review_update(mut s, .Draft(1, 0, "stale review"))
+        review_update(mut s, .Post(1, 0))
+        assert s.history.spaces.items[0].threads.is_empty() && s.review.draft.is_empty()
+        space_doc_update(mut s, .Cancel, mut cmds)
+        assert s.space_doc.row == 50 && s.space_doc.column == 4 && s.history.spaces.items[0].body == data
+    }
+}
+
+test "Space local site preview renders text blocks and omits scripts styles and external resources" {
+    let html = "<head><title>Meta</title></head><h1>雪 &amp; sun</h1><p>One<br>Two</p><ul><li>First</li></ul>"
+    let preview = space_site_blocks("$html<STYLE>body{}</STYLE><script src='https://example.test'>secret</script><img src='remote'>")
+    assert preview.starts_with("# 雪 & sun") && preview.contains("One\nTwo") && preview.contains("- First")
+    assert !preview.contains("Meta") && !preview.contains("secret") && !preview.contains("body{}") && !preview.contains("remote")
+    assert space_site_blocks("Before<script>unclosed") == "Before"
+}
+
+test "Space meeting tasks update only the selected checkbox and preserve Unicode and CRLF" {
+    provide { std.sys.MemFs } {
+        let prefix = "雪\r\n- [ ] Invite Jo\r\n"
+        let s = State { path: "actions.json", now: 50, history: History { spaces: SpaceLibrary {
+            items: [SpaceItem { id: 1, title: "Sync", kind: "Meeting", body: "$prefix- [ ] Ship\r\n" }]
+        } }, space: SpaceState { selected: 1 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Task(2, prefix.len()), mut cmds)
+        assert s.history.spaces.items[0].updated == 0
+        space_doc_update(mut s, .Task(1, prefix.len()), mut cmds)
+        let stored = std.json.decode<History>(std.sys.Fs.read_text(s.path)?)?
+        assert stored.spaces.items[0].body == "$prefix- [x] Ship\r\n"
+        space_doc_update(mut s, .Task(1, prefix.len()), mut cmds)
+        assert s.history.spaces.items[0].body == "$prefix- [ ] Ship\r\n"
+    }
+}
+
+test "Space page editor pastes multiple lines and preserves original newline convention" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "history.json", history: History { spaces: SpaceLibrary { next: 2,
+            items: [SpaceItem { id: 1, title: "Notes", kind: "Page", body: "One\r\nThree" }]
+        } }, space: SpaceState { selected: 1 } }
+        let cmds = ui.Cmds.new<Event>()
+        space_doc_update(mut s, .Edit, mut cmds)
+        s.space_doc.draft.lines[0].select(3, 3)
+        let change = ui.FieldChange { operation: .Paste, selection: s.space_doc.draft.lines[0].selection, text: "\nTwo" }
+        space_doc_update(mut s, .Source(.Change(0, move change, ui.Id.none())), mut cmds)
+        space_doc_update(mut s, .Save, mut cmds)
+        assert std.json.decode<History>(std.sys.Fs.read_text("history.json")?)?.spaces.items[0].body == "One\r\nTwo\r\nThree"
+    }
+}
+
+priv fn space_doc_input(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .SpaceDoc(action) {
+        provide { std.sys.MemFs } { space_doc_update(mut s, move action, mut cmds) }
+    }
+    move cmds
+}
+
+test "Space editor tracks clicked caret before splitting a paragraph" {
+    let s = layout_fixture()
+    s.panel = "Space"
+    s.space.selected = 7
+    s.history.spaces.items = [SpaceItem { id: 7, title: "Design notes", kind: "Page", body: "Hello world" }]
+    space_doc_begin(mut s.space_doc, s.history.spaces.items[0])
+    let scene = layout_scene(s, 1100.0)
+    let scope = ui.key("workspace").child("screen").child("panel").child("space-doc-7")
+    let field = source_field_id(scope, s.space_doc.draft, 0)
+    let .Some(rect) = scene.rect_of(field) else { assert false; return }
+    let x = rect.x + 42.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut s, .Down { x, y }, draw, space_doc_input)
+    scene.input_with(mut s, .Up { x, y }, draw, space_doc_input)
+    assert scene.focused() == field
+    let _ = sync_buffer_selection(mut s.space_doc.draft, scope, scene)
+    let at = s.space_doc.draft.lines[0].selection.caret
+    assert at > 0 && at < 11
+    let cmds = ui.Cmds.new<Event>()
+    provide { std.sys.MemFs } { space_doc_update(mut s, .Source(.Split(0, scope)), mut cmds) }
+    assert s.space_doc.draft.lines[0].value.len() == at && s.space_doc.draft.lines.len() == 2
+}

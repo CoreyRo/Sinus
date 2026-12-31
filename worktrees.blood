@@ -1,0 +1,113 @@
+namespace pulse
+
+priv fn valid_worktree_key(key: str) -> bool {
+    if key.len() != 36 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if i == 8 || i == 13 || i == 18 || i == 23 {
+            if c != 45 { return false }
+        } else if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn worktree_git(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let result = git_invoke(pulse_program("git"), root, args, false)
+    if !result.ok { return .None }
+    let output = result.output
+    if output.ends_with("\r\n") { return .Some(output[0..output.len() - 2].clone()) }
+    if output.ends_with("\n") { return .Some(output[0..output.len() - 1].clone()) }
+    .Some(output)
+}
+
+priv fn worktree_root(path: str, windows: bool) -> bool {
+    if path.ends_with("/") || path.contains("\n") || path.contains("\r") { return false }
+    if !windows { return std.path.is_abs_in(.Posix, path) }
+    std.path.is_abs_in(.Windows, path) && !std.path.is_root_in(.Windows, path)
+}
+
+priv fn worktree_registration(records: str, path: str, branch: str) -> Option<str> {
+    let location = ""
+    for field in records.split("\u{0}") {
+        if field.starts_with("worktree ") { location = field[9..field.len()].clone() }
+        else if field.is_empty() { location = "" }
+        else if field.starts_with("branch refs/heads/") {
+            if field == "branch refs/heads/$branch" {
+                if location == path { return .Some("") }
+                return .Some("The owner branch moved to $location. Restore its expected checkout at $path before continuing.")
+            }
+            if location == path { return .Some("$path now has a different branch. Restore $branch before continuing.") }
+        } else if location == path && field == "detached" { return .Some("The owner checkout is detached. Restore $branch at $path.") }
+    }
+    .None
+}
+
+priv struct OwnedTree { root: str, path: str, branch: str }
+
+priv fn owned_tree(root: str, key: str, agent: str) -> Option<OwnedTree> needs { std.sys.Process, std.sys.Env } {
+    let providers: Vec<str> = ["Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "OpenCode", "Pi"]
+    if !std.path.OsPath.from_str(root).is_absolute() || !valid_worktree_key(key) || (!providers.contains(agent) && !harness_name(agent)) { return .None }
+    let .Some(top) = worktree_git(root, ["rev-parse", "--show-toplevel"]) else { return .None }
+    if !worktree_root(top, pulse_windows()) { return .None }
+    .Some(OwnedTree { path: "${top}.pulse-${key}-${agent}", branch: "pulse/${key}/${agent.replace(" ", "+")}", root: move top })
+}
+
+priv fn tree_registered(tree: OwnedTree) -> bool needs { std.sys.Process, std.sys.Env } {
+    let .Some(records) = worktree_git(tree.root, ["worktree", "list", "--porcelain", "-z"]) else { return false }
+    if worktree_registration(records, tree.path, tree.branch) != .Some("") { return false }
+    let .Some(actual) = worktree_git(tree.path, ["rev-parse", "--show-toplevel"]) else { return false }
+    let .Some(head) = worktree_git(tree.path, ["symbolic-ref", "HEAD"]) else { return false }
+    if actual != tree.path || head != "refs/heads/${tree.branch}" { return false }
+    let args: Vec<str> = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let .Some(source) = worktree_git(tree.root, args) else { return false }
+    let .Some(linked) = worktree_git(tree.path, args) else { return false }
+    source == linked
+}
+
+priv fn tree_base_branch(top: str, base: str) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let name = base.trim()
+    if name.is_empty() {
+        let .Some(current) = worktree_git(top, ["symbolic-ref", "--short", "HEAD"]) else { return .None }
+        name = current
+    }
+    let full = "refs/heads/$name"
+    if !worktree_git(top, ["check-ref-format", full.clone()]).is_some() { return .None }
+    let .Some(_) = worktree_git(top, ["show-ref", "--verify", full]) else { return .None }
+    .Some(move name)
+}
+
+priv fn worktree(root: str, key: str, agent: str, base: str) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Some(tree) = owned_tree(root, key, agent) else { return "" }
+    let .Ok(exists) = try std.sys.Fs.exists(tree.path) else { return "" }
+    let marker = "branch.${tree.branch}.sinusBase"
+    // This repository-level marker keeps its name when Git renames the branch and its branch.* section.
+    let identity = "sinus-tree.${tree.branch}.base"
+    let recorded = worktree_git(tree.root, ["config", "--local", "--get", marker.clone()])
+    let stable = worktree_git(tree.root, ["config", "--local", "--get", identity.clone()])
+    if stable.is_some() && recorded.is_none() { return "" }
+    if !exists {
+        if recorded.is_some() {
+            // Cleanup retains the owner branch. Git refuses to attach it if another checkout holds it.
+            let .Some(_) = worktree_git(tree.root, ["show-ref", "--verify", "refs/heads/${tree.branch}"]) else { return "" }
+            let .Some(_) = worktree_git(tree.root, ["worktree", "add", "--", tree.path.clone(), tree.branch.clone()]) else { return "" }
+        } else {
+            let selected = std.text.ascii_lower_str(base.trim())
+            let by_commit = hf_valid_hex(selected, 40) || hf_valid_hex(selected, 64)
+            let .Some(name) = tree_base_branch(tree.root, if by_commit { "" } else { base.clone() }) else { return "" }
+            let start = if by_commit { selected.clone() } else { "refs/heads/$name" }
+            let .Some(commit) = worktree_git(tree.root, ["rev-parse", "--verify", "${start}^{commit}"]) else { return "" }
+            let .Some(_) = worktree_git(tree.root, ["worktree", "add", "-b", tree.branch.clone(), "--", tree.path.clone(), commit]) else { return "" }
+            let .Some(_) = worktree_git(tree.root, ["config", "--local", marker, name]) else { return "" }
+        }
+    }
+    if !tree_registered(tree) { return "" }
+    if stable.is_none() {
+        // Legacy worktrees can be opened without branch metadata. Adopt verifiable metadata when present.
+        if worktree_git(tree.root, ["config", "--local", "--get", "branch.${tree.branch}.sinusBase"]) is .Some(name) {
+            let .Some(_) = worktree_git(tree.root, ["config", "--local", identity, name]) else { return "" }
+        }
+    }
+    tree.path.clone()
+}

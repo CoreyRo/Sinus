@@ -1,0 +1,70 @@
+namespace pulse
+
+test "syntax active field keeps Unicode input and assigns each Find match its own native ink" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.tool = "Find"
+    s.studio.find = "猫"
+    s.studio.tabs[1].lines[0].set("let 猫 = 42 // 猫")
+    s.studio.tabs[1].lines[0].select(7, 4)
+    let scene = layout_scene(s, 1200.0)
+    let source = ui.key("workspace").child("screen").child("ide").child("editor").child("source-area")
+    let key = source_field_id(source, s.studio.tabs[1], 0)
+    let assert .Some(node) = scene.slab.v.decl.find(key)
+    assert scene.control(key).is_some()
+    let color_count: u64 = 0
+    let matches: Vec<u32> = []
+    for span in scene.slab.v.decl.field_inks {
+        if span.node != node { continue }
+        color_count += 1
+        if span.bg.is_some() { matches.push(span.start); assert span.end-span.start == 3 }
+    }
+    assert color_count >= 5 && matches == [4, 16]
+    let frame = ui.engine.FrameBuffers.new()
+    frame.ensure_for(scene.slab.v.decl, scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl, scene.slab.shown, .Dark, mut frame)
+    let first = scene.slab.v.decl.text_at[node.to_u64()]
+    let keyword = false
+    let found = false
+    for run in frame.runs {
+        if run.byte_off == first && run.byte_len == 3 { keyword = true }
+        if run.byte_off == first+4 && run.byte_len == 3 { found = true }
+    }
+    assert keyword && found
+    assert s.studio.tabs[1].lines[0].selection.anchor == 7 && s.studio.tabs[1].lines[0].selection.caret == 4
+}
+
+test "syntax native wrapped field paints Find across visual lines with the same byte selection" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.tool = "Find"
+    s.studio.find = "hit"
+    s.history.preferences.soft_wrap = true
+    let line = "let hit = 42; ".repeat(24)
+    s.studio.tabs[s.studio.active] = source_buffer("wrap.go", line)
+    s.studio.tabs[s.studio.active].lines[0].select(7,4)
+    let scene = layout_scene(s,1000.0)
+    let id = source_field_id(editor_group_scope(false).child("source-area"),s.studio.tabs[s.studio.active],0)
+    let assert .Some(node) = scene.slab.v.decl.find(id)
+    let max_y = 0.0f32
+    let hits = 0u64
+    for span in scene.slab.shown.wrapped_inks {
+        if span.node != node || span.bg.is_none() { continue }
+        hits += 1
+        max_y = std.num.max(max_y,span.top)
+    }
+    assert hits >= 24 && max_y > 0.0
+    let fb = ui.engine.FrameBuffers.new()
+    fb.ensure_for(scene.slab.v.decl,scene.slab.shown)
+    ui.engine.encode_gpu(scene.slab.v.decl,scene.slab.shown,.Dark,mut fb)
+    let offset = scene.slab.v.decl.text_at[node.to_u64()]
+    let base_y: f32 = -1.0
+    let later = false
+    for run in fb.runs {
+        if run.byte_off < offset || run.byte_off >= offset + line.len().to_u32() || run.byte_len == 0 { continue }
+        let y = std.simd.f32x4.to_array(run.rect)[1]
+        if base_y < 0.0 { base_y = y } else if y > base_y + 2.0 { later = true }
+    }
+    assert later && scene.control(id).is_some()
+    assert s.studio.tabs[s.studio.active].lines[0].selection.anchor == 7
+}

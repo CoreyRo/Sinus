@@ -1,0 +1,125 @@
+namespace pulse
+
+priv struct SyntaxRules {
+    name: str, comment: str, block: str = "", close: str = "", nested: bool = false,
+    triple: str = "", triple_single: bool = false, backtick: bool = false,
+    config: bool = false, markup: bool = false, folded: bool = false, words: str = ""
+}
+
+priv fn syntax_rules(language: str, comment: str) -> SyntaxRules {
+    let r = SyntaxRules { name: language.clone(), comment: comment.clone() }
+    r.markup = match language {
+        "HTML" | "XML" | "Vue" | "Svelte" | "Astro" | "Razor" => true
+        _ => false
+    }
+    let (open, close) = match language {
+        "F#" | "OCaml" => ("(*", "*)")
+        "Haskell" => ("{-", "-}")
+        "Julia" => ("#=", "=#")
+        "Nim" => ("#[", "]#")
+        "Lua" => ("--[[", "]]")
+        "MATLAB" => ("%{", "%}")
+        "PowerShell" => ("<#", "#>")
+        "Lisp" => ("#|", "|#")
+        "CMake" => ("#[[", "]]")
+        "CoffeeScript" => ("###", "###")
+        "CSS" | "SQL" | "HCL" | "Nix" => ("/*", "*/")
+        "Blood" | "Zig" => ("", "")
+        _ => if r.markup { ("<!--", "-->") } else if comment == "//" { ("/*", "*/") } else { ("", "") }
+    }
+    r.block = open
+    r.close = close
+    r.nested = match language {
+        "F#" | "OCaml" | "Haskell" | "Julia" | "Nim" | "Lisp" | "Rust" | "Swift" | "Kotlin" | "Scala" | "Dart" | "WGSL" => true
+        _ => false
+    }
+    r.triple_single = match language {
+        "Python" | "Cython" | "Starlark" | "Groovy" | "Dart" | "TOML" | "GDScript" | "Elixir" | "CoffeeScript" => true
+        _ => false
+    }
+    if r.triple_single || match language {
+        "Blood" | "Java" | "Kotlin" | "Scala" | "Swift" | "C#" | "F#" | "GraphQL" | "Julia" | "Nim" => true
+        _ => false
+    } { r.triple = "\"\"\"" }
+    r.backtick = match language {
+        "Go" | "JavaScript" | "TypeScript" | "JSX" | "TSX" => true
+        _ => false
+    }
+    r.config = match language {
+        "JSON" | "JSONC" | "JSON5" | "YAML" | "TOML" | "HCL" | "INI" | "Properties" | "Git Config" | "dotenv" | "Makefile" | "Nix" | "CSS" | "Less" | "SCSS" | "Sass" => true
+        _ => false
+    }
+    r.folded = match language {
+        "SQL" | "PowerShell" | "Visual Basic" | "VBScript" | "Fortran" | "Assembly" | "Dockerfile" | "Batch" | "CMake" => true
+        _ => false
+    }
+    let extra = match language {
+        "Scala" => "abstract case class def do else enum extends final for given if implicit import match new object override package return sealed trait type val var while yield"
+        "D" => "alias auto break case class const delegate else enum foreach if immutable import in module new private public return scope struct switch synchronized template version while"
+        "Nim" => "block case const discard elif else for func if import in let macro object of proc return template type var when while"
+        "Perl" => "my our sub use package unless elsif foreach if else for local next last return while"
+        "R" => "function repeat next library NA TRUE FALSE NULL"
+        "MATLAB" => "function end classdef methods properties otherwise elseif"
+        "Julia" => "function end macro mutable module where elseif abstract"
+        "Fortran" => "program implicit none subroutine real integer character end contains then"
+        "Haskell" => "data type module qualified deriving instance where newtype"
+        "Elixir" => "def defp defmodule end do fn alias require"
+        "Erlang" => "after begin end fun of receive when"
+        "Clojure" | "Lisp" => "def defn defun defmacro lambda let cond progn ns"
+        "OCaml" => "let rec fun function type module open sig val then begin end"
+        "Solidity" => "pragma solidity contract external public private function return returns memory payable mapping event modifier storage view pure emit require"
+        "Assembly" => "mov lea call jmp push pop ret section global add sub cmp"
+        "GLSL" | "HLSL" | "WGSL" | "ShaderLab" => "uniform varying layout vec2 vec3 vec4 mat4 float2 float3 float4 sampler Shader SubShader Pass Properties vertex fragment override"
+        "CoffeeScript" => "unless then is isnt when class extends of"
+        "Protocol Buffers" => "syntax message service rpc returns repeated optional oneof reserved"
+        "GraphQL" => "query mutation subscription schema scalar fragment on directive input type"
+        "Dockerfile" => "from run copy add env arg workdir entrypoint cmd expose volume user label healthcheck stage as"
+        "Makefile" => "include define endef ifeq endif export override"
+        "CMake" => "project cmake_minimum_required add_executable add_library target_link_libraries set endif"
+        "Batch" => "echo off set setlocal call goto if else for exit"
+        "Nix" => "with rec inherit in let builtins"
+        "HCL" => "resource provider variable data locals module output terraform"
+        "Visual Studio Solution" => "Project EndProject Global EndGlobal GlobalSection EndGlobalSection"
+        "Git Attributes" => "text binary diff merge filter eol" 
+        "Cython" => "cdef cpdef cimport extern nogil"
+        "Git Config" => "include includeIf core remote branch user"
+        "LaTeX" => "begin end documentclass usepackage section subsection"
+        "JavaScript" | "JSX" => "of delete"
+        "TypeScript" | "TSX" => "of delete satisfies infer asserts is module"
+        "C++" | "Objective-C++" | "CUDA" => "constexpr consteval constinit concept requires co_await co_return co_yield"
+        "C#" => "record init required file scoped partial async await yield"
+        "Java" => "synchronized native strictfp transient volatile permits sealed record yield"
+        "Python" => "match case nonlocal global del"
+        "Kotlin" => "suspend inline reified lateinit operator internal sealed companion"
+        "Blood" => "linear region loop defer catch is else"
+        _ => ""
+    }
+    let vocabulary = completion_vocabulary(language)
+    r.words = " $vocabulary $extra "
+    if r.folded { r.words = std.text.ascii_lower_str(r.words) }
+    r
+}
+
+// Rename validation uses reserved words only, so built-in call completions such as
+// print and len remain valid user identifiers.
+priv fn syntax_keyword(word: str, language: str) -> bool {
+    if word.len() > 20 { return false }
+    let key = if language == "SQL" || language == "PowerShell" || language == "Visual Basic" || language == "VBScript" { std.text.ascii_lower_str(word) } else { word.clone() }
+    let common = " abstract and as assert async await bool boolean break case catch char class const continue def default defer do double else elif enum except export extends false False final finally float fn for foreach from func function go if impl implements import in int interface internal is lambda let long match mod move mut namespace new nil None not null or override package pass priv private protected pub public raise readonly ref return self short static str string struct super switch this throw throws trait true True try type typeof u32 u64 u8 undefined union use using var virtual void when where while with yield "
+    if common.contains(" $key ") { return true }
+    let extra = match language {
+        "SQL" => " alter and as asc by case create delete desc distinct drop end from group having inner insert into join left limit on order outer right select set table union update values where "
+        "Blood" => " fails needs provide test "
+        "C" | "C++" | "CUDA" => " auto constexpr delete enum extern friend inline nullptr signed sizeof template typedef typename union unsigned volatile "
+        "Rust" => " crate dyn extern loop macro_rules Self unsafe "
+        "Go" => " chan fallthrough goto map range rune select struct "
+        "TypeScript" | "TSX" | "JSX" | "JavaScript" => " any declare delete enum implements instanceof keyof never of readonly satisfies unknown "
+        "Python" | "Cython" => " del global nonlocal "
+        "Ruby" | "Lua" | "Shell" => " begin done elif end ensure fi local module repeat rescue then until unless "
+        "Swift" | "Kotlin" => " companion data fun guard object protocol val "
+        "PowerShell" => " begin end filter param process switch trap "
+        "Visual Basic" | "VBScript" => " dim end next sub then "
+        _ => ""
+    }
+    extra.contains(" $key ")
+}

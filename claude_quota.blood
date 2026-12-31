@@ -1,0 +1,50 @@
+namespace pulse
+
+// Background task notifications can follow a result or start another turn.
+priv fn claude_result_json(raw: str) -> str {
+    let result = ""
+    for line in raw.lines() {
+        let stream = std.json.Cursor.new(line)
+        let .Some(event) = stream.next_doc() ?? .None else { continue }
+        if stream.at_end() && (event.str_or("type", "") ?? "") == "result" { result = line.trim() }
+    }
+    if result.is_empty() {
+        let stream = std.json.Cursor.new(raw)
+        let .Some(event) = stream.next_doc() ?? .None else { return "" }
+        if stream.at_end() && (event.str_or("type", "") ?? "") == "result" { return raw.clone() }
+    }
+    result
+}
+
+// Claude Code emits optional rate-limit snapshots, with utilization in [0, 1].
+// A warning or rejection alone doesn't establish how much was consumed.
+priv fn claude_window(line: str) -> Option<QuotaWindow> {
+    let stream = std.json.Cursor.new(line)
+    let .Some(event) = stream.next_doc() ?? .None else { return .None }
+    if !stream.at_end() || (event.str_or("type", "") ?? "") != "rate_limit_event" { return .None }
+    let .Ok(info) = try event.field("rate_limit_info") else { return .None }
+    let label = match (info.str_or("rateLimitType", "") ?? "") {
+        "five_hour" => "5h"
+        "seven_day" => "7d"
+        "seven_day_opus" => "7d Opus"
+        "seven_day_sonnet" => "7d Sonnet"
+        _ => return .None
+    }
+    let fraction = info.f64_or("utilization", -1.0) ?? -1.0
+    if fraction < 0.0 || fraction > 1.0 { return .None }
+    .Some(QuotaWindow {
+        label, used: (fraction * 100.0 + 0.5).to_u64(), resets: info.u64_or("resetsAt", 0) ?? 0
+    })
+}
+
+priv fn claude_quota(raw: str) -> AccountQuota {
+    let quota = AccountQuota {}
+    for line in raw.lines() {
+        let .Some(window) = claude_window(line) else { continue }
+        let index: u64 = 0
+        while index < quota.windows.len() && quota.windows[index].label != window.label { index += 1 }
+        if index == quota.windows.len() { quota.windows.push(move window) }
+        else { quota.windows[index] = move window }
+    }
+    quota
+}

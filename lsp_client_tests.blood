@@ -1,0 +1,80 @@
+namespace pulse
+
+test "language server capability negotiation honors UTF-16 and provider options" {
+    let init = r#"{"result":{"capabilities":{"hoverProvider":true,"completionProvider":{}}}}"#
+    assert lsp_capability(init, true).is_empty()
+    assert lsp_capability(init, false).is_empty()
+    assert lsp_capability(init.replace("true", "false"), true).contains("does not provide")
+    assert lsp_capability(init.replace("completionProvider", "other"), false).contains("local suggestions")
+    assert lsp_capability(init.replace("\"hoverProvider\"", "\"positionEncoding\":\"utf-8\",\"hoverProvider\""), true).contains("encoding")
+}
+
+test "language server request IDs are preserved when declining unadvertised client methods" {
+    let reply = lsp_server_reply(std.json.Cursor.new(r#"{"id":"a\"b","method":"workspace/applyEdit"}"#))
+    assert std.json.Cursor.new(reply).str_or("id", "")? == "a\"b"
+    assert lsp_server_reply(std.json.Cursor.new(r#"{"method":"window/logMessage"}"#)).is_empty()
+}
+
+test "installed Blood language server provides hover on an unsaved declaration" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let compiler = std.sys.which("blood", .BinaryOnly) ?? ""
+        let dir = std.r#test.TempDir.with_prefix("pulse-lsp")?
+        defer dir.close_quiet()
+        let file = dir.join("editor.blood")?
+        std.sys.Fs.write_atomic(dir.join("package.blood")?, "Package { name: \"fixture\" }")?
+        let disk = "namespace fixture\npub fn main() -> u64 { 10 }\n"
+        std.sys.Fs.write_atomic(file, disk)?
+        let text = "namespace fixture\npub fn unsaved_symbol() -> u64 { 10 }\npub fn main() -> u64 { unsaved_symbol() }\n"
+        let offset = text.find(" { unsaved_symbol")? + 6
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let cmd = LspCommand { session: 1, request: 10, version: 1, action: "hover", compiler: compiler.clone(),
+            root: project_path(dir.path()), file: project_path(file), text, offset }
+        let _ = commands.try_send(cmd.clone())
+        let hover = ""
+        let reopened = false
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now() + 30000000000
+            while std.sys.Clock.now() < deadline {
+                let .Ok(update) = updates.recv_timeout(100000000) else { continue }
+                if update.session == 1 && update.request == 10 && update.action == "hover" {
+                    hover = if update.raw.is_empty() { update.text.clone() } else { lsp_result(update.raw, true) }
+                    if compiler.is_empty() || !hover.contains("unsaved_symbol") { break }
+                    assert commands.try_send(LspCommand { action: "reset" }).is_ok()
+                    cmd.session = 2
+                    cmd.request = 11
+                    cmd.text = cmd.text.replace("unsaved_symbol", "reopened_value")
+                    assert commands.try_send(cmd.clone()).is_ok()
+                } else if update.session == 2 && update.request == 11 && update.action == "hover" {
+                    reopened = lsp_result(update.raw, true).contains("reopened_value")
+                    break
+                }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        if compiler.is_empty() { assert hover.contains("No installed language server") } else { assert hover.contains("unsaved_symbol") && hover.contains("u64") && reopened }
+        assert std.sys.Fs.read_text(file)? == disk
+    }
+}
+
+test "language server suggestions only expose edits the picker can reproduce" {
+    let item = r#"{"label":"member","textEdit":{"range":{"start":{"line":1,"character":3},"end":{"line":1,"character":6}},"newText":"member"}}"#
+    let raw = "{\"result\":{\"items\":[$item]}}"
+    let text = "x\r\n😀.méx"
+    let offset = text.find("é")?
+    let suggestions = lsp_insertions(raw, text, offset)
+    assert suggestions.len() == 1 && suggestions[0] == "member"
+    for bad in [raw.replace("\"character\":3", "\"character\":4"), raw.replace("\"items\"", "\"itemDefaults\":{},\"items\""),
+        raw.replace("\"label\"", "\"additionalTextEdits\":[],\"label\""), raw.replace("\"label\"", "\"insertTextFormat\":2,\"label\""),
+        raw.replace("\"label\"", "\"command\":{},\"label\""), raw.replace("\"newText\":\"member\"", "\"newText\":\"a\\nb\"")] {
+        assert lsp_insertions(bad, text, offset).is_empty()
+    }
+    let plain = r#"{"result":[{"label":"Label","insertText":"word"},{"label":"word"}]}"#
+    assert lsp_insertions(plain, text, offset).is_empty()
+    let single = lsp_insertions(plain, "o.", 2)
+    assert single.len() == 1 && single[0] == "word"
+}

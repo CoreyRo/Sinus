@@ -1,0 +1,88 @@
+namespace pulse
+
+// Count routed events, without starting a provider or consulting the network.
+priv fn composer_native_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match move event {
+        .Send => s.warning.push("main;")
+        .SideChat(.Send(id)) => s.warning.push("side-$id;")
+        _ => ()
+    }
+    move cmds
+}
+
+priv fn composer_native_click(mut scene: ui.Scene<Event>, mut s: State, key: ui.Id) -> bool {
+    let .Some(rect) = scene.rect_of(key) else { return false }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut s, .Down { x, y }, draw, composer_native_event)
+    scene.input_with(mut s, .Up { x, y }, draw, composer_native_event)
+    true
+}
+
+test "composer controls native mouse Enter and accessible activation obey the same gate in all chats" {
+    let sidebar = ui.key("workspace").child("screen").child("root").child("side-panel").child("side-chat").child("compose-2")
+    let main = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer")
+    let dock = ui.key("workspace").child("screen").child("ide").child("chat").child("composer")
+    for surface in ["main", "dock", "side"] {
+        for scenario in ["blank", "mention", "busy", "send"] {
+            let s = layout_fixture()
+            let side = surface == "side"
+            let draft = if side { sidebar.child("side-draft-2") } else if surface == "dock" { dock.child("draft") } else { main.child("draft-1") }
+            let send = if side { sidebar.child("side-send") } else if surface == "dock" { dock.child("send") } else { main.child("tools").child("send") }
+            if side {
+                s.history.rooms.push(Room { id: 2, target: "Codex", enabled: ["Codex"] })
+                s.side_chat = SideChat { id: 2 }
+                side_show(mut s.side, "Side chat")
+                s.history.rooms[0].draft = "main stays private"
+            }
+            if surface == "dock" { s.studio.open = true; s.studio.chat = true }
+            let i: u64 = if side { 1 } else { 0 }
+            let sample = match scenario {
+                "blank" => " \t "
+                "mention" => "@not-enabled edit"
+                _ => "review my tests"
+            }
+            s.history.rooms[i].draft = sample.clone()
+            if scenario == "busy" { s.pending.push(s.history.rooms[i].id) }
+            let scene = ui.Scene.open<Event>(512, 1200.0, 800.0)
+            scene.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert scene.a11y.speak(send).contains("dimmed") == (scenario != "send")
+            assert composer_native_click(mut scene, mut s, draft)
+            scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, composer_native_event)
+            let expected = if scenario != "send" { "" } else if side { "side-2;" } else { "main;" }
+            assert s.warning == expected
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+            s.warning = ""
+            scene.input_with(mut s, .Activate { id: send }, draw, composer_native_event)
+            assert s.warning == expected
+            s.warning = ""
+            assert composer_native_click(mut scene, mut s, send)
+            assert s.warning == expected
+            assert s.history.rooms[i].draft == sample
+            if side { assert s.current == 0 && s.history.rooms[0].draft == "main stays private" }
+        }
+    }
+}
+
+test "composer controls native repeated send queues just one turn per room" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("side.json")
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        s.history.rooms.push(Room { id: 2 })
+        s.history.rooms[0].draft = "main prompt"
+        s.history.rooms[1].draft = "side prompt"
+        side_chat_update(mut s, .Open(2), jobs)
+        for attempt in 0..2 {
+            submit_context(mut s, jobs)
+            side_chat_update(mut s, .Send(2), jobs)
+        }
+        let main = jobs.try_recv()?
+        let side = jobs.try_recv()?
+        assert main.id == 1 && side.id == 2
+        assert jobs.try_recv().is_err()
+        assert s.pending.len() == 2 && s.current == 0
+    }
+}

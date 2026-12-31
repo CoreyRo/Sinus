@@ -1,0 +1,73 @@
+namespace pulse
+
+test "editor soft wrap retains logical source cursor selection composition and mixed endings" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.history.preferences.soft_wrap = true
+    let line = "alpha界 beta gamma delta alpha beta gamma delta alpha beta gamma delta alpha beta gamma delta alpha beta gamma delta alpha beta gamma delta alpha beta gamma delta "
+    let original = "$line\r\nother\nlast"
+    s.studio.tabs[s.studio.active] = source_buffer("wrap.go",original)
+    let scope = editor_group_scope(false).child("source-area")
+    let id = source_field_id(scope,s.studio.tabs[s.studio.active],0)
+    let scene = layout_scene(s,1000.0)
+    let window = ui.Window.headless(.Dark)
+    let assert .Some(r) = scene.rect_of(id)
+    assert r.h > 32.0
+    let x = r.x + 7.0
+    let top = r.y + 7.0
+    let bottom = r.y + r.h - 6.0
+    scene.input_with(mut s,.Down { x,y:top },draw,apply_source_caret_event)
+    scene.input_with(mut s,.Move { x:x+19.0,y:bottom },draw,apply_source_caret_event)
+    scene.input_with(mut s,.Up { x:x+19.0,y:bottom },draw,apply_source_caret_event)
+    let _ = sync_source_selection(mut s.studio,scene)
+    let selection = s.studio.tabs[s.studio.active].lines[0].selection
+    assert selection.caret > selection.anchor + 12
+    assert buffer_text(s.studio.tabs[s.studio.active]) == original
+    scene.input_with(mut s,.Preedit { text:"東京",cursor_start:0,cursor_end:3 },draw,apply_source_caret_event)
+    assert buffer_text(s.studio.tabs[s.studio.active]) == original
+    scene.input_with(mut s,.Resize { width:800.0,height:800.0 },draw,apply_source_caret_event)
+    let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+    assert scene.focused() == id
+    let assert .Some(narrow) = scene.rect_of(id)
+    assert narrow.w < r.w && narrow.h >= r.h
+    scene.input_with(mut s,.Commit { text:"東",composed:true },draw,apply_source_caret_event)
+    let expected = "${line[0..selection.anchor]}東${line[selection.caret..line.len()]}\r\nother\nlast"
+    assert buffer_text(s.studio.tabs[s.studio.active]) == expected
+    let row = s.studio.tabs[s.studio.active].lines[0]
+    let undo = ui.FieldChange { operation:.Undo, selection:row.selection }
+    assert s.studio.tabs[s.studio.active].lines[0].apply_change(undo) == .Changed
+    assert buffer_text(s.studio.tabs[s.studio.active]) == original
+    set_preference(mut s.history.preferences,.Reset)
+    assert !s.history.preferences.soft_wrap
+}
+
+test "editor soft wrap moves by visual rows in the focused split without changing source" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.history.preferences.soft_wrap = true
+    s.history.preferences.show_whitespace = true
+    s.studio.chat = false
+    let line = "one two three\t四 five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four "
+    s.studio.tabs[s.studio.active] = source_buffer("wrap.go",line)
+    split_same_file(mut s.studio)
+    let id = source_field_id(editor_group_scope(false).child("split").child(split_pane_key(false)).child("source-area"),s.studio.tabs[s.studio.active],0)
+    let scene = layout_scene(s,1000.0)
+    let assert .Some(r) = scene.rect_of(id)
+    scene.input_with(mut s,.Down { x:r.x+7.0, y:r.y+5.0 },draw,apply_source_caret_event)
+    scene.input_with(mut s,.Up { x:r.x+7.0, y:r.y+5.0 },draw,apply_source_caret_event)
+    scene.input_with(mut s,.Key { key:.Down, mods:ui.Mods { shift:true } },draw,apply_source_caret_event)
+    let _ = sync_source_selection(mut s.studio,scene)
+    let selected = s.studio.tabs[s.studio.active].lines[0].selection
+    assert selected.caret > selected.anchor + 3
+    assert s.studio.split_view.caret == 0 && s.studio.split_view.selections.is_empty()
+    assert !s.studio.tabs[s.studio.active].dirty && buffer_text(s.studio.tabs[s.studio.active]) == line
+    let window = ui.Window.headless(.Dark)
+    scene.invalidate()
+    let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+    scene.input_with(mut s,.Key { key:.Up, mods:ui.Mods {} },draw,apply_source_caret_event)
+    let _ = sync_source_selection(mut s.studio,scene)
+    let back = s.studio.tabs[s.studio.active].lines[0].selection
+    assert back.caret == back.anchor && back.caret < selected.caret
+    let p = std.json.decode<Preferences>(std.json.encode(s.history.preferences))?
+    assert p.soft_wrap && p.show_whitespace
+}

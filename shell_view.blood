@@ -1,0 +1,154 @@
+namespace pulse
+
+pub struct ShellState {
+    prompt: str = ""
+    open: bool = false
+    active: bool = false
+    id: u64 = 0
+    folder: str = ""
+    preference: str = "Auto"
+    input: str = ""
+    status: str = ""
+    history: Vec<str> = []
+    cursor: u64 = 0
+    draft: str = ""
+    transcript: str = ""
+    selection_start: u64 = 0
+    selection_end: u64 = 0
+    copy_requested: bool = false
+    pending_screen: Option<str> = .None
+    offset: u64 = 0
+    rows: u64 = 8
+    cols: u64 = 84
+    main_width: f32 = 0.0
+    main_height: f32 = 0.0
+    detached_width: f32 = 820.0
+    detached_height: f32 = 460.0
+}
+
+priv enum ShellAction { Open(str, str), Input(str), History(bool), Page(bool), Select(ui.DragEvent, f32), Copy, Deselect, WindowSize(bool, f32, f32), Run, Clear, External, Close, Interrupt, Restart }
+
+priv fn shell_can_run(shell: ShellState) -> bool {
+    shell.open && shell.active && (shell.preference != "Aorta" || (!shell.input.contains("\r") && !shell.input.contains("\n")))
+}
+
+priv fn shell_record(mut shell: ShellState) {
+    if shell.preference != "Aorta" && !shell.input.trim().is_empty() {
+        if shell.history.len() == 100 { let _ = shell.history.remove(0) ?? "" }
+        shell.history.push(shell.input.clone())
+    }
+    shell_follow(mut shell)
+    shell.cursor = shell.history.len()
+    shell.draft = ""
+    shell.input = ""
+    shell.status = ""
+}
+
+priv fn shell_follow(mut shell: ShellState) {
+    shell_deselect(mut shell)
+    shell.offset = 0
+    if shell.pending_screen is .Some(text) { shell.transcript = text.clone(); shell.pending_screen = .None }
+}
+
+priv fn shell_page(transcript: str, offset: u64) -> str {
+    shell_page_rows(transcript, offset, 8)
+}
+
+priv fn shell_page_rows(transcript: str, offset: u64, page_rows: u64) -> str {
+    let rows = transcript.split("\n")
+    let end = rows.len() - std.num.min(offset, rows.len())
+    let first = end - std.num.min(end, page_rows)
+    std.text.join(rows.slice(first, end), "\n")
+}
+
+priv fn shell_update(mut shell: ShellState, action: ShellAction) {
+    match action {
+        .Select(drag, cell) => shell_select(mut shell, drag, cell)
+        .Copy => shell.copy_requested = shell.selection_end > shell.selection_start
+        .Deselect => {
+            shell_deselect(mut shell)
+            if shell.offset == 0 { shell_follow(mut shell) }
+        }
+        .Close => shell.open = false
+        .Input(value) => {
+            shell.input = value.clone()
+            shell.cursor = shell.history.len()
+        }
+        .History(older) => {
+            if shell.preference == "Aorta" { return }
+            let count = shell.history.len()
+            if older {
+                if shell.cursor == 0 { return }
+                if shell.cursor == count { shell.draft = shell.input.clone() }
+                shell.cursor -= 1
+            } else {
+                if shell.cursor == count { return }
+                shell.cursor += 1
+            }
+            shell.input = if shell.cursor == count { shell.draft.clone() } else { shell.history[shell.cursor].clone() }
+        }
+        .Page(older) => {
+            shell_deselect(mut shell)
+            if older {
+                if shell.transcript.split("\n").len() > shell.offset + shell.rows { shell.offset += shell.rows }
+            } else {
+                shell.offset -= std.num.min(shell.offset, shell.rows)
+                if shell.offset == 0 { shell_follow(mut shell) }
+            }
+        }
+        .Clear => { shell_deselect(mut shell); shell.transcript = ""; shell.status = ""; shell.offset = 0; shell.pending_screen = .None }
+        _ => {}
+    }
+}
+
+priv fn shell_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    shell_surface(pa, s, s.shell, mut v, false)
+}
+
+priv fn shell_dock_height(height: f32) -> f32 { std.num.clamp(height * 0.34, 165.0, 360.0) }
+
+priv fn shell_surface(pa: Palette, s: State, shell: ShellState, mut v: ui.View<Event>, side: bool) {
+    let artery = shell.preference == "Aorta"
+    let rail = panel(pa, mut v, pa.rail, 0.0)
+    let output = v.style(ui.Style { font: ui.Font.sized(13.0, 18), color: .Some(ink(pa.text)) })
+    let prompt = v.style(ui.Style {
+        font: ui.Font.sized(14.0, 18), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+        radius: 6.0, pad: ui.Insets.xy(10.0, 7.0)
+    })
+    let dock_height = shell_dock_height(v.height())
+    v.col("terminal", ui.Box { style: rail, h: if side || s.history.preferences.terminal_popout { .Fill } else { .Fixed { pt: dock_height } }, gap: 6.0, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
+        let title = if artery { "Aorta chat" } else { "Terminal · ${shell.preference}" }
+        v.text_box("title", "${title} · ${shell.folder}", .Fill, .Fixed { pt: 20.0 }, output)
+        if !side { dock_gesture(mut v, .Terminal, s.history.preferences.terminal_popout) }
+        v.row("toolbar", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if shell.transcript.split("\n").len() > shell.offset + shell.rows {
+                action_icon(pa, mut v, "older", "\u{e70e}", "Previous terminal page", false, .Shell(.Page(true)))
+            }
+            if shell.offset > 0 { action_icon(pa, mut v, "newer", "\u{e70d}", "Next terminal page", false, .Shell(.Page(false))) }
+            action_icon(pa, mut v, "interrupt", "\u{e71a}", "Interrupt command", false, .Shell(.Interrupt))
+            action_icon(pa, mut v, "restart", "\u{e72c}", "Restart terminal", false, .Shell(.Restart))
+            if !side && !artery { action_icon(pa, mut v, "external", "\u{e8a7}", "Open terminal in a separate window", false, .Shell(.External)) }
+            action_icon(pa, mut v, "clear", "\u{e74d}", "Clear terminal output", false, .Shell(.Clear))
+            if !side { action_icon(pa, mut v, "hide", "\u{e711}", "Hide terminal", false, .Shell(.Close)) }
+        }
+        if !shell.status.is_empty() { caption(pa, mut v, "status", shell.status, 13.0, pa.warning) }
+        v.scroll("scrollback-${shell.offset}", ui.Box { h: .Fill }) { mut v =>
+            shell_output(pa, shell, output, mut v)
+        }
+        v.row("command", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.field("input", if artery { "Reply to Aorta" } else { "Enter a command" }, shell.input, ui.FieldSpec { style: prompt, h: .Fixed { pt: 36.0 } }, { move value => Event.Shell(.Input(move value)) })
+            v.on_key(.Enter, ui.Mods {}, .Shell(.Run))
+            v.on_key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Shell(.Interrupt))
+            if !artery {
+                v.on_key(.Up, ui.Mods {}, .Shell(.History(true)))
+                v.on_key(.Down, ui.Mods {}, .Shell(.History(false)))
+            }
+            v.describe_label(if artery { "Aorta reply" } else { "Terminal command" })
+            hover_help(mut v, if artery { "Enter sends one line to Aorta" } else { "Enter to run · Up and Down to browse command history" }, false)
+            let label = if artery { "Send reply" } else { "Run command" }
+            if shell_can_run(shell) {
+                action_icon(pa, mut v, "run", "\u{e768}", label, false, .Shell(.Run))
+            } else { disabled_icon(pa, mut v, "run", "\u{e768}", label) }
+        }
+    }
+}

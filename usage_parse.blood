@@ -1,0 +1,155 @@
+namespace pulse
+
+priv fn claude_reply(raw: str, mut reply: Entry) fails { std.json.Bad } {
+    let json = std.json.Cursor.new(raw)
+    if json.field("type")?.as_str()? != "result" {
+        reply.failed = true
+        return
+    }
+    let session = json.str_or("session_id", "")?
+    if !session.trim().is_empty() { reply.session = move session }
+    let subtype = json.field("subtype")?.as_str()?
+    reply.failed = json.field("is_error")?.as_bool()? || subtype != "success"
+    reply.text = json.str_or("result", "")?
+    if reply.failed && reply.text.trim().is_empty() {
+        if (try json.field("errors")) is .Ok(errors) {
+            if (try errors.index(0)) is .Ok(first) { reply.text = first.as_str() ?? "" }
+        }
+        if reply.text.is_empty() { reply.text = "Claude Code reported $subtype." }
+    }
+}
+
+// Bound individual counters as well as their sums so even a malformed CLI
+// event cannot overflow input + output when the UI displays a total.
+priv fn usage_counts(input: u64, output: u64, cached: u64, reasoning: u64, writes: u64) -> TokenUsage {
+    if input > std.u64.MAX - cached || input + cached > std.u64.MAX - writes { return TokenUsage {} }
+    let total = input + cached + writes
+    if total > std.u64.MAX - output || reasoning > output { return TokenUsage {} }
+    TokenUsage { reported: true, input: total, output, cached, reasoning }
+}
+
+priv fn usage_cost(cost: std.json.Cursor) -> str {
+    let value = cost.as_f64() ?? -1.0
+    if value < 0.0 || !std.f64.is_finite(value) { return "" }
+    let .Ok(bytes) = try cost.raw() else { return "" }
+    std.text.from_utf8_slice(bytes) ?? ""
+}
+
+priv fn result_usage(agent: str, json: std.json.Cursor) -> TokenUsage fails { std.json.Bad } {
+    let usage = json.field("usage")?
+    if agent == "Cursor" {
+        return usage_counts(usage.field("inputTokens")?.as_u64()?, usage.field("outputTokens")?.as_u64()?,
+            usage.u64_or("cacheReadTokens", 0)?, 0, usage.u64_or("cacheWriteTokens", 0)?)
+    }
+    let input = usage.field("input_tokens")?.as_u64()?
+    let output = usage.field("output_tokens")?.as_u64()?
+    if agent == "Codex" {
+        // Codex includes cache reads in input and reasoning in output.
+        let cached = usage.u64_or("cached_input_tokens", 0)?
+        if cached > input { return TokenUsage {} }
+        return usage_counts(input - cached, output, cached, usage.u64_or("reasoning_output_tokens", 0)?, 0)
+    }
+    let counts = usage_counts(input, output, usage.u64_or("cache_read_input_tokens", 0)?, 0,
+        usage.u64_or("cache_creation_input_tokens", 0)?)
+    if counts.reported && (try json.field("total_cost_usd")) is .Ok(cost) {
+        counts.cost_usd = usage_cost(cost)
+    }
+    counts
+}
+
+priv fn opencode_step(tokens: std.json.Cursor) -> TokenUsage fails { std.json.Bad } {
+    let read: u64 = 0
+    let write: u64 = 0
+    if tokens.opt_field("cache")? is .Some(cache) {
+        read = cache.u64_or("read", 0)?
+        write = cache.u64_or("write", 0)?
+    }
+    usage_counts(tokens.field("input")?.as_u64()?, tokens.field("output")?.as_u64()?,
+        read, tokens.u64_or("reasoning", 0)?, write)
+}
+
+priv fn add_usage(mut counts: TokenUsage, step: TokenUsage) -> bool {
+    if !step.reported || step.cached > step.input || step.reasoning > step.output ||
+        step.input > std.u64.MAX - step.output || counts.input > std.u64.MAX - counts.output ||
+        counts.input + counts.output > std.u64.MAX - (step.input + step.output) {
+        return false
+    }
+    counts.reported = true
+    counts.input += step.input
+    counts.output += step.output
+    counts.cached += step.cached
+    counts.reasoning += step.reasoning
+    true
+}
+
+priv fn codex_turn_usage(raw: str) -> TokenUsage {
+    let counts = TokenUsage {}
+    let last = TokenUsage {}
+    let started = false
+    for line in raw.lines() {
+        let stream = std.json.Cursor.new(line)
+        let .Some(event) = stream.next_doc() ?? .None else { continue }
+        if !stream.at_end() { continue }
+        let kind = event.str_or("type", "") ?? ""
+        if kind == "turn.failed" { return TokenUsage {} }
+        if kind == "turn.started" {
+            if started { return TokenUsage {} }
+            started = true
+            last = TokenUsage {}
+        } else if kind == "turn.completed" {
+            let step = result_usage("Codex", event) ?? TokenUsage {}
+            if last.reported {
+                if !step.reported || step.input != last.input || step.output != last.output ||
+                    step.cached != last.cached || step.reasoning != last.reasoning { return TokenUsage {} }
+            } else if !add_usage(mut counts, step) { return TokenUsage {} }
+            last = move step
+            started = false
+        }
+    }
+    if started { TokenUsage {} } else { counts }
+}
+
+priv fn parse_usage(agent: str, raw: str) -> TokenUsage {
+    if agent == "Claude" || agent == "Cursor" {
+        let stream = std.json.Cursor.new(raw)
+        let .Some(result) = stream.next_doc() ?? .None else { return TokenUsage {} }
+        if !stream.at_end() || (result.str_or("type", "") ?? "") != "result" { return TokenUsage {} }
+        return result_usage(agent, result) ?? TokenUsage {}
+    }
+    if agent == "Codex" { return codex_turn_usage(raw) }
+    if agent != "OpenCode" { return TokenUsage {} }
+    let counts = TokenUsage {}
+    let cost: f64 = 0.0
+    let complete_cost = true
+    let steps = Map.new<str, str>()
+    let anonymous = Set.new<str>()
+    for line in raw.lines() {
+        let stream = std.json.Cursor.new(line)
+        let .Some(event) = stream.next_doc() ?? .None else { continue }
+        if !stream.at_end() { continue }
+        let kind = event.str_or("type", "") ?? ""
+        if kind != "step_finish" { continue }
+        let .Ok(part) = try event.field("part") else { return TokenUsage {} }
+        if (part.str_or("type", "") ?? "") != "step-finish" { return TokenUsage {} }
+        let id = part.str_or("id", "") ?? ""
+        let .Ok(tokens) = try part.field("tokens") else { return TokenUsage {} }
+        let step = opencode_step(tokens) ?? TokenUsage {}
+        let amount = part.f64_or("cost", -1.0) ?? -1.0
+        let signature = "${std.json.encode(step)}:${amount}"
+        if id.is_empty() {
+            // Identical anonymous steps could be a replay or two genuine steps.
+            if anonymous.contains(signature) { return TokenUsage {} }
+            anonymous.insert(move signature)
+        } else {
+            if steps.get_cloned(id) is .Some(previous) {
+                if previous != signature { return TokenUsage {} }
+                continue
+            }
+            steps.insert(move id, move signature)
+        }
+        if !add_usage(mut counts, step) { return TokenUsage {} }
+        if amount < 0.0 { complete_cost = false } else { cost += amount }
+    }
+    if counts.reported && complete_cost && std.f64.is_finite(cost) { counts.cost_usd = std.text.show(cost) }
+    counts
+}

@@ -1,0 +1,84 @@
+namespace pulse
+
+priv fn opencode_program(turn: Turn) -> str {
+    if turn.tools.opencode.is_empty() { pulse_program("opencode") } else { turn.tools.opencode.clone() }
+}
+
+priv fn opencode_effort_help(turn: Turn) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let .Ok(dir) = try std.r#test.TempDir.with_prefix("sinus-opencode-help") else { return "" }
+    defer dir.close_quiet()
+    let cmd = std.sys.command(opencode_program(turn))
+    cmd.cwd = dir.path()
+    cmd.args = ["run", "--help"]
+    cmd.timeout_ns = 5000000000
+    let .Ok(out) = try std.sys.run_bytes(cmd, 131072) else { return "" }
+    catalog_output(out)
+}
+
+priv fn opencode_apply_effort(mut turn: Turn, help: str) -> str {
+    let model_variant = false
+    for line in help.lines() {
+        let flag = line.trim()
+        if flag.starts_with("--variant ") || flag.starts_with("--variant,") { return "" }
+        if (flag.starts_with("--model ") || flag.starts_with("--model,") || flag.starts_with("-m, --model ")) && flag.contains("provider/model#variant") {
+            model_variant = true
+        }
+    }
+    if !model_variant { return "Could not verify OpenCode effort support from run --help. Choose the CLI default effort or check the configured executable." }
+    let model = turn.model.trim()
+    if model.is_empty() { return "This OpenCode version requires a model for an explicit effort. Choose a model or use the CLI default effort." }
+    let suffix = "#${turn.effort}"
+    if model.contains("#") && !model.ends_with(suffix) { return "The OpenCode model variant conflicts with the selected effort. Choose matching values." }
+    turn.model = if model.contains("#") { model.clone() } else { "$model$suffix" }
+    turn.effort = ""
+    ""
+}
+
+priv fn opencode_command(turn: Turn) -> std.sys.Command {
+    let cmd = std.sys.command(opencode_program(turn))
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    cmd.args = ["run", "--format", "json", "--agent", "plan"]
+    let model = turn.model.trim()
+    if !model.is_empty() {
+        cmd.args.push("--model")
+        cmd.args.push(move model)
+    }
+    if turn.configured && !turn.effort.is_empty() { cmd.args.push("--variant"); cmd.args.push(turn.effort.clone()) }
+    if !turn.session.is_empty() {
+        cmd.args.push("--session")
+        cmd.args.push(turn.session.clone())
+    }
+    cmd.args.push("--")
+    cmd.args.push(turn.prompt.clone())
+    cmd
+}
+
+priv fn opencode_event(line: str, mut reply: Entry) fails { std.json.Bad } {
+    let json = std.json.Cursor.new(line)
+    let kind = json.field("type")?.as_str()?
+    if (try json.field("sessionID")) is .Ok(session) {
+        let id = session.as_str()?
+        if !id.is_empty() { reply.session = move id }
+    }
+    let message = ""
+    if kind == "text" {
+        let part = json.field("part")?
+        if part.field("type")?.as_str()? == "text" {
+            message = part.field("text")?.as_str()?
+        }
+    } else if kind == "error" {
+        reply.failed = true
+        message = "OpenCode reported an error."
+        if (try json.field("error")) is .Ok(error) {
+            if (try error.field("name")) is .Ok(name) { message = name.as_str() ?? message.clone() }
+            if (try error.field("data")) is .Ok(data) {
+                if (try data.field("message")) is .Ok(detail) { message = detail.as_str() ?? message.clone() }
+            }
+        }
+    }
+    if !message.is_empty() {
+        if !reply.text.is_empty() { reply.text.push("\n\n") }
+        reply.text.push(message)
+    }
+}

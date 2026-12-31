@@ -1,0 +1,74 @@
+namespace pulse
+
+priv fn message(author: str, text: str) -> Entry {
+    Entry { author: author.clone(), target: "All agents", demo: true, text: text.clone() }
+}
+
+test "history restores the selected room, draft and conversation" {
+    provide { std.sys.MemFs } {
+        let s = load("history.json")
+        assert s.warning.is_empty()
+        assert s.history.rooms.len() == 1
+        s.history.rooms.push(Room { id: s.history.next, draft: "follow up", target: "Claude" })
+        s.history.next += 1
+        s.current = 1
+        s.history.rooms[1].log.push(message("You", "first question"))
+        save(mut s)
+        assert s.warning.is_empty()
+
+        let restored = load("history.json")
+        assert restored.warning.is_empty()
+        assert restored.current == 1
+        assert restored.history.next == 3
+        assert restored.history.rooms[1].target == "Claude"
+        assert restored.history.rooms[1].draft == "follow up"
+        assert restored.history.rooms[1].log[0].text == "first question"
+    }
+}
+
+test "a damaged history file survives a subsequent save" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("history.json", "{broken")?
+        let s = load("history.json")
+        assert !s.warning.is_empty()
+        save(mut s)
+        assert std.sys.Fs.read_text("history.json")? == "{broken"
+    }
+}
+
+test "display shows the newest question first and keeps replies in arrival order" {
+    let room = Room { id: 1, log: [
+        message("You", "first"), message("Claude", "one"),
+        message("You", "second"), message("Grok", "two"), message("Codex", "three"),
+        message("You", "pending")
+    ] }
+    let order = display_order(room)
+    assert order.len() == 6
+    assert order[0] == 5
+    assert order[1] == 2
+    assert order[2] == 3
+    assert order[3] == 4
+    assert order[4] == 0
+    assert order[5] == 1
+}
+
+test "a reply follows its room and clears just one pending job" {
+    let s = State { path: "", history: History {
+        rooms: [Room { id: 7 }, Room { id: 9 }], next: 10
+    }, current: 1, pending: [9, 7, 7] }
+    accept(mut s, ResultMessage { id: 7, entry: message("Claude", "answer") })
+    assert s.current == 1
+    assert s.history.rooms[0].log[0].text == "answer"
+    assert s.history.rooms[1].log.is_empty()
+    assert s.pending.len() == 2
+    assert s.pending.contains(7)
+    assert s.pending.contains(9)
+}
+
+test "a late reply to a deleted room leaves the replacement room empty" {
+    let s = State { path: "", history: History { rooms: [Room { id: 2 }], next: 3 }, pending: [1] }
+    accept(mut s, ResultMessage { id: 1, entry: message("Codex", "late") })
+    assert s.pending.is_empty()
+    assert s.history.rooms.len() == 1
+    assert s.history.rooms[0].log.is_empty()
+}

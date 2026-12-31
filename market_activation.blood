@@ -1,0 +1,111 @@
+namespace pulse
+
+// A managed conversion has one active manifest per publisher and extension.
+// Retain every source version so a switch never needs another download.
+priv fn market_conversion(base: str, id: str) -> str {
+    let digest = std.hash.blake3(std.text.ascii_lower_str(id))
+    "${project_path(base)}/extensions/open-vsx-${std.enc.hex_str(digest)}"
+}
+
+priv fn market_current(base: str, pkg: MarketInstall) -> Option<PlasmaPackage> needs { std.sys.Fs } {
+    let dir = market_conversion(base, pkg.id)
+    let .Some(active) = plasma_manifest_at(project_path(base), "$dir/plasma.json") else { return .None }
+    let source = MarketInstall { id: pkg.id.clone(), version: active.version.clone(),
+        folder: "${project_path(base)}/open-vsx/${market_key(pkg.id, active.version)}" }
+    if !market_matches(base, source) { return .None }
+    let .Some(expected) = vscode_import(source.folder).package_data else { return .None }
+    let .Some(raw) = vscode_read(dir, "plasma.json", 65536) else { return .None }
+    if std.json.encode(expected) != raw || std.json.encode(active) != raw { return .None }
+    .Some(move active)
+}
+
+priv fn market_activate(base: str, pkg: MarketInstall, approved: str, previous: str) -> str needs { std.sys.Fs } {
+    if !market_matches(base, pkg) { return "Package identity changed. Refresh Installed." }
+    let preview = vscode_import(pkg.folder)
+    let .Some(converted) = preview.package_data else { return preview.report.clone() }
+    let raw = std.json.encode(converted)
+    if raw != approved || raw.len() > 65536 || converted.version != pkg.version || plasma_manifest(raw).is_none() {
+        return "Package changed or failed validation. Review it again."
+    }
+    let root = project_path(std.path.join(base, "extensions"))
+    if !project_allowed(root, root, true) || (try std.sys.Fs.list(root)).is_err() { return "Cannot access the extensions directory." }
+    let dir = market_conversion(base, pkg.id)
+    let path = "$dir/plasma.json"
+    let replacing = !previous.is_empty()
+    if replacing {
+        let .Some(active) = market_current(base, pkg) else { return "The current conversion changed. Your files were preserved." }
+        if std.json.encode(active) != previous { return "The active version changed. Review Installed again." }
+    }
+    let count: u64 = 0
+    for entry in project_list(root, root) {
+        if !entry.dir || entry.path == dir || !project_allowed(root, entry.path, true) { continue }
+        let .Some(other) = plasma_manifest_at(root, "${entry.path}/plasma.json") else { continue }
+        if harness_equal(other.name, converted.name) { return "A different extension with this name is already installed." }
+        count = count + 1
+    }
+    if count >= 64 { return "Serum already has 64 extensions. Remove one before activating." }
+    if !replacing && (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() {
+        if !project_allowed(root, dir, true) { return "Cannot create the converted package folder." }
+        let .Ok(files) = try std.sys.Fs.list(dir) else { return "Cannot read the converted package folder." }
+        if !files.is_empty() { return "A conversion already exists. Review it in Installed." }
+    }
+    if !project_allowed(root, dir, true) || (replacing && !project_allowed(root, path, false)) {
+        return "The converted package path is unsafe."
+    }
+    if (try std.sys.Fs.write_atomic(path, raw)).is_err() { return "Could not save the converted package." }
+    ""
+}
+
+priv fn market_import(mut s: State) needs { std.sys.Fs, std.sys.Random } {
+    let .Some(pkg) = s.import_data.package_data else { s.import_status = "Preview a valid extension before installing."; return }
+    let folder = std.path.join(s.gallery.folder, "extensions")
+    let source = project_path(s.import_folder)
+    if std.path.is_under_in(std.path.host_flavor(), source, project_path(std.path.join(s.gallery.folder, "open-vsx"))) {
+        let .Some(meta) = market_metadata(source) else { s.import_status = "Invalid Open VSX metadata."; return }
+        let local = MarketInstall { folder: source, id: "${meta.publisher}.${meta.name}", version: meta.version.clone() }
+        s.import_status = market_activate(s.gallery.folder, local, std.json.encode(pkg), "")
+    } else {
+        s.import_status = install_converted(folder, pkg)
+    }
+    if s.import_status.is_empty() {
+        plasma_reload(mut s)
+        s.import_status = "Installed ${pkg.name} v${pkg.version}. Open Extensions to use it."
+    }
+}
+
+priv fn market_refresh(mut s: State) needs { std.sys.Fs } {
+    let root = project_path(std.path.join(s.gallery.folder, "open-vsx"))
+    s.market.installed = market_installed(s.gallery.folder)
+    if !project_allowed(root, root, true) { return }
+    let count: u64 = 0
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if entry.name.starts_with("vsix-") { count = count + 1 }
+    }
+    if count > s.market.installed.len() {
+        let invalid = count - s.market.installed.len()
+        s.market.status.push(" Skipped $invalid invalid, mismatched or unsafe package folders.")
+    }
+}
+
+priv fn market_review_conversion(mut s: State, pkg: MarketInstall) needs { std.sys.Fs } {
+    s.market.status = ""
+    if !market_matches(s.gallery.folder, pkg) { s.market.status = "Package changed. Refresh Installed."; return }
+    let preview = vscode_import(pkg.folder)
+    let .Some(data) = preview.package_data else { s.market.status = preview.report.clone(); return }
+    let previous = ""
+    let change = "Activate ${pkg.id} v${pkg.version}?"
+    if market_current(s.gallery.folder, pkg) is .Some(current) {
+        if current.version == pkg.version { s.market.status = "This version is already active."; return }
+        previous = std.json.encode(current)
+        let verb = if market_newer(current.version, pkg.version) { "Roll back" } else { "Switch" }
+        change = "$verb ${pkg.id} from v${current.version} to v${pkg.version}?"
+    } else if (try std.sys.Fs.lstat("${market_conversion(s.gallery.folder, pkg.id)}/plasma.json")).is_ok() {
+        s.market.status = "The active conversion is invalid or changed. Your files were preserved."
+        return
+    }
+    s.market.review_text = "$change ${preview.report} Only converted themes and snippets will load. Both source folders stay on disk. Commands require separate approval."
+    s.market.selected = .Some(pkg.clone())
+    s.market.previous = move previous
+    s.market.conversion = std.json.encode(data)
+    s.market.confirm = true
+}

@@ -1,0 +1,73 @@
+namespace pulse
+
+test "composer controls use the same trimmed prompt and mention rules as dispatch" {
+    let room = Room { id: 1, enabled: ["Codex", "Claude"], target: "Codex" }
+    for draft in ["", "   ", "\t ", "-", "@Codex", "@missing explain", "@Claude -"] {
+        room.draft = draft.clone()
+        assert !composer_intent(room).issue.is_empty()
+    }
+    room.draft = "   @cLaUdE   inspect the tests   "
+    let intent = composer_intent(room)
+    assert intent.target == "Claude" && intent.text == "inspect the tests" && intent.issue.is_empty()
+    assert room.target == "Codex" && room.draft.starts_with("   @")
+}
+
+test "composer controls block mouse and Enter for blank drafts and enable them after typing" {
+    let s = layout_fixture()
+    s.history.rooms[0].draft = "   "
+    let scene = ui.Scene.open<Event>(512, 960.0, 640.0)
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let composer = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer")
+    let draft = composer.child("draft-1")
+    let tools = composer.child("tools")
+    let send = tools.child("send")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(send).contains("dimmed")
+    assert launch_chat_click(mut scene, mut s, send)
+    assert s.warning.is_empty()
+    assert launch_chat_click(mut scene, mut s, draft)
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, launch_chat_event)
+    assert s.warning.is_empty()
+    scene.input_with(mut s, .Commit { text: "check the tests" }, draw, launch_chat_event)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert !scene.a11y.speak(send).contains("dimmed")
+    assert scene.a11y.speak(tools.child("mic")).contains("Dictate")
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, launch_chat_event)
+    assert s.warning == "ordinary send"
+    s.warning = ""
+    assert launch_chat_click(mut scene, mut s, send)
+    assert s.warning == "ordinary send"
+}
+
+test "composer controls fit narrow chat and keep model choices compact and Send anchored" {
+    let s = layout_fixture()
+    s.history.rooms[0].draft = "queued draft"
+    s.pending.push(1)
+    let tools = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer").child("tools")
+    for width in [640.0f32, 960.0, 1440.0] {
+        let scene = layout_scene(s, width)
+        let .Some(models) = scene.rect_of(tools.child("models")) else { assert false; return }
+        let .Some(mic) = scene.rect_of(tools.child("mic")) else { assert false; return }
+        let .Some(send) = scene.rect_of(tools.child("send")) else { assert false; return }
+        let .Some(bar) = scene.rect_of(tools) else { assert false; return }
+        let wrap = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer")
+        let .Some(line) = scene.rect_of(wrap.child("divider")) else { assert false; return }
+        assert line.h == 1.0 && line.w >= bar.w - 1.0 && line.y + line.h <= bar.y
+        assert mic.y + mic.h / 2.0 == send.y + send.h / 2.0
+        assert models.y + models.h / 2.0 == send.y + send.h / 2.0
+        if width >= 1440.0 {
+            let .Some(seam) = scene.rect_of(tools.child("context-seam").child("line")) else { assert false; return }
+            let .Some(folder) = scene.rect_of(tools.child("location").child("folder")) else { assert false; return }
+            let .Some(label) = scene.rect_of(tools.child("location").child("value")) else { assert false; return }
+            assert seam.w == 1.0 && seam.h == 22.0 && seam.x + seam.w <= folder.x
+            assert folder.x + folder.w <= label.x && label.x + label.w <= mic.x
+            assert folder.y + folder.h / 2.0 == label.y + label.h / 2.0
+        }
+        assert models.w <= 231.0 && models.x + models.w <= mic.x
+        assert mic.w >= 36.0 && mic.x + mic.w <= send.x
+        assert send.w >= 44.0 && send.x + send.w <= width
+        assert send.x + send.w >= bar.x + bar.w - 2.0
+        assert scene.a11y.speak(tools.child("send")).contains("dimmed")
+    }
+}

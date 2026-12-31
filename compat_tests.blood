@@ -1,0 +1,153 @@
+namespace pulse
+
+test "a reviewed external peer loses approval when any of its packaged bytes change" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-peer-review")?
+        defer temp.close_quiet()
+        let parent = temp.join("extension")?
+        let peer = temp.join("peer")?
+        let project = temp.join("project")?
+        std.sys.Fs.make_dir_all(parent)?
+        std.sys.Fs.make_dir_all(peer)?
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.Fs.write_atomic("$parent/package.json", r#"{"main":"main.cjs","extensionDependencies":["demo.peer"]}"#)?
+        std.sys.Fs.write_atomic("$parent/main.cjs", "")?
+        std.sys.Fs.write_atomic("$peer/package.json", r#"{"publisher":"demo","name":"peer","main":"main.cjs"}"#)?
+        std.sys.Fs.write_atomic("$peer/main.cjs", "before")?
+        let s = State { path: "", history: History {}, panel: "Import", import_folder: parent.clone(),
+            import_commands: [CompatCommand { id: "demo.command", title: "Demo" }],
+            studio: Studio { open: true, root: project.clone(), tabs: [source_buffer("$project/a.txt", "one")] } }
+        command_review(mut s, "demo.command")
+        command_peer_input(mut s, peer)
+        command_peer_review(mut s, s.import_review.revision)
+        assert s.import_review.peer_id == "demo.peer" && s.import_review.peer_data.is_some()
+        let approved = s.import_review.request.clone()
+        let assert .Some(request) = move approved
+        std.sys.Fs.write_atomic("$peer/main.cjs", "edited")?
+        let gate = checked_command_run("", "", project, request, s.import_review.package_data, s.import_review.peer_data)
+        assert !gate.ok && gate.status.contains("peer package changed")
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        command_confirm(mut s, s.import_review.revision, jobs)
+        assert jobs.try_recv().is_err() && s.import_confirm.is_empty()
+    }
+}
+
+test "native extension outline drops unapproved or malformed labels" {
+    let raw = r#"PULSE_RESULT:{"ok":true,"text":"station","outline":[{"line":0,"name":"Station"},{"line":90000,"name":"Outside"},{"line":0,"name":"bad\nlabel"}]}"#
+    assert compat_result(raw, "station").outline.is_empty()
+    let allowed = compat_result(raw, "station", [], true)
+    assert allowed.ok && allowed.outline.len() == 1 && allowed.outline[0].name == "Station"
+}
+
+test "native terminal requests require a separate reviewed capability" {
+    let raw = r#"PULSE_RESULT:{"ok":true,"text":"unchanged","open_terminal":true}"#
+    assert !compat_result(raw, "unchanged").open_terminal
+    assert compat_result(raw, "unchanged", [], false, true).open_terminal
+}
+
+test "extension static text panel does not override output without approval" {
+    let raw = r#"PULSE_RESULT:{"ok":true,"text":"","message":"Done","preview":{"title":"Summary","text":"One\nTwo"}}"#
+    assert compat_result(raw, "").status == "Done"
+    assert compat_result(raw, "", [], false, false, true).status == "Summary\nOne\nTwo"
+}
+
+test "extension host inherits platform paths without forwarding Node startup options or provider credentials" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/fixture")
+        std.sys.Env.Test.set("LOCALAPPDATA", "C:/fixture")
+        std.sys.Env.Test.set("NODE_OPTIONS", "fixture")
+        std.sys.Env.Test.set("NODE_PATH", "fixture")
+        std.sys.Env.Test.set("PROVIDER_API_KEY", "fixture")
+        let env = compat_environment()
+        assert env.len() == 2 && env.contains("HOME=/fixture") && env.contains("LOCALAPPDATA=C:/fixture")
+    }
+}
+
+test "extension discovery lists declared local CommonJS and ES module commands" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack/out")?
+        std.sys.Fs.write_atomic("/pack/out/main.js", "throw new Error('must not execute during discovery')")?
+        let manifest = r#"{"main":"./out/main","contributes":{"commands":[{"command":"abc.run","title":"Run"},{"command":"abc.run","title":"Duplicate"},{"command":"bad\nname","title":"Invalid"},{"command":"abc.other","title":"Other"}]}}"#
+        std.sys.Fs.write_atomic("/pack/package.json", manifest)?
+        let commands = compat_commands("/pack/")
+        assert commands.len() == 2 && commands[0].id == "abc.run" && commands[0].title == "Run"
+        assert commands[1].id == "abc.other"
+        std.sys.Fs.write_atomic("/pack/package.json", manifest.replace("\"main\":", "\"type\":\"module\",\"main\":"))?
+        assert compat_commands("/pack").len() == 2
+        std.sys.Fs.write_atomic("/pack/out/esm.mjs", "throw new Error('do not activate during discovery')")?
+        std.sys.Fs.write_atomic("/pack/package.json", manifest.replace("./out/main", "./out/esm.mjs"))?
+        assert compat_commands("/pack").len() == 2
+        std.sys.Fs.write_atomic("/pack/out/main.cjs", "")?
+        std.sys.Fs.write_atomic("/pack/package.json", manifest.replace("./out/main", "./out/main.cjs"))?
+        assert compat_commands("/pack").len() == 2
+        std.sys.Fs.write_atomic("/outside.js", "")?
+        std.sys.Fs.symlink("/outside.js", "/pack/link.js")?
+        for path in ["../outside.js", "/outside.js", "missing.js", "link.js", "out/main.mjs"] {
+            std.sys.Fs.write_atomic("/pack/package.json", manifest.replace("./out/main", path))?
+            assert compat_commands("/pack").is_empty()
+        }
+        std.sys.Fs.write_atomic("/pack/package.json", Vec.filled<u8>(262145, 32).to_str()?)?
+        assert compat_commands("/pack").is_empty()
+    }
+}
+
+test "extension discovery offers one formatter action from language or formatter hints without activation" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack")?
+        std.sys.Fs.write_atomic("/pack/main.js", "throw new Error('discovery must not activate')")?
+        let file = "/pack/package.json"
+        for hint in [r#""categories":["Formatters"]"#, r#""activationEvents":["onLanguage:javascript"]"#, r#""activationEvents":["onLanguage"]"#] {
+            std.sys.Fs.write_atomic(file, "{\"main\":\"main.js\",$hint}")?
+            let commands = compat_commands("/pack")
+            assert commands.len() == 1 && commands[0].id == "editor.action.formatDocument" && commands[0].title == "Format Document"
+        }
+        std.sys.Fs.write_atomic(file, r#"{"main":"main.js","categories":["Formatters"],"contributes":{"commands":[{"command":"editor.action.formatDocument","title":"Custom"}]}}"#)?
+        let explicit = compat_commands("/pack")
+        assert explicit.len() == 1 && explicit[0].title == "Custom"
+        std.sys.Fs.write_atomic(file, r#"{"main":"main.js","type":"module","categories":["Formatters"]}"#)?
+        assert compat_commands("/pack").len() == 1
+        for data in [r#"{"main":"main.js","activationEvents":["onLanguage:","onCommand:demo",null],"categories":["Other"]}"#,
+            r#"{"main":"main.wasm","categories":["Formatters"]}"#, r#"{"categories":["Formatters"]}"#] {
+            std.sys.Fs.write_atomic(file, data)?
+            assert compat_commands("/pack").is_empty()
+        }
+    }
+}
+
+test "extension results require a valid final frame and preserve text on failure" {
+    let result = compat_result("log\nPULSE_RESULT:{\"ok\":true,\"text\":\"✓\\n\",\"message\":\"Done\"}\r\n", "original")
+    assert result.ok && result.text == "✓\n" && result.status == "Done"
+    for output in ["", "PULSE_RESULT:{\"ok\":true}", "PULSE_RESULT:{\"ok\":true,\"text\":\"good\"}\nnoise",
+        "PULSE_RESULT:{\"ok\":false,\"error\":\"Failed\"}", "PULSE_RESULT:{\"ok\":true,\"text\":\"bad\\u0000\"}"] {
+        let failure = compat_result(output, "original")
+        assert !failure.ok && failure.text == "original"
+    }
+}
+
+test "extension runner uses literal arguments and unsaved editor content and rechecks declarations" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-compat")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let pack = temp.join("extension & test")?
+        let file = temp.join("with spaces.js")?
+        let host = temp.join("test host.cjs")?
+        let manifest = temp.join("extension & test/package.json")?
+        std.sys.Fs.make_dir_all(pack)?
+        std.sys.Fs.write_atomic(file, "disk")?
+        std.sys.Fs.write_atomic(temp.join("extension & test/main.cjs")?, "")?
+        std.sys.Fs.write_atomic(manifest, r#"{"main":"main.cjs","contributes":{"commands":[{"command":"demo&run","title":"Run"}]}}"#)?
+        let request = CompatRequest { folder: pack.clone(), id: "demo&run", file: file.clone(), text: "✓ unsaved", caret: 3, anchor: 0, language: "javascript" }
+        assert compat_commands(pack).len() == 1
+        if std.sys.which("node", .BinaryOnly) is .Some(node) {
+            let script = r#"const fs=require('node:fs'),d=JSON.parse(fs.readFileSync(0,'utf8')),p=require('node:path');if(process.argv[3]!=='demo&run'||p.resolve(process.argv[2])!==p.resolve('extension & test')||p.resolve(d.file)!==p.resolve('with spaces.js')||d.caret!==3||d.anchor!==0||d.language!=='javascript')process.exit(1);console.log('log\nPULSE_RESULT:'+JSON.stringify({ok:true,text:d.text+'!'}))"#
+            std.sys.Fs.write_atomic(host, script)?
+            let result = compat_run(node, host, temp.path(), request)
+            assert result.ok && result.text == "✓ unsaved!"
+            assert std.sys.Fs.read_text(file)? == "disk"
+            std.sys.Fs.write_atomic(manifest, "{}")?
+            let blocked = compat_run(node, host, temp.path(), request)
+            assert !blocked.ok && blocked.text == request.text && blocked.status.contains("unavailable")
+        }
+    }
+}

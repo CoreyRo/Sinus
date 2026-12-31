@@ -1,0 +1,41 @@
+namespace pulse
+
+test "Claude selects the last result even with trailing stream events" {
+    let final = "{\"type\":\"result\",\"result\":\"done\"}"
+    let raw = "{\"type\":\"result\",\"result\":\"earlier\"}\r\n$final\r\n{\"type\":\"system\",\"subtype\":\"task_notification\"}\n"
+    assert claude_result_json(raw) == final
+    assert claude_result_json(final) == final
+    let pretty = "{\n  \"type\": \"result\",\n  \"result\": \"done\"\n}"
+    assert claude_result_json(pretty) == pretty
+    assert claude_result_json("$final\n{\"type\":\"result\",") == final
+    assert claude_result_json("{\"type\":\"assistant\",\"result\":\"partial\"}").is_empty()
+}
+
+test "Claude rate limits use the latest fraction for each reported window" {
+    let first = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0}}"
+    let week = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed_warning\",\"rateLimitType\":\"seven_day\",\"utilization\":0.936,\"resetsAt\":1812345678}}"
+    let last = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"rejected\",\"rateLimitType\":\"five_hour\",\"utilization\":1}}"
+    let quota = claude_quota("$first\n$week\n$last")
+    assert quota.windows.len() == 2
+    assert quota.windows[0].label == "5h" && quota.windows[0].used == 100 && quota.windows[0].resets == 0
+    assert quota.windows[1].label == "7d" && quota.windows[1].used == 94 && quota.windows[1].resets == 1812345678
+    assert claude_quota(first).windows[0].used == 0
+}
+
+test "Claude model-specific windows remain distinct from the weekly total" {
+    let opus = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day_opus","utilization":0.25}}"#
+    let sonnet = r#"{"type":"rate_limit_event","rate_limit_info":{"status":"allowed","rateLimitType":"seven_day_sonnet","utilization":0.45}}"#
+    let quota = claude_quota("$opus\n$sonnet")
+    assert quota.windows.len() == 2
+    assert quota.windows[0].label == "7d Opus" && quota.windows[0].used == 25
+    assert quota.windows[1].label == "7d Sonnet" && quota.windows[1].used == 45
+}
+
+test "Claude omits unknown limits, invalid fractions, and unrelated usage" {
+    let prefix = "{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\""
+    for suffix in ["}}", ",\"utilization\":2}}", ",\"utilization\":-0.1}}", ",\"utilization\":\"0.5\"}}", ",\"utilization\":0.2"] {
+        assert claude_quota("$prefix$suffix").windows.is_empty()
+    }
+    assert claude_quota("{\"type\":\"rate_limit_event\",\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"overage\",\"utilization\":0.2}}").windows.is_empty()
+    assert claude_quota("{\"type\":\"result\",\"usage\":{\"input_tokens\":100},\"rate_limit_info\":{\"status\":\"allowed\",\"rateLimitType\":\"five_hour\",\"utilization\":0.9}}").windows.is_empty()
+}

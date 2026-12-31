@@ -1,0 +1,86 @@
+namespace pulse
+
+priv fn git_change(code: str) -> str {
+    match code {
+        "M" => "modified",
+        "A" => "added",
+        "D" => "deleted",
+        "R" => "renamed",
+        "C" => "copied",
+        "T" => "type changed",
+        _ => code.clone(),
+    }
+}
+
+priv fn git_change_detail(xy: str) -> str {
+    match xy {
+        "??" => "Untracked",
+        "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => "Merge conflict ($xy)",
+        _ => {
+            let parts: Vec<str> = []
+            if xy.byte(0) != 32 { parts.push("Staged: ${git_change(xy[0..1].clone())}") }
+            if xy.byte(1) != 32 { parts.push("Unstaged: ${git_change(xy[1..2].clone())}") }
+            std.text.join(parts, "  ·  ")
+        },
+    }
+}
+
+// Porcelain quotes paths containing control characters. Preserve the leading
+// space in an unstaged record and the complete "old -> new" rename pair.
+priv fn git_changes(output: str) -> GitHubResult {
+    let result = GitHubResult {}
+    for line in output.lines() {
+        if line.starts_with("## ") {
+            result.status = line[3..line.len()].clone()
+            continue
+        }
+        if line.len() < 4 || line.byte(2) != 32 || line.byte(0) >= 128 || line.byte(1) >= 128 { continue }
+        if result.rows.len() == 100 {
+            result.status.push("  ·  Showing first 100 changes")
+            return result
+        }
+        result.rows.push(GitHubRow { title: line[3..line.len()].clone(), detail: git_change_detail(line[0..2]) })
+    }
+    if result.rows.is_empty() { result.status.push("  ·  Working tree clean") }
+    result
+}
+
+priv fn git_commits(output: str) -> GitHubResult {
+    let result = GitHubResult {}
+    for line in output.lines() {
+        let .Ok(tab) = try line.find("\t") else { continue }
+        let subject = line[(tab + 1)..line.len()].trim()
+        let title = if subject.is_empty() { "(No subject)" } else { subject.clone() }
+        result.rows.push(GitHubRow { title: move title, detail: line[0..tab].clone() })
+    }
+    result.status = "Recent commits  ·  ${result.rows.len()}"
+    result
+}
+
+priv fn git_local(git: str, root: str, category: str) -> GitHubResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if !git_tool_path(git) { return GitHubResult { status: "Git is unavailable." } }
+    if !std.path.OsPath.from_str(root).is_absolute() { return GitHubResult { status: "Choose an absolute project folder." } }
+    let .Ok(dir) = try std.sys.Fs.stat(root) else { return GitHubResult { status: "Could not open the project folder." } }
+    if dir.kind != .Dir { return GitHubResult { status: "Choose a project directory." } }
+
+    let cmd = std.sys.command(git)
+    cmd.cwd = root.clone()
+    cmd.env = .Some(git_project_env())
+    cmd.args = ["--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
+    let args: Vec<str> = match category {
+        "Local changes" => ["status", "--porcelain=v1", "--branch", "--ignore-submodules=dirty", "--untracked-files=normal"],
+        "Commits" => ["log", "-50", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--no-decorate", "--no-notes", "--pretty=format:%h  %as  %an%x09%s"],
+        _ => return GitHubResult { status: "Choose Local changes or Commits." },
+    }
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 15000000000
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return GitHubResult { status: "Could not start Git." } }
+    if out.timed_out { return GitHubResult { status: "Git timed out after 15 seconds." } }
+    if out.status != (std.sys.Exit.Code { code: 0 }) {
+        if out.stderr.contains("does not have any commits yet") { return GitHubResult { status: "No commits yet." } }
+        let reason = out.stderr.trim()
+        let end = reason.floor_char_boundary(std.num.min(reason.len(), 240))
+        return GitHubResult { status: "Git failed. ${reason[0..end]}" }
+    }
+    if category == "Commits" { git_commits(out.stdout) } else { git_changes(out.stdout) }
+}

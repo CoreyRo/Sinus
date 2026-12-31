@@ -1,0 +1,142 @@
+namespace pulse
+
+// Interactive approvals have their own PTY and never enter the broadcast job queue.
+pub struct ArterySession {
+    installed: bool = false
+    selected: bool = false
+    ready: bool = false
+    generation: u64 = 0
+    owner: u64 = 0
+    terminal: ShellState = ShellState {}
+}
+
+priv enum ArteryAction { Select, Start, Poll, Input(u64, str), Send(u64), Decide(u64, bool), Stop, Page(bool) }
+
+priv fn artery_reconcile(mut s: State, requests: std.sync.Channel<ShellRequest>) {
+    let room = s.history.rooms[s.current]
+    if room.id == s.artery.owner && room.artery_tab && (!s.artery.terminal.active || room.tree.is_empty())
+        && (s.artery.terminal.folder.is_empty() || s.artery.terminal.folder == room.workspace.trim()) { return }
+    let id = s.artery.terminal.id
+    if s.artery.terminal.active { let _ = requests.try_send(ShellRequest { id, action: "close" }) }
+    s.artery = ArterySession { installed: s.artery.installed, generation: s.artery.generation,
+        selected: s.artery.selected && room.id == s.artery.owner && room.artery_tab && !room.tree.is_empty(),
+        owner: room.id, terminal: ShellState { id } }
+}
+
+priv fn artery_action(mut s: State, action: ArteryAction, requests: std.sync.Channel<ShellRequest>,
+    replies: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs } {
+    if action is .Poll {
+        if replies.len() == 0 { return }
+        let screen = s.artery.terminal.transcript.clone()
+        let prompt = s.artery.terminal.prompt.clone()
+        poll_terminal(mut s.artery.terminal, replies)
+        let term = s.artery.terminal
+        if !term.active || (term.prompt != "chat" && term.prompt != "edit") {
+            s.artery.ready = false
+            s.artery.terminal.input = ""
+        } else if term.prompt != prompt || term.transcript != screen {
+            s.artery.generation += 1
+            s.artery.ready = true
+            s.artery.terminal.input = ""
+        }
+        return
+    }
+    let room = s.history.rooms[s.current]
+    if !room.artery_tab { return }
+    if action is .Select {
+        s.artery.owner = room.id
+        s.artery.selected = true
+        s.picker = ""
+        return
+    }
+    if !s.artery.selected || s.artery.owner != room.id || !room.tree.is_empty() { return }
+    match action {
+        .Start => {
+            if s.artery.terminal.active || !s.artery.installed { return }
+            let root = room.workspace.trim()
+            if !terminal_directory(root) || !blood_project(root) {
+                s.artery.terminal.status = "Choose a Blood project containing package.blood or workspace.blood."
+                return
+            }
+            shell_start(mut s.artery.terminal, root, "Aorta", requests)
+        }
+        .Input(generation, text) => {
+            if s.artery.ready && generation == s.artery.generation && s.artery.terminal.prompt == "chat" {
+                shell_update(mut s.artery.terminal, .Input(text.clone()))
+            }
+        }
+        .Send(generation) => {
+            let term = s.artery.terminal
+            if term.prompt != "chat" || term.input.trim().is_empty() { return }
+            for i in 0..term.input.len() { if term.input.byte(i) < 32 || term.input.byte(i) == 127 { return } }
+            let line = term.input.clone()
+            artery_submit(mut s.artery, generation, room.workspace.trim(), line, requests)
+        }
+        .Decide(generation, apply) => {
+            if s.artery.terminal.prompt == "edit" {
+                artery_submit(mut s.artery, generation, room.workspace.trim(), if apply { "y" } else { "n" }, requests)
+            }
+        }
+        .Stop => {
+            if requests.try_send(ShellRequest { id: s.artery.terminal.id, action: "close" }).is_ok() {
+                s.artery.ready = false
+                s.artery.terminal.active = false
+                s.artery.terminal.status = "Chat stopped."
+                s.artery.terminal.input = ""
+            }
+        }
+        .Page(older) => shell_update(mut s.artery.terminal, .Page(older))
+        _ => ()
+    }
+}
+
+priv fn artery_submit(mut session: ArterySession, generation: u64, folder: str, line: str,
+    requests: std.sync.Channel<ShellRequest>) {
+    let term = session.terminal
+    if !session.ready || generation != session.generation || !shell_can_run(term) || term.offset != 0
+        || term.preference != "Aorta" || term.folder != folder { return }
+    if requests.try_send(ShellRequest { id: term.id, action: "line", input: line.clone(), prompt: term.prompt.clone() }).is_ok() {
+        session.ready = false
+        shell_record(mut session.terminal)
+    } else { session.terminal.status = "Could not send. Try again." }
+}
+
+priv fn artery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let room = s.history.rooms[s.current]
+    let term = s.artery.terminal
+    v.col("artery", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        aorta_harness_heading(pa, s.art, mut v)
+        caption(pa, mut v, "folder", room.workspace, 13.0, pa.muted)
+        if !s.artery.installed { caption(pa, mut v, "missing", "Install Aorta for Windows and restart Sinus.", 14.0, pa.warning); return }
+        if !room.tree.is_empty() { caption(pa, mut v, "mode", "Choose Local mode for Aorta.", 14.0, pa.warning); return }
+        caption(pa, mut v, "provider", "Uses your configured provider. Prompts may share project data and incur charges.", 13.0, pa.muted)
+        if !term.status.is_empty() { caption(pa, mut v, "status", term.status, 14.0, pa.warning) }
+        v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
+            if term.active {
+                button(pa, mut v, "stop", "Stop chat", pa.control, pa.text, .Artery(.Stop))
+                button(pa, mut v, "older", "Earlier", pa.control, pa.text, .Artery(.Page(true)))
+                button(pa, mut v, "newer", "Later", pa.control, pa.text, .Artery(.Page(false)))
+            } else { button(pa, mut v, "start", "Start chat", pa.accent, pa.on_accent, .Artery(.Start)) }
+        }
+        let text = v.style(ui.Style { font: ui.Font.sized(14.0, 18), color: .Some(ink(pa.text)) })
+        v.scroll("output", ui.Box { h: .Fill }) { mut v =>
+            v.text_box("screen", shell_page(term.transcript, term.offset), .Fill, .Hug, text)
+        }
+        let generation = s.artery.generation
+        if term.active && s.artery.ready && term.offset == 0 && term.prompt == "edit" {
+            v.row("decision-$generation", ui.Box { gap: 8.0 }) { mut v =>
+                button(pa, mut v, "decline", "Decline edit", pa.control, pa.text, .Artery(.Decide(generation, false)))
+                button(pa, mut v, "apply", "Apply edit", pa.accent, pa.on_accent, .Artery(.Decide(generation, true)))
+            }
+        }
+        if term.active && s.artery.ready && term.offset == 0 && term.prompt == "chat" {
+            let input = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 10.0, pad: ui.Insets.all(10.0) })
+            v.row("reply-$generation", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+                v.field("line", "Message Aorta", term.input, ui.FieldSpec { style: input, h: .Fixed { pt: 42.0 } }, { move value => Event.Artery(.Input(generation, move value)) })
+                v.on_key(.Enter, ui.Mods {}, .Artery(.Send(generation)))
+                icon_button(pa, mut v, "send", "", pa.accent, pa.on_accent, .Artery(.Send(generation)))
+            }
+            caption(pa, mut v, "notice", "Changing thread or project ends this session. Use /exit to finish.", 12.0, pa.muted)
+        }
+    }
+}

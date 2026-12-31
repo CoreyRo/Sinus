@@ -1,0 +1,156 @@
+name: Build and package Sinus
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      draft_release:
+        description: Create a private draft release for v0.2.0 after both builds pass
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_CPU: x86-64
+  AORTA_NO_UPDATE_CHECK: '1'
+
+jobs:
+  windows:
+    if: github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Windows, X64, pulse]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Scan Blood sources locally on Windows
+        run: ./scripts/scan-blood.ps1
+      - name: Test the Windows scanner gate with disposable fixtures
+        run: ./scripts/test-scan-blood.ps1
+      - name: Test runner safeguards with offline fixtures
+        run: ./scripts/runners/test-runner.ps1
+      - name: Verify with Aorta and package in the x64 developer shell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'Visual Studio x64 build tools missing' }
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          $candidates = @(
+              "$env:LOCALAPPDATA\Programs\Aorta\aorta.exe"
+              "$env:LOCALAPPDATA\Programs\Artery\aorta.exe"
+              (Get-Command aorta.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
+          )
+          $H = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
+          if (!$H) { throw 'Install Aorta 0.3.0 for this account or add its verified installation to PATH.' }
+          $H = (Resolve-Path -LiteralPath $H).Path
+          $doctor = & $H doctor | ConvertFrom-Json -ErrorAction Stop
+          if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.0' -or
+              $doctor.version -cnotmatch '^blood 0\.0\.28(?:\s|$)') { throw 'Expected Aorta 0.3.0 with Blood 0.0.28.' }
+          if ((Get-Command blood.exe -CommandType Application -ErrorAction Stop).Source -ne $doctor.executable) {
+              throw 'Aorta and PATH must select the same Blood compiler.'
+          }
+          Write-Output $doctor.version
+          & $doctor.executable pkg fetch
+          $env:BLOOD_BIN = $doctor.executable
+          $finish = node vendor/blood-host/build.cjs finish $H | ConvertFrom-Json -ErrorAction Stop
+          $finish | ConvertTo-Json -Depth 8
+          if ($LASTEXITCODE -ne 0 -or $finish.ok -isnot [bool] -or !$finish.ok -or
+              ($finish.stages.name -join ',') -cne 'check,lint,test' -or
+              @($finish.stages | Where-Object { $_.ok -isnot [bool] -or !$_.ok -or $_.status -ne 0 }).Count -gt 0 -or
+              $finish.stages[-1].counts.passed -lt 1) { throw 'Aorta verification failed.' }
+          $nodeTests = (Get-ChildItem tests\*.test.cjs).FullName
+          node --test @nodeTests
+          ./scripts/package-windows.ps1
+          ./scripts/package-inno.ps1 -Version v0.2.0
+          if (!(Test-Path dist/Sinus-Setup-windows-x86_64.exe -PathType Leaf)) { throw 'Missing Inno Setup installer.' }
+      - name: Smoke-test the portable installer
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'sinus-profile'
+          ./install.ps1 -Local dist
+          node scripts/tests/webview-package.cjs "$env:LOCALAPPDATA/Programs/Sinus/sinus-webview.exe"
+          if ($LASTEXITCODE) { throw 'Installed webview helper fixture failed.' }
+          $guide = & "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" --agent-help worktree | ConvertFrom-Json
+          if ($guide.schema -ne 'pulse.help.v1' -or !$guide.topics.Count) { throw 'Agent help smoke failed.' }
+          if (!(Test-Path "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" -PathType Leaf)) { throw 'Missing installed Sinus.exe.' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sinus-windows
+          path: |
+            dist/Sinus-windows-x86_64.zip
+            dist/Sinus-Setup-windows-x86_64.exe
+          if-no-files-found: error
+
+  linux:
+    needs: windows
+    uses: ./.github/workflows/linux.yml
+
+  draft-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'
+    needs: [windows, linux]
+    runs-on: [self-hosted, Linux, X64, pulse-release]
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      RELEASE_ASSETS: >-
+        Sinus-linux-x86_64.tar.gz sinus_0.2.0_amd64.deb Sinus-windows-x86_64.zip
+        Sinus-Setup-windows-x86_64.exe install.sh install.ps1 Sinus-0.2.0-source.zip
+        Blood-0.0.28-source.zip wgpu-native-29.0.1.1-source.tar.gz
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: sinus-*
+          merge-multiple: true
+          path: dist
+      - name: Package corresponding source for the tested commit
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision.' }
+          ./scripts/package-source.ps1
+      - name: Package the pinned Blood source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: pwsh -NoProfile -File scripts/package-blood-source.ps1
+      - name: Package the pinned wgpu-native source
+        run: bash scripts/package-wgpu-source.sh dist
+      - name: Verify all nine release assets
+        working-directory: dist
+        run: |
+          cp ../install.ps1 ../install.sh .
+          read -ra assets <<< "$RELEASE_ASSETS"
+          sha256sum "${assets[@]}" > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+          pwsh -NoProfile -File ../scripts/verify-release.ps1 -Dist "$PWD"
+      - name: Create a private draft
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=v0.2.0
+          read -ra assets <<< "$RELEASE_ASSETS"
+          test "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" = PRIVATE
+          refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
+          if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
+            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
+            --title "Sinus $tag" --generate-notes \
+            --notes '**Corresponding source for Windows and Linux** Download `Sinus-0.2.0-source.zip`, `Blood-0.0.28-source.zip` and `wgpu-native-29.0.1.1-source.tar.gz` from this release’s Assets. Verify each download against `SHA256SUMS.txt`. See the Sinus README.md for build instructions.' \
+            "${assets[@]}" SHA256SUMS.txt

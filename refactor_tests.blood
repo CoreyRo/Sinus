@@ -1,0 +1,59 @@
+namespace pulse
+
+test "Rename previews lexical matches across tabs and applies without normalizing indentation or endings" {
+    let s = State { history: History {}, path: "" }
+    let text = "\tlet size = size + size2 // size\r\nlet msg = \"size\"\r\n"
+    s.studio.tabs.push(source_buffer("src/main.blood", text))
+    s.studio.tabs.push(source_buffer("lib.go", "/* size\nsize */ size\n`size\nsize`"))
+    s.studio.tabs.push(source_buffer("notes.txt", "size"))
+    s.studio.tabs[0].lines[0].select(6, 6)
+    refactor_update(mut s, .Open)
+    assert s.refactor.source == "size" && s.panel == "Refactor"
+    refactor_update(mut s, .Target("width"))
+    refactor_update(mut s, .Preview)
+    assert s.refactor.count == 3 && s.refactor.changes.len() == 2
+    assert buffer_text(s.studio.tabs[0]) == text
+    refactor_update(mut s, .Apply)
+    assert buffer_text(s.studio.tabs[0]) == "\tlet width = width + size2 // size\r\nlet msg = \"size\"\r\n"
+    assert buffer_text(s.studio.tabs[1]) == "/* size\nsize */ width\n`size\nsize`"
+    assert s.studio.tabs[0].dirty && s.studio.tabs[1].dirty && !s.studio.tabs[2].dirty
+    assert s.studio.tabs[0].original == text
+    let undo = ui.FieldChange { operation: .Undo, selection: s.studio.tabs[0].lines[0].selection }
+    let result = s.studio.tabs[0].lines[0].apply_change(undo)
+    assert result == .Changed && buffer_text(s.studio.tabs[0]) == text
+}
+
+test "Rename ignores Python docstrings and refuses stale edits across every tab" {
+    let ed = Studio {}
+    ed.tabs.push(source_buffer("one.py", "'''\nname\n'''\nname = 'name' # name"))
+    ed.tabs.push(source_buffer("two.py", "name"))
+    let r = RefactorState { source: "name", target: "label" }
+    rename_preview(mut r, ed)
+    assert r.count == 2
+    ed.tabs[1].lines[0].value = "changed"
+    rename_apply(mut r, mut ed)
+    assert !ed.tabs[0].dirty && ed.tabs[1].lines[0].value == "changed"
+    assert r.changes.is_empty() && r.message.contains("Preview again")
+}
+
+test "Rename validates both identifiers before scanning" {
+    let r = RefactorState { source: "name", target: "1x" }
+    rename_preview(mut r, Studio {})
+    assert r.changes.is_empty() && r.message.contains("identifiers")
+}
+
+test "Rename excludes ambiguous JS regex and preserves simple TypeScript, Rust and C++ comments" {
+    let ed = Studio {}
+    ed.tabs.push(source_buffer("one.js", "const name = 1;\n/name/.test(name)"))
+    ed.tabs.push(source_buffer("two.ts", "const name = 'name'; // name"))
+    ed.tabs.push(source_buffer("lib.rs", "/* name /* name */ name */ let name = 1;"))
+    ed.tabs.push(source_buffer("main.cpp", "int name = 1;"))
+    let r = RefactorState { source: "name", target: "label" }
+    rename_preview(mut r, ed)
+    assert r.count == 3 && r.message.contains("one.js")
+    rename_apply(mut r, mut ed)
+    assert !ed.tabs[0].dirty
+    assert buffer_text(ed.tabs[1]) == "const label = 'name'; // name"
+    assert buffer_text(ed.tabs[2]) == "/* name /* name */ name */ let label = 1;"
+    assert buffer_text(ed.tabs[3]) == "int label = 1;"
+}

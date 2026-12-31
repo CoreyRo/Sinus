@@ -1,0 +1,104 @@
+namespace pulse
+
+priv fn linux_dictation_error(text: str) -> Entry {
+    Entry { author: "Dictation", target: "", demo: false, text: text.clone(), failed: true }
+}
+
+priv fn linux_record(recorder: str, audio: str) -> std.sys.Command {
+    let cmd = std.sys.command(recorder)
+    cmd.args = ["-q", "-d", "6", "-t", "wav", "-f", "S16_LE", "-r", "16000", "-c", "1", audio.clone()]
+    cmd.timeout_ns = 10000000000
+    cmd
+}
+
+priv fn linux_recognize(whisper: str, model: str, audio: str) -> std.sys.Command {
+    let cmd = std.sys.command(whisper)
+    cmd.args = ["-m", model.clone(), "-f", audio.clone(), "-nt", "-np"]
+    cmd.timeout_ns = 60000000000
+    cmd
+}
+
+priv fn linux_capture(recorder: str, whisper: str, model: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let .Ok(bytes) = try std.sys.Random.bytes(16) else {
+        return linux_dictation_error("Could not choose a private recording path.")
+    }
+    let folder = "/tmp/sinus-voice-${std.enc.hex_str(bytes)}"
+    // Reserve a fresh 0700 directory before arecord opens its output file.
+    if (try std.sys.Fs.create_dir_mode(folder, 448)).is_err() {
+        return linux_dictation_error("Could not create a private recording folder.")
+    }
+    linux_transcribe(folder, linux_record(recorder, "$folder/audio.wav"), linux_recognize(whisper, model, "$folder/audio.wav"), run, stops)
+        ?? linux_dictation_error("Could not delete the recording in $folder.")
+}
+
+priv fn wav_uint(raw: [u8], at: u64, count: u64) -> u64 {
+    let value: u64 = 0
+    for i in 0..count { value += raw[at+i].to_u64() << (8*i) }
+    value
+}
+
+// arecord writes signed, little-endian mono PCM. Inspect only the data samples:
+// headers and optional metadata are nonzero even for a silent recording.
+priv fn linux_pcm_issue(raw: [u8]) -> str {
+    let invalid = "Incomplete microphone recording. Check microphone access and the default input device."
+    if raw.len() < 12 || (std.text.from_utf8_slice(raw[0..4]) ?? "") != "RIFF" ||
+        (std.text.from_utf8_slice(raw[8..12]) ?? "") != "WAVE" || wav_uint(raw,4,4) != raw.len()-8 { return invalid }
+    let pcm = false
+    let data = false
+    let sound = false
+    let pos: u64 = 12
+    while pos < raw.len() {
+        if raw.len()-pos < 8 { return invalid }
+        let name = std.text.from_utf8_slice(raw[pos..pos+4]) ?? ""
+        let length = wav_uint(raw,pos+4,4)
+        let body = pos+8
+        let padded = length + length%2
+        if padded > raw.len()-body { return invalid }
+        if name == "fmt " {
+            if pcm || length < 16 || wav_uint(raw,body,2) != 1 || wav_uint(raw,body+2,2) != 1 ||
+                wav_uint(raw,body+4,4) != 16000 || wav_uint(raw,body+8,4) != 32000 ||
+                wav_uint(raw,body+12,2) != 2 || wav_uint(raw,body+14,2) != 16 { return invalid }
+            pcm = true
+        } else if name == "data" {
+            if !pcm || data || length%2 != 0 { return invalid }
+            data = true
+            for sample in raw[body..body+length] { if sample != 0 { sound = true; break } }
+        }
+        pos = body + padded
+    }
+    if !data { return invalid }
+    if sound { "" } else { "No speech detected. Try again." }
+}
+priv fn linux_transcribe(folder: str, record: std.sys.Command, recognize: std.sys.Command, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    defer std.sys.Fs.remove_tree(folder)?
+    let recorded = voice_process(record, "", "Recording failed. Check microphone access, the default input device and arecord.", run, stops)
+    if recorded.failed { return recorded }
+    // Six seconds is 192,000 sample bytes. Allow room for RIFF chunk headers.
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(folder,"audio.wav"),262144) else {
+        return linux_dictation_error("No readable microphone recording. Check microphone access and the default input device.")
+    }
+    let issue = linux_pcm_issue(raw)
+    if !issue.is_empty() { return linux_dictation_error(issue) }
+    let out = voice_process(recognize, "", "Transcription failed. Check whisper-cli and the local model.", run, stops)
+    if out.failed { return out }
+    let text = out.text.trim()
+    if text.is_empty() { return linux_dictation_error("No speech detected. Try again.") }
+    Entry { author: "Dictation", target: "", demo: false, text }
+}
+
+priv fn linux_dictation(run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock } {
+    let model = std.sys.Env.var_non_empty("SINUS_WHISPER_MODEL") ?? ""
+    if !model.starts_with("/") {
+        return linux_dictation_error("Set SINUS_WHISPER_MODEL to the absolute path of a local whisper.cpp model.")
+    }
+    if !((try std.sys.Fs.stat(model)) is .Ok(info) && info.kind == .File && info.len > 0) {
+        return linux_dictation_error("Check the local model file in SINUS_WHISPER_MODEL.")
+    }
+    let .Some(recorder) = std.sys.which("arecord", .BinaryOnly) else {
+        return linux_dictation_error("Install arecord (alsa-utils) for dictation.")
+    }
+    let .Some(whisper) = std.sys.which("whisper-cli", .BinaryOnly) else {
+        return linux_dictation_error("Install whisper-cli from whisper.cpp for dictation.")
+    }
+    linux_capture(recorder, whisper, model, run, stops)
+}

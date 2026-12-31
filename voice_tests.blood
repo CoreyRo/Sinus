@@ -1,0 +1,144 @@
+namespace pulse
+
+test "Dictation explains credential setup and discloses audio uploads only for the matching target" {
+    assert voice_disclosure("Codex", "").contains("OPENAI_API_KEY")
+    assert voice_disclosure("Grok", "").contains("XAI_API_KEY")
+    assert !voice_disclosure("Claude Code", "").contains("API")
+    assert voice_disclosure("OpenCode", "").contains("OPENCODE_API_KEY")
+    for service in ["OpenAI", "Grok", "OpenCode"] {
+        let target = if service == "OpenAI" { "Codex" } else { service.clone() }
+        let notice = voice_disclosure(target, service)
+        assert notice.contains(service) && notice.contains("6 seconds") && notice.contains("fees")
+    }
+}
+
+test "Dictation errors belong to the originating draft and never replace it" {
+    let s = layout_fixture()
+    s.history.rooms[0].draft = "unchanged"
+    s.history.rooms.push(Room { id: 2, draft: "other thread" })
+    s.current = 1
+    s.voice.running = 1
+    s.voice.serial = 9
+    assert !voice_accept(mut s, 9, voice_failure("Check the microphone."))
+    assert s.voice.error_room == 1 && s.voice.error == "Check the microphone."
+    assert s.history.rooms[0].draft == "unchanged" && s.history.rooms[1].draft == "other thread"
+}
+
+test "Dictation matches only explicit provider credentials" {
+    let s = layout_fixture()
+    s.history.rooms[0].target = "Codex"
+    assert voice_provider(s).is_empty()
+    s.voice.openai = true
+    assert voice_provider(s) == "OpenAI"
+    s.history.rooms[0].target = "Claude Code"
+    assert voice_provider(s).is_empty()
+    s.history.rooms[0].target = "Grok"
+    assert voice_provider(s).is_empty()
+    s.voice.grok = true
+    assert voice_provider(s) == "Grok"
+    s.history.rooms[0].target = "OpenCode"
+    assert voice_provider(s).is_empty()
+    s.voice.opencode = true
+    assert voice_provider(s) == "OpenCode"
+    s.history.rooms[0].target = "All agents"
+    assert voice_provider(s).is_empty()
+    s.artery.selected = true
+    assert voice_provider(s).is_empty()
+}
+
+test "Dictation preserves edits and follows the original thread without sending" {
+    let s = layout_fixture()
+    s.voice.running = 1
+    s.voice.serial = 7
+    s.scanning = ["Dictation", "Project"]
+    s.history.rooms[0].draft = "Keep"
+    s.history.rooms.push(Room { id: 2 })
+    s.current = 1
+    let reply = Entry { author: "Dictation", target: "", text: "this", demo: false }
+    assert voice_accept(mut s, 7, reply)
+    assert s.history.rooms[0].draft == "Keep this"
+    assert s.history.rooms[0].log.len() == 2 && s.history.rooms[1].draft.is_empty()
+    assert s.scanning == ["Project"] && s.voice.running == 0
+    s.voice.running = 1
+    s.voice.discard = true
+    assert !voice_accept(mut s, 7, reply)
+    assert s.history.rooms[0].draft == "Keep this"
+    s.voice.running = 88
+    s.voice.discard = false
+    assert !voice_accept(mut s, 7, reply)
+    assert s.history.rooms[1].draft.is_empty()
+}
+
+test "Dictation replay cannot reuse consent or cancel and complete another run" {
+    let s = layout_fixture()
+    s.history.rooms[0].target = "Codex"
+    s.voice.openai = true
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    voice_update(mut s, .Pick(1, 0), jobs)
+    let first = s.voice.serial
+    voice_update(mut s, .Choose(1, first, ""), jobs)
+    voice_update(mut s, .Pick(1, s.voice.serial), jobs)
+    let latest = s.voice.serial
+    voice_update(mut s, .Choose(1, first, "OpenAI"), jobs)
+    assert jobs.len() == 0 && s.voice.prompt == 1 && s.voice.serial == latest
+    voice_update(mut s, .Choose(1, latest, "OpenAI"), jobs)
+    let earlier = jobs.try_recv()?
+    assert earlier.turn.session == "OpenAI" && earlier.run_id == s.voice.serial
+    let old = Entry { author: "Dictation", target: "", text: "earlier", demo: false }
+    assert voice_accept(mut s, earlier.run_id, old)
+    s.history.rooms.push(Room { id: 2, target: "Grok", draft: "draft" })
+    s.current = 1
+    s.voice.grok = true
+    voice_update(mut s, .Pick(2, s.voice.serial), jobs)
+    let second = s.voice.serial
+    voice_update(mut s, .Choose(1, second, "local"), jobs)
+    voice_update(mut s, .Choose(2, second, "OpenAI"), jobs)
+    assert jobs.len() == 0 && s.voice.prompt == 2
+    voice_update(mut s, .Choose(2, second, "Grok"), jobs)
+    let current = jobs.try_recv()?
+    assert current.turn.session == "Grok" && current.run_id != earlier.run_id
+    voice_update(mut s, .Stop(1, earlier.run_id), jobs)
+    voice_update(mut s, .Stop(2, earlier.run_id), jobs)
+    assert !voice_can_stop(s, 1, earlier.run_id) && !voice_can_stop(s, 2, earlier.run_id) && !s.voice.discard
+    assert !voice_accept(mut s, earlier.run_id, old) && !voice_accept(mut s, 0, old)
+    assert s.voice.running == 2 && s.scanning.contains("Dictation") && s.history.rooms[1].draft == "draft"
+    let fresh = Entry { author: "Dictation", target: "", text: "later", demo: false }
+    assert voice_accept(mut s, current.run_id, fresh) && !voice_accept(mut s, current.run_id, fresh)
+    assert s.history.rooms[0].draft == "earlier" && s.history.rooms[1].draft == "draft later"
+}
+
+test "Dictation revokes consent when switching targets or hiding the composer" {
+    let s = layout_fixture()
+    s.history.rooms[0].target = "Codex"
+    s.voice.openai = true
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    voice_update(mut s, .Pick(1, 0), jobs)
+    let stale = s.voice.serial
+    s.history.rooms[0].target = "Grok"
+    voice_reconcile(mut s)
+    s.history.rooms[0].target = "Codex"
+    voice_update(mut s, .Choose(1, stale, "OpenAI"), jobs)
+    assert jobs.len() == 0 && s.voice.prompt == 0
+    voice_update(mut s, .Pick(1, s.voice.serial), jobs)
+    let visible = s.voice.serial
+    s.panel = "Preferences"
+    voice_update(mut s, .Choose(1, visible, "local"), jobs)
+    voice_reconcile(mut s)
+    s.panel = ""
+    voice_update(mut s, .Choose(1, visible, "local"), jobs)
+    assert jobs.len() == 0 && s.voice.running == 0
+    for settings in [true, false] {
+        voice_update(mut s, .Pick(1, s.voice.serial), jobs)
+        let consent = s.voice.serial
+        s.settings = settings
+        s.skills_open = !settings
+        voice_update(mut s, .Choose(1, consent, "OpenAI"), jobs)
+        voice_reconcile(mut s)
+        s.settings = false
+        s.skills_open = false
+        voice_update(mut s, .Choose(1, consent, "OpenAI"), jobs)
+        assert jobs.len() == 0 && s.voice.prompt == 0
+    }
+}

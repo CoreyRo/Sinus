@@ -1,0 +1,66 @@
+namespace pulse
+
+priv fn windows_voice_record(exe: str, folder: str) -> std.sys.Command {
+    let cmd = std.sys.command(exe)
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = 15000000000
+    // MCI writes a fixed relative filename in the private working directory.
+    let script = r"$ErrorActionPreference = 'Stop'; "
+    script.push(r"$dll = [IO.Path]::Combine([Environment]::SystemDirectory, 'winmm.dll'); ")
+    script.push(r"$src = '[DllImport(@#{0}#, CharSet=CharSet.Unicode)] public static extern int mciSendString(string command, IntPtr buffer, int count, IntPtr callback);'.Replace('#',[char]34) -f $dll; ")
+    script.push(r"Add-Type -Name Recorder -Namespace Sinus -MemberDefinition $src; ")
+    script.push(r"function Invoke-Mci($line) { if ([Sinus.Recorder]::mciSendString($line,[IntPtr]::Zero,0,[IntPtr]::Zero) -ne 0) { throw 'Recording failed' } }; ")
+    script.push(r"try { Invoke-Mci 'open new type waveaudio alias voice'; ")
+    script.push(r"try { Invoke-Mci 'set voice time format milliseconds'; ")
+    script.push(r"Invoke-Mci 'set voice format tag pcm channels 1 samplespersec 16000 bitspersample 16 alignment 2 bytespersec 32000'; ")
+    script.push(r"Invoke-Mci 'record voice to 6000 wait'; Invoke-Mci 'save voice voice.wav' ")
+    script.push(r"} finally { Invoke-Mci 'close voice' } } catch { exit 1 }")
+    cmd.args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+    cmd
+}
+
+priv fn record_voice(provider: str, folder: str, recorder: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } fails { std.sys.IoError } {
+    defer std.sys.Fs.remove_tree(folder)?
+    let audio = std.path.join(folder, "voice.wav")
+    let cmd = if pulse_windows() { windows_voice_record(recorder, folder) } else { linux_record(recorder, audio) }
+    let recorded = voice_process(cmd, "", "Recording failed. Check your default microphone.", run, stops)
+    if recorded.failed { return recorded }
+    if !((try std.sys.Fs.stat(audio)) is .Ok(info) && info.kind == .File && info.len > 44) {
+        return voice_failure("Recording failed. Check your default microphone.")
+    }
+    transcribe_audio(provider, folder, run, stops)
+}
+
+priv fn capture_voice(provider: str, base: str, recorder: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let .Ok(bytes) = try std.sys.Random.bytes(16) else {
+        return voice_failure("Could not choose a private recording path.")
+    }
+    let folder = std.path.join(base, "sinus-voice-${std.enc.hex_str(bytes)}")
+    if (try std.sys.Fs.create_dir_mode(folder, 448)).is_err() {
+        return voice_failure("Could not create a private recording folder.")
+    }
+    record_voice(provider, folder, recorder, run, stops) ?? voice_failure("Could not delete the recording in $folder.")
+}
+
+priv fn cloud_dictation(provider: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let variable = voice_variable(provider)
+    if variable.is_empty() { return voice_failure("Choose a supported dictation provider.") }
+    if voice_header(std.sys.Env.var_non_empty(variable) ?? "").is_empty() {
+        return voice_failure(voice_setup(provider))
+    }
+    // Fail before opening the microphone when upload is unavailable.
+    if !std.path.OsPath.from_str(pulse_system_tool("curl")).is_absolute() {
+        return voice_failure("Install system curl for $provider or record locally.")
+    }
+    if pulse_windows() {
+        let exe = windows_dictation().program
+        if exe.is_empty() { return voice_failure("Windows PowerShell is unavailable.") }
+        let base = std.sys.Env.var_non_empty("LOCALAPPDATA") ?? ""
+        if !terminal_directory(base) { return voice_failure("Check your local app data directory.") }
+        return capture_voice(provider, base, exe, run, stops)
+    }
+    let .Some(recorder) = std.sys.which("arecord", .BinaryOnly) else {
+        return voice_failure("Install arecord (alsa-utils) for dictation.")
+    }
+    capture_voice(provider, "/tmp", recorder, run, stops)
+}

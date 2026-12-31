@@ -1,0 +1,13 @@
+namespace pulse
+
+test "semantic token client negotiates relative full tokens and binds the request to one document" {
+    let caps = std.json.Cursor.new(lsp_initialize("/project")).field("params")?.field("capabilities")?.field("textDocument")?.field("semanticTokens")?
+    assert caps.field("requests")?.field("full")?.as_bool()?
+    assert caps.field("formats")?.index(0)?.as_str()? == "relative"
+    assert !caps.field("overlappingTokenSupport")?.as_bool()? && !caps.field("multilineTokenSupport")?.as_bool()?
+    let file = "/project/a b.py"
+    let wire = std.json.Cursor.new(intel_wire(LspCommand { action: "semanticTokens", request: 42, file: file.clone() }))
+    assert wire.field("method")?.as_str()? == "textDocument/semanticTokens/full"
+    assert wire.field("id")?.as_u64()? == 42 && wire.field("params")?.field("textDocument")?.field("uri")?.as_str()? == lsp_uri(file)
+    assert !lsp_provider_available(r#"{"result":{"capabilities":{}}}"#, "semanticTokens")
+}

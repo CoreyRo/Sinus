@@ -1,0 +1,116 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct PlasmaCommand {
+    title: str
+    action: str
+    text: str = ""
+}
+
+@derive(std.Json)
+pub struct PlasmaPackage {
+    name: str
+    version: str
+    commands: Vec<PlasmaCommand> = []
+    themes: Vec<ThemeItem> = []
+}
+
+priv fn plasma_label(value: str) -> bool {
+    if value.is_empty() || value.len() > 80 || value.trim() != value { return false }
+    for i in 0..value.len() {
+        if value.byte(i) < 32 || value.byte(i) == 127 { return false }
+    }
+    true
+}
+
+priv fn plasma_color(value: str) -> bool {
+    value.len() == 7 && feed_color(.Some(value.clone()), "") == value
+}
+
+priv fn plasma_manifest(raw: str) -> Option<PlasmaPackage> {
+    let .Ok(pkg) = try std.json.decode<PlasmaPackage>(raw) else { return .None }
+    if !plasma_label(pkg.name) || !plasma_label(pkg.version) || pkg.version.len() > 32 ||
+        (pkg.commands.is_empty() && pkg.themes.is_empty()) ||
+        pkg.commands.len() > 32 || pkg.themes.len() > 32 { return .None }
+    let titles: Vec<str> = []
+    for cmd in pkg.commands {
+        let title = std.text.ascii_lower_str(cmd.title)
+        if !plasma_label(cmd.title) || titles.contains(title) { return .None }
+        titles.push(move title)
+        if cmd.action == "insert" {
+            if cmd.text.is_empty() || cmd.text.len() > 8192 || !project_text(cmd.text) { return .None }
+        } else if cmd.action == "snippet" {
+            if !vscode_snippet_command_valid(cmd.text) { return .None }
+        } else if !cmd.text.is_empty() || (cmd.action != "check" && cmd.action != "test" &&
+            cmd.action != "format" && cmd.action != "lint" && cmd.action != "debug" &&
+            cmd.action != "suggest" && cmd.action != "save" && cmd.action != "toggleChat") { return .None }
+    }
+    let names: Vec<str> = []
+    for theme in pkg.themes {
+        if !syntax_valid_colors(theme.syntax) || !syntax_valid_theme_rules(theme) { return .None }
+        let name = std.text.ascii_lower_str(theme.name)
+        if !plasma_label(theme.name) || names.contains(name) || !plasma_label(theme.author) ||
+            !plasma_color(theme.background) || !plasma_color(theme.foreground) || !plasma_color(theme.accent) ||
+            (!theme.sidebar.is_empty() && !plasma_color(theme.sidebar)) ||
+            (!theme.panel.is_empty() && !plasma_color(theme.panel)) ||
+            !theme.extension_slug.is_empty() || !theme.variant_slug.is_empty() || theme.pack_size != 0 { return .None }
+        names.push(move name)
+    }
+    .Some(move pkg)
+}
+
+priv struct PlasmaScan {
+    packages: Vec<PlasmaPackage> = []
+    invalid: u64 = 0
+    duplicates: u64 = 0
+    overflow: u64 = 0
+}
+
+priv fn plasma_manifest_at(root: str, path: str) -> Option<PlasmaPackage> needs { std.sys.Fs } {
+    if !project_allowed(root, path, false) { return .None }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) else { return .None }
+    let .Ok(raw) = try data.to_str() else { return .None }
+    plasma_manifest(raw)
+}
+
+priv fn plasma_scan(folder: str) -> PlasmaScan needs { std.sys.Fs } {
+    let scan = PlasmaScan {}
+    let names: Vec<str> = []
+    let root = project_path(folder)
+    for entry in project_list(root, root) {
+        if !entry.dir { continue }
+        let path = "${entry.path}/plasma.json"
+        if !project_allowed(root, entry.path, true) { continue }
+        let .Some(pkg) = plasma_manifest_at(root, path) else {
+            if (try std.sys.Fs.lstat(path)).is_ok() { scan.invalid = scan.invalid + 1 }
+            continue
+        }
+        let name = std.text.ascii_lower_str(pkg.name)
+        if names.contains(name) { scan.duplicates = scan.duplicates + 1; continue }
+        if scan.packages.len() >= 64 { scan.overflow = scan.overflow + 1; continue }
+        names.push(move name)
+        scan.packages.push(move pkg)
+    }
+    scan
+}
+
+priv fn plasma_packages(folder: str) -> Vec<PlasmaPackage> needs { std.sys.Fs } {
+    let scan = plasma_scan(folder)
+    move scan.packages
+}
+
+priv fn plasma_count_note(count: u64) -> str { "Loaded $count Serum extensions." }
+
+priv fn plasma_report(scan: PlasmaScan) -> str {
+    let report = plasma_count_note(scan.packages.len())
+    if scan.invalid > 0 { report.push(" Skipped ${scan.invalid} invalid or unreadable manifests.") }
+    if scan.duplicates > 0 { report.push(" Skipped ${scan.duplicates} duplicate names.") }
+    if scan.overflow > 0 { report.push(" Skipped ${scan.overflow} beyond the 64 extension limit.") }
+    report
+}
+
+priv fn plasma_reload(mut s: State) needs { std.sys.Fs } {
+    let scan = plasma_scan(std.path.join(s.gallery.folder, "extensions"))
+    s.studio.status = plasma_report(scan)
+    s.studio.packages = move scan.packages
+}

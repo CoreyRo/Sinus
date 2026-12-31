@@ -1,0 +1,23 @@
+namespace pulse
+
+// Resource proposals are read-only. Fs.rename cannot bind the reviewed source
+// identity and an absent destination to one conditional filesystem operation.
+priv fn semantic_rename_review(ed: Studio, operation: std.json.Cursor) -> str needs { std.sys.Fs } {
+    let .Some(source) = lsp_file_path(vscode_field(operation, "oldUri")) else { return "Invalid source URI in file rename." }
+    let .Some(dest) = lsp_file_path(vscode_field(operation, "newUri")) else { return "Invalid destination URI in file rename." }
+    let root = project_path(ed.root)
+    let parent = project_path(std.path.parent(dest) ?? "")
+    let name = std.path.file_name(dest) ?? ""
+    let valid_name = if pulse_windows() { project_file_name(name) } else { project_component(name, false) && name.len() <= 255 }
+    if !valid_name || !project_allowed(root, parent, true) { return "Rename destination is outside the project, inaccessible, or unsafe." }
+    if !project_allowed(root, source, false) { return "Rename source is outside the project, inaccessible, or not a regular file." }
+    let proposal = "Proposed file rename from $source to $dest."
+    if semantic_same_file(source, dest) { return "$proposal The paths identify the same file name." }
+    if (try std.sys.Fs.lstat(dest)).is_ok() || semantic_tab(ed, dest).is_some() { return "$proposal The destination is already in use." }
+    if semantic_tab(ed, source) is .Some(i) {
+        if ed.tabs[i].dirty { return "$proposal The source has unsaved edits." }
+        let .Some(disk) = project_read(root, source) else { return "$proposal The source cannot be verified." }
+        if disk != ed.tabs[i].original { return "$proposal The source changed on disk." }
+    }
+    "$proposal File renames are available for review only."
+}

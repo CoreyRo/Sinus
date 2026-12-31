@@ -1,0 +1,28 @@
+namespace pulse
+
+test "programmatic main window resize updates the standard window viewport seen by controls" {
+    provide { ui.WindowHost } {
+        let runner = ui.app.Runner.open_headless<PulseWindow, Event>()
+        defer runner.close()
+        let s = layout_fixture()
+        s.history.preferences.width = 1064
+        s.history.preferences.height = 900
+        assert runner.next(mut s, pulse_windows_shell, draw_window, { mut _s, move _e, mut _cmds => () })
+        for width in [960u64, 1440u64] {
+            let height: u64 = if width == 960 { 640 } else { 900 }
+            assert resize_window_viewport(mut runner, .Main, width, height)
+            let .Some(info) = runner.window(.Main) else { assert false; return }
+            let (saved_w, saved_h) = current_window_size(info.w, info.h)
+            assert saved_w == width && saved_h == height
+        }
+    }
+}
+
+test "main display bounds a custom preset without changing the stored logical dimensions" {
+    let prefs = Preferences { width: 1450, height: 900 }
+    let small = display_window_size(prefs.width, prefs.height, ui.Rect.new(-512.0, 60.0, 1024.0, 768.0))
+    assert small == (1024u64, 768u64)
+    let restored = display_window_size(prefs.width, prefs.height, ui.Rect.new(0.0, 0.0, 1800.0, 1080.0))
+    assert restored == (1450u64, 900u64)
+    assert display_window_size(prefs.width, prefs.height, ui.Rect.new(0.0, 0.0, 0.0, 0.0)) == restored
+}

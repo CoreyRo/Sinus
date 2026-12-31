@@ -1,0 +1,107 @@
+namespace pulse
+
+test "Intel actions keep workspace edits for quick fixes, imports, extract and inline" {
+    let edit = r#"{"changes":{"file:///x":[{"range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}},"newText":"new"}]}}"#
+    let kinds = ["quickfix", "source.organizeImports", "refactor.extract.function", "refactor.inline"]
+    for kind in kinds {
+        let actions = intel_actions("{\"result\":[{\"title\":\"Fix\",\"kind\":\"$kind\",\"edit\":$edit}]}")
+        assert actions.len() == 1
+        assert actions[0].title == "Fix" && actions[0].edit == edit
+    }
+}
+
+test "Intel actions skip server commands, disabled fixes and unresolved edits" {
+    let raw = r#"{"result":[
+        {"title":"Execute","command":"run"},
+        {"title":"Partial","command":{"command":"run"},"edit":{"changes":{"x":[{}]}}},
+        {"title":"Disabled","disabled":{"reason":"busy"},"edit":{"changes":{"x":[{}]}}},
+        {"title":"Resolve","data":1},{"title":"Empty","edit":{"changes":{}}},
+        {"title":"Allowed","edit":{"documentChanges":[{"textDocument":{"uri":"file:///x","version":1},"edits":[{"newText":"a"}]}]}}
+    ]}"#
+    let actions = intel_actions(raw)
+    assert actions.len() == 1 && actions[0].title == "Allowed"
+    assert actions[0].edit.starts_with("{\"documentChanges\"")
+    assert intel_actions("$raw trailing").is_empty()
+    assert intel_actions(r#"{"result":null}"#).is_empty()
+}
+
+test "Intel previews a single declarative clangd fix without executing server commands" {
+    let edit = r#"{"changes":{"file:///project/a.cpp":[{}]}}"#
+    let command = "{\"title\":\"Fix\",\"command\":\"clangd.applyFix\",\"arguments\":[$edit]}"
+    let direct = intel_actions("{\"result\":[$command]}")
+    assert direct.len() == 1 && direct[0].edit == edit
+    let nested = "{\"title\":\"Fix\",\"command\":$command}"
+    assert intel_resolved_action("{\"result\":$nested}", "Fix").is_some()
+    assert intel_actions("{\"result\":[$command]}".replace("clangd.applyFix", "clangd.applyTweak")).is_empty()
+    assert intel_actions("{\"result\":[$command]}".replace("[$edit]", "[$edit,$edit]")).is_empty()
+}
+
+test "outline previews bind the server offer to the local document and selection" {
+    let file = "/project/calc.hpp"
+    let pos = r#"{"line":0,"character":1}"#
+    let range = "{\"start\":$pos,\"end\":$pos}"
+    let uri = std.json.encode(lsp_uri(file))
+    let param = "{\"file\":$uri,\"selection\":$range,\"tweakID\":\"DefineOutline\"}"
+    let cmd = "{\"command\":\"clangd.applyTweak\",\"arguments\":[$param]}"
+    let raw = "{\"result\":[{\"title\":\"misleading title\",\"command\":$cmd}]}"
+    let actions = intel_actions(raw, false, file, range)
+    assert actions.len() == 1 && actions[0].outline && !actions[0].title.contains("misleading")
+    assert intel_actions(raw.replace("DefineOutline", "Other"), false, file, range).is_empty()
+    assert intel_actions(raw, false, "/project/other.hpp", range).is_empty()
+    assert intel_actions(raw, false, file, range.replace(":1", ":2")).is_empty()
+    assert intel_actions(raw, false, "/project/calc.py", range).is_empty()
+    let req = LspCommand { action: "outlinePreview", file, text: "x", offset: 1, anchor: 1 }
+    assert intel_wire(req).contains("DefineOutline")
+    req.argument = "server input"
+    assert intel_wire(req).is_empty()
+    let ack = lsp_server_reply(std.json.Cursor.new(r#"{"method":"workspace/applyEdit","id":"opaque"}"#), true)
+    let result = std.json.Cursor.new(ack)
+    assert result.field("id")?.as_str()? == "opaque" && !result.field("result")?.field("applied")?.as_bool()?
+}
+
+test "Intel resolves opaque action data only into matching command free previews" {
+    let raw = r#"{"title":"Extract","data":{"id":7}}"#
+    let items = intel_actions("{\"result\":[$raw]}", true)
+    assert items.len() == 1 && items[0].edit.is_empty() && items[0].unresolved == raw
+    let cmd = LspCommand { action: "resolveAction", argument: raw, request: 13 }
+    let wire = std.json.Cursor.new(intel_wire(cmd))
+    assert wire.field("method")?.as_str()? == "codeAction/resolve"
+    assert wire.field("params")?.field("data")?.field("id")?.as_u64()? == 7
+    assert lsp_provider_available(r#"{"result":{"capabilities":{"codeActionProvider":{"resolveProvider":true}}}}"#, "resolveAction")
+    assert !lsp_provider_available(r#"{"result":{"capabilities":{"codeActionProvider":true}}}"#, "resolveAction")
+    let reply = r#"{"result":{"title":"Extract","edit":{"changes":{"file:///src":[{}]}}}}"#
+    assert intel_resolved_action(reply, "Extract").is_some()
+    assert intel_resolved_action(reply, "Inline").is_none()
+    assert intel_resolved_action(reply.replace("\"edit\"", "\"command\":{\"command\":\"run\"},\"edit\""), "Extract").is_none()
+}
+
+test "code action selection rejects an unversioned edit after background resync" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("sinus-stale-action")?
+        defer dir.close_quiet()
+        let file = project_path(dir.join("calc.cpp")?)
+        std.sys.Fs.write_atomic(file, "a")?
+        let s = State { path: "", history: History {}, studio: Studio { root: project_path(dir.path()), tabs: [source_buffer(file, "b")] } }
+        s.studio.tabs[0].original = "a"
+        s.studio.tabs[0].dirty = true
+        let uri = std.json.encode(lsp_uri(file))
+        let edit = semantic_test_edit(0, 0, 1, "x")
+        s.intel.actions = [IntelAction { title: "Fix", edit: "{\"changes\":{$uri:[$edit]}}" }]
+        s.intel.action_docs = .Some([CompatDocument { file: file.clone(), version: 1, text: "a" }])
+        s.intel.opened = [CompatDocument { file: file.clone(), version: 2, text: "b" }]
+        intel_event(mut s, "applyAction", "0")
+        assert s.refactor.plan.is_empty() && s.refactor.message.contains("changed during the request")
+        assert buffer_text(s.studio.tabs[0]) == "b" && std.sys.Fs.read_text(file)? == "a"
+    }
+}
+
+test "Intel signature selects the active overload and decodes UTF-16 parameter ranges" {
+    let raw = r#"{"result":{"activeSignature":1,"activeParameter":0,"signatures":[
+        {"label":"f()"},
+        {"label":"f(😀, 名)","activeParameter":1,"parameters":[{"label":"😀"},{"label":[6,7]}]}
+    ]}}"#
+    assert intel_signature(raw) == "f(😀, 名)\nActive parameter: 名"
+    assert intel_signature(r#"{"result":{"signatures":[{"label":"f(x)","parameters":[{"label":"x"}]}]}}"#).contains("Active parameter: x")
+    assert intel_signature(r#"{"result":{"signatures":[{"label":"f(😀)","parameters":[{"label":[2,3]}]}]}}"#) == "f(😀)"
+    assert intel_signature(r#"{"result":null}"#).is_empty()
+}

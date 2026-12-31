@@ -1,0 +1,85 @@
+namespace pulse
+
+priv fn tab_picker_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .Edit(action) {
+        if move action is .PickTab(pick) { editor_tab_action(mut s.studio, move pick, mut cmds) }
+    }
+    move cmds
+}
+
+test "all tabs picker clamps its cursor and rejects stale results" {
+    let ed = Studio { root: "/src", tabs: [source_buffer("/src/app/a.rs", "alpha"), source_buffer("/src/lib/a.rs", "beta")] }
+    let cmds = ui.Cmds.new<Event>()
+    ed.discard = true
+    ed.replace_confirm = true
+    editor_tab_action(mut ed, .Open(ui.key("editor")), mut cmds)
+    assert !ed.discard && !ed.replace_confirm
+    editor_tab_action(mut ed, .Move(false, 6), mut cmds)
+    assert ed.tab_picker.selected == 1
+    editor_tab_action(mut ed, .Filter("app"), mut cmds)
+    editor_tab_action(mut ed, .Choose("/src/lib/a.rs"), mut cmds)
+    assert ed.active == 0 && ed.tab_picker.open
+    editor_tab_action(mut ed, .Filter("a.rs"), mut cmds)
+    assert editor_tab_matches(ed) == [0, 1]
+    editor_tab_action(mut ed, .Move(true, 6), mut cmds)
+    assert ed.tab_picker.selected == 0
+    editor_tab_action(mut ed, .Choose("/src/lib/a.rs"), mut cmds)
+    assert ed.active == 1 && !ed.tab_picker.open && ed.tabs[1].original == "beta"
+}
+
+test "all tabs picker opens from overflow filters duplicate names and selects a dirty tab" {
+    let s = layout_fixture()
+    let root = s.studio.root.clone()
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = false
+    for i in 2..14 { s.studio.tabs.push(source_buffer("$root/feature-$i/shared.cs", "original")) }
+    s.studio.tabs[13] = source_buffer("$root/feature-13/shared.cs", std.text.join(Vec.filled<str>(85, "row"), "\n"))
+    s.studio.tabs[13].lines[0].value = "draft"
+    s.studio.tabs[13].dirty = true
+    s.studio.tabs[13].caret = 83
+    let editor = ui.key("workspace").child("screen").child("ide").child("editor")
+    let picker = editor.child("tab-picker")
+    let scene = layout_scene(s, 960.0)
+    let window = ui.Window.headless(.Dark)
+    let .Some(rect) = scene.rect_of(editor.child("tab-pages").child("all-tabs")) else { assert false; return }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut s, .Down { x, y }, draw, tab_picker_test_event)
+    scene.input_with(mut s, .Up { x, y }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.studio.tab_picker.open && scene.focused() == picker.child("query")
+    scene.input_with(mut s, .Key { key: .PageDown, mods: ui.Mods {} }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.studio.tab_picker.selected == 7 && scene.rect_of(picker.child("results").child("file-7")).is_some()
+    scene.input_with(mut s, .Commit { text: "FEATURE-13\\shared" }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert editor_tab_matches(s.studio) == [13] && s.studio.active == 1
+    assert scene.rect_of(picker.child("results").child("file-13")).is_some()
+    assert editor_tab_label("feature-13/shared.cs", true, false, 500.0) == "● feature-13/shared.cs"
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert !s.studio.tab_picker.open && s.studio.active == 13
+    assert s.studio.tabs[13].dirty && s.studio.tabs[13].lines[0].value == "draft" && s.studio.tabs[13].lines.len() == 85
+    assert scene.focused() == source_field_id(editor.child("source-area"), s.studio.tabs[13], 83)
+}
+
+test "all tabs picker handles empty results and Escape without switching or losing edits" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.tabs[1].dirty = true
+    let scene = layout_scene(s, 960.0)
+    let window = ui.Window.headless(.Dark)
+    scene.input_with(mut s, .Key { key: .Char { ch: 101 }, mods: ui.Mods { cmd: true, shift: true } }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert s.studio.tab_picker.open
+    scene.input_with(mut s, .Commit { text: "no such tab" }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert editor_tab_matches(s.studio).is_empty()
+    scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, tab_picker_test_event)
+    assert s.studio.tab_picker.open && s.studio.active == 1
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, tab_picker_test_event)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert !s.studio.tab_picker.open && s.studio.tabs[1].dirty
+    assert s.studio.active == 1 && s.studio.tabs.len() == 2
+}

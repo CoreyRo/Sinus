@@ -1,0 +1,112 @@
+namespace pulse
+
+// Recognize single-line declarations without treating calls and control flow as symbols.
+priv fn outline_symbol(language: str, line: str) -> bool {
+    if line.is_empty() { return false }
+    match language {
+        "Markdown" => {
+            let level: u64 = 0
+            while level < line.len() && line.byte(level) == 35 { level = level + 1 }
+            return level > 0 && level <= 6 && level < line.len() && line.byte(level) == 32
+        }
+        "SQL" => return std.text.ascii_lower_str(line).starts_with("create ")
+        "TOML" | "INI" => return line.starts_with("[") && line.ends_with("]")
+        "Shell" => return line.starts_with("function ") || line.contains("() {")
+        "PowerShell" => return std.text.ascii_lower_str(line).starts_with("function ")
+        "Plain Text" | "JSON" => return false
+        _ => ()
+    }
+    if line.starts_with("//") || line.starts_with("#") || line.starts_with("/*") { return false }
+    let end = line.floor_char_boundary(std.num.min(512, line.len()))
+    let words = std.text.split_whitespace(line[0..end])
+    let i: u64 = 0
+    while i < words.len() {
+        match words[i] {
+            "pub" | "priv" | "public" | "private" | "protected" | "internal" | "export" | "default" |
+            "async" | "static" | "abstract" | "final" | "virtual" | "override" | "sealed" | "partial" |
+            "inline" | "unsafe" | "declare" | "local" | "open" => i = i + 1
+            _ => break
+        }
+    }
+    if i == words.len() { return false }
+    let head = words[i]
+    match head {
+        "fn" | "func" | "fun" | "function" | "def" | "class" | "struct" | "interface" | "enum" |
+        "record" | "trait" | "impl" | "type" | "namespace" | "module" | "protocol" | "union" |
+        "test" | "mod" | "const" => return i + 1 < words.len()
+        "if" | "for" | "while" | "switch" | "catch" | "return" | "throw" | "new" | "else" | "using" => return false
+        _ => ()
+    }
+    match language {
+        "JavaScript" | "TypeScript" | "JSX" | "TSX" => {
+            if head == "let" || head == "var" { return line.contains("=>") || line.contains("function") }
+            head.contains("(") && line.ends_with("{")
+        }
+        "C" | "C++" | "C#" | "Java" | "Dart" => {
+            if !line.contains("(") { return false }
+            let prefix = line.split("(")[0].trim()
+            if prefix.contains("=") || prefix.contains(".") { return false }
+            std.text.split_whitespace(prefix).len() > 1 || (i > 0 && !prefix.contains(" "))
+        }
+        _ => false
+    }
+}
+
+priv fn outline_matches(b: Buffer, query: str) -> Vec<u64> {
+    let matches: Vec<u64> = []
+    let needle = std.text.ascii_lower_str(query)
+    let language = language_for(b.path).name
+    for i in 0..b.lines.len() {
+        let value = b.lines[i].value
+        let hit = if needle.is_empty() { outline_symbol(language, value.trim()) }
+            else { std.text.ascii_lower_str(value).contains(needle) }
+        if hit {
+            matches.push(i)
+            if matches.len() == 101 { break }
+        }
+    }
+    matches
+}
+
+priv fn outline_preview(value: str, query: str) -> str {
+    let line = if query.is_empty() { value.trim() } else { value.clone() }
+    if line.len() <= 96 { return line }
+    let at = if query.is_empty() { 0 } else {
+        try { std.text.ascii_lower_str(line).find(std.text.ascii_lower_str(query))? } catch { std.NotFound { .. } => 0 }
+    }
+    let start = if at > 10 { line.floor_char_boundary(at - 10) } else { 0 }
+    let end = line.floor_char_boundary(std.num.min(start + 96, line.len()))
+    let left = if start > 0 { "…" } else { "" }
+    let right = if end < line.len() { "…" } else { "" }
+    "$left${line[start..end]}$right"
+}
+
+priv fn outline_rows(pa: Palette, b: Buffer, query: str, mut v: ui.View<Event>) {
+    let matches = outline_matches(b, query)
+    let count = std.num.min(matches.len(), 100)
+    let style = v.style(ui.Style { font: ui.Font.sized(13.0, pa.face), color: .Some(ink(pa.text)),
+        hover_bg: .Some(ink(pa.hover)), pad: ui.Insets.xy(4.0, 3.0) })
+    v.scroll("outline-${b.path}-$query", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        let provided = false
+        if !b.extension_symbols.is_empty() && b.symbols_snapshot == buffer_text(b) {
+            let needle = std.text.ascii_lower_str(query)
+            for n in 0..b.extension_symbols.len() {
+                let symbol = b.extension_symbols[n]
+                if symbol.line < b.lines.len() && (needle.is_empty() || std.text.ascii_lower_str(symbol.name).contains(needle)) {
+                    provided = true
+                    v.button_box("extension-$n", "${symbol.line + 1}   ${symbol.name}", .Fill, .Fixed { pt: 26.0 }, style, .Edit(.Locate(symbol.line)))
+                }
+            }
+        }
+        if matches.is_empty() && !provided {
+            caption(pa, mut v, "empty", if query.is_empty() { "No symbols found" } else { "No matches" }, 13.0, pa.muted)
+        }
+        for index in 0..count {
+            let i = matches[index]
+            let label = outline_preview(b.lines[i].value, query)
+            v.button_box("line-$i", "${i + 1}   $label", .Fill, .Fixed { pt: 26.0 }, style, .Edit(.Locate(i)))
+            hover_help(mut v, "Go to line ${i + 1}   $label", false)
+        }
+        if matches.len() > count { caption(pa, mut v, "limit", "Showing first 100 results", 12.0, pa.muted) }
+    }
+}

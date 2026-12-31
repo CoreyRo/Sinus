@@ -1,0 +1,63 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ProviderDiagnostic { line: u64, severity: u64, message: str }
+
+@derive(std.Json)
+pub struct ProviderReport { diagnostics: Vec<ProviderDiagnostic> = [], hover: str = "" }
+
+priv fn provider_label(text: str, limit: u64) -> bool {
+    if text.len() > limit || text.trim().is_empty() { return false }
+    for c in text.chars() {
+        if c < 32 || (c >= 127 && c <= 159) { return false }
+    }
+    true
+}
+
+priv fn provider_read(report: Option<ProviderReport>, diagnostics: bool, hover: bool) -> Option<ProviderReport> {
+    if !diagnostics && !hover { return .None }
+    let .Some(raw) = report else { return .None }
+    let safe = ProviderReport {}
+    if diagnostics && raw.diagnostics.len() <= 64 {
+        for item in raw.diagnostics {
+            if item.line < 30000 && item.severity < 4 && provider_label(item.message, 512) { safe.diagnostics.push(item.clone()) }
+        }
+    }
+    if hover && provider_label(raw.hover, 2048) { safe.hover = raw.hover.clone() }
+    .Some(move safe)
+}
+
+priv fn provider_receive(mut s: State, reply: ResultMessage, edit: FileEdit) {
+    let .Some(report) = reply.providers else { return }
+    if reply.provider_revision == 0 || s.studio.root != reply.entry.target || !reply.extras.is_empty() ||
+        edit.original != edit.content || s.studio.active >= s.studio.tabs.len() { return }
+    let i = s.studio.active
+    let b = s.studio.tabs[i]
+    if b.path != reply.edit_path || b.provider_revision != reply.provider_revision || buffer_text(b) != edit.original { return }
+    let same_caret = lsp_buffer_offset(b) == reply.provider_caret
+    for item in report.diagnostics { if item.line >= b.lines.len() { return } }
+    s.studio.tabs[i].provider_snapshot = edit.original.clone()
+    s.studio.tabs[i].provider_caret = reply.provider_caret
+    s.studio.tabs[i].provider_report = report.clone()
+    if !same_caret { s.studio.tabs[i].provider_report.hover = "" }
+}
+
+priv fn provider_fresh(b: Buffer) -> bool {
+    (!b.provider_report.hover.is_empty() || !b.provider_report.diagnostics.is_empty()) && b.provider_snapshot == buffer_text(b)
+}
+
+priv fn provider_view(pa: Palette, b: Buffer, problems: bool, mut v: ui.View<Event>) {
+    let report = b.provider_report
+    if !report.hover.is_empty() && b.provider_caret == lsp_buffer_offset(b) {
+        caption(pa, mut v, "extension-hover-title", "Extension hover", 14.0, pa.title)
+        caption(pa, mut v, "extension-hover", report.hover, 14.0, pa.text)
+    }
+    if !problems || report.diagnostics.is_empty() { return }
+    caption(pa, mut v, "extension-diagnostics-title", "Extension diagnostics", 14.0, pa.title)
+    for i in 0..report.diagnostics.len() {
+        let item = report.diagnostics[i]
+        if item.line >= b.lines.len() { continue }
+        let level = match item.severity { 0 => "Error", 1 => "Warning", 2 => "Information", _ => "Hint" }
+        caption(pa, mut v, "extension-diagnostic-$i", "Line ${item.line+1} · $level · ${item.message}", 14.0, pa.text)
+    }
+}

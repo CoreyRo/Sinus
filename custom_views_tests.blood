@@ -1,0 +1,70 @@
+namespace pulse
+
+test "custom views preserve filters across reload and isolate unsaved edits" {
+    let s = State { history: History {}, path: "" }
+    view_update(mut s, .Name("  Review  "))
+    view_update(mut s, .Status("Active"))
+    view_update(mut s, .Project(.Some("/work")))
+    view_update(mut s, .Agent("Claude"))
+    view_update(mut s, .Search("fix"))
+    view_update(mut s, .Save)
+    view_update(mut s, .Search("unsaved"))
+    let restored = std.json.decode<History>(std.json.encode(s.history))?
+    let next = State { history: move restored, path: "" }
+    view_update(mut next, .Select(0))
+    let draft = next.view_editor.draft
+    assert draft.name == "Review" && draft.status == "Active"
+    assert (draft.project ?? "") == "/work" && draft.agent == "Claude" && draft.query == "fix"
+    view_update(mut next, .Name("Needs review"))
+    view_update(mut next, .Save)
+    assert next.history.views.items.len() == 1 && next.history.views.items[0].name == "Needs review"
+}
+
+test "custom views require distinct names and explicit deletion" {
+    let s = State { history: History {}, path: "" }
+    view_update(mut s, .Name("   "))
+    view_update(mut s, .Save)
+    assert s.history.views.items.is_empty() && !s.view_editor.warning.is_empty()
+    view_update(mut s, .Name("Builds"))
+    view_update(mut s, .Save)
+    view_update(mut s, .New)
+    view_update(mut s, .Name("builds"))
+    view_update(mut s, .Save)
+    assert s.history.views.items.len() == 1 && !s.view_editor.warning.is_empty()
+    view_update(mut s, .Select(0))
+    view_update(mut s, .Delete)
+    view_update(mut s, .New)
+    view_update(mut s, .ConfirmDelete)
+    assert s.history.views.items.len() == 1
+    view_update(mut s, .Select(0))
+    view_update(mut s, .Delete)
+    view_update(mut s, .ConfirmDelete)
+    assert s.history.views.items.is_empty() && s.view_editor.selected.is_empty()
+}
+
+test "custom view filters intersect and keep original thread indices as status changes" {
+    let s = State { path: "", history: History { rooms: [
+        Room { id: 1, workspace: "/work", title: "Fix", target: "Claude" },
+        Room { id: 2, workspace: "/work", title: "Fix", target: "Grok" },
+        Room { id: 3, workspace: "/work", pinned: true, log: [
+            Entry { author: "Claude", target: "Claude", demo: true, text: "Fix the tests" }
+        ] },
+        Room { id: 4, workspace: "/workbench", title: "Fix", target: "Claude" },
+        Room { id: 5, workspace: "/work", title: "Review", target: "Claude" }
+    ] } }
+    view_update(mut s, .Search("FIX"))
+    view_update(mut s, .Project(.Some("/work")))
+    view_update(mut s, .Agent("Claude"))
+    let matches = view_indices(s)
+    assert matches.len() == 2 && matches[0] == 2 && matches[1] == 0
+    view_update(mut s, .Status("Active"))
+    assert view_indices(s).is_empty()
+    s.pending.push(3)
+    let active = view_indices(s)
+    assert active.len() == 1 && active[0] == 2
+    view_update(mut s, .Status("Pinned"))
+    s.pending.clear()
+    assert view_indices(s).len() == 1
+    view_update(mut s, .Project(.Some("")))
+    assert view_indices(s).is_empty()
+}

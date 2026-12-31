@@ -1,0 +1,185 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ThreadView {
+    name: str = ""
+    status: str = ""
+    project: Option<str> = .None
+    agent: str = ""
+    query: str = ""
+}
+
+@derive(std.Json)
+pub struct SavedViews { items: Vec<ThreadView> = [] }
+
+pub struct ViewEditor {
+    selected: str = ""
+    draft: ThreadView = ThreadView {}
+    picker: str = ""
+    warning: str = ""
+    deleting: bool = false
+}
+
+priv enum ViewAction {
+    New, Select(u64), Name(str), Search(str), Picker(str), Status(str),
+    Project(Option<str>), Agent(str), Save, Delete, ConfirmDelete
+}
+
+priv fn view_update(mut s: State, move action: ViewAction) {
+    let deleting = s.view_editor.deleting
+    s.view_editor.deleting = false
+    s.view_editor.warning = ""
+    s.view_editor.picker = ""
+    match move action {
+        .New => { s.view_editor = ViewEditor {} }
+        .Select(i) => {
+            if i >= s.history.views.items.len() { return }
+            s.view_editor.selected = s.history.views.items[i].name.clone()
+            s.view_editor.draft = s.history.views.items[i].clone()
+        }
+        .Name(name) => { s.view_editor.draft.name = move name }
+        .Search(query) => { s.view_editor.draft.query = move query }
+        .Picker(key) => { s.view_editor.picker = move key }
+        .Status(status) => { s.view_editor.draft.status = move status }
+        .Project(path) => { s.view_editor.draft.project = move path }
+        .Agent(agent) => { s.view_editor.draft.agent = move agent }
+        .Save => {
+            let name = s.view_editor.draft.name.trim()
+            if name.is_empty() {
+                s.view_editor.warning = "Enter a view name."
+                return
+            }
+            let index = s.history.views.items.len()
+            for i in 0..s.history.views.items.len() {
+                let item = s.history.views.items[i]
+                if item.name == s.view_editor.selected { index = i }
+                else if std.text.eq_ignore_ascii_case(item.name, name) {
+                    s.view_editor.warning = "That name is already in use."
+                    return
+                }
+            }
+            s.view_editor.draft.name = name.clone()
+            if index < s.history.views.items.len() {
+                s.history.views.items[index] = s.view_editor.draft.clone()
+            } else { s.history.views.items.push(s.view_editor.draft.clone()) }
+            s.view_editor.selected = move name
+        }
+        .Delete => { s.view_editor.deleting = !s.view_editor.selected.is_empty() }
+        .ConfirmDelete => {
+            if !deleting { return }
+            for i in 0..s.history.views.items.len() {
+                if s.history.views.items[i].name == s.view_editor.selected {
+                    let _ = s.history.views.items.remove(i) ?? ThreadView {}
+                    s.view_editor = ViewEditor {}
+                    return
+                }
+            }
+        }
+    }
+}
+
+priv fn view_indices(s: State) -> Vec<u64> {
+    let filter = s.view_editor.draft
+    let indices: Vec<u64> = []
+    for offset in 0..s.history.rooms.len() {
+        let i = s.history.rooms.len() - 1 - offset
+        let room = s.history.rooms[i]
+        if filter.status == "Pinned" {
+            if !room.pinned { continue }
+        } else if !filter.status.is_empty() && thread_status(room, s.pending) != filter.status { continue }
+        if filter.project is .Some(path) {
+            if path != room.workspace.trim() { continue }
+        }
+        if !filter.agent.is_empty() && filter.agent != room.target && !room.waiting.contains(filter.agent) {
+            let found = for item in room.log {
+                if visible(item, filter.agent) { break true }
+            } else { false }
+            if !found { continue }
+        }
+        if thread_matches(room, filter.query) { indices.push(i) }
+    }
+    indices
+}
+
+priv fn view_picker(pa: Palette, s: State, key: str, value: str, mut v: ui.View<Event>) {
+    let open = s.view_editor.picker == key
+    let arrow = if open { "▴" } else { "▾" }
+    button(pa, mut v, key, "$key · $value   $arrow", pa.control, pa.text, .CustomView(.Picker(if open { "" } else { key.clone() })))
+    if !open { return }
+    v.col("options-$key", ui.Box { gap: 3.0 }) { mut v =>
+        if key == "Status" {
+            for status in ["", "Pinned", "Active", "Waiting on you", "Idle"] {
+                button(pa, mut v, "status-$status", if status.is_empty() { "Any status" } else { status.clone() },
+                    pa.surface, pa.title, .CustomView(.Status(status.clone())))
+            }
+        } else if key == "Project" {
+            button(pa, mut v, "all-projects", "All projects", pa.surface, pa.title, .CustomView(.Project(.None)))
+            let projects: Vec<str> = []
+            for room in s.history.rooms {
+                let path = room.workspace.trim()
+                if projects.contains(path) { continue }
+                let label = if path.is_empty() { "Demo" } else { path.clone() }
+                button(pa, mut v, "project-${room.id}", label, pa.surface, pa.title, .CustomView(.Project(.Some(path.clone()))))
+                projects.push(move path)
+            }
+        } else {
+            let names = agents()
+            names.push("All agents")
+            for harness in s.custom { names.push(harness.name.clone()) }
+            for room in s.history.rooms {
+                if !names.contains(room.target) { names.push(room.target.clone()) }
+                for item in room.log {
+                    if item.author != "You" && !names.contains(item.author) { names.push(item.author.clone()) }
+                }
+            }
+            button(pa, mut v, "any-agent", "Any agent", pa.surface, pa.title, .CustomView(.Agent("")))
+            for agent in names {
+                button(pa, mut v, "agent-$agent", agent, pa.surface, tint(pa, agent), .CustomView(.Agent(agent.clone())))
+            }
+        }
+    }
+}
+
+priv fn custom_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let draft = s.view_editor.draft
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 7.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
+    let spec = ui.FieldSpec { style, h: .Fixed { pt: 34.0 } }
+    v.row("custom-views", ui.Box { w: .Fill, h: .Fill, gap: 16.0 }) { mut v =>
+        v.scroll("filters", ui.Box { w: .Fixed { pt: 260.0 }, h: .Fill, gap: 7.0 }) { mut v =>
+            caption(pa, mut v, "heading", "Saved views", 16.0, pa.title)
+            button(pa, mut v, "new-view", "+  New view", pa.control, pa.accent, .CustomView(.New))
+            for i in 0..s.history.views.items.len() {
+                let name = s.history.views.items[i].name
+                let selected = name == s.view_editor.selected
+                button(pa, mut v, "saved-$i", name, if selected { pa.selected } else { pa.surface }, pa.title, .CustomView(.Select(i)))
+            }
+            caption(pa, mut v, "filters-heading", "Filters", 15.0, pa.title)
+            v.field("view-name", "View name", draft.name, spec, { move t => Event.CustomView(.Name(move t)) })
+            view_picker(pa, s, "Status", if draft.status.is_empty() { "Any" } else { draft.status.clone() }, mut v)
+            let project = if draft.project is .Some(path) {
+                if path.is_empty() { "Demo" } else { std.path.file_name(path) ?? path.clone() }
+            } else { "All" }
+            view_picker(pa, s, "Project", project, mut v)
+            view_picker(pa, s, "Agent", if draft.agent.is_empty() { "Any" } else { draft.agent.clone() }, mut v)
+            v.field("view-search", "Search threads", draft.query, spec, { move t => Event.CustomView(.Search(move t)) })
+            if !s.view_editor.warning.is_empty() { caption(pa, mut v, "warning", s.view_editor.warning, 13.0, pa.orange) }
+            let fresh = s.view_editor.selected.is_empty()
+            button(pa, mut v, "save-view", if fresh { "Save view" } else { "Save changes" }, pa.selected, pa.accent, .CustomView(.Save))
+            if s.view_editor.deleting {
+                button(pa, mut v, "confirm-delete", "Confirm deletion", pa.control, pa.orange, .CustomView(.ConfirmDelete))
+                button(pa, mut v, "keep", "Cancel", pa.control, pa.text, .CustomView(.Picker("")))
+            } else if !fresh {
+                button(pa, mut v, "delete-view", "Delete view", pa.control, pa.orange, .CustomView(.Delete))
+            }
+        }
+        v.col("preview", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+            let matches = view_indices(s)
+            caption(pa, mut v, "count", "Threads · ${matches.len()}", 16.0, pa.title)
+            v.scroll("view-threads", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+                if matches.is_empty() { caption(pa, mut v, "empty", "No matching threads", 14.0, pa.muted) }
+                for i in matches { thread_row(pa, s, i, mut v) }
+            }
+        }
+    }
+}

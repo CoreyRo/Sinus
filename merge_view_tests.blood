@@ -1,0 +1,45 @@
+namespace pulse
+
+test "merge result line edits preserve mixed endings and empty edge lines" {
+    assert merge_result_line("one\r\ntwo\n", 1, "new\nmore") == "one\r\nnew\nmore\n"
+    assert merge_result_line("one\r\n", 1, "雪") == "one\r\n雪"
+    assert merge_join_line("one\r\ntwo\n", 1) == "onetwo\n"
+    assert merge_join_line("one\r\n", 1) == "one"
+    assert merge_result_line("one", 2, "two") == "one"
+}
+
+priv fn draw_merge_ui_fixture(s: State, mut v: ui.View<Event>) {
+    let width = v.width()
+    merge_editor_view(s, width, mut v)
+}
+
+test "merge editor lays out numbered source panes and gates acceptance at compact widths" {
+    let s = layout_fixture()
+    s.merge.path = "main.rs"
+    s.merge.draft = "<<<<<<< HEAD\nold\n=======\nnew\nextra\n>>>>>>> branch\n"
+    let root = ui.key("merge-editor")
+    let left = root.child("sides").child("incoming").child("all")
+    let right = root.child("sides").child("current").child("all")
+    let pair = root.child("source-0").child("pair-1")
+    let result = root.child("result").child("lines-0").child("row-0").child("text")
+    let accept = root.child("finish").child("accept")
+    let widths: Vec<f32> = [320.0, 860.0]
+    for width in widths {
+        let scene = ui.Scene.open<Event>(512, width, 740.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw_merge_ui_fixture)
+        let .Some(l) = scene.rect_of(left) else { assert false; return }
+        let .Some(r) = scene.rect_of(right) else { assert false; return }
+        assert l.x + l.w <= r.x && l.y == r.y
+        assert scene.rect_of(pair.child("incoming").child("number")).is_some()
+        assert scene.rect_of(pair.child("current").child("number")).is_none()
+        assert inside_frame(scene, result, width)
+        assert scene.control(result).is_some() && scene.control(accept).is_none()
+        let resolved = s.clone()
+        resolved.merge.draft = "new\n"
+        scene.invalidate()
+        let _ = scene.step_with(resolved, mut window, ui.OutlineText {}, draw_merge_ui_fixture)
+        assert scene.control(accept).is_some() && inside_frame(scene, accept, width)
+    }
+}

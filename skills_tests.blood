@@ -1,0 +1,9 @@
+namespace pulse
+
+test "each listed skill has instructions and unknown selections stay empty" {
+    for name in skills() {
+        assert !skill_prompt(name).is_empty()
+    }
+    assert skill_prompt("") == ""
+    assert skill_prompt("Unknown") == ""
+}

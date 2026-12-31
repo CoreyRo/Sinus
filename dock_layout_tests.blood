@@ -1,0 +1,84 @@
+namespace pulse
+
+test "Serum docks project tools and chat on opposite sides of the editor" {
+    for right in [false, true] {
+        let s = layout_fixture()
+        s.studio.open = true
+        s.studio.chat = true
+        s.history.preferences.sidebar_right = right
+        let scene = layout_scene(s, 1200.0)
+        let ide = ui.key("workspace").child("screen").child("ide")
+        let .Some(files) = scene.rect_of(ide.child("files")) else { assert false; return }
+        let .Some(chat) = scene.rect_of(ide.child("chat")) else { assert false; return }
+        let .Some(editor) = scene.rect_of(ide.child("editor")) else { assert false; return }
+        let .Some(files_edge) = scene.rect_of(ide.child("files-edge")) else { assert false; return }
+        let .Some(chat_edge) = scene.rect_of(ide.child("chat-edge")) else { assert false; return }
+        assert files_edge.w == 1.0 && chat_edge.w == 1.0
+        assert files_edge.x == (if right { editor.x + editor.w } else { files.x + files.w })
+        assert chat_edge.x == (if right { chat.x + chat.w } else { editor.x + editor.w })
+        assert editor.w >= 640.0
+        if right {
+            assert chat.x + chat.w <= editor.x && editor.x + editor.w <= files.x
+        } else {
+            assert files.x + files.w <= editor.x && editor.x + editor.w <= chat.x
+        }
+    }
+}
+
+test "Serum split dividers follow orientation and align both headings" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = false
+    split_same_file(mut s.studio)
+    let split = editor_group_scope(false).child("split")
+    let widths: Vec<f32> = [680.0, 1200.0]
+    for width in widths {
+        let scene = layout_scene(s, width)
+        let .Some(edge) = scene.rect_of(split.child("split-edge")) else { assert false; return }
+        let .Some(left) = scene.rect_of(split.child("pane-left").child("heading")) else { assert false; return }
+        let .Some(right) = scene.rect_of(split.child("pane-right").child("heading")) else { assert false; return }
+        assert left.h == 30.0 && right.h == 30.0
+        if width >= 720.0 { assert edge.w == 1.0 && left.y == right.y }
+        else { assert edge.h == 1.0 && left.y < right.y }
+    }
+}
+
+test "Serum terminal docks above or below the editor" {
+    for top in [false, true] {
+        let s = layout_fixture()
+        s.studio.open = true
+        s.shell.open = true
+        s.history.preferences.terminal_top = top
+        let scene = layout_scene(s, 1200.0)
+        let screen = ui.key("workspace").child("screen")
+        let .Some(terminal) = scene.rect_of(screen.child("terminal")) else { assert false; return }
+        let .Some(editor) = scene.rect_of(screen.child("ide")) else { assert false; return }
+        let .Some(edge) = scene.rect_of(screen.child("terminal-edge")) else { assert false; return }
+        assert edge.h == 1.0 && edge.y == (if top { terminal.y + terminal.h } else { editor.y + editor.h })
+        assert terminal.h > 0.0 && editor.h > 0.0
+        if top { assert terminal.y + terminal.h <= editor.y }
+        else { assert editor.y + editor.h <= terminal.y }
+    }
+}
+
+test "Detached Serum panels release their space in the main window" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = true
+    s.shell.open = true
+    s.history.preferences.sidebar_popout = true
+    s.history.preferences.chat_popout = true
+    s.history.preferences.terminal_popout = true
+    let scene = layout_scene(s, 1200.0)
+    let screen = ui.key("workspace").child("screen")
+    let ide = screen.child("ide")
+    assert scene.rect_of(ide.child("files-edge")).is_none()
+    assert scene.rect_of(ide.child("chat-edge")).is_none()
+    assert scene.rect_of(screen.child("terminal-edge")).is_none()
+    assert scene.rect_of(ide.child("files")) is .None
+    assert scene.rect_of(ide.child("chat")) is .None
+    assert scene.rect_of(screen.child("terminal")) is .None
+    let .Some(editor) = scene.rect_of(ide.child("editor")) else { assert false; return }
+    assert editor.x == 0.0 && editor.w == 1200.0
+}

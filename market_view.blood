@@ -1,0 +1,349 @@
+namespace pulse
+
+pub struct MarketState {
+    query: str = ""
+    results: MarketResult = MarketResult {}
+    detail: Option<MarketItem> = .None
+    confirm: bool = false
+    folder: str = ""
+    status: str = ""
+    installed: Vec<MarketInstall> = []
+    local: bool = false
+    selected: Option<MarketInstall> = .None
+    approved_url: str = ""
+    searched: str = ""
+    conversion: str = ""
+    reviewed_removal: Option<CommandPackage> = .None
+    previous: str = ""
+    review_text: str = ""
+}
+
+priv enum MarketAction { Query(str), Search, Next, Previous, Details(u64), Browse, Review, Cancel, Install, Preview, Installed, Open(u64), Update(u64), Remove(u64), Uninstall(str), Switch(u64), Activate(str) }
+
+priv fn market_job(job: Job) -> ResultMessage needs { std.sys.Process, std.sys.Fs } {
+    let entry = Entry { author: "Marketplace", target: job.turn.session.clone(), text: "", demo: false }
+    if job.market_item is .Some(item) {
+        if job.turn.session == "Install" {
+            if job.market_package is .Some(pkg) {
+                if !market_matches(job.turn.workspace, pkg) || !harness_equal(pkg.id, item.id) || !market_newer(item.version, pkg.version) {
+                    entry.target = ""
+                    entry.text = "Installed version changed. Review the update again."
+                    return ResultMessage { id: 0, entry: move entry }
+                }
+            }
+            let result = market_install(job.turn.workspace, job.paths.curl, item)
+            entry.target = result.folder.clone()
+            entry.text = result.status.clone()
+        } else {
+            let detail = market_details(job.paths.curl, item)
+            return ResultMessage { id: 0, entry: move entry, market: MarketResult { rows: [move detail] } }
+        }
+    } else if job.market_package is .Some(pkg) {
+        let market = market_latest(job.paths.curl, pkg)
+        return ResultMessage { id: 0, entry: move entry, market: move market }
+    } else {
+        return ResultMessage { id: 0, entry: move entry, market: market_search(job.paths.curl, job.turn.prompt, job.market_offset) }
+    }
+    ResultMessage { id: 0, entry: move entry }
+}
+
+priv fn market_accept(mut s: State, move reply: ResultMessage) {
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == "Marketplace" { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    s.market.status = ""
+    match reply.entry.target {
+        "Search" => s.market.results = move reply.market
+        "Update" => {
+            s.market.status = move reply.market.status
+            s.market.detail = reply.market.rows.get_cloned(0)
+            s.market.local = s.market.detail.is_none()
+        }
+        "Details" => s.market.detail = reply.market.rows.get_cloned(0)
+        _ => {
+            s.market.folder = move reply.entry.target
+            s.market.status = move reply.entry.text
+        }
+    }
+}
+
+priv fn market_open(mut s: State, folder: str) needs { std.sys.Fs } {
+    if folder.is_empty() { return }
+    browser_reset(mut s)
+    s.import_folder = folder.clone()
+    s.import_confirm = ""
+    s.import_status = ""
+    s.import_data = vscode_import(folder)
+    s.import_commands = compat_commands(folder)
+    s.panel = "Import"
+}
+
+priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.panel != "Marketplace" || s.scanning.contains("Marketplace") { return }
+    let item: Option<MarketItem> = .None
+    let task = ""
+    let offset: u64 = 0
+    let prompt = s.market.query.trim()
+    match action {
+        .Query(q) => {
+            if !s.market.local && s.market.detail.is_none() { s.market.query = q.clone() }
+            return
+        }
+        .Search | .Next | .Previous => {
+            if s.market.local || !s.market.detail.is_none() { return }
+            if !(action is .Search) {
+                if prompt != s.market.searched { return }
+                if action is .Next {
+                    if !s.market.results.more { return }
+                    offset = s.market.results.offset + 30
+                } else {
+                    if s.market.results.offset < 30 { return }
+                    offset = s.market.results.offset - 30
+                }
+            }
+            s.market.searched = prompt.clone()
+            s.market.results = MarketResult {}
+            task = "Search"
+        }
+        .Details(i) => {
+            if s.market.local || !s.market.detail.is_none() { return }
+            item = s.market.results.rows.get_cloned(i)
+            if item.is_none() { return }
+            task = "Details"
+        }
+        .Browse | .Installed => {
+            s.market.reviewed_removal = .None
+            s.market.confirm = false
+            s.market.selected = .None
+            s.market.folder = ""
+            s.market.detail = .None
+            s.market.status = ""
+            s.market.local = action is .Installed
+            if s.market.local { market_refresh(mut s) }
+            return
+        }
+        .Switch(i) => {
+            if !s.market.local || s.market.confirm { return }
+            let .Some(pkg) = s.market.installed.get_cloned(i) else { return }
+            market_review_conversion(mut s, pkg)
+            return
+        }
+        .Activate(folder) => {
+            if !s.market.local || !s.market.confirm || s.market.conversion.is_empty() { return }
+            let .Some(pkg) = s.market.selected else { return }
+            if pkg.folder != folder { return }
+            let error = market_activate(s.gallery.folder, pkg, s.market.conversion, s.market.previous)
+            s.market.confirm = false
+            s.market.conversion = ""
+            s.market.status = if error.is_empty() { "Activated ${pkg.id} v${pkg.version}. Open Extensions to use its themes and snippets." } else { error.clone() }
+            s.market.selected = .None
+            if error.is_empty() {
+                s.import_confirm = ""
+                plasma_reload(mut s)
+            }
+            return
+        }
+        .Update(i) | .Remove(i) => {
+            if !s.market.local || s.market.confirm { return }
+            let .Some(pkg) = s.market.installed.get_cloned(i) else { return }
+            if !market_matches(s.gallery.folder, pkg) { s.market.status = "Refresh Installed and review the package again."; return }
+            s.market.selected = .Some(pkg.clone())
+            if action is .Remove(_) {
+                s.market.reviewed_removal = command_package(pkg.folder)
+                if s.market.reviewed_removal.is_none() { s.market.status = "Could not review the installed files."; return }
+                s.market.conversion = ""
+                s.market.confirm = true
+                return
+            }
+            task = "Update"
+        }
+        .Uninstall(folder) => {
+            if !s.market.local || !s.market.confirm || !s.market.conversion.is_empty() { return }
+            let .Some(pkg) = s.market.selected else { return }
+            if pkg.folder != folder { return }
+            s.market.confirm = false
+            if s.market.reviewed_removal.is_none() || command_package(pkg.folder) != s.market.reviewed_removal {
+                s.market.reviewed_removal = .None
+                s.market.selected = .None
+                s.market.status = "Installed files changed. Review removal again."
+                return
+            }
+            s.market.reviewed_removal = .None
+            s.market.status = market_uninstall(s.gallery.folder, pkg)
+            plasma_reload(mut s)
+            s.market.selected = .None
+            market_refresh(mut s)
+            s.import_confirm = ""
+            if s.import_folder == folder {
+                s.import_folder = ""
+                s.import_commands = []
+                s.import_data = ImportPreview {}
+                s.import_status = ""
+            }
+            return
+        }
+        .Open(i) => {
+            if !s.market.local || s.market.confirm { return }
+            if s.market.installed.get_cloned(i) is .Some(pkg) {
+                if !market_matches(s.gallery.folder, pkg) { s.market.status = "Package changed. Refresh Installed."; return }
+                market_open(mut s, pkg.folder)
+            }
+            return
+        }
+        .Preview => { let folder = s.market.folder.clone(); market_open(mut s, folder); return }
+        .Cancel => { s.market.reviewed_removal = .None; s.market.confirm = false; s.market.approved_url = ""; return }
+        .Review => {
+            if s.market.local { return }
+            let .Some(row) = s.market.detail else { return }
+            s.market.confirm = !row.download_url.is_empty() && s.market.folder.is_empty()
+            s.market.approved_url = row.download_url.clone()
+            return
+        }
+        .Install => {
+            if !s.market.confirm || s.market.local { return }
+            let .Some(row) = s.market.detail else { return }
+            if row.download_url.is_empty() || row.download_url != s.market.approved_url { return }
+            if s.market.selected is .Some(pkg) {
+                if !market_matches(s.gallery.folder, pkg) || !harness_equal(pkg.id, row.id) || !market_newer(row.version, pkg.version) {
+                    s.market.confirm = false
+                    s.market.status = "Refresh Installed and check for updates again."
+                    return
+                }
+            }
+            item = .Some(row.clone())
+            task = "Install"
+        }
+    }
+    s.market.confirm = false
+    s.market.folder = ""
+    s.market.status = match task {
+        "Search" => "Searching Open VSX…"
+        "Details" => "Loading extension details…"
+        "Update" => "Checking Open VSX for an update…"
+        _ => "Downloading and unpacking extension…"
+    }
+    let installed: Option<MarketInstall> = .None
+    if task == "Update" || task == "Install" {
+        if s.market.selected is .Some(pkg) { installed = .Some(pkg.clone()) }
+    }
+    let turn = Turn { agent: "Marketplace", workspace: s.gallery.folder.clone(), prompt, session: task }
+    if jobs.try_send(Job { id: 0, turn: move turn, paths: s.setup_paths.clone(), market_item: move item,
+        market_offset: offset, market_package: move installed }).is_ok() {
+        s.scanning.push("Marketplace")
+    } else { s.market.status = "Workers busy. Please retry." }
+}
+
+priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let m = s.market
+    let busy = s.scanning.contains("Marketplace")
+    let card = panel(pa, mut v, pa.surface, 10.0)
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+    v.col("marketplace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "title", "Extension marketplace", 23.0, pa.title)
+            if !busy {
+                v.button_box("browse", "Browse", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Browse))
+                v.button_box("installed", "Installed", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Installed))
+            }
+        }
+        if !m.status.is_empty() { caption(pa, mut v, "status", m.status, 14.0, pa.accent) }
+        if m.local && m.confirm && !m.conversion.is_empty() {
+            if m.selected is .Some(pkg) {
+                v.scroll("activation", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                    caption(pa, mut v, "review", m.review_text, 15.0, pa.warning)
+                    v.row("actions", ui.Box.row(8.0)) { mut v =>
+                        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel))
+                        button(pa, mut v, "activate", "Confirm activation", pa.accent, pa.on_accent, .Market(.Activate(pkg.folder.clone())))
+                    }
+                }
+            }
+        } else if m.local && m.confirm {
+            if m.selected is .Some(pkg) {
+                v.scroll("removal", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                    caption(pa, mut v, "identity", "Uninstall ${pkg.id} v${pkg.version}?", 18.0, pa.warning)
+                    caption(pa, mut v, "path", "Delete this folder and all local changes inside it: ${pkg.folder}. If active, its verified themes and snippets will also be removed.", 14.0, pa.text)
+                    v.row("actions", ui.Box.row(8.0)) { mut v =>
+                        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel))
+                        button(pa, mut v, "uninstall", "Confirm uninstall", pa.warning, pa.text, .Market(.Uninstall(pkg.folder.clone())))
+                    }
+                }
+            }
+        } else if m.local && !busy {
+            v.scroll("installed-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                if m.installed.is_empty() { caption(pa, mut v, "empty", "No marketplace extensions installed.", 15.0, pa.muted) }
+                for i in 0..m.installed.len() {
+                    let pkg = m.installed[i]
+                    v.col("package-$i", ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
+                        caption(pa, mut v, "label", "${pkg.id}   ${pkg.version}", 15.0, pa.title)
+                        v.row("actions", ui.Box.row(8.0)) { mut v =>
+                            v.button_box("open", "Preview", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Open(i)))
+                            v.button_box("switch", "Activate or roll back…", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Switch(i)))
+                            v.button_box("update", "Check for update", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Update(i)))
+                            v.button_box("remove", "Uninstall…", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Remove(i)))
+                        }
+                    }
+                }
+            }
+        } else if m.detail is .Some(item) {
+            v.scroll("detail", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                caption(pa, mut v, "name", item.title, 21.0, pa.title)
+                if m.selected is .Some(pkg) {
+                    caption(pa, mut v, "upgrade", "Update ${pkg.id} from v${pkg.version} to v${item.version}. The previous version stays available in Installed for rollback.", 15.0, pa.accent)
+                }
+                caption(pa, mut v, "identity", "${item.id}   ·   v${item.version}   ·   ${item.downloads} downloads", 14.0, pa.muted)
+                caption(pa, mut v, "source", "Open VSX Registry   ·   Publisher ${item.publisher}   ·   License ${item.license}", 14.0, pa.text)
+                if !item.description.is_empty() { caption(pa, mut v, "description", item.description, 15.0, pa.text) }
+                if !busy {
+                    if !m.folder.is_empty() {
+                        caption(pa, mut v, "folder", m.folder, 14.0, pa.muted)
+                        button(pa, mut v, "preview", "Open Import preview", pa.selected, pa.accent, .Market(.Preview))
+                    } else if item.download_url.is_empty() {
+                        caption(pa, mut v, "missing", "No supported download available for this version.", 14.0, pa.warning)
+                    } else if m.confirm {
+                        caption(pa, mut v, "trust", "Install ${item.id} v${item.version} from Open VSX? Sinus unpacks the VSIX locally. Review the license and publisher before installing. Commands require separate approval.", 15.0, pa.warning)
+                        v.row("confirm", ui.Box.row(8.0)) { mut v =>
+                            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel))
+                            button(pa, mut v, "install", "Confirm install", pa.accent, pa.on_accent, .Market(.Install))
+                        }
+                    } else {
+                        button(pa, mut v, "review", "Review install…", pa.selected, pa.accent, .Market(.Review))
+                    }
+                }
+            }
+        } else if !busy {
+            let search = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+                border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font.sized(15.0, pa.face) })
+            v.row("lookup", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.field("query", "Search Open VSX by name or keyword", m.query, ui.FieldSpec { style: search, h: .Fixed { pt: 38.0 } }, { move t => Event.Market(.Query(move t)) })
+                v.on_key(.Enter, ui.Mods {}, .Market(.Search))
+                v.button_box("search", "Search", .Hug, .Fixed { pt: 36.0 }, primary, .Market(.Search))
+            }
+            if !m.results.status.is_empty() {
+                caption(pa, mut v, "results", m.results.status, 14.0, pa.muted)
+            } else if m.results.rows.is_empty() {
+                caption(pa, mut v, "hint", "Search the Open VSX Registry or leave the field blank to browse extensions.", 14.0, pa.muted)
+            }
+            if m.query.trim() == m.searched && (m.results.offset > 0 || m.results.more) {
+                v.row("pages", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                    if m.results.offset > 0 { v.button_box("previous", "Previous", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Previous)) }
+                    caption(pa, mut v, "page", "Page ${m.results.offset / 30 + 1}", 14.0, pa.text)
+                    if m.results.more { v.button_box("next", "Next", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Next)) }
+                }
+            }
+            v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+                for i in 0..m.results.rows.len() {
+                    let row = m.results.rows[i]
+                    v.col("result-$i", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
+                        v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            caption(pa, mut v, "name", row.title, 17.0, pa.title)
+                            v.button_box("details", "Details", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Details(i)))
+                        }
+                        caption(pa, mut v, "meta", "${row.id}   ·   v${row.version}   ·   ${row.downloads} downloads", 13.0, pa.muted)
+                        if !row.description.is_empty() { caption(pa, mut v, "summary", row.description, 14.0, pa.text) }
+                    }
+                }
+            }
+        }
+    }
+}

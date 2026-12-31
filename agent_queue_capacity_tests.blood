@@ -1,0 +1,86 @@
+namespace pulse
+
+test "agent queue capacity admits complete batches and keeps rejected drafts and permit order" {
+    let s = State { path: "", history: History { rooms: [Room { id: 1, target: "All agents", enabled: ["A", "B", "C", "D", "E", "F", "G"], draft: "  preserve spacing  " }] } }
+    let jobs = std.sync.Channel.new<Job>(AGENT_JOB_CAPACITY)
+    defer std.sync.Channel.release(move jobs)
+    s.awaiting_workers = 6
+    submit(mut s, jobs)
+    assert s.history.rooms[0].draft == "  preserve spacing  " && s.history.rooms[0].log.is_empty()
+    assert jobs.try_recv().is_err() && s.warning.contains("6/12") && s.warning.contains("7 requested")
+    s.awaiting_workers = 5
+    submit(mut s, jobs)
+    assert s.history.rooms[0].draft.is_empty() && s.held_jobs.len() == 7 && s.awaiting_workers == 5
+    let room = Room { id: 2, enabled: ["Codex"], draft: "@Codex exact retry" }
+    assert composer_block(s, room).contains("12/12")
+    for n in [3u64, 2, 1] {
+        receive_permit(mut s, RunPermit { worker: n, id: n, run: 0, agent: "A", ticket: n })
+        if n != 1 { assert s.permits.is_empty() }
+    }
+    assert s.permits.len() == 3 && s.awaiting_workers == 2
+    for i in 0..3 { assert s.permits[i].ticket == i + 1 }
+}
+
+test "agent queue lets independent projects use available workers before a capped backlog" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "" }
+        let root = if pulse_windows() { "D:/queue/a" } else { "/queue/a" }
+        let other = if pulse_windows() { "D:/queue/b" } else { "/queue/b" }
+        set_project_workers(mut s.history.preferences, root, 1)
+        let jobs = std.sync.Channel.new<Job>(AGENT_JOB_CAPACITY)
+        let permits = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move permits)
+        for id in [1u64, 2, 3, 4] {
+            let key = if id == 4 { worker_project(other) } else { worker_project(root) }
+            let turn = Turn { agent: "Codex", workspace: key.clone(), prompt: "test", session: "" }
+            assert enqueue_agent(mut s, Job { id, worker_project: key.clone(), turn: move turn }, jobs)
+            s.pending.push(id)
+            dispatch_held_agents(mut s, jobs)
+        }
+        assert jobs.len() == 2 && s.held_jobs.len() == 2
+        let first = jobs.try_recv()?
+        let independent = jobs.try_recv()?
+        assert first.id == 1 && independent.id == 4 && first.ticket == 1 && independent.ticket == 2
+        for job in [first.clone(), independent.clone()] {
+            receive_permit(mut s, RunPermit { worker: job.ticket, ticket: job.ticket, project: job.worker_project.clone(), id: job.id, run: 0, agent: "Codex" })
+        }
+        permit_jobs(mut s, permits, permits, permits)
+        dispatch_held_agents(mut s, jobs)
+        assert s.running_jobs.len() == 2 && jobs.try_recv().is_err()
+        // A cancelled queued job must never be dispatched.
+        s.pending = [1, 3, 4]
+        release_worker(mut s, 1)
+        dispatch_held_agents(mut s, jobs)
+        assert jobs.try_recv()?.id == 3 && jobs.try_recv().is_err() && s.held_jobs.is_empty()
+    }
+}
+
+test "agent queue rejects full scheduled sends and child attempts without replay" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(AGENT_JOB_CAPACITY)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        s.awaiting_workers = AGENT_JOB_CAPACITY
+        s.now += 60
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv().is_err() && s.history.schedule.entries[0].status == "Failed to queue"
+        assert s.history.rooms[0].draft == "unsent draft"
+        let restored = load(s.path)
+        restored.now = s.now + 60
+        schedule_tick(mut restored, jobs)
+        assert jobs.try_recv().is_err() && restored.history.schedule.entries[0].sent == 0
+        let parent = child_test_state()
+        parent.awaiting_workers = AGENT_JOB_CAPACITY
+        child_test_form(mut parent, "inspect fixture")
+        child_update(mut parent, .Assign(1, 1, 2), jobs)
+        assert jobs.try_recv().is_err() && parent.history.children[0].status == "Failed"
+        assert parent.history.children[0].detail.contains("12/12") && parent.history.rooms[0].draft == "parent draft"
+        parent.awaiting_workers = 0
+        child_update(mut parent, .Assign(1, 1, 2), jobs)
+        assert jobs.try_recv().is_err() && parent.history.children.len() == 1
+    }
+}

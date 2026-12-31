@@ -1,0 +1,109 @@
+namespace pulse
+
+priv fn child_approved(task: ChildTask) -> bool {
+    task.status == "Completed" && task.run_id > 0 && task.reviewed_run == task.run_id &&
+        (task.review_check == "Passed" || task.review_check == "Not applicable")
+}
+
+priv fn child_reviewable(s: State, task: ChildTask) -> bool {
+    if child_approved(task) || task.run_id == 0 { return false }
+    for p in s.running_jobs { if p.id == task.room { return false } }
+    return match task.status {
+        "Completed" => task.report_entry > 0
+        "Failed" | "Cancelled" | "Interrupted" | "Partial" => true
+        _ => false
+    }
+}
+
+priv fn child_review_edit(mut s: State, id: u64, run: u64) -> bool {
+    let .Some(i) = child_index(s.history, id) else { return false }
+    let task = s.history.children[i]
+    if s.history.rooms[s.current].id != task.parent || s.history.rooms[s.current].archived ||
+        task.run_id != run || !child_reviewable(s, task) || (s.tree_review.busy && s.tree_review.room == id) { return false }
+    if s.child_editor.review_room != id || s.child_editor.review_run != run {
+        s.child_editor.review_room = id
+        s.child_editor.review_run = run
+        s.child_editor.review_check = if task.draft_run == run { task.draft_check.clone() } else { "" }
+        s.child_editor.review_note = if task.draft_run == run { task.draft_note.clone() } else { "" }
+    }
+    true
+}
+
+priv fn child_decide(mut s: State, id: u64, run: u64, approve: bool, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    child_resolution(mut s, id, run, if approve { "Approved" } else { "Changes requested" }, jobs)
+}
+
+priv fn child_save_review(mut s: State, id: u64, run: u64) needs { std.sys.Fs } {
+    if !child_review_edit(mut s, id, run) || s.path.is_empty() || s.child_editor.review_note.len() > 4000 { return }
+    let .Some(i) = child_index(s.history, id) else { return }
+    let previous = s.history.children[i].clone()
+    s.history.children[i].draft_run = run
+    s.history.children[i].draft_note = s.child_editor.review_note.clone()
+    s.history.children[i].draft_check = s.child_editor.review_check.clone()
+    save(mut s)
+    if !s.warning.is_empty() { s.history.children[i] = move previous }
+}
+
+priv fn child_resolution(mut s: State, id: u64, run: u64, decision: str, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if !child_review_edit(mut s, id, run) { return }
+    let approve = decision == "Approved"
+    let .Some(i) = child_index(s.history, id) else { return }
+    let .Some(room) = activity_room(s.history, id) else { return }
+    let task = s.history.children[i].clone()
+    if decision == "Partial" && task.status == "Partial" { return }
+    let check = s.child_editor.review_check.clone()
+    let note = s.child_editor.review_note.trim()
+    if note.is_empty() || note.len() > 4000 || check.is_empty() || (approve && check == "Failed") { return }
+    if !approve && task.scope.len() + task.criteria.len() + note.len() > 23500 {
+        s.warning = "Shorten the findings so the revised assignment fits in the next turn."
+        return
+    }
+    if s.path.is_empty() { s.warning = "A writable history file is required to save this review."; return }
+    let unread = s.history.rooms[room].unread
+    s.history.children[i].reviewed_run = run
+    s.history.children[i].review_check = check.clone()
+    s.history.children[i].evidence = note.clone()
+    s.history.children[i].draft_run = 0
+    s.history.children[i].draft_note = ""
+    s.history.children[i].draft_check = ""
+    if approve {
+        s.history.children[i].manual_completion = task.status != "Completed"
+        s.history.children[i].status = "Completed"
+    } else {
+        s.history.children[i].status = decision.clone()
+        s.history.children[i].findings = note.clone()
+    }
+    let outcome = if approve && s.history.children[i].manual_completion { "Completed manually by parent" } else { decision.clone() }
+    let text = "Task #$id · run #$run · $outcome\nParent check: $check\n$note"
+    let entry = Entry { author: "Parent review", target: task.owner.clone(), demo: false, text }
+    s.history.rooms[room].log.push(entry.clone())
+    s.history.rooms[s.current].log.push(move entry)
+    s.history.rooms[room].unread = true
+    save(mut s)
+    if !s.warning.is_empty() {
+        s.history.children[i] = task.clone()
+        let _ = (try s.history.rooms[room].log.remove(s.history.rooms[room].log.len() - 1)).ok()
+        let _ = (try s.history.rooms[s.current].log.remove(s.history.rooms[s.current].log.len() - 1)).ok()
+        s.history.rooms[room].unread = unread
+        return
+    }
+    s.child_editor.review_room = 0
+    s.child_editor.review_run = 0
+    if !approve { return }
+    // A new approval can release several direct siblings. Retried and restored runs always remain manual.
+    for n in 0..s.history.children.len() {
+        let waiting = s.history.children[n]
+        if waiting.auto_start && waiting.run_id == 0 && waiting.status == "Blocked" &&
+            waiting.dependencies.contains(id) && child_ready(s.history, waiting) {
+            child_start(mut s, n, 0, jobs)
+            save(mut s)
+        }
+    }
+}
+
+priv fn child_dependency_label(history: History, id: u64) -> str {
+    let .Some(i) = child_index(history, id) else { return "#$id · unavailable" }
+    let dependency = history.children[i]
+    let status = if child_approved(dependency) { "approved" } else if dependency.status == "Completed" { "awaiting parent review" } else { dependency.status.clone() }
+    "#$id · $status\n${dependency.owner}"
+}

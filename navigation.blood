@@ -1,0 +1,53 @@
+namespace pulse
+
+priv fn repository_root(s: State) -> str {
+    if s.studio.open { s.studio.root.clone() } else { s.history.rooms[s.current].workspace.trim() }
+}
+
+priv fn content(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let base = panel(pa, mut v, pa.bg, 0.0)
+    let bar = panel(pa, mut v, pa.rail, 0.0)
+    v.col("screen", ui.Box { style: base, h: .Fill }) { mut v =>
+        menu_bar(pa, s, bar, mut v)
+        shell_divider(pa, mut v, "menu-divider")
+        if !s.panel.is_empty() {
+            v.col("panel", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(28.0, 16.0) }) { mut v =>
+                match s.panel {
+                    "Threads" | "Context" | "Custom" | "Scheduled" | "Space" | "Activity" => hub_view(pa, s, mut v)
+                    "Source Control" => git_view(pa, s, mut v)
+                    "Usage" => usage_view(pa, s, mut v)
+                    "Models" => model_view(pa, s, mut v)
+                    "Marketplace" => market_view(pa, s, mut v)
+                    "Intelligence" => intel_view(pa, s, mut v)
+                    "Refactor" => refactor_view(pa, s, mut v)
+                    "Toolchains" => toolchains_view(pa, s, mut v)
+                    "Import" => import_view(pa, s, mut v)
+                    "Debug" => debug_view(pa, s, mut v)
+                    "GitHub" => github_view(pa, s, mut v)
+                    "Window" => window_view(pa, s, mut v)
+                    "Help" => help_view(pa, s, mut v)
+                    _ => {
+                        let language = if s.studio.open && s.studio.active < s.studio.tabs.len() {
+                            language_for(s.studio.tabs[s.studio.active].path).name.clone()
+                        } else { "" }
+                        preferences_view(pa, s.history.preferences, mut v, if s.studio.open { s.studio.root.clone() } else { "" }, repository_root(s), language)
+                    }
+                }
+            }
+        } else if s.studio.open {
+            studio_view(pa, s, mut v)
+
+        } else { workspace(pa, s, mut v) }
+    }
+    if s.studio.open && s.panel.is_empty() {
+        v.key(.F { n: 2 }, ui.Mods {}, .Refactor(.Open))
+        v.key(.Char { ch: 96 }, ui.Mods { cmd: true }, .Edit(.Terminal))
+        v.key(.F { n: 5 }, ui.Mods {}, .Debug(""))
+        v.key(.Space, ui.Mods { cmd: true }, .Suggest)
+    }
+    let keys = checked_shortcuts(s.history.preferences.shortcuts)
+    bind_shortcut(mut v, keys.help, .Panel("Help"))
+    bind_shortcut(mut v, keys.preferences, .Panel("Preferences"))
+    bind_shortcut(mut v, keys.sidebar, .Sidebar)
+    if !s.panel.is_empty() && s.menu.is_empty() { v.key(.Escape, ui.Mods {}, .Panel("")) }
+}

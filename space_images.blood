@@ -1,0 +1,206 @@
+namespace pulse
+
+pub struct SpaceImageState {
+    item: u64 = 0
+    page: u64 = 0
+    root: str = ""
+    path: str = ""
+    texture: ui.ImageId = ui.ImageId.none()
+    displayed_png: Vec<u8> = []
+    available_width: f32 = 0.0
+    width: u32 = 0
+    height: u32 = 0
+    error: str = ""
+    first: Option<(u64, u64)> = .None
+    pressed: Option<(u64, u64)> = .None
+    dragging: Option<ReviewRegion> = .None
+}
+
+@derive(Copy)
+priv enum ImagePointer { Down, Move, Up, Cancel }
+@derive(Copy)
+priv enum SpaceImageAction { Reload, Pointer(u64, u64, ImagePointer, u64, u64) }
+
+priv fn space_image_fit(width: u32, height: u32, available: ui.Size) -> ui.Size {
+    if width == 0 || height == 0 { return ui.Size { w: 0.0, h: 0.0 } }
+    let scale = std.num.min(available.w / width.to_f32(), available.h / height.to_f32())
+    ui.Size { w: width.to_f32() * scale, h: height.to_f32() * scale }
+}
+
+priv fn image_axis(point: f32, extent: f32) -> u64 {
+    if extent <= 0.0 { return 0 }
+    (std.num.clamp(point / extent, 0.0, 1.0) * 10000.0).to_u64()
+}
+
+priv fn space_png_file(root: str, relative: str) -> Option<(str, std.bytes.Bytes)> needs { std.sys.Fs } {
+    let path = relative.trim().replace("\\", "/")
+    if !std.text.ascii_lower_str(path).ends_with(".png") || path.len() > 1024 { return .None }
+    if path.starts_with("./") { path = path[2..path.len()].clone() }
+    for component in path.split("/") { if !project_file_name(component) { return .None } }
+    let file = project_path(std.path.join(root, path))
+    if !project_allowed(root, file, false) { return .None }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(file, 16_777_216) else { return .None }
+    .Some((move file, move data))
+}
+
+priv fn space_png_preview(root: str, relative: str) -> Option<(image.Image, Vec<u8>)> needs { std.sys.Fs } {
+    let .Some((_, data)) = space_png_file(root, relative) else { return .None }
+    let .Ok(bitmap) = try image.png_decode(data.view_of(), image.Caps { max_pixels: 8_388_608 }, .Libpng) else { return .None }
+    .Some((move bitmap, data.into_vec()))
+}
+
+priv fn space_png(root: str, relative: str) -> Option<image.Image> needs { std.sys.Fs } {
+    let .Some((bitmap, _)) = space_png_preview(root, relative) else { return .None }
+    .Some(move bitmap)
+}
+
+priv fn space_image_width(mut runner: ui.app.Runner<PulseWindow, Event>, item: u64, page: u64) -> f32 {
+    let .Some(index) = runner.find_slot(.Main) else { return 0.0 }
+    let .Some(slot) = runner.take_slot(index) else { return 0.0 }
+    defer runner.restore_slot(index, move slot)
+    let parent = ui.key("workspace").child("screen").child("panel").child("space-doc-$item")
+    let detail = parent.child("document-and-comments").child("detail-$page")
+    let .Some(rect) = slot.session.scene.rect_of(detail) else { return 0.0 }
+    rect.w
+}
+
+priv fn sync_space_image(mut state: State, mut runner: ui.app.Runner<PulseWindow, Event>) -> bool needs { std.sys.Fs, ui.WindowHost } {
+    if state.panel != "Space" || state.space.creating || state.space.selected == 0 || state.space_doc.editing { state.space_image.first = .None; state.space_image.pressed = .None; state.space_image.dragging = .None; return false }
+    let .Some(index) = space_index(state.history.spaces, state.space.selected) else { return false }
+    let item = state.history.spaces.items[index]
+    let .Some((page, path)) = space_doc_image_source(state, item) else { return false }
+    if path.trim().is_empty() { return false }
+    let root = if !item.project.is_empty() { project_path(item.project) } else if state.current < state.history.rooms.len() { project_path(state.history.rooms[state.current].workspace.trim()) } else { "" }
+    let id = item.id
+    let available = space_image_width(mut runner, id, page)
+    if state.space_image.item == id && state.space_image.page == page && state.space_image.path == path && state.space_image.root == root {
+        if available <= 0.0 || state.space_image.available_width == available { return false }
+        state.space_image.available_width = available
+        return true
+    }
+    let previous = state.space_image.texture
+    state.space_image = SpaceImageState { item: id, page, path: path.clone(), root: root.clone(), texture: previous, available_width: available }
+    let .Some((bitmap, source)) = space_png_preview(root, path) else {
+        state.space_image.error = "Could not open this project PNG. Check its path and the 16 MiB and 8 megapixel limits."
+        return true
+    }
+    if !runner.with_window(.Main, { mut window =>
+        state.space_image.texture = window.replace_image(previous, bitmap.pixels.view_of(), bitmap.w.to_u64(), bitmap.h.to_u64())
+    }) || state.space_image.texture.is_none() {
+        state.space_image.error = "Could not display this image."
+        return true
+    }
+    state.space_image.width = bitmap.w
+    state.space_image.height = bitmap.h
+    // Only a successfully installed texture can supply bytes for attachment consent.
+    state.space_image.displayed_png = move source
+    true
+}
+
+priv fn image_corners(ax: u64, ay: u64, bx: u64, by: u64) -> Option<ReviewRegion> {
+    let left = std.num.min(ax, bx)
+    let top = std.num.min(ay, by)
+    review_rectangle(left, top, std.num.max(ax, bx) - left, std.num.max(ay, by) - top)
+}
+
+priv fn image_drag(ax: u64, ay: u64, x: u64, y: u64) -> Option<ReviewRegion> {
+    let .Some(area) = image_corners(ax, ay, x, y) else { return .None }
+    // Allow the small pointer movement that accompanies an ordinary click.
+    if area.w < 50 && area.h < 50 { return .None }
+    .Some(area)
+}
+
+priv fn space_image_update(mut s: State, move action: SpaceImageAction) needs { std.sys.Fs } {
+    match move action {
+        .Reload => { s.space_image.item = 0 }
+        .Pointer(item, page, phase, x, y) => {
+            if s.space.selected != item || s.space_image.item != item || s.space_image.page != page || s.space_doc.page != page || s.space_doc.editing { return }
+            match phase {
+                .Down => { s.space_image.pressed = .Some((x, y)); s.space_image.dragging = .None }
+                .Cancel => { s.space_image.pressed = .None; s.space_image.dragging = .None }
+                .Move => {
+                    if s.space_image.pressed is .Some((ax, ay)) { s.space_image.dragging = image_drag(ax, ay, x, y) }
+                }
+                .Up => {
+                    let .Some((ax, ay)) = s.space_image.pressed else { return }
+                    s.space_image.pressed = .None
+                    s.space_image.dragging = .None
+                    let area = image_drag(ax, ay, x, y)
+                    if area.is_none() {
+                        if s.space_image.first is .Some((fx, fy)) { area = image_corners(fx, fy, ax, ay) }
+                        else { s.space_image.first = .Some((ax, ay)); return }
+                    }
+                    if area is .Some(a) {
+                        s.space_image.first = .None
+                        review_update(mut s, .Region(item, page, a.x, a.y, a.w, a.h))
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn space_image_view(pa: Palette, s: State, item: SpaceItem, page: u64, path: str, mut v: ui.View<Event>) {
+    if path.trim().is_empty() {
+        caption(pa, mut v, "image-empty", "Enter a project-relative PNG path to preview an image.", 13.0, pa.muted)
+        return
+    }
+    let preview = s.space_image
+    if preview.item != item.id || preview.page != page || preview.path != path.trim() { return }
+    if !preview.error.is_empty() {
+        caption(pa, mut v, "image-error", preview.error, 13.0, pa.muted)
+    } else {
+        let width = if preview.available_width > 0.0 { preview.available_width } else { v.width() * 0.4 }
+        let available = if s.space_doc.presenting { ui.Size { w: width, h: 540.0 } }
+            else { ui.Size { w: std.num.clamp(width, 1.0, 820.0), h: 320.0 } }
+        let size = space_image_fit(preview.width, preview.height, available)
+        let area = if preview.dragging.is_some() { preview.dragging } else { review_region(s, item.id, page) }
+        let first = preview.first
+        let id = item.id
+        v.stack("image-preview", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }) { mut v =>
+            v.image("picture", size, preview.texture)
+            v.describe_image(item.title)
+            if s.space_doc.presenting { return }
+            v.canvas("selection", size) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle.plain(ink(pa.accent))
+                if area is .Some(r) {
+                    let left = size.w * r.x.to_f32() / 10000.0
+                    let top = size.h * r.y.to_f32() / 10000.0
+                    let right = size.w * (r.x + r.w).to_f32() / 10000.0
+                    let bottom = size.h * (r.y + r.h).to_f32() / 10000.0
+                    let a = ui.canvas.Pt.new(left, top)
+                    let b = ui.canvas.Pt.new(right, top)
+                    let c = ui.canvas.Pt.new(right, bottom)
+                    let d = ui.canvas.Pt.new(left, bottom)
+                    ctx.line(a, b, pen)
+                    ctx.line(b, c, pen)
+                    ctx.line(c, d, pen)
+                    ctx.line(d, a, pen)
+                }
+                if first is .Some((ax, ay)) {
+                    let x = size.w * ax.to_f32() / 10000.0
+                    let y = size.h * ay.to_f32() / 10000.0
+                    ctx.line(ui.canvas.Pt.new(x - 5.0, y), ui.canvas.Pt.new(x + 5.0, y), pen)
+                    ctx.line(ui.canvas.Pt.new(x, y - 5.0), ui.canvas.Pt.new(x, y + 5.0), pen)
+                }
+            }
+            let held = preview.pressed.is_some()
+            let mask = ui.InputMask.of(.Down).with(.Move).with(.Up).with(.Cancel)
+            v.on_input_masked(mask, { move event =>
+                let phase: ImagePointer = match event.kind {
+                    .Down { button: .Left, .. } => .Down
+                    .Move if held => .Move
+                    .Up { button: .Left } => .Up
+                    .Cancel => .Cancel
+                    _ => return .Pass
+                }
+                .Send(.SpaceImage(.Pointer(id, page, phase, image_axis(event.x, event.rect.w), image_axis(event.y, event.rect.h))))
+            })
+            v.describe_click_label("Drag a rectangle or select two corners")
+        }
+        if s.space_doc.presenting { return }
+        let tip = if first.is_some() { "Click the opposite corner." } else { "Drag to select a region, or click two opposite corners." }
+        caption(pa, mut v, "image-hint", tip, 12.0, pa.muted)
+    }
+    button(pa, mut v, "reload-image", "Reload image", pa.surface, pa.title, .SpaceImage(.Reload))
+}

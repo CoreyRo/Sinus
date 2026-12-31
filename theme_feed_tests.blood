@@ -1,0 +1,19 @@
+namespace pulse
+
+test "theme feed maps catalog colors and variant identities" {
+    let raw = "{\"results\":{\"extensions\":[{\"name\":\"github-vscode-theme\",\"publisherName\":\"GitHub\",\"publisherDisplayName\":\"GitHub\",\"totalThemes\":12,\"theme\":null,\"themes\":[{\"name\":\"github-dark\",\"displayName\":\"GitHub Dark\",\"editorBackground\":\"#24282d\",\"activityBarBadgeBackground\":\"#0366d6\"},{\"name\":\"github-light\",\"displayName\":\"GitHub Light\",\"editorBackground\":\"#ffffff\",\"activityBarBadgeBackground\":null}]}]}}"
+    let items = feed_items(raw)
+    assert items.len() == 2
+    assert items[0].name == "GitHub Dark" && items[0].author == "GitHub"
+    assert items[0].background == "#24282d" && items[0].accent == "#0366d6"
+    assert items[0].pack_size == 12 && items[0].extension_slug == "GitHub.github-vscode-theme"
+    assert items[1].variant_slug == "github-light" && items[1].foreground == "#202020"
+    assert feed_items("bad response").is_empty()
+}
+
+test "theme feed escapes URL path segments and validates color fields" {
+    assert theme_path_segment("abc-/é?#") == "abc-%2F%C3%A9%3F%23"
+    assert feed_color(.Some("#abcdef44"), "") == "#abcdef"
+    assert feed_color(.Some("#12GG34"), "#112233") == "#112233"
+    assert feed_color(.None, "#112233") == "#112233"
+}

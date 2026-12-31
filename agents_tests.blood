@@ -1,0 +1,64 @@
+namespace pulse
+
+priv fn check_args(cmd: std.sys.Command, expected: Vec<str>) needs { std.test.Asserts } {
+    assert cmd.cwd == "D:/team project"
+    assert cmd.timeout_ns == 300000000000
+    assert cmd.args.len() == expected.len()
+    for i in 0..expected.len() { assert cmd.args[i] == expected[i] }
+}
+
+test "Codex keeps the prompt literal on new and resumed threads" {
+    let turn = Turn { agent: "Codex", workspace: "D:/team project", prompt: "--help & more", session: "" }
+    let first = command(turn, "")
+    assert first.program == (if pulse_windows() { "codex.exe" } else { "codex" })
+    check_args(first, ["exec", "--json", "--sandbox", "read-only", "--model", "gpt-6.2-sol",
+        "-c", "model_reasoning_effort=\"low\"", "--", "--help & more"])
+    turn.session = "thread"
+    check_args(command(turn, turn.session), ["exec", "--json", "--sandbox", "read-only", "--model",
+        "gpt-6.2-sol", "-c", "model_reasoning_effort=\"low\"", "resume", "--", "thread", "--help & more"])
+}
+
+test "Claude and Grok create a session then resume it in plan mode" {
+    let turn = Turn { agent: "Claude", workspace: "D:/team project", prompt: "-p hello", session: "" }
+    let claude = command(turn, "new")
+    assert claude.program == (if pulse_windows() { "claude.exe" } else { "claude" })
+    check_args(claude, ["--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "plan", "--effort", "low", "--session-id", "new", "--", "-p hello"])
+    turn.session = "old"
+    check_args(command(turn, turn.session), ["--print", "--output-format", "stream-json", "--verbose", "--include-partial-messages", "--permission-mode", "plan", "--effort", "low", "--resume", "old", "--", "-p hello"])
+    turn.agent = "Grok"
+    turn.session = ""
+    let grok = command(turn, "new")
+    assert grok.program == (if pulse_windows() { "grok.exe" } else { "grok" })
+    check_args(grok, ["--output-format", "json", "--permission-mode", "plan", "--reasoning-effort", "low", "--no-subagents", "--session-id", "new", "--single=-p hello"])
+    turn.session = "old"
+    check_args(command(turn, turn.session), ["--output-format", "json", "--permission-mode", "plan", "--reasoning-effort", "low", "--no-subagents", "--resume", "old", "--single=-p hello"])
+}
+
+test "Codex captures the thread and joins only completed assistant messages" {
+    let reply = Entry { author: "Codex", target: "", demo: false, text: "" }
+    codex_event("{\"type\":\"thread.started\",\"thread_id\":\"abc\"}", mut reply)?
+    codex_event("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"One\"}}", mut reply)?
+    codex_event("{\"type\":\"item.completed\",\"item\":{\"type\":\"reasoning\",\"text\":\"ignore\"}}", mut reply)?
+    codex_event("{\"type\":\"item.started\",\"item\":{\"type\":\"agent_message\",\"text\":\"unfinished\"}}", mut reply)?
+    codex_event("{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"Two\"}}", mut reply)?
+    assert reply.session == "abc"
+    assert reply.text == "One\n\nTwo"
+}
+
+test "request uses the latest successful session for the selected agent and the last prompt" {
+    let room = Room { id: 1, workspace: "  D:/team project  ", log: [
+        Entry { author: "Claude", target: "", session: "old", demo: false, text: "Earlier" },
+        Entry { author: "Claude", target: "", session: "current", demo: false, text: "Answer" },
+        Entry { author: "Claude", target: "", session: "failed", demo: false, text: "Error", failed: true },
+        Entry { author: "Claude", target: "", demo: true, text: "Preview" },
+        Entry { author: "Codex", target: "", session: "other", demo: false, text: "Reply" },
+        Entry { author: "You", target: "All agents", demo: false, text: "  Follow up  " }
+    ] }
+    let turn = request(room, "Claude")
+    assert turn.agent == "Claude"
+    assert turn.session == "current"
+    assert turn.workspace == "D:/team project"
+    assert turn.prompt == "  Follow up  "
+    assert request(room, "Codex").session == "other"
+    assert request(room, "Grok").session.is_empty()
+}

@@ -1,0 +1,235 @@
+namespace pulse
+
+test "shell engine passes interactive arguments to installed shells" {
+    assert shell_arguments("C:\\Git\\bin\\bash.exe").contains("-i")
+    assert shell_arguments("C:\\Windows\\System32\\cmd.exe") == ["/d", "/q"]
+    assert shell_arguments("C:\\tools\\pwsh.exe").contains("-NoProfile")
+}
+
+test "shell engine preserves cursor edits and split UTF-8 sequences on the terminal screen" {
+    let term = vt.Terminal.new(8, 84)
+    term.feed_str("READY\r\nold\r\x1b[2Knew ")
+    let first: Vec<u8> = [195]
+    let second: Vec<u8> = [169]
+    term.feed(first)
+    term.feed(second)
+    assert shell_screen(term) == "READY\nnew é"
+}
+
+test "shell engine keeps a live command prompt in the project directory" {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+        let windows = pulse_windows()
+        let temp = std.r#test.TempDir.with_prefix("pulse-shell-session")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        std.sys.Fs.write_atomic(temp.join("folder-marker.txt")?, "project-marker-content")?
+        std.sys.Fs.write_atomic(temp.join("terminal-probe.cjs")?, """
+            if (process.argv[2] === 'grid') {
+              const [cols, rows] = process.stdout.getWindowSize();
+              console.log('GRID-' + rows + 'x' + cols);
+            } else {
+              console.log('INT-READY');
+              setTimeout(() => process.exit(98), 30000);
+            }
+            """)?
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        let replies = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        let _ = requests.try_send(ShellRequest { id: 1, action: "open", preference: "System", folder: temp.path().clone() })
+        let _ = requests.try_send(ShellRequest { id: 1, action: "resize", rows: 16, cols: 101 })
+        let prompt = if windows { r"prompt SINUS-TEST$G" } else { "PS1='SINUS-TEST>'" }
+        let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: prompt })
+        let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: "node terminal-probe.cjs grid" })
+        let state_retained = false
+        let cwd_ok = false
+        let size_ok = false
+        let interrupted = false
+        let resumed = false
+        let exit_ok = false
+        let last_output = ""
+        let last_status = ""
+        scope {
+            let job = fork { provide { std.sys.Env.Snapshot } { shell_worker(requests, replies) } }
+            let deadline = std.sys.Clock.now() + 10000000000
+            while std.sys.Clock.now() < deadline {
+                let .Ok(update) = replies.recv_timeout(100000000) else { continue }
+                if !update.closed { last_output = update.text.clone() }
+                if update.text.contains("RESULT-121-OK") { state_retained = true }
+                if update.text.contains("project-marker-content") { cwd_ok = true }
+                if !size_ok && update.text.contains("GRID-16x101") {
+                    size_ok = true
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: "node terminal-probe.cjs wait" })
+                }
+                if !interrupted && update.text.contains("INT-READY") {
+                    interrupted = true
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "interrupt" })
+                }
+                // Console input still belongs to the foreground command until the shell reprints its prompt.
+                if interrupted && !resumed && update.text.contains("INT-READY") && update.text.ends_with("SINUS-TEST>") {
+                    resumed = true
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: if windows { "set PULSE_SESSION_NUMBER=121" } else { "PULSE_SESSION_NUMBER=121" } })
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: if windows { "echo RESULT-%PULSE_SESSION_NUMBER%-OK" } else { r"echo RESULT-${PULSE_SESSION_NUMBER}-OK" } })
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: if windows { "type folder-marker.txt" } else { "cat folder-marker.txt" } })
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: "exit 7" })
+                }
+                if update.closed { last_status = update.text.clone(); exit_ok = update.text.contains("7"); break }
+            }
+            requests.close()
+            replies.close()
+            std.tasks.Task.join_ok(move job)
+        }
+        if !state_retained || !cwd_ok || !exit_ok || !size_ok { std.sys.Stdio.write_out("Last screen: ${last_output}\nExit: ${last_status}\n")? }
+        assert state_retained && cwd_ok && exit_ok && size_ok
+    }
+}
+
+test "shell engine delivers close status when an unread screen fills the queue" {
+    let replies = std.sync.Channel.new<ShellUpdate>(1)
+    defer std.sync.Channel.release(move replies)
+    assert replies.try_send(ShellUpdate { id: 8, text: "old screen" }).is_ok()
+    shell_closed(replies, 8, "Shell closed.")
+    let .Ok(update) = replies.try_recv() else { assert false; return }
+    assert update.closed && update.id == 8 && update.text == "Shell closed."
+}
+
+test "shell engine runs independent side terminal processes until each exits" {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("sinus-side-shells")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let input = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move input)
+        let output = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move output)
+        for id in 1..=2 {
+            let _ = input.try_send(ShellRequest { id, action: "open", preference: "System", folder: dir.path().clone() })
+            let cmd = if pulse_windows() { "set SINUS_TAB=$id" } else { "SINUS_TAB=$id" }
+            let _ = input.try_send(ShellRequest { id, action: "line", input: cmd })
+        }
+        let exits: Vec<u64> = []
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { side_shell_worker(input, output) } }
+            for id in 1..=2 {
+                let cmd = if pulse_windows() { "exit %SINUS_TAB%" } else { r"exit $SINUS_TAB" }
+                let _ = input.try_send(ShellRequest { id, action: "line", input: cmd })
+            }
+            let deadline = std.sys.Clock.now() + 10000000000
+            while std.sys.Clock.now() < deadline && exits.len() < 2 {
+                let .Ok(reply) = output.recv_timeout(100000000) else { continue }
+                if reply.closed && reply.text == "Shell exited with code ${reply.id}." { exits.push(reply.id) }
+            }
+            input.close()
+            output.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        assert exits.contains(1) && exits.contains(2)
+    }
+}
+
+test "shell engine isolates resize and interrupt while closing live foreground children" {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-pty-isolation")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        std.sys.Fs.write_atomic(temp.join("fixture.js")?, """
+            const fs = require('fs');
+            const id = process.argv[2];
+            fs.writeFileSync(id + '.pid', String(process.pid));
+            // A fresh console handle queries the current size even if the outer Node stream cached its dimensions.
+            const grid = () => require('child_process').spawnSync(process.execPath,
+              ['-e', "console.log('GRID-' + process.argv[1] + '-' + process.stdout.getWindowSize().join('x'))", id],
+              { stdio: 'inherit' });
+            process.on('SIGINT', () => console.log('INT-' + id));
+            require('readline').createInterface({ input: process.stdin }).on('line', line => {
+              if (line.trim() === 'grid') grid();
+            });
+            setTimeout(() => process.exit(98), 20000);
+            console.log('READY-' + id + '-界é');
+            """)?
+        let input = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move input)
+        let output = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move output)
+        for id in 1..=2 {
+            let _ = input.try_send(ShellRequest { id, action: "open", preference: "System", folder: temp.path().clone(), rows: 12, cols: 82 })
+            let _ = input.try_send(ShellRequest { id, action: "line", input: "node fixture.js $id" })
+        }
+        let ready: Vec<bool> = [false, false]
+        let screens: Vec<str> = ["", ""]
+        let grids: Vec<bool> = [false, false]
+        let resize_sent = false
+        let interrupt_sent = false
+        let interrupted = false
+        let acknowledged = false
+        let unexpected = false
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { side_shell_worker(input, output) } }
+            let deadline = std.sys.Clock.now() + 10000000000
+            while std.sys.Clock.now() < deadline && !acknowledged && !unexpected {
+                let .Ok(reply) = output.recv_timeout(100000000) else { continue }
+                let id = reply.id
+                if reply.closed || (id != 1 && id != 2) { unexpected = true; break }
+                screens[id - 1] = reply.text.clone()
+                if reply.text.contains("READY-${id}-界é") { ready[id - 1] = true }
+                if ready[0] && ready[1] && !resize_sent {
+                    resize_sent = true
+                    let _ = input.try_send(ShellRequest { id: 1, action: "resize", rows: 18, cols: 101 })
+                    for target in 1..=2 { let _ = input.try_send(ShellRequest { id: target, action: "line", input: "grid" }) }
+                }
+                if id == 1 && reply.text.contains("GRID-1-101x18") { grids[0] = true }
+                if id == 2 && reply.text.contains("GRID-2-82x12") { grids[1] = true }
+                if grids[0] && grids[1] && !interrupt_sent {
+                    interrupt_sent = true
+                    let _ = input.try_send(ShellRequest { id: 1, action: "interrupt" })
+                }
+                if id == 1 && !interrupted && reply.text.contains("INT-1") {
+                    interrupted = true
+                    let _ = input.try_send(ShellRequest { id: 1, action: "close" })
+                    let _ = input.try_send(ShellRequest { id: 2, action: "resize", rows: 20, cols: 99 })
+                    let _ = input.try_send(ShellRequest { id: 2, action: "line", input: "grid" })
+                }
+                if id == 2 && reply.text.contains("INT-2") { unexpected = true }
+                if id == 2 && reply.text.contains("GRID-2-99x20") { acknowledged = true }
+            }
+            input.close()
+            output.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        if !acknowledged || unexpected { std.sys.Stdio.write_out(std.text.join(screens, "\n--- second session ---\n"))? }
+        assert ready == [true, true] && grids == [true, true]
+        assert interrupted && acknowledged && !unexpected
+        for id in 1..=2 {
+            let pid = std.num.parse_u64(std.sys.Fs.read_text(temp.join("${id}.pid")?)?)?
+            assert pid > 0 && pid <= std.sys.PID_MAX
+            // The PTY reaps the shell. Allow the OS to finish retiring its
+            // foreground child's PID after the job or session is terminated.
+            let deadline = std.sys.Clock.now() + 2000000000
+            let gone = loop {
+                match try std.sys.Process.kill(pid, 0) {
+                    .Err(std.os.Errno { code }) => break (code == std.os.ESRCH)
+                    .Ok(_) => {
+                        if std.sys.Clock.now() >= deadline { break false }
+                        std.tasks.fiber_yield()
+                    }
+                }
+            }
+            assert gone
+        }
+    }
+}
+
+test "shell engine resolves Git installation beside its launcher on Windows" {
+    provide { std.sys.MemFs } {
+        if !pulse_windows() { return }
+        let git = "C:\\Program Files\\Git"
+        let launch = "C:\\Program Files\\Git\\git-bash.exe"
+        let bin = "C:\\Program Files\\Git\\bin\\bash.exe"
+        let fallback = "C:\\Program Files\\Git\\usr\\bin\\bash.exe"
+        std.sys.Fs.make_dir_all("$git\\bin")?
+        std.sys.Fs.make_dir_all("$git\\usr\\bin")?
+        std.sys.Fs.write_atomic(launch, "")?
+        assert shell_git_program(launch).is_empty()
+        std.sys.Fs.write_atomic(fallback, "")?
+        assert shell_git_program(launch) == fallback
+        std.sys.Fs.write_atomic(bin, "")?
+        assert shell_git_program(launch) == bin
+    }
+}

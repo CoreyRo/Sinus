@@ -1,0 +1,109 @@
+namespace pulse
+
+pub struct Diagnostic {
+    path: str
+    line: u64
+    column: u64
+    end_line: u64
+    end_column: u64
+    severity: u64
+    message: str
+    source: str
+    original: str = ""
+}
+
+priv fn clear_diagnostics(mut ed: Studio, path: str) {
+    ed.diagnostics = ed.diagnostics.filter { d => !semantic_same_file(d.path, path) }
+}
+
+// Each publication replaces one document's diagnostics, including an empty
+// publication. Validate the array before discarding the preceding report.
+priv fn intel_diagnostics(mut ed: Studio, raw: str) {
+    let stream = std.json.Cursor.new(raw)
+    let .Some(packet) = stream.next_doc() ?? .None else { return }
+    if !stream.at_end() { return }
+    if vscode_field(packet, "method") != "textDocument/publishDiagnostics" { return }
+    let .Ok(params) = try packet.field("params") else { return }
+    let .Some(file) = lsp_file_path(vscode_field(params, "uri")) else { return }
+    let path = dap_editor_path(ed, file)
+    let .Ok(items) = try params.field("diagnostics") else { return }
+    if (items.kind() ?? .Null) != .Array { return }
+    let report: Vec<Diagnostic> = []
+    let retained: u64 = 0
+    for _ in 0..1024 {
+        let .Ok(next) = try items.next_elem() else { return }
+        let .Some(item) = next else { break }
+        let .Ok(range) = try item.field("range") else { continue }
+        let .Ok(start) = try range.field("start") else { continue }
+        let .Ok(end) = try range.field("end") else { continue }
+        let line = start.u64_or("line", std.u64.MAX) ?? std.u64.MAX
+        let column = start.u64_or("character", std.u64.MAX) ?? std.u64.MAX
+        let end_line = end.u64_or("line", std.u64.MAX) ?? std.u64.MAX
+        let end_column = end.u64_or("character", std.u64.MAX) ?? std.u64.MAX
+        if line > 2147483647 || column > 2147483647 || end_line > 2147483647 || end_column > 2147483647 { continue }
+        if end_line < line || end_line == line && end_column < column { continue }
+        let message = project_diagnostics(vscode_field(item, "message")).replace("\r\n", "\n").replace("\r", "\n").replace("\n", " · ")
+        if message.is_empty() { continue }
+        let severity = std.num.clamp(item.u64_or("severity", 1) ?? 1, 1, 4)
+        let source = vscode_field(item, "source")
+        // Code actions may use opaque data, codes and extensions supplied by
+        // the server. Keep whole JSON values only, never a truncated object.
+        let original = ""
+        if (try item.raw()) is .Ok(bytes) {
+            if bytes.len() <= 16384 && retained + bytes.len() <= 1048576 {
+                original = std.text.from_utf8_slice(bytes) ?? ""
+                retained += original.len()
+            }
+        }
+        report.push(Diagnostic { path: path.clone(), line, column, end_line, end_column, severity, original: move original,
+            message: move message, source: source[0..source.floor_char_boundary(std.num.min(80, source.len()))].clone() })
+    }
+    clear_diagnostics(mut ed, path)
+    for d in report {
+        if ed.diagnostics.len() >= 4096 { break }
+        ed.diagnostics.push(d.clone())
+    }
+}
+
+priv fn intel_problem_context(ed: Studio, file: str, row: u64) -> str {
+    let items: Vec<str> = []
+    let size: u64 = 2
+    for d in ed.diagnostics {
+        if row < d.line || row > d.end_line || d.original.is_empty() { continue }
+        // An end position at column zero excludes the last line, except for
+        // a point diagnostic at the beginning of the same line.
+        if row == d.end_line && row > d.line && d.end_column == 0 { continue }
+        if !semantic_same_file(file, d.path) { continue }
+        if size + d.original.len() + items.len() > 65536 { continue }
+        items.push(d.original.clone())
+        size += d.original.len()
+        if items.len() == 32 { break }
+    }
+    let joined = std.text.join(items, ",")
+    "[$joined]"
+}
+
+priv fn diagnostic_label(d: Diagnostic) -> str {
+    let kind = match d.severity { 1 => "Error", 2 => "Warning", 3 => "Information", _ => "Hint" }
+    let source = if d.source.is_empty() { "" } else { " (${d.source})" }
+    "$kind$source  ${d.path}:${d.line + 1}:${d.column + 1}  ${d.message}"
+}
+
+priv fn diagnostic_at(ed: Studio, path: str, line: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..ed.diagnostics.len() {
+        let d = ed.diagnostics[i]
+        if d.line != line || d.path != path { continue }
+        if best is .Some(previous) && ed.diagnostics[previous].severity <= d.severity { continue }
+        best = .Some(i)
+        if d.severity == 1 { break }
+    }
+    best
+}
+
+priv fn jump_diagnostic(mut ed: Studio, index: u64) needs { std.sys.Fs } {
+    if index >= ed.diagnostics.len() { return }
+    let d = ed.diagnostics[index]
+    let location = IntelLocation { file: d.path.clone(), line: d.line, character: d.column }
+    intel_jump(mut ed, location)
+}

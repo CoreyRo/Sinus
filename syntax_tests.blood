@@ -1,0 +1,149 @@
+namespace pulse
+
+test "syntax language fixtures classify specific control words and calls" {
+    for (path, word) in [
+        ("main.blood", "provide"), ("main.cpp", "constexpr"), ("Main.cs", "record"),
+        ("Main.java", "synchronized"), ("main.go", "defer"), ("main.rs", "unsafe"),
+        ("main.py", "match"), ("main.js", "instanceof"), ("main.ts", "satisfies"),
+        ("main.kt", "suspend"), ("main.swift", "guard"), ("main.lua", "local"),
+        ("main.rb", "unless"), ("main.sql", "sElEcT"), ("main.ps1", "ForEach"),
+        ("main.sh", "elif"), ("Dockerfile", "WORKDIR"), ("main.hcl", "resource")
+    ] {
+        let lang = language_for(path)
+        let runs = syntax_runs("$word target(42)", lang.name, lang.comment)
+        assert runs[0].kind == .Keyword && runs[0].end == word.len()
+        assert runs[2].kind == .Function && runs[4].kind == .Number
+    }
+}
+
+test "syntax Rust lifetimes leave references keywords and character literals visible" {
+    let line = "fn take<'a>(key: &'a str) { let c = '界'; } // done"
+    let strings: Vec<str> = []
+    let kinds: Vec<SyntaxKind> = []
+    for run in syntax_runs(line, "Rust", "//") {
+        if run.kind == .String { strings.push(line[run.start..run.end].clone()) }
+        kinds.push(run.kind)
+    }
+    assert strings.len() == 1 && strings[0] == "'界'"
+    assert kinds.contains(.TypeName) && kinds[kinds.len()-1] == .Comment
+}
+
+test "syntax page keeps reverse text selection independent of Find and token boundaries" {
+    let b = source_buffer("main.py", "def café():\n    return 'find' # FIND")
+    let line = b.lines[1].value
+    b.lines[1].select(line.len(), 4)
+    let plain = syntax_page(b, 1, 2)
+    let marked = syntax_page(b, 1, 2, "find")
+    let hits: Vec<SyntaxKind> = []
+    for run in marked[0] {
+        if run.found { hits.push(run.kind) }
+    }
+    assert hits.len() == 2 && hits[0] == .String && hits[1] == .Comment
+    for run in plain[0] { assert !run.found }
+    assert b.lines[1].selection.anchor == line.len() && b.lines[1].selection.caret == 4
+    assert b.lines[1].value == line && !b.dirty
+}
+
+test "syntax catalog keeps UTF8 spans and declared line comments across file types" {
+    let files = "blood c cpp cs fs vb vbs m mm swift java kt scala groovy rs go zig d nim dart py pyx rb php pl lua gd r matlab jl f90 hs ex erl clj lisp ml sol asm cu glsl hlsl shader wgsl js jsx ts tsx coffee html vue svelte astro razor css scss sass less md rst tex json jsonc json5 yaml toml xml sln ini properties csv tsv sql graphql proto sh ps1 bat mk cmake bzl tf nix diff"
+    let paths: Vec<str> = ["Dockerfile", ".env", ".gitignore", ".gitconfig", ".gitattributes"]
+    for ext in files.split(" ") { paths.push("sample.$ext") }
+    for path in paths {
+        let language = language_for(path)
+        assert language.name != "Plain Text"
+        let line = "mé = 42 + \"猫\""
+        let end: u64 = 0
+        for run in syntax_runs(line, language.name, language.comment) {
+            assert run.start == end && run.end > run.start && run.end <= line.len()
+            assert line.is_char_boundary(run.start) && line.is_char_boundary(run.end)
+            end = run.end
+        }
+        assert end == line.len()
+        if !language.comment.is_empty() {
+            let note = "${language.comment} 42 '猫'"
+            let runs = syntax_runs(note, language.name, language.comment)
+            assert runs.len() == 1 && runs[0].kind == .Comment && runs[0].end == note.len()
+        }
+    }
+}
+
+test "syntax find decoration preserves the unmatched portions of a token" {
+    let line = "let result = \"before HIT after\""
+    let marked = syntax_mark_find(line, "hit", syntax_runs(line, "Blood", "//"))
+    let count: u64 = 0
+    for run in marked {
+        if run.kind == .String {
+            count += 1
+            assert run.found == (line[run.start..run.end] == "HIT")
+        }
+    }
+    assert count == 3
+}
+
+test "syntax colors identifiers literals and punctuation with lossless UTF8 spans" {
+    let line = "fn läng() = \"hi // yo\" + 4.5 // done"
+    let runs = syntax_runs(line, "Blood", "//")
+    let joined = ""
+    let kinds: Vec<SyntaxKind> = []
+    for run in runs {
+        joined = "$joined${line[run.start..run.end]}"
+        kinds.push(run.kind)
+    }
+    assert joined == line
+    assert kinds.contains(.Keyword) && kinds.contains(.Function) && kinds.contains(.String)
+    assert kinds.contains(.Number) && kinds.contains(.Comment) && kinds.contains(.Operator)
+    assert syntax_runs("SELECT", "SQL", "--")[0].kind == .Keyword
+    assert syntax_runs("let words", "Plain Text", "")[0].kind == .Plain
+    assert syntax_runs("unsafe", "Rust", "//")[0].kind == .Keyword
+    assert syntax_runs("# test", "Python", "#")[0].kind == .Comment
+}
+
+test "syntax bounds scene nodes and scans overflow for the next line" {
+    let line = ""
+    for i in 0..100 { line = "${line}let x = $i " }
+    line.push("/*")
+    let state = SyntaxState {}
+    let rules = syntax_rules("Rust", "//")
+    let runs = syntax_scan(line, rules, mut state, true)
+    assert runs.len() <= 128 && runs[runs.len()-1].end == line.len()
+    assert state.depth == 1
+    assert syntax_runs("", "Blood", "//").is_empty()
+}
+
+test "syntax restores block and raw string states when a page starts in their middle" {
+    let source = "let a = 1\n"
+    for i in 1..99 { source.push("// header\n") }
+    source.push("/* open\n nested /* x */ still comment */ fn go()\n")
+    let b = Buffer { path: "unit.rs", name: "unit.rs", original: "", lines: source_lines(source) }
+    let page = syntax_page(b, 100, 101)
+    assert page.len() == 1 && page[0][0].kind == .Comment
+    assert page[0][0].end == 32 && page[0][2].kind == .Keyword
+    let py = Buffer { path: "code.py", name: "code.py", original: "", lines: source_lines("x = '''start\n# string\nend''' # comment") }
+    let strings = syntax_page(py, 1, 3)
+    assert strings[0][0].kind == .String && strings[1][0].end == 6
+    assert strings[1][2].kind == .Comment
+}
+
+test "syntax distinguishes markup config and documentation structures" {
+    assert syntax_runs("\"name\": 0xFA", "JSON5", "//")[0].kind == .Property
+    assert syntax_runs("<span class=\"x\">", "HTML", "")[1].kind == .TypeName
+    assert syntax_runs("[build]", "TOML", "#")[0].kind == .Heading
+    assert syntax_runs("# Title", "Markdown", "")[0].kind == .Heading
+    assert syntax_runs("+added", "Diff", "")[0].kind == .Added
+    assert syntax_runs("FROM base", "Dockerfile", "#")[0].kind == .Keyword
+    assert syntax_runs("Rem comment", "Batch", "REM")[0].kind == .Comment
+    assert syntax_runs("0xff + 1.2e-3", "Python", "#")[0].end == 4
+}
+
+test "syntax carries raw delimiters and ignores embedded fence text" {
+    let rust = Buffer { path: "source.rs", name: "", original: "", lines: source_lines("let s = r##\"line\n\"# /* text\nend\"##;") }
+    let raw = syntax_page(rust, 1, 3)
+    assert raw[0].len() == 1 && raw[0][0].kind == .String
+    assert raw[1][0].end == 6 && raw[1][1].kind == .Operator
+    let md = Buffer { path: "docs.md", name: "", original: "", lines: source_lines("````text\ninline ```` delimiter\n```\n````\n# Heading") }
+    let fenced = syntax_page(md, 2, 5)
+    assert fenced[0][0].kind == .String && fenced[2][0].kind == .Heading
+    let ps = Buffer { path: "cmd.ps1", name: "", original: "", lines: source_lines("@'\n# literal\n'@\n# comment") }
+    let strings = syntax_page(ps, 1, 4)
+    assert strings[0][0].kind == .String && strings[2][0].kind == .Comment
+}

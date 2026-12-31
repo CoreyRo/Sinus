@@ -1,0 +1,108 @@
+namespace pulse
+
+priv fn side_shell_active(side: SidePanel) -> bool {
+    for tab in side.tabs { if tab.terminal.active { return true } }
+    false
+}
+
+priv fn side_terminal_room(s: State, tab: SideTab) -> u64 {
+    for i in 0..s.history.rooms.len() { if s.history.rooms[i].id == tab.terminal_room { return i } }
+    s.current
+}
+
+priv fn side_shell_start(mut s: State, requests: std.sync.Channel<ShellRequest>) {
+    let i = s.side.active
+    let old = s.side.tabs[i].terminal
+    let id = s.side.next_terminal
+    let folder = if old.id == 0 { s.history.rooms[side_terminal_room(s, s.side.tabs[i])].workspace.clone() } else { old.folder.clone() }
+    let preference = s.history.preferences.shell.clone()
+    let (rows, cols) = shell_layout_grid(s, true, "")
+    if requests.try_send(ShellRequest { id, action: "open", folder: folder.clone(), preference: preference.clone(), rows, cols }).is_err() {
+        s.side.tabs[i].terminal.status = "Could not start the terminal."
+        return
+    }
+    if old.id != 0 { let _ = requests.try_send(ShellRequest { id: old.id, action: "close" }) }
+    s.side.next_terminal += 1
+    s.side.tabs[i].terminal = ShellState { id, open: true, active: true, folder: move folder, preference: move preference, rows, cols }
+}
+
+priv fn side_shell_poll(mut s: State, requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>) {
+    for _ in 0..128 {
+        let .Ok(reply) = replies.try_recv() else { break }
+        for tab in mut s.side.tabs {
+            if tab.terminal.id == reply.id {
+                shell_receive(mut tab.terminal, reply)
+                if reply.closed { let _ = requests.try_send(ShellRequest { id: reply.id, action: "close" }) }
+                break
+            }
+        }
+    }
+    let i = s.side.active
+    if !s.studio.open && i < s.side.tabs.len() && s.side.tabs[i].terminal.active {
+        let (rows, cols) = shell_layout_grid(s, true, s.side.tabs[i].terminal.status)
+        shell_resize_grid(mut s.side.tabs[i].terminal, requests, rows, cols)
+    }
+}
+
+priv linear struct SideShellJob {
+    id: u64
+    input: std.sync.Sink<ShellRequest>
+    task: std.tasks.Task<(), std.tasks.NoError>
+}
+
+priv fn side_shell_stop(move job: SideShellJob) needs { std.tasks.Tasks } {
+    let SideShellJob { input, task, .. } = move job
+    input.close()
+    std.tasks.Task.join_ok(move task)
+    std.sync.Sink.release(move input)
+}
+
+priv fn side_shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>)
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, pty.PtySys, std.os.Libc } {
+    let ready = std.sync.Channel.unbounded<std.sync.Sink<ShellRequest>>()
+    defer std.sync.Channel.close_drain(move ready, |move input: std.sync.Sink<ShellRequest>| { std.sync.Sink.release(move input) })
+    scope {
+        let jobs = Vec.new_linear<SideShellJob>()
+        while !requests.is_closed() {
+            let .Ok(request) = try requests.recv() else { break }
+            if request.action == "open" {
+                let id = request.id
+                let task = fork {
+                    let input = std.sync.Channel.unbounded<ShellRequest>()
+                    defer std.sync.Channel.release(move input)
+                    match move ready.send(input.sink()) {
+                        .Ok(_) => { provide { std.sys.Env.Snapshot } { shell_worker(input, replies) } }
+                        .Err(.Full { item }) => std.sync.Sink.release(move item)
+                        .Err(.Closed { item }) => std.sync.Sink.release(move item)
+                    }
+                }
+                let .Ok(input) = try ready.recv() else {
+                    std.tasks.Task.join_ok(move task)
+                    break
+                }
+                let _ = input.try_send(move request)
+                jobs.push_linear(SideShellJob { id, input: move input, task: move task })
+            } else if request.action == "close" {
+                let keep = Vec.new_linear<SideShellJob>()
+                while !jobs.is_empty_linear() {
+                    let .Ok(job) = try jobs.pop_linear() else { break }
+                    if job.id == request.id { side_shell_stop(move job) }
+                    else { keep.push_linear(move job) }
+                }
+                while !keep.is_empty_linear() {
+                    let .Ok(job) = try keep.pop_linear() else { break }
+                    jobs.push_linear(move job)
+                }
+                Vec.drain_with(move keep, |move job: SideShellJob| { side_shell_stop(move job) })
+            } else {
+                for job in jobs.view_linear() {
+                    if job.id == request.id {
+                        let _ = job.input.try_send(move request)
+                        break
+                    }
+                }
+            }
+        }
+        Vec.drain_with(move jobs, |move job: SideShellJob| { side_shell_stop(move job) })
+    }
+}

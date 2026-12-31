@@ -1,0 +1,141 @@
+namespace pulse
+
+priv fn review_project_change(mut s: State, move change: ExtensionChange) needs { std.sys.Fs } {
+    let action = ExtensionAction { room: s.history.rooms[s.current].id, revision: s.lib.project_revision, change: move change }
+    extension_update(mut s, move action)
+}
+
+test "registration comparison keeps one bounded original per file and rejects unrelated byte changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/.claude")?
+        let path = "/app/.claude/settings.json"
+        let raw = r#"{"enabledPlugins":{"one":true,"two":false},"other":"fixture-private"}"#
+        std.sys.Fs.write_atomic(path, raw)?
+        let s = State { skills_open: true, lib: Library { kind: "Project" }, path: "", history: History { rooms: [Room { id: 1, workspace: "/app" }] } }
+        review_project_change(mut s, .Scan)
+        assert s.lib.project.registration_originals.len() == 1 && s.lib.project.registrations.len() == 2
+        assert !std.json.encode(s.history).contains("fixture-private") && !s.lib.project.notice.contains("fixture-private")
+        review_project_change(mut s, .Review(0))
+        review_project_change(mut s, .Toggle)
+        review_project_change(mut s, .Review(1))
+        review_project_change(mut s, .Toggle)
+        let expected = r#"{"enabledPlugins":{"one":false,"two":true},"other":"fixture-private"}"#
+        assert std.sys.Fs.read_text(path)? == expected
+        review_project_change(mut s, .Review(0))
+        std.sys.Fs.write_atomic(path, "$expected ")?
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text(path)? == "$expected "
+        assert !s.lib.project.notice.contains("fixture-private")
+    }
+}
+
+test "extension manager imports reviewed skill text for the selected thread project and agents" {
+    provide { std.sys.MemFs } {
+        let s = State { skills_open: true, lib: Library { kind: "Project" }, history: History { rooms: [Room { id: 8, workspace: "/app", enabled: ["Claude", "Codex"] }] }, path: "" }
+        let source = ".agents/skills/review/SKILL.md"
+        std.sys.Fs.make_dir_all("/app/.agents/skills/review")?
+        std.sys.Fs.write_atomic("/app/$source", "Review existing tests.")?
+        review_project_change(mut s, .Scan)
+        assert s.lib.project.paths == [source.clone()]
+        review_project_change(mut s, .Preview(source.clone()))
+        assert s.history.rooms[0].local_skill.body.is_empty()
+        review_project_change(mut s, .Recipient("Codex"))
+        std.sys.Fs.write_atomic("/app/$source", "Changed after review.")?
+        review_project_change(mut s, .Attach)
+        assert thread_skill_prompt(s.history.rooms[0], "Claude").contains("Review existing tests.")
+        assert thread_skill_prompt(s.history.rooms[0], "Codex").is_empty()
+        s.history.rooms[0].workspace = "/other"
+        assert thread_skill_prompt(s.history.rooms[0], "Claude").is_empty()
+        review_project_change(mut s, .Preview("../app/.agents/skills/review/SKILL.md"))
+        assert s.lib.project.preview.body.is_empty()
+    }
+}
+
+test "extension manager changes one reviewed native registration and preserves unrelated JSON" {
+    provide { std.sys.MemFs } {
+        let s = State { skills_open: true, lib: Library { kind: "Project" }, history: History { rooms: [Room { id: 8, workspace: "/app" }] }, path: "" }
+        std.sys.Fs.make_dir_all("/app/.claude")?
+        let config = "{ \"enabledPlugins\": { \"tools@demo\" : true }, \"keep\" : true }"
+        std.sys.Fs.write_atomic("/app/.claude/settings.json", config)?
+        std.sys.Fs.write_atomic("/app/opencode.json", r#"{"mcp":{"docs":{"enabled":false,"type":"local"}}}"#)?
+        review_project_change(mut s, .Scan)
+        assert s.lib.project.registrations.len() == 2
+        assert registration_edit(r#"{"enabledPlugins":{"tools@demo":"🚀"}}"#, s.lib.project.registrations[0]) is .None
+        review_project_change(mut s, .Review(0))
+        review_project_change(mut s, .Cancel)
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text("/app/.claude/settings.json")? == config
+        review_project_change(mut s, .Review(0))
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text("/app/.claude/settings.json")? == "{ \"enabledPlugins\": { \"tools@demo\" : false }, \"keep\" : true }"
+        review_project_change(mut s, .Review(1))
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text("/app/opencode.json")? == r#"{"mcp":{"docs":{"enabled":true,"type":"local"}}}"#
+        assert registration_edit(r#"{"mcp":{"docs":{"enabled":true,"enabled":true}}}"#, s.lib.project.registrations[1]) is .None
+    }
+}
+
+test "extension manager expires pending approvals after agent project or config changes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app")?
+        std.sys.Fs.write_atomic("/app/SKILL.md", "Reviewed")?
+        let s = State { skills_open: true, lib: Library { kind: "Project" }, path: "", history: History { rooms: [Room { id: 9, workspace: "/app", enabled: ["Claude"] }] } }
+        std.sys.Fs.write_atomic("/app/opencode.json", r#"{"mcp":{"docs":{"enabled":false,"command":["A"]}}}"#)?
+        review_project_change(mut s, .Scan)
+        review_project_change(mut s, .Preview("SKILL.md"))
+        s.history.rooms[0].enabled.push("Codex")
+        review_project_change(mut s, .Attach)
+        assert s.history.rooms[0].skill.is_empty()
+        review_project_change(mut s, .Review(0))
+        let changed = r#"{"mcp":{"docs":{"enabled":false,"command":["B"]}}}"#
+        std.sys.Fs.write_atomic("/app/opencode.json", changed)?
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text("/app/opencode.json")? == changed
+        review_project_change(mut s, .Preview("SKILL.md"))
+        s.history.rooms[0].workspace = "/other"
+        review_project_change(mut s, .Attach)
+        assert s.history.rooms[0].skill.is_empty()
+    }
+}
+
+test "project extension consent binds stale actions to their exact project review and recipients" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "", skills_open: true, lib: Library { kind: "Project" },
+            history: History { rooms: [Room { id: 8, workspace: "/app", enabled: ["Claude", "Codex"] }] } }
+        std.sys.Fs.make_dir_all("/app/.claude")?
+        let path = "/app/.claude/settings.json"
+        let raw = r#"{"enabledPlugins":{"a":false,"b":false}}"#
+        std.sys.Fs.write_atomic(path, raw)?
+        std.sys.Fs.write_atomic("/app/SKILL.md", "Reviewed instructions.")?
+        review_project_change(mut s, .Scan)
+        review_project_change(mut s, .Review(0))
+        let first = ExtensionAction { room: 8, revision: s.lib.project_revision, change: .Toggle }
+        review_project_change(mut s, .Cancel)
+        review_project_change(mut s, .Review(1))
+        extension_update(mut s, move first)
+        assert std.sys.Fs.read_text(path)? == raw
+        assert s.lib.project.pending == .Some(1)
+        s.skills_open = false
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text(path)? == raw
+        s.skills_open = true
+        review_project_change(mut s, .Toggle)
+        assert std.sys.Fs.read_text(path)? == r#"{"enabledPlugins":{"a":false,"b":true}}"#
+        review_project_change(mut s, .Preview("SKILL.md"))
+        let old_attach = ExtensionAction { room: 8, revision: s.lib.project_revision, change: .Attach }
+        review_project_change(mut s, .Recipient("Codex"))
+        extension_update(mut s, move old_attach)
+        assert s.history.rooms[0].local_skill.path.is_empty()
+        s.settings = true
+        review_project_change(mut s, .Attach)
+        assert s.history.rooms[0].local_skill.path.is_empty()
+        s.settings = false
+        review_project_change(mut s, .Attach)
+        assert thread_skill_prompt(s.history.rooms[0], "Claude").contains("Reviewed instructions.")
+        assert thread_skill_prompt(s.history.rooms[0], "Codex").is_empty()
+        extension_update(mut s, ExtensionAction { room: 9, revision: s.lib.project_revision, change: .Detach })
+        assert s.history.rooms[0].local_skill.path == "SKILL.md"
+        review_project_change(mut s, .Detach)
+        assert s.history.rooms[0].local_skill.path.is_empty()
+    }
+}

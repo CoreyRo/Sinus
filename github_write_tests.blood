@@ -1,0 +1,297 @@
+namespace pulse
+
+test "GitHub pull request creation rejects compare syntax before preflight" {
+    let draft = GitHubWriteRequest { action: "Create", kind: "pr", repo: "team/app", title: "Example", head: "topic/sub", base: "main" }
+    assert !github_write_args(draft).is_empty()
+    for invalid in ["release...other", "topic~1", "reminder@{1}", "feature^", "bad name", "main\tunsafe", "team:fork"] {
+        draft.head = invalid.clone()
+        assert github_write_args(draft).is_empty()
+        draft.head = "topic/sub"
+        draft.base = invalid.clone()
+        assert github_write_args(draft).is_empty()
+        draft.base = "main"
+    }
+}
+
+test "GitHub writes bind repository and branches and send the body through stdin" {
+    let r = GitHubWriteRequest { kind: "pr", action: "Create", repo: "Team/Project", title: "--draft", body: "line one\n$(literal)", head: "topic/x", base: "main" }
+    let args = github_write_args(r)
+    assert args == ["pr", "create", "--repo", "github.com/Team/Project", "--title", "--draft", "--head", "topic/x", "--base", "main", "--body-file", "-"]
+    assert !args.contains(r.body)
+    assert github_write_target(r).contains("github.com/Team/Project")
+    r.kind = "issue"
+    assert github_write_args(r) == ["issue", "create", "--repo", "github.com/Team/Project", "--title", "--draft", "--body-file", "-"]
+}
+
+test "GitHub writes reject invalid destinations and unsupported mutations" {
+    let r = GitHubWriteRequest { kind: "pr", action: "Close", repo: "a/b", number: "4" }
+    for repo in ["", "-R/a", "a/..", "a/b/c", "https://other.host/a/b", "a/b\n"] {
+        r.repo = repo.clone()
+        assert github_write_args(r).is_empty()
+    }
+    r.repo = "a/b"
+    for number in ["", "0", "-2", "01", "https://github.com/other/repo/pull/12"] {
+        r.number = number.clone()
+        assert github_write_args(r).is_empty()
+    }
+    r.number = "4"
+    r.action = "merge"
+    assert github_write_args(r).is_empty()
+}
+
+test "GitHub write commands cover both ticket types and three review decisions" {
+    let r = GitHubWriteRequest { repo: "a/b", number: "42", body: "review" }
+    for kind in ["pr", "issue"] {
+        r.kind = kind.clone()
+        for action in ["Comment", "Close", "Reopen"] {
+            r.action = action.clone()
+            let args = github_write_args(r)
+            assert args[0] == kind && args[1] == std.text.ascii_lower_str(action) && args[2] == "42"
+        }
+    }
+    r.kind = "pr"
+    r.head = "a".repeat(40)
+    let flags = ["APPROVE", "REQUEST_CHANGES", "COMMENT"]
+    let actions = ["Approve", "Request changes", "Review comment"]
+    for i in 0..actions.len() {
+        r.action = actions[i].clone()
+        assert github_write_input(r).contains(flags[i])
+        assert github_write_args(r).contains("repos/a/b/pulls/42/reviews")
+    }
+    assert github_write_outcome(.Code { code: 4 }, r).contains("gh auth login")
+    assert github_write_outcome(.Code { code: 0 }, r).contains("pull request #42")
+}
+
+test "GitHub writes require preview of the final destination and queue exactly once" {
+    let s = layout_fixture()
+    s.panel = "GitHub"
+    s.repo_category = "Issues"
+    s.gh = "mock-gh"
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    github_write_event(mut s, .Begin("Create", 0), jobs)
+    github_write_event(mut s, .Field("repo", "team/one"), jobs)
+    github_write_event(mut s, .Field("title", "Create me"), jobs)
+    github_write_event(mut s, .Confirm, jobs)
+    assert jobs.try_recv().is_err()
+    github_write_event(mut s, .Preview, jobs)
+    assert s.github_write.preview
+    github_write_event(mut s, .Field("repo", "team/two"), jobs)
+    github_write_event(mut s, .Confirm, jobs)
+    assert jobs.try_recv().is_err()
+    github_write_event(mut s, .Preview, jobs)
+    github_write_event(mut s, .Confirm, jobs)
+    github_write_event(mut s, .Confirm, jobs)
+    let queued = jobs.try_recv()?
+    assert queued.turn.agent == "GitHub write" && queued.turn.workspace == repository_root(s)
+    assert queued.github_write.repo == "team/two" && queued.github_write.title == "Create me"
+    assert jobs.try_recv().is_err()
+    s.history.rooms[0].workspace = "different"
+    s.studio.root = "different"
+    github_write_accept(mut s, Entry { author: "GitHub write", target: queued.turn.workspace.clone(), text: "Completed: original project", demo: false })
+    assert !s.scanning.contains("GitHub write") && s.github_write.root != repository_root(s)
+    assert s.github_write.draft.action.is_empty() && s.github_write.status == "Completed: original project"
+    s.studio.root = queued.turn.workspace.clone()
+    s.history.rooms[0].workspace = queued.turn.workspace.clone()
+    github_write_event(mut s, .Confirm, jobs)
+    assert jobs.try_recv().is_err()
+}
+
+test "GitHub writes bind selection to the returned number and repository" {
+    let s = layout_fixture()
+    s.panel = "GitHub"
+    s.repo_category = "Pull requests"
+    s.repo_root = repository_root(s)
+    s.repo = github_parse("Pull requests", r#"[{"number":12,"title":"Ticket #20 is not a destination","url":"https://github.com/team/app/pull/12","updatedAt":"today"}]"#)
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    github_write_event(mut s, .Begin("Approve", 1), jobs)
+    assert s.github_write.draft.action.is_empty()
+    s.repo.rows[0].head = "a".repeat(40)
+    s.repo.rows[0].base = "b".repeat(40)
+    let patch = GitHubRead { kind: "Patch", repo: "team/app", number: "12", head: "a".repeat(40), base: "b".repeat(40) }
+    github_read_accept(mut s, GitHubResult { read: patch.clone(), loaded: true, content: "reviewed lines" })
+    github_write_event(mut s, .Begin("Approve", 1), jobs)
+    assert s.github_write.draft.repo == "team/app" && s.github_write.draft.number == "12"
+    github_write_event(mut s, .Preview, jobs)
+    github_write_event(mut s, .Cancel, jobs)
+    github_write_event(mut s, .Confirm, jobs)
+    assert jobs.try_recv().is_err()
+}
+
+
+test "GitHub write worker delivers the reviewed body to an offline CLI double" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-github-cli")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let script = temp.join("issue")?
+        std.sys.Fs.write_atomic(script, "const fs=require('node:fs');fs.writeFileSync('body.txt',fs.readFileSync(0));fs.writeFileSync('args.json',JSON.stringify(process.argv.slice(2)));")?
+        let draft = GitHubWriteRequest { kind: "issue", action: "Comment", repo: "unit/project", number: "3", body: "literal $(command)\n✓ and --flags" }
+        let status = github_write_run(node, temp.path(), draft, github_env())
+        assert status.contains("Completed:")
+        assert std.sys.Fs.read_text(temp.join("body.txt")?)? == draft.body
+        let captured = std.json.decode<Vec<str>>(std.sys.Fs.read_text(temp.join("args.json")?)?)?
+        assert captured == ["comment", "3", "--repo", "github.com/unit/project", "--body-file", "-"]
+        std.sys.Fs.write_atomic(script, "process.exitCode=4;process.stdin.resume()")?
+        assert github_write_run(node, temp.path(), draft, github_env()).contains("gh auth login")
+    }
+}
+
+test "GitHub merge inline review and run controls bind the reviewed target" {
+    let head = "b".repeat(40)
+    let r = GitHubWriteRequest { action: "Merge", kind: "pr", repo: "a/b", number: "8", head: head.clone() }
+    assert github_write_args(r) == ["pr", "merge", "8", "--repo", "github.com/a/b", "--merge", "--match-head-commit", head.clone()]
+    r.action = "Inline comment"
+    r.body = "a \"quoted\" comment"
+    r.path = "folder/name.ext"
+    r.line = "4"
+    assert github_write_args(r) == ["api", "--hostname", "github.com", "--method", "POST", "repos/a/b/pulls/8/comments", "--input", "-"]
+    assert github_write_input(r).contains("\"line\":4,\"side\":\"RIGHT\"")
+    assert github_write_input(r).contains(std.json.encode(r.body))
+    r.line = "0"
+    assert github_write_args(r).is_empty()
+    r.action = "Merge"
+    r.head = "short"
+    assert github_write_args(r).is_empty()
+    r.kind = "run"
+    r.action = "Cancel run"
+    assert github_write_args(r) == ["run", "cancel", "8", "--repo", "github.com/a/b"]
+    r.action = "Rerun"
+    assert github_write_args(r)[1] == "rerun"
+}
+
+test "GitHub patch reads address immutable compare references and run logs use database id" {
+    let read = GitHubRead { kind: "Patch", repo: "team/app", number: "19", base: "a".repeat(40), head: "b".repeat(40) }
+    let args = github_read_args("Pull requests", read)
+    assert args.contains("repos/team/app/compare/${read.base}...${read.head}")
+    read.kind = "Logs"
+    assert github_read_args("Pull requests", read).is_empty()
+    assert github_read_args("Actions", read) == ["run", "view", "19", "--repo", "github.com/team/app", "--log"]
+    read.number = "0"
+    assert github_read_args("Actions", read).is_empty()
+}
+
+test "GitHub pull request creation requires named published branches and skips pushing" {
+    let r = GitHubWriteRequest { action: "Create", kind: "pr", repo: "team/private", title: "Draft", base: "main" }
+    assert github_write_args(r).is_empty()
+    r.head = "main"
+    assert github_write_args(r).is_empty()
+    r.head = "topic"
+    assert github_write_args(r).contains("--head") && github_write_args(r).contains("topic")
+    assert !github_write_outcome(.Code { code: 1 }, r).starts_with("Completed")
+}
+
+test "GitHub offline safety fixture blocks stale reviews and merges before any mutation" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-gh-stale")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let probe = temp.join("pr")?
+        let reviewed = "a".repeat(40)
+        let latest = "b".repeat(40)
+        let draft = GitHubWriteRequest { kind: "pr", repo: "mock/private", number: "13", action: "Approve", head: reviewed.clone(), body: "Reviewed" }
+        let mock = r#"const fs=require('fs');const a=process.argv.slice(2);if(a[0]==='view'&&a[1]==='13'&&a.includes('github.com/mock/private')){console.log(fs.readFileSync('head','utf8'))}else{fs.writeFileSync('mutation',JSON.stringify(a));}"#
+        std.sys.Fs.write_atomic(probe, mock)?
+        std.sys.Fs.write_atomic(temp.join("api")?, r#"const fs=require('fs');fs.writeFileSync('mutation',fs.readFileSync(0));"#)?
+        std.sys.Fs.write_atomic(temp.join("head")?, latest)?
+        for op in ["Approve", "Review comment", "Merge"] {
+            draft.action = op.clone()
+            assert github_write_run(node, temp.path(), draft, github_env()).contains("head changed")
+            assert !std.sys.Fs.exists(temp.join("mutation")?)?
+        }
+        std.sys.Fs.write_atomic(temp.join("head")?, reviewed)?
+        draft.action = "Approve"
+        assert github_write_run(node, temp.path(), draft, github_env()).starts_with("Completed")
+        let sent = std.sys.Fs.read_text(temp.join("mutation")?)?
+        assert sent.contains(std.json.encode(reviewed)) && sent.contains("APPROVE")
+        // The remote can advance after the probe. Keep the server-side merge
+        // condition on the mutating request and preserve the failure outcome.
+        std.sys.Fs.write_atomic(probe, mock.replace("fs.writeFileSync('mutation',JSON.stringify(a));", "fs.writeFileSync('mutation',JSON.stringify(a));process.exitCode=1;"))?
+        draft.action = "Merge"
+        assert github_write_run(node, temp.path(), draft, github_env()).contains("current patch")
+        let args = std.json.decode<Vec<str>>(std.sys.Fs.read_text(temp.join("mutation")?)?)?
+        assert args == ["merge", "13", "--repo", "github.com/mock/private", "--merge", "--match-head-commit", reviewed.clone()]
+    }
+}
+
+test "GitHub offline safety fixture checks published branches and expired authentication" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-gh-published")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let api = temp.join("api")?
+        let pr = temp.join("pr")?
+        let draft = GitHubWriteRequest { kind: "pr", action: "Create", repo: "mock/private", title: "A change", head: "topic/one", base: "main", body: "Review this" }
+        std.sys.Fs.write_atomic(pr, r#"const fs=require('fs');fs.writeFileSync('created',fs.readFileSync(0));"#)?
+        std.sys.Fs.write_atomic(api, "console.error('unknown branch; secret-fixture HTTP 404');process.exitCode=1")?
+        let missing = github_write_run(node, temp.path(), draft, github_env())
+        assert missing.contains("published branches") && !missing.contains("secret-fixture") && !std.sys.Fs.exists(temp.join("created")?)?
+        std.sys.Fs.write_atomic(api, "console.error('HTTP 401 secret-fixture');process.exitCode=1")?
+        let expired = github_write_run(node, temp.path(), draft, github_env())
+        assert expired.contains("gh auth login") && !expired.contains("secret-fixture") && !std.sys.Fs.exists(temp.join("created")?)?
+        std.sys.Fs.write_atomic(api, r#"if(process.argv.includes('repos/mock/private/compare/main...topic%2Fone'))console.log('ahead');else process.exitCode=1;"#)?
+        assert github_write_run(node, temp.path(), draft, github_env()).starts_with("Completed")
+        assert std.sys.Fs.read_text(temp.join("created")?)? == draft.body
+        std.sys.Fs.write_atomic(pr, "process.stdin.resume();console.error('secret-fixture HTTP 401');process.exitCode=1")?
+        let late = github_write_run(node, temp.path(), draft, github_env())
+        assert late.contains("gh auth login") && !late.contains("secret-fixture")
+    }
+}
+
+test "GitHub offline safety fixture requires final confirmation for a pinned merge and run cancellation" {
+    let s = layout_fixture()
+    s.panel = "GitHub"
+    s.repo_root = repository_root(s)
+    s.gh = "fixture-gh"
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    for category in ["Pull requests", "Actions"] {
+        let pr = category == "Pull requests"
+        let number = if pr { "4" } else { "321" }
+        let action = if pr { "Merge" } else { "Cancel run" }
+        let head = "a".repeat(40)
+        let row = GitHubRow { title: "Selected", run_status: "in_progress", number: number.clone(), head: head.clone(), base: "b".repeat(40), url: if pr { "https://github.com/test/private/pull/4" } else { "https://github.com/test/private/actions/runs/321" } }
+        s.repo_category = category.clone()
+        s.repo = GitHubResult { rows: [row.clone()], read: GitHubRead { kind: "Patch", repo: "test/private", number: number.clone(), head: head.clone(), base: row.base.clone() }, loaded: pr }
+        github_write_event(mut s, .Begin(action.clone(), 1), jobs)
+        github_write_event(mut s, .Confirm, jobs)
+        assert jobs.try_recv().is_err()
+        github_write_event(mut s, .Preview, jobs)
+        assert s.github_write.preview && jobs.try_recv().is_err()
+        github_write_event(mut s, .Confirm, jobs)
+        github_write_event(mut s, .Confirm, jobs)
+        let queued = jobs.try_recv()?
+        assert queued.github_write.action == action && queued.github_write.number == number && queued.github_write.repo == "test/private"
+        if pr { assert queued.github_write.head == head }
+        assert jobs.try_recv().is_err()
+        github_write_accept(mut s, Entry { author: "GitHub write", target: s.repo_root.clone(), text: "Completed: fixture", demo: false })
+    }
+}
+
+test "GitHub workflow requests recheck run status and report asynchronous acceptance" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-gh-run-state")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let script = temp.join("run")?
+        let state = temp.join("status")?
+        let calls = temp.join("calls")?
+        std.sys.Fs.write_atomic(script, r#"const fs=require('node:fs');const [op,id,flag,repo,...rest]=process.argv.slice(2);if(id!=='524'||flag!=='--repo'||repo!=='github.com/unit/private')process.exit(1);if(op==='view'&&rest.join(' ')==='--json status --jq .status')console.log(fs.readFileSync('status','utf8'));else if(op==='cancel')fs.writeFileSync('calls',op);else if(op==='rerun'){console.error('HTTP 403 secret-fixture');process.exitCode=1;}else process.exit(1);"#)?
+        let r = GitHubWriteRequest { kind: "run", action: "Cancel run", number: "524", repo: "unit/private" }
+        for status in ["completed", "unrecognized"] {
+            std.sys.Fs.write_atomic(state, status)?
+            assert github_write_run(node, temp.path(), r, []).contains("no longer supports")
+            assert !std.sys.Fs.exists(calls)?
+        }
+        for status in ["queued", "requested", "waiting", "pending", "in_progress"] { assert github_run_actions(status) == ["Cancel run"] }
+        std.sys.Fs.write_atomic(state, "in_progress")?
+        assert github_write_run(node, temp.path(), r, []).starts_with("Requested:")
+        assert std.sys.Fs.read_text(calls)? == "cancel"
+        r.action = "Rerun"
+        assert github_write_run(node, temp.path(), r, []).contains("no longer supports")
+        std.sys.Fs.write_atomic(state, "completed")?
+        let denied = github_write_run(node, temp.path(), r, [])
+        assert denied.contains("Actions write permission") && !denied.contains("secret-fixture")
+    }
+}

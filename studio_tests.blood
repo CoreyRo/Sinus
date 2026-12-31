@@ -1,0 +1,47 @@
+namespace pulse
+
+test "editor preserves blank lines and trailing CRLF through split join and paste" {
+    let b = source_buffer("test.blood", "éxy\r\n\r\n")
+    assert b.lines.len() == 3
+    assert buffer_text(b) == b.original
+    b.lines[0].select(2, 2)
+    let cmds = ui.Cmds.new<Event>()
+    edit_source(mut b, .Split(0, ui.key("test")), mut cmds)
+    assert buffer_text(b) == "é\r\nxy\r\n\r\n"
+    edit_source(mut b, .Join(1, ui.key("test")), mut cmds)
+    assert buffer_text(b) == b.original
+    assert edit_lines(mut b, 0, "abc\ndef") == 1
+    assert buffer_text(b) == "éabc\r\ndefxy\r\n\r\n"
+}
+
+test "editor keeps tabs independent and protects unsaved work" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/a", "one")?
+        std.sys.Fs.write_atomic("/src/b", "two")?
+        let e = Studio { root: "/src", folder: "/src", open: true }
+        let c = ui.Cmds.new<Event>()
+        studio_action(mut e, "/src", .File("/src/a"), mut c)
+        studio_action(mut e, "/src", .Split(0, ui.key("test")), mut c)
+        studio_action(mut e, "/src", .File("/src/b"), mut c)
+        assert e.tabs.len() == 2 && e.active == 1
+        studio_action(mut e, "/src", .Tab(0), mut c)
+        studio_action(mut e, "/src", .Close, mut c)
+        assert e.discard && e.tabs.len() == 2
+        studio_action(mut e, "/src", .Save, mut c)
+        assert std.sys.Fs.read_text("/src/a")? == "\none"
+        assert !e.tabs[0].dirty
+        assert std.sys.Fs.read_text("/src/b")? == "two"
+    }
+}
+
+test "font catalog keeps providers separate" {
+    let g = Gallery { google: google_families(), fonts: ["Google:Kripa", "EnvyCodeR"] }
+    assert g.google.len() >= 1961
+    assert font_matches(g, false, "").len() == 2
+    g.source = "Google Fonts"
+    assert font_matches(g, true, "kripa").contains("Google:Kripa")
+    assert font_matches(g, false, "").len() == 1
+    g.source = "Nerd Fonts"
+    assert font_matches(g, false, "").contains("EnvyCodeR")
+}

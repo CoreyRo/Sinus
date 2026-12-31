@@ -1,0 +1,89 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ProviderThemeRule {
+    kind: str, language: str = "", modifiers: Vec<str> = [], foreground: str = ""
+    bold: Option<bool> = .None, italic: Option<bool> = .None
+}
+
+priv fn provider_selector_word(word: str) -> bool {
+    if word.is_empty() || word.len() > 64 { return false }
+    for i in 0..word.len() {
+        let ch = word.byte(i)
+        if !(ch >= 65 && ch <= 90 || ch >= 97 && ch <= 122 || ch >= 48 && ch <= 57 || ch == 95 || ch == 45) { return false }
+    }
+    true
+}
+
+priv fn vscode_provider_styles(json: std.json.Cursor, mut styles: Vec<ProviderThemeRule>) {
+    let .Ok(colors) = try json.field("semanticTokenColors") else { return }
+    loop {
+        let .Some(entry) = colors.next_field() ?? .None else { break }
+        let key = entry.key_str() ?? ""
+        if key.len() > 256 || styles.len() >= 192 { continue }
+        let parts = key.split(":")
+        if parts.len() > 2 || parts.len() == 2 && !provider_selector_word(parts[1]) { continue }
+        let selectors = parts[0].split(".")
+        if selectors.len() > 17 || selectors[0] != "*" && !provider_selector_word(selectors[0]) { continue }
+        let value = entry.value
+        let rule = ProviderThemeRule { kind: selectors[0].clone(), language: if parts.len() == 2 { vscode_language_id(parts[1]) } else { "" } }
+        let valid = true
+        for i in 1..selectors.len() {
+            if !provider_selector_word(selectors[i]) || rule.modifiers.contains(selectors[i]) { valid = false; break }
+            rule.modifiers.push(selectors[i].clone())
+        }
+        if !valid { continue }
+        rule.foreground = if (try value.as_str()) is .Ok(single) { feed_color(.Some(move single), "") }
+            else { vscode_color(value, "foreground", "") }
+        let face = vscode_font_style(value)
+        if face.is_empty() {
+            if (try value.field("bold")) is .Ok(b) { rule.bold = (try b.as_bool()).ok() }
+            if (try value.field("italic")) is .Ok(i) { rule.italic = (try i.as_bool()).ok() }
+        } else {
+            rule.bold = .Some(face.contains("bold"))
+            rule.italic = .Some(face.contains("italic"))
+        }
+        if !rule.foreground.is_empty() || rule.bold.is_some() || rule.italic.is_some() { styles.push(move rule) }
+    }
+}
+
+priv fn vscode_semantic_visual(pa: Palette, language: str, token: LspSemanticToken, lexical_ink: u32, lexical_face: u8) -> (u32, u8) {
+    if !pa.semantic_enabled { return (lexical_ink, lexical_face) }
+    let color = lexical_ink
+    let face = lexical_face
+    if vscode_semantic_kind(token.kind) is .Some(kind) {
+        color = syntax_color(pa, kind)
+        let slot = syntax_slot(kind)
+        if slot < pa.syntax_faces.len() { face = pa.syntax_faces[slot] }
+    }
+    let bold = face == 20 || face == 22
+    let italic = face == 21 || face == 22
+    let fg_rank = 0u64
+    let bold_rank = 0u64
+    let italic_rank = 0u64
+    for rule in pa.semantic_styles {
+        if rule.kind != "*" && rule.kind != token.kind || !rule.language.is_empty() && rule.language != language { continue }
+        let fits = true
+        for name in rule.modifiers { if !token.modifiers.contains(name) { fits = false; break } }
+        if !fits { continue }
+        // VS Code ranks an exact type above a language, then counts matching modifiers.
+        let rank: u64 = 1 + (if rule.kind == "*" { 0 } else { 100 }) + (if rule.language.is_empty() { 0 } else { 10 }) + rule.modifiers.len()
+        if !rule.foreground.is_empty() && rank >= fg_rank {
+            color = readable(pa.bg, rgb_value(rule.foreground, lexical_ink), lexical_ink)
+            fg_rank = rank
+        }
+        if rank >= bold_rank && rule.bold is .Some(value) { bold = value; bold_rank = rank }
+        if rank >= italic_rank && rule.italic is .Some(value) { italic = value; italic_rank = rank }
+    }
+    let weight: u8 = if bold && italic { 22 } else if bold { 20 } else if italic { 21 } else { 18 }
+    (color, weight)
+}
+priv fn vscode_valid_provider_styles(rules: Vec<ProviderThemeRule>) -> bool {
+    if rules.len() > 192 { return false }
+    for rule in rules {
+        if rule.kind != "*" && !provider_selector_word(rule.kind) || rule.language.len() > 64 ||
+            rule.modifiers.len() > 16 || !rule.foreground.is_empty() && !plasma_color(rule.foreground) { return false }
+        for modifier in rule.modifiers { if !provider_selector_word(modifier) { return false } }
+    }
+    true
+}

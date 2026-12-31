@@ -1,0 +1,98 @@
+namespace pulse
+
+priv fn shell_deselect(mut shell: ShellState) {
+    shell.selection_start = 0
+    shell.selection_end = 0
+    shell.copy_requested = false
+}
+
+// The terminal emits display cells, while Blood slices text at UTF-8 byte offsets.
+// Hit-testing must never split a wide glyph or its combining marks.
+priv fn shell_hit(page: str, col: u64, row: u64) -> u64 {
+    let start: u64 = 0
+    let index: u64 = 0
+    for line in page.split("\n") {
+        if index == row {
+            let pos: u64 = 0
+            let width: u64 = 0
+            while pos < line.len() && width < col {
+                let next = std.text.next_grapheme(line, pos)
+                width += std.text.grapheme_width(line[pos..next])
+                pos = next
+            }
+            return start + pos
+        }
+        start += line.len() + 1
+        index += 1
+    }
+    page.len()
+}
+
+priv fn shell_select(mut shell: ShellState, drag: ui.DragEvent, cell: f32) {
+    if drag.kind is .Cancel || cell <= 0.0 { shell_deselect(mut shell); return }
+    let page = shell_page_rows(shell.transcript, shell.offset, shell.rows)
+    let x = std.num.max(0.0, drag.x - drag.rect.x)
+    let y = std.num.max(0.0, drag.y - drag.rect.y)
+    let anchor = shell_hit(page, (std.num.max(0.0, drag.start_x - drag.rect.x) / cell + 0.5).to_u64(),
+        (std.num.max(0.0, drag.start_y - drag.rect.y) / 18.0).to_u64())
+    let caret = shell_hit(page, (x / cell + 0.5).to_u64(), (y / 18.0).to_u64())
+    shell.selection_start = std.num.min(anchor, caret)
+    shell.selection_end = std.num.max(anchor, caret)
+}
+
+priv fn shell_selected_text(shell: ShellState) -> str {
+    let page = shell_page_rows(shell.transcript, shell.offset, shell.rows)
+    if shell.selection_end > page.len() || shell.selection_start >= shell.selection_end ||
+        !page.is_char_boundary(shell.selection_start) || !page.is_char_boundary(shell.selection_end) { return "" }
+    page[shell.selection_start..shell.selection_end].clone()
+}
+
+priv fn shell_output(pa: Palette, shell: ShellState, output: ui.StyleId, mut v: ui.View<Event>) {
+    let page = shell_page_rows(shell.transcript, shell.offset, shell.rows)
+    let font = v.lookup_style(output).font
+    let cell = v.measure_text("00000000", font) / 8.0
+    let highlight = v.style(ui.Style { bg: .Some(ink(pa.accent)) })
+    let selected = v.style(ui.Style { font, color: .Some(ink(pa.on_accent)) })
+    v.col("screen", ui.Box { w: .Fill, h: .Hug }) { mut v =>
+        v.on_click(.Shell(.Deselect))
+        v.on_drag({ drag => .Some(Event.Shell(.Select(drag, cell))) })
+        v.on_key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Shell(.Copy))
+        v.on_key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Shell(.Copy))
+        v.on_key(.Escape, ui.Mods {}, .Shell(.Deselect))
+        let start: u64 = 0
+        for line in page.split("\n") {
+            let end = start + line.len()
+            let left = std.num.clamp(shell.selection_start, start, end) - start
+            let right = std.num.clamp(shell.selection_end, start, end) - start
+            v.row("line-$start", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }) { mut v =>
+                if left < right {
+                    if left > 0 { v.text_box("prefix", line[0..left], .Fixed { pt: v.measure_text(line[0..left], font) }, .Fill, output) }
+                    let width = v.measure_text(line[left..right], font)
+                    v.row("selection", ui.Box { w: .Fixed { pt: width }, h: .Fill, style: highlight }) { mut v =>
+                        v.text_box("text", line[left..right], .Fill, .Fill, selected)
+                    }
+                    if right < line.len() { v.text_box("suffix", line[right..line.len()], .Fill, .Fill, output) }
+                } else {
+                    v.text_box("line", line, .Fill, .Fill, output)
+                }
+            }
+            start = end + 1
+        }
+    }
+}
+
+priv fn shell_copy(mut shell: ShellState, group: PulseWindow, mut runner: ui.app.Runner<PulseWindow, Event>) needs { ui.WindowHost } {
+    if !shell.copy_requested { return }
+    shell.copy_requested = false
+    let text = shell_selected_text(shell)
+    if text.is_empty() { return }
+    let _ = runner.with_window(group, { mut window => let _ = window.clipboard_write(text) })
+}
+
+priv fn sync_terminal_copy(mut s: State, mut runner: ui.app.Runner<PulseWindow, Event>) needs { ui.WindowHost } {
+    shell_copy(mut s.shell, if s.history.preferences.terminal_popout { .Terminal } else { .Main }, mut runner)
+    let i = s.side.active
+    if i < s.side.tabs.len() && s.side.tabs[i].title == "Terminal" {
+        shell_copy(mut s.side.tabs[i].terminal, if s.history.preferences.sidebar_popout { .Sidebar } else { .Main }, mut runner)
+    }
+}

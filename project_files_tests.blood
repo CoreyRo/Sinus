@@ -1,0 +1,44 @@
+namespace pulse
+
+test "project files sort folders first and save only the opened version" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/zoo")?
+        std.sys.Fs.make_dir_all("/src/.git")?
+        std.sys.Fs.write_atomic("/src/b.txt", "")?
+        std.sys.Fs.write_atomic("/src/A.txt", "first\r\n")?
+        let items = project_list("/src/", "/src")
+        assert items.len() == 3
+        assert items[0].dir && items[0].name == "zoo"
+        assert items[1].path == "/src/A.txt" && !items[1].dir
+        assert items[2].name == "b.txt"
+        assert project_read("/src", items[2].path) == .Some("")
+        assert project_save("/src", items[1].path, FileEdit { original: "first\r\n", content: "second" }).is_empty()
+        assert !project_save("/src", items[1].path, FileEdit { original: "first\r\n", content: "lost" }).is_empty()
+        assert std.sys.Fs.read_text(items[1].path)? == "second"
+        std.sys.Fs.remove(items[1].path)?
+        assert !project_save("/src", items[1].path, FileEdit { original: "second", content: "lost" }).is_empty()
+    }
+}
+
+test "project files reject traversal, links, binary and invalid text" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/src2")?
+        std.sys.Fs.write_atomic("/src2/key", "private")?
+        std.sys.Fs.symlink("/src2", "/src/link")?
+        std.sys.Fs.symlink("/src2/key", "/src/file")?
+        assert project_list("/src", "/src").is_empty()
+        assert project_list("/src", "/src/link").is_empty()
+        for path in ["/src2/key", "/src/../src2/key", "/src/link/key", "/src/file", "/src/.. /src2/key"] {
+            assert project_read("/src", path) == .None
+            assert !project_save("/src", path, FileEdit { original: "private", content: "lost" }).is_empty()
+        }
+        assert std.sys.Fs.read_text("/src2/key")? == "private"
+        std.sys.Fs.write("/src/raw", [255])?
+        assert project_read("/src", "/src/raw") == .None
+        std.sys.Fs.write("/src/raw", [65, 0, 66])?
+        assert project_read("/src", "/src/raw") == .None
+        std.sys.Fs.write("/src/raw", Vec.filled<u8>(1048577, 65))?
+        assert project_read("/src", "/src/raw") == .None
+    }
+}

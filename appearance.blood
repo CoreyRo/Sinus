@@ -1,0 +1,237 @@
+namespace pulse
+
+pub struct Gallery {
+    theme_revision: u64 = 0
+    folder: str = ""
+    bundled: str = ""
+    google: Vec<str> = []
+    source: str = "All fonts"
+    fonts: Vec<str> = []
+    cached_fonts: Vec<str> = []
+    font_style: str = "Regular"
+    themes: Vec<ThemeItem> = []
+    page: u64 = 1
+    pack: Option<ThemeItem> = .None
+    query: str = ""
+    status: str = ""
+}
+
+pub enum LookTask { Search(str, u64), Pack(ThemeItem, u64), Install(ThemeItem), Font(str), Idle }
+
+priv fn appearance_job(task: LookTask, folder: str) -> ResultMessage needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let result = ResultMessage { id: 0, entry: Entry { author: "Appearance", text: "", target: "", demo: false }, task: task.clone() }
+    match task {
+        .Search(q, page) => result.themes = theme_page(q, page)
+        .Pack(item, page) => result.themes = theme_pack_page(item, page)
+        .Install(item) => result.themes.push(theme_details(item))
+        .Font(id) => {
+            let family = face_family(id)
+            let style = face_style(id)
+            result.entry.text = if family.starts_with("Google:") { install_google(folder, family[7..family.len()].clone(), style) } else { install_nerd(folder, family, style) }
+        }
+        .Idle => ()
+    }
+    result
+}
+
+priv fn built_in_theme(name: str, author: str) -> Option<ThemeItem> {
+    if name == "Blood" && (author == "Sinus" || author == "Pulse") { return .Some(blood_theme()) }
+    if name == "One Dark Pro" && author == "binaryify" { return .Some(one_dark()) }
+    .None
+}
+
+priv fn installed_themes(a: Appearance) -> Vec<ThemeItem> {
+    let items: Vec<ThemeItem> = [blood_theme(), one_dark()]
+    for item in a.saved {
+        if !built_in_theme(item.name, item.author).is_some() { items.push(item.clone()) }
+    }
+    items
+}
+
+priv fn use_theme(mut a: Appearance, item: ThemeItem) {
+    a.theme = item.name.clone()
+    a.author = item.author.clone()
+    if built_in_theme(item.name, item.author).is_some() { return }
+    for i in 0..a.saved.len() {
+        if a.saved[i].name == item.name && a.saved[i].author == item.author {
+            a.saved[i] = item.clone()
+            return
+        }
+    }
+    a.saved.push(item.clone())
+}
+
+priv fn finish_look(mut s: State, result: ResultMessage) needs { std.sys.Fs } {
+    s.gallery.status = ""
+    match result.task {
+        .Font(family) => {
+            if result.entry.text.is_empty() { s.gallery.status = "This face is unavailable or its download failed. The previous font is still active."; return }
+            if !s.gallery.fonts.contains(family) { s.gallery.fonts.push(family.clone()) }
+            if !s.gallery.cached_fonts.contains(family) { s.gallery.cached_fonts.push(family.clone()) }
+            s.font_path = result.entry.text.clone()
+            s.history.appearance.font = family.clone()
+            s.gallery.status = "Applied ${font_title(family)}"
+        }
+        .Install(_) => {
+            if result.themes.is_empty() || result.themes[0].background.is_empty() { s.gallery.status = "Could not load theme colors."; return }
+            s.gallery.status = "Applied ${result.themes[0].name}"
+            apply_serum_theme(mut s, result.themes[0])
+        }
+        .Search(q, page) => {
+            if result.themes.is_empty() { s.gallery.status = "No results or the catalog is unavailable. Try another search."; return }
+            s.gallery.query = q.clone()
+            s.gallery.page = page
+            s.gallery.pack = .None
+            s.gallery.themes = result.themes.clone()
+        }
+        .Pack(item, page) => {
+            if result.themes.is_empty() { s.gallery.status = "No more variants available."; return }
+            s.gallery.page = page
+            s.gallery.pack = .Some(item.clone())
+            s.gallery.themes = result.themes.clone()
+        }
+        .Idle => ()
+    }
+}
+
+priv fn font_title(id: str) -> str {
+    let family = face_family(id)
+    let name = if family.starts_with("Google:") { family[7..family.len()].clone() } else { family.clone() }
+    let style = face_style(id)
+    if style == "Regular" || style.is_empty() { name } else { "$name · $style" }
+}
+
+priv fn font_matches(g: Gallery, browse: bool, query: str) -> Vec<str> {
+    let hits: Vec<str> = []
+    if g.source != "Nerd Fonts" {
+        for name in g.google {
+            if !query.is_empty() && !std.text.contains(std.text.ascii_lower_str(name), query) { continue }
+            let id = face_id("Google:$name", g.font_style)
+            if browse || g.fonts.contains(id) { hits.push(move id) }
+        }
+    }
+    if g.source != "Google Fonts" {
+        for name in nerd_families() {
+            let id = face_id(name, g.font_style)
+            if !browse && !g.fonts.contains(id) { continue }
+            if std.text.contains(std.text.ascii_lower_str(name), query) { hits.push(move id) }
+        }
+    }
+    hits
+}
+
+priv fn font_browser_action(mut s: State, action: str) needs { std.sys.Fs } {
+    if action.starts_with("style:") {
+        let style = action[6..action.len()]
+        if face_styles().contains(style) { s.gallery.font_style = style.clone() }
+    } else if action.starts_with("remove:") {
+        let id = action[7..action.len()].clone()
+        if s.scanning.contains("Appearance") || s.history.appearance.font == id || !s.gallery.cached_fonts.contains(id) { return }
+        let profile = std.sys.Fs.resolve(s.gallery.folder) ?? ""
+        let bundle = std.sys.Fs.resolve(s.gallery.bundled) ?? ""
+        if profile.is_empty() || semantic_same_file(profile, bundle) || !remove_private_face(profile, id) {
+            s.gallery.status = "Could not remove the cached face."
+            return
+        }
+        s.gallery.cached_fonts = s.gallery.cached_fonts.filter { item => item != id }
+        if font_file(profile, id, s.gallery.bundled).is_empty() {
+            s.gallery.fonts = s.gallery.fonts.filter { item => item != id }
+        }
+        s.gallery.status = "Removed ${font_title(id)} from the private cache."
+    } else {
+        s.gallery.source = action.clone()
+    }
+    s.lib.page = 0
+}
+
+priv fn font_rows(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let a = s.history.appearance
+    let example = if s.font_path.is_empty() { "System font" } else if a.font.starts_with("Google:") { "${font_title(a.font)}    ·    Sinus   sinus    Aa Bb Cc   0123456789" } else { "${a.font}        fn main() => a != b && x <= y       main" }
+    caption(pa, mut v, "sample", example, 16.0, pa.accent)
+    let query = std.text.ascii_lower_str(s.lib.query.trim())
+    let hits = font_matches(s.gallery, s.lib.browse, query)
+    let start = s.lib.page * 20
+    let end = std.num.min(start + 20, hits.len())
+    v.row("sources", ui.Box.row(6.0)) { mut v =>
+        for source in ["All fonts", "Google Fonts", "Nerd Fonts"] {
+            button(pa, mut v, source, source, if s.gallery.source == source { pa.selected } else { pa.control }, pa.text, .FontSource(source.clone()))
+        }
+        button(pa, mut v, "reset", "System font", pa.control, pa.text, .Look(.Font("")))
+    }
+    v.row("face-styles", ui.Box.row(6.0)) { mut v =>
+        for style in face_styles() {
+            button(pa, mut v, style, style, if s.gallery.font_style == style { pa.selected } else { pa.control }, pa.text, .FontSource("style:$style"))
+        }
+    }
+    v.scroll("families-$query-${s.lib.browse}-$start-${s.gallery.source}", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+        if hits.is_empty() { caption(pa, mut v, "hint", "No matching fonts. Try Browse or change the filter.", 14.0, pa.muted) }
+        for i in start..end {
+            let family = hits[i]
+            let installed = s.gallery.fonts.contains(family)
+            let active = a.font == family && !s.font_path.is_empty()
+            v.row(family, ui.Box { gap: 10.0, align: .Center, pad: ui.Insets.xy(10.0, 3.0) }) { mut v =>
+                caption(pa, mut v, "family", font_title(family), 15.0, if active { pa.accent } else { pa.title })
+                caption(pa, mut v, "source", if family.starts_with("Google:") { "Google Fonts" } else { "Nerd Fonts" }, 13.0, pa.muted)
+                v.col("action", ui.Box { w: .Fixed { pt: 168.0 } }) { mut v =>
+                    if !active && s.gallery.cached_fonts.contains(family) {
+                        button(pa, mut v, "remove", "Remove from cache", pa.control, pa.text, .FontSource("remove:$family"))
+                    }
+                    button(pa, mut v, "apply", if active { "✓  Active" } else if installed { "Apply" } else { "Install and apply" }, pa.control, pa.accent, .Look(.Font(family.clone())))
+                }
+            }
+        }
+    }
+    v.row("pages", ui.Box.row(10.0)) { mut v =>
+        caption(pa, mut v, "total", "${hits.len()} fonts    ·    Page ${s.lib.page + 1}", 13.0, pa.muted)
+        if start > 0 { button(pa, mut v, "prev", "‹   Previous", pa.control, pa.text, .Page(s.lib.page - 1)) }
+        if end < hits.len() { button(pa, mut v, "next", "Next   ›", pa.control, pa.text, .Page(s.lib.page + 1)) }
+    }
+}
+
+priv fn theme_rows(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let gallery = s.gallery
+    let a = s.history.appearance
+    let page = gallery.page
+    let browse = s.lib.browse
+    let items = if browse { gallery.themes.clone() } else { installed_themes(a) }
+    let current = active_theme(a)
+    if browse && gallery.pack.is_some() {
+        button(pa, mut v, "back", "‹   Return to results", pa.control, pa.accent, .Look(.Search(gallery.query.clone(), 1)))
+    }
+    let q = std.text.ascii_lower_str(s.lib.query.trim())
+    v.scroll("themes-$page-$browse-$q", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        if items.is_empty() { caption(pa, mut v, "help", "Select Search themes to browse VS Code Themes, or enter a search first.", 15.0, pa.muted) }
+        for i in 0..items.len() {
+            let item = items[i]
+            if !browse && !std.text.contains(std.text.ascii_lower_str("${item.name} ${item.author}"), q) { continue }
+            let preview = palette(item, false)
+            let active = current.name == item.name && current.author == item.author
+            let style = panel(pa, mut v, preview.bg, 9.0)
+            v.row("theme-$i", ui.Box { style, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+                v.col("swatch", ui.Box { gap: 4.0 }) { mut v =>
+                    caption(pa, mut v, "name", item.name, 15.0, preview.title)
+                    caption(pa, mut v, "by", item.author, 12.0, preview.accent)
+                }
+                if browse && !gallery.pack.is_some() && item.pack_size > 10 {
+                    v.col("pack", ui.Box { w: .Fixed { pt: 120.0 } }) { mut v =>
+                        button(pa, mut v, "open", "Pack (${item.pack_size})", pa.control, pa.text, .Look(.Pack(item.clone(), 1)))
+                    }
+                }
+                v.col("apply", ui.Box { w: .Fixed { pt: 168.0 } }) { mut v =>
+                    button(pa, mut v, "theme", if active { "✓  Active" } else if browse { "Install and apply" } else { "Apply" }, pa.control, pa.accent, .Look(.Install(item.clone())))
+                }
+            }
+        }
+    }
+    if browse && !items.is_empty() {
+        v.row("pages", ui.Box.row(8.0)) { mut v =>
+            caption(pa, mut v, "page", "Page $page   ·   ${items.len()} variants", 13.0, pa.muted)
+            if page > 1 {
+                let prev = if gallery.pack is .Some(t) { LookTask.Pack(t.clone(), page - 1) } else { LookTask.Search(gallery.query.clone(), page - 1) }
+                button(pa, mut v, "prev", "‹   Previous", pa.control, pa.title, .Look(move prev))
+            }
+            let next = if gallery.pack is .Some(t) { LookTask.Pack(t.clone(), page + 1) } else { LookTask.Search(gallery.query.clone(), page + 1) }
+            button(pa, mut v, "next", "Next   ›", pa.control, pa.title, .Look(move next))
+        }
+    }
+}

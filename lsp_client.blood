@@ -1,0 +1,46 @@
+namespace pulse
+
+// A server can send notifications and its own requests before answering ours.
+// Numeric IDs are independent in each direction.
+priv fn lsp_server_reply(message: std.json.Cursor, reviewing: bool = false) -> str {
+    let .Ok(id) = try message.field("id") else { return "" }
+    let .Ok(raw) = try id.raw() else { return "" }
+    if raw.len() > 256 { return "" }
+    let kind = id.kind() ?? .Null
+    if kind != .Number && kind != .Str { return "" }
+    let encoded = std.text.from_utf8_slice(raw) ?? ""
+    if encoded.is_empty() { return "" }
+    if reviewing && vscode_field(message, "method") == "workspace/applyEdit" {
+        return "{\"jsonrpc\":\"2.0\",\"id\":$encoded,\"result\":{\"applied\":false,\"failureReason\":\"Edit requires local review\"}}"
+    }
+    "{\"jsonrpc\":\"2.0\",\"id\":$encoded,\"error\":{\"code\":-32601,\"message\":\"Client method not supported\"}}"
+}
+
+priv fn lsp_response(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, expected: u64, deadline: u64) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    for _ in 0..256 {
+        let body = rpc_read(mut child, mut pending, deadline)?
+        let message = std.json.Cursor.new(body)
+        if (message.str_or("jsonrpc", "") ?? "") != "2.0" { break }
+        if (try message.field("method")).is_ok() {
+            let reply = lsp_server_reply(message)
+            if !reply.is_empty() { rpc_send(mut child, reply)? }
+        } else if (message.u64_or("id", 0) ?? 0) == expected {
+            return body
+        }
+    }
+    fail std.sys.IoError { kind: .Invalid, path: "language server" }
+}
+
+priv fn lsp_capability(body: str, hover: bool) -> str {
+    let response = std.json.Cursor.new(body)
+    let .Ok(result) = try response.field("result") else { return "Language server initialization failed." }
+    let .Ok(caps) = try result.field("capabilities") else { return "Invalid language server capabilities." }
+    if (caps.str_or("positionEncoding", "utf-16") ?? "") != "utf-16" {
+        return "Language server requires an unsupported position encoding."
+    }
+    let key = if hover { "hoverProvider" } else { "completionProvider" }
+    if (try caps.field(key)) is .Ok(provider) {
+        if (provider.kind() ?? .Null) == .Object || (provider.as_bool() ?? false) { return "" }
+    }
+    if hover { "This language server does not provide hover information." } else { "This language server does not provide completions. Use the editor’s local suggestions." }
+}

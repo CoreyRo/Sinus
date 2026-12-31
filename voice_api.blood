@@ -1,0 +1,92 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct VoiceTranscript { text: str = "" }
+
+priv fn voice_failure(text: str) -> Entry {
+    Entry { author: "Dictation", target: "", demo: false, text: text.clone(), failed: true }
+}
+
+priv fn voice_variable(provider: str) -> str {
+    match provider {
+        "OpenAI" => "OPENAI_API_KEY",
+        "Grok" => "XAI_API_KEY",
+        "OpenCode" => "OPENCODE_API_KEY",
+        _ => ""
+    }
+}
+
+priv fn voice_setup(provider: str) -> str {
+    let key = voice_variable(provider)
+    "Set $key and restart Sinus to use $provider dictation."
+}
+
+priv fn voice_auth_error(text: str) -> bool {
+    for service in ["OpenAI", "Grok", "OpenCode"] {
+        if text == voice_setup(service) || text == "$service rejected the API key. Check it and restart Sinus." ||
+            text == "Check your $service transcription permissions." { return true }
+    }
+    false
+}
+
+priv fn voice_header(key: str) -> str {
+    if key.is_empty() || key.len() > 512 { return "" }
+    for c in key.chars() {
+        if c < 33 || c > 126 { return "" }
+    }
+    "Authorization: Bearer $key\n"
+}
+
+priv fn voice_request(curl: str, provider: str, folder: str) -> std.sys.Command {
+    let url = match provider {
+        "OpenAI" => "https://api.openai.com/v1/audio/transcriptions",
+        "Grok" => "https://api.grok.com/v1/stt",
+        "OpenCode" => "https://opencode.ai/inference/openai/v1/audio/transcriptions",
+        _ => return std.sys.command(curl)
+    }
+    let model = if provider == "Grok" { "grok-voice-transcribe-2.0" } else { "gpt-transcribe" }
+    let cmd = std.sys.command(curl)
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = 65000000000
+    // Disable curlrc first. Read one header from stdin and only the recorder's fixed file from cwd.
+    cmd.args = ["--disable", "--silent", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "8", "--max-time", "60", "--max-filesize", "262144",
+        "--header", "@-", "--form-string", "model=$model", "--form", "file=@voice.wav;type=audio/wav",
+        "--write-out", "\n%{http_code}", "--", url.clone()]
+    cmd
+}
+
+priv fn voice_response(raw: str, provider: str = "Dictation") -> Entry {
+    if raw.len() > 262148 { return voice_failure("$provider response exceeded 256 KiB.") }
+    // Never display an error body. It may contain credentials or recording details.
+    if raw.ends_with("\n401") { return voice_failure("$provider rejected the API key. Check it and restart Sinus.") }
+    if raw.ends_with("\n403") { return voice_failure("Check your $provider transcription permissions.") }
+    if raw.ends_with("\n429") { return voice_failure("Check your $provider API quota or try later.") }
+    if raw.ends_with("\n402") { return voice_failure("Check your $provider API billing and credits.") }
+    if raw.ends_with("\n413") || raw.ends_with("\n415") { return voice_failure("$provider rejected the WAV. Try local dictation.") }
+    if raw.ends_with("\n408") || raw.ends_with("\n504") { return voice_failure("$provider timed out. Try local dictation.") }
+    let .Ok(body) = try std.text.strip_suffix(raw, "\n200") else { return voice_failure("$provider could not transcribe this audio. Try locally.") }
+    let .Ok(reply) = try std.json.decode<VoiceTranscript>(body) else { return voice_failure("Invalid $provider response. Try local dictation.") }
+    let text = reply.text.trim()
+    if text.is_empty() { return voice_failure("No speech detected. Try again.") }
+    Entry { author: "Dictation", target: "", demo: false, text }
+}
+
+priv fn transcribe_audio(provider: str, folder: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let variable = voice_variable(provider)
+    if variable.is_empty() { return voice_failure("Choose a supported dictation provider.") }
+    let header = voice_header(std.sys.Env.var_non_empty(variable) ?? "")
+    if header.is_empty() { return voice_failure(voice_setup(provider)) }
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return voice_failure("System curl is unavailable.") }
+    let cmd = voice_request(curl, provider, folder)
+    // Keep provider keys and diagnostic settings out of the child environment.
+    cmd.env = .Some([])
+    if pulse_windows() {
+        let root = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+        cmd.env = .Some(["SystemRoot=$root"])
+    }
+    let response = voice_process(cmd, header, "Could not complete dictation. Check curl and your connection.", run, stops)
+    if response.failed { return response }
+    voice_response(response.text, provider)
+}

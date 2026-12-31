@@ -1,0 +1,472 @@
+namespace pulse
+
+priv enum GitAction { Refresh, Diff(str, bool), Stage(str, bool), Message(str), Review, Cancel, Commit, Branch(str), Prepare(str), Run, History(u64), Follow(str), Filter(str), Inspect(str), Branches, SelectBranch(str), Page(bool, u64), Patch(u64), Conflict(str), Cycle(bool), Resolve(str) }
+
+priv struct GitState {
+    root: str = ""
+    report: GitReport = GitReport {}
+    message: str = ""
+    target: str = ""
+    pending: str = ""
+    history_path: str = ""
+    history_filter: str = ""
+    history_offset: u64 = 0
+    staged_offset: u64 = 0
+    changes_offset: u64 = 0
+    patch_offset: u64 = 0
+    confirm: bool = false
+    operation: str = ""
+    path: str = ""
+    notice: str = ""
+}
+
+priv fn git_in_group(xy: str, staged: bool) -> bool {
+    if xy.len() != 2 { return false }
+    if git_conflict(xy) { return false }
+    if xy == "??" { return !staged }
+    if staged { xy.byte(0) != 32 } else { xy.byte(1) != 32 }
+}
+
+priv fn git_count(report: GitReport, staged: bool) -> u64 {
+    let count: u64 = 0
+    for file in report.files { if git_in_group(file.xy, staged) { count += 1 } }
+    count
+}
+
+priv fn git_action(mut s: State, action: GitAction, jobs: std.sync.Channel<Job>) {
+    if s.scanning.contains("Source Control") { return }
+    let root = repository_root(s)
+    if s.source.root != root {
+        s.source = GitState { root: root.clone() }
+        if !(action is .Refresh) { return }
+    }
+    let path = ""
+    let history_path = s.source.history_path.clone()
+    let operation = match action {
+        .Refresh => "status",
+        .Page(staged, offset) => {
+            if staged { s.source.staged_offset = offset } else { s.source.changes_offset = offset }
+            return
+        }
+        .Patch(offset) => { s.source.patch_offset = offset; return }
+        .History(offset) => {
+            if s.source.operation != "history" && s.source.operation != "show" { history_path = "" }
+            path = "$offset"
+            "history"
+        }
+        .Filter(value) => { s.source.history_filter = value.clone(); return }
+        .Follow(file) => { history_path = file.clone(); path = "0"; "history" }
+        .Inspect(oid) => {
+            let found = false
+            for row in s.source.report.history { if row.number == oid { found = true; break } }
+            if s.source.operation != "history" || !found || !git_commit_oid(oid) { return }
+            path = oid.clone()
+            "show"
+        }
+        .Branches => "branches"
+        .SelectBranch(name) => {
+            if s.source.operation != "branches" || !s.source.report.branches.contains(name) || name == s.source.report.local_branch { return }
+            s.source.target = name.clone()
+            s.source.pending = "switch"
+            s.source.operation = "status"
+            s.source.notice = ""
+            return
+        }
+        .Branch(value) => { s.source.target = value.clone(); s.source.pending = ""; return }
+        .Prepare(_) | .Run => {
+            let command = match action { .Prepare(value) => value.clone(), _ => s.source.pending.clone() }
+            path = s.source.target.trim()
+            let args = git_branch_args(s.source.report, GitRequest { action: command.clone(), path: path.clone(), review: s.source.report.review.clone() })
+            if args.is_empty() {
+                s.source.notice = "Refresh and check the branch name. Create, switch and pull require a clean working tree."
+                return
+            }
+            if !(action is .Run) {
+                s.source.confirm = false
+                s.source.pending = command.clone()
+                s.source.notice = ""
+                return
+            }
+            command.clone()
+        }
+        .Conflict(file) => { path = file.clone(); "conflict" }
+        .Cycle(forward) => {
+            let previous = if s.source.operation == "conflict" || s.source.operation == "resolve" { s.source.path.clone() } else { "" }
+            path = git_cycle_conflict(s.source.report, previous, forward)
+            if path.is_empty() { return }
+            "conflict"
+        }
+        .Resolve(file) => {
+            if !git_can_resolve(s.source, file) { return }
+            path = file.clone()
+            "resolve"
+        }
+        .Diff(file, staged) => {
+            path = file.clone()
+            if staged { "staged-diff" } else { "diff" }
+        }
+        .Stage(file, staged) => {
+            for item in s.source.report.files { if item.path == file && git_conflict(item.xy) { return } }
+            path = file.clone()
+            if staged { "unstage" } else { "stage" }
+        }
+        .Message(value) => { s.source.message = value.clone(); s.source.confirm = false; return }
+        .Cancel => { s.source.pending = ""; s.source.confirm = false; return }
+        .Review | .Commit => {
+            if !s.source.report.ok || git_count(s.source.report, true) == 0 || s.source.message.trim().is_empty() { return }
+            if s.source.report.review.is_empty() {
+                s.source.confirm = false
+                s.source.notice = "Refresh changes before reviewing this commit."
+                return
+            }
+            if action is .Review { s.source.pending = ""; s.source.confirm = true; return }
+            if !s.source.confirm { return }
+            "commit"
+        }
+    }
+    s.source.confirm = false
+    if root.is_empty() { return }
+    if s.git.is_empty() { s.source.notice = "Install Git and restart Sinus."; return }
+    let message = if operation == "commit" { s.source.message.trim() } else if operation == "history" { history_path.clone() } else { "" }
+    let review = if operation == "resolve" { s.source.report.resolution.clone() } else { s.source.report.review.clone() }
+    let turn = Turn { agent: "Source Control", workspace: root, session: s.git.clone(),
+        prompt: operation.clone(), tree: path.clone(), model: move message }
+    if !jobs.try_send(Job { id: 0, turn: move turn, git_review: move review }).is_ok() {
+        s.source.notice = "Workers busy. Please retry."
+        return
+    }
+    if operation == "history" {
+        s.source.history_path = history_path.clone()
+        s.source.history_filter = history_path.clone()
+        s.source.history_offset = std.num.parse_u64(path) ?? 0
+    }
+    s.scanning.push("Source Control")
+    s.source.pending = ""
+    s.source.patch_offset = 0
+    if operation != "diff" && operation != "staged-diff" {
+        s.source.staged_offset = 0
+        s.source.changes_offset = 0
+    }
+    s.source.operation = move operation
+    s.source.path = move path
+    s.source.notice = ""
+}
+
+priv fn git_received(mut s: State, root: str, report: GitReport) {
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == "Source Control" { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    if root != s.source.root || root != repository_root(s) { s.source = GitState {}; return }
+    s.source.confirm = false
+    if report.ok && s.source.operation == "commit" { s.source.message = "" }
+    s.source.report = report.clone()
+}
+
+priv fn git_patch(pa: Palette, output: str, mut v: ui.View<Event>) {
+    let i: u64 = 0
+    let in_hunk = false
+    for line in output.lines() {
+        if line.starts_with("diff --git ") { in_hunk = false }
+        if line.starts_with("@@") { in_hunk = true }
+        let added = line.starts_with("+")
+        let removed = line.starts_with("-")
+        if pa.blood && in_hunk && (added || removed) {
+            blood_diff_row(pa, mut v, "patch-$i", added, line[1..line.len()])
+        } else {
+            let color = if !pa.blood && added { pa.green } else if !pa.blood && removed { pa.orange }
+                else if line.starts_with("@@") { pa.accent } else { pa.text }
+            let style = v.style(ui.Style { font: ui.Font.sized(13.0, 18), color: .Some(ink(color)) })
+            v.text_box("patch-$i", line, .Fill, .Hug, style)
+        }
+        i += 1
+    }
+    if i == 0 { caption(pa, mut v, "empty", "No text changes to display.", 13.0, pa.muted) }
+}
+
+// Keep each render bounded even when a generated file is one very long line.
+priv fn git_patch_end(output: str, start: u64) -> u64 {
+    let end = output.floor_char_boundary(std.num.min(start + 8192, output.len()))
+    if end == output.len() { return end }
+    let split = end
+    while split > start + 4096 && output.byte(split - 1) != 10 { split -= 1 }
+    if split > start + 4096 { split } else { end }
+}
+
+priv fn git_patch_page(pa: Palette, source: GitState, mut v: ui.View<Event>) {
+    if (source.operation == "diff" || source.operation == "staged-diff" || source.operation == "show") && !source.report.issue.is_empty() {
+        caption(pa, mut v, "limit", source.report.issue, 13.0, pa.warning)
+    }
+    let output = source.report.output
+    let start: u64 = 0
+    let previous: u64 = 0
+    while start < source.patch_offset && start < output.len() {
+        previous = start
+        start = git_patch_end(output, start)
+    }
+    let end = git_patch_end(output, start)
+    if start > 0 || end < output.len() {
+        v.row("patch-pages", ui.Box.row(6.0)) { mut v =>
+            if start > 0 { button(pa, mut v, "back", "Previous", pa.control, pa.text, .Git(.Patch(previous))) }
+            caption(pa, mut v, "bytes", "$end / ${output.len()} bytes", 13.0, pa.muted)
+            if end < output.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .Git(.Patch(end))) }
+        }
+    }
+    git_patch(pa, output[start..end], mut v)
+}
+
+priv fn git_cycle_conflict(report: GitReport, path: str, forward: bool) -> str {
+    let first = ""
+    let last = ""
+    let found = false
+    for file in report.files {
+        if !git_conflict(file.xy) { continue }
+        if first.is_empty() { first = file.path.clone() }
+        if found && forward { return file.path.clone() }
+        if file.path == path {
+            if !forward && !last.is_empty() { return last }
+            found = true
+        }
+        last = file.path.clone()
+    }
+    if forward { first } else { last }
+}
+
+priv fn git_can_resolve(source: GitState, path: str) -> bool {
+    if source.operation != "conflict" || source.path != path || source.report.resolution.is_empty()
+        || !source.report.ok || source.confirm || !source.pending.is_empty() { return false }
+    git_patch_end(source.report.output, source.patch_offset) == source.report.output.len()
+}
+
+priv fn git_conflict_panel(pa: Palette, source: GitState, mut v: ui.View<Event>) {
+    let count: u64 = 0
+    for file in source.report.files { if git_conflict(file.xy) { count += 1 } }
+    if count == 0 { return }
+    let active = source.operation == "conflict"
+    v.col("conflicts", ui.Box { gap: 6.0 }) { mut v =>
+        caption(pa, mut v, "merge-title", "Merge Changes", 15.0, pa.title)
+        for i in 0..source.report.files.len() {
+            let file = source.report.files[i]
+            if !git_conflict(file.xy) { continue }
+            v.row("merge-file-$i", ui.Box.row(6.0)) { mut v =>
+                let style = button_style(pa, mut v, pa.control, pa.text)
+                v.button_box("open", file.path, .Fill, .Fixed { pt: 30.0 }, style, .Merge(.OpenGit(source.root.clone(), file.path.clone())))
+                button(pa, mut v, "preview", "Preview", pa.control, pa.text, .Git(.Conflict(file.path.clone())))
+            }
+        }
+        v.row("navigate", ui.Box.row(6.0)) { mut v =>
+            caption(pa, mut v, "total", "Unresolved  ·  $count", 14.0, pa.warning)
+            if !active { button(pa, mut v, "first", "Review conflicts", pa.control, pa.text, .Git(.Cycle(true))) }
+            else if count > 1 {
+                button(pa, mut v, "prev", "Previous", pa.control, pa.text, .Git(.Cycle(false)))
+                button(pa, mut v, "next", "Next conflict", pa.control, pa.text, .Git(.Cycle(true)))
+            }
+        }
+        if active {
+            caption(pa, mut v, "filename", source.path, 15.0, pa.title)
+            if !source.report.issue.is_empty() { caption(pa, mut v, "issue", source.report.issue, 13.0, pa.warning) }
+            v.row("resolution", ui.Box.row(6.0)) { mut v =>
+                button(pa, mut v, "reload", "Reload file", pa.control, pa.text, .Git(.Conflict(source.path.clone())))
+                if git_can_resolve(source, source.path) {
+                    button(pa, mut v, "stage-one", "Stage this file", pa.accent, pa.on_accent, .Git(.Resolve(source.path.clone())))
+                }
+            }
+            if !source.report.output.is_empty() {
+                caption(pa, mut v, "heading", "Saved working copy  ·  ${source.report.output.len()} bytes", 13.0, pa.muted)
+                git_patch_page(pa, source, mut v)
+            } else if source.report.issue.is_empty() {
+                caption(pa, mut v, "empty", "This resolution stages an empty file.", 13.0, pa.warning)
+            }
+        }
+    }
+}
+
+priv fn git_group(pa: Palette, source: GitState, staged: bool, mut v: ui.View<Event>) {
+    let count = git_count(source.report, staged)
+    if count == 0 { return }
+    let title = if staged { "Staged changes" } else { "Changes" }
+    let selected = source.operation == (if staged { "staged-diff" } else { "diff" })
+    let label = if staged { "Unstage" } else { "Stage" }
+    let style = button_style(pa, mut v, pa.control, pa.text)
+    v.col(title, ui.Box { gap: 4.0 }) { mut v =>
+        caption(pa, mut v, "title", "$title  ·  $count", 14.0, pa.title)
+        let offset = if staged { source.staged_offset } else { source.changes_offset }
+        let start = if offset >= count { 0 } else { offset }
+        if count > 100 {
+            v.row("pages", ui.Box.row(6.0)) { mut v =>
+                if start > 0 { button(pa, mut v, "back", "Previous", pa.control, pa.text, .Git(.Page(staged, start - 100))) }
+                caption(pa, mut v, "range", "${start + 1}–${std.num.min(start + 100, count)}", 13.0, pa.muted)
+                if start + 100 < count { button(pa, mut v, "next", "Next", pa.control, pa.text, .Git(.Page(staged, start + 100))) }
+            }
+        }
+        let position: u64 = 0
+        for i in 0..source.report.files.len() {
+            let file = source.report.files[i]
+            if !git_in_group(file.xy, staged) { continue }
+            position += 1
+            if position <= start { continue }
+            if position > start + 100 { break }
+            let active = selected && file.path == source.path
+            v.row("file-$i", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                let xy = file.xy
+                let code = if staged { xy[0..1].clone() } else { xy[1..2].clone() }
+                let status = v.style(ui.Style { font: ui.Font.aligned(13.0, 18, .Center), color: .Some(ink(pa.accent)) })
+                v.text_box("status", code, .Fixed { pt: 20.0 }, .Hug, status)
+                hover_help(mut v, git_change_detail(xy), false)
+                let name = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), hover_bg: .Some(ink(pa.hover)),
+                    color: .Some(ink(if active { pa.accent } else { pa.text })), radius: 5.0 })
+                let title = if file.original.is_empty() { file.path.clone() } else { "${file.original} → ${file.path}" }
+                let event: Event = .Git(.Diff(file.path.clone(), staged))
+                v.button_box("diff", title, .Fill, .Fixed { pt: 30.0 }, name, move event)
+                if xy != "??" && !source.confirm && source.pending.is_empty() {
+                    let tracked = if file.original.is_empty() { file.path.clone() } else { file.original.clone() }
+                    v.button_box("history", "History", .Fixed { pt: 76.0 }, .Fixed { pt: 30.0 }, style, .Git(.Follow(move tracked)))
+                }
+                if !source.confirm && source.pending.is_empty() {
+                    v.button_box("stage", label, .Fixed { pt: 80.0 }, .Fixed { pt: 30.0 }, style, .Git(.Stage(file.path.clone(), staged)))
+                }
+            }
+            if active { git_patch_page(pa, source, mut v) }
+        }
+    }
+}
+
+priv fn git_tools(pa: Palette, source: GitState, mut v: ui.View<Event>) {
+    if source.confirm { return }
+    if !source.pending.is_empty() {
+        let target = match source.pending {
+            "fetch" => "from origin",
+            "push" => "HEAD to origin/${source.report.local_branch}",
+            "pull" => "from origin/${source.report.local_branch} (fast-forward only)",
+            _ => source.target.trim(),
+        }
+        caption(pa, mut v, "question", "Confirm ${source.pending} $target on ${source.report.branch}?", 14.0, pa.title)
+        v.row("approve", ui.Box.row(6.0)) { mut v =>
+            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Git(.Cancel))
+            button(pa, mut v, "run", "Confirm ${source.pending}", pa.accent, pa.on_accent, .Git(.Run))
+        }
+        return
+    }
+    v.row("remote", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "history", "History", pa.control, pa.text, .Git(.History(0)))
+        if source.report.files.is_empty() { button(pa, mut v, "branches", "Branches", pa.control, pa.text, .Git(.Branches)) }
+        button(pa, mut v, "fetch", "Fetch…", pa.control, pa.text, .Git(.Prepare("fetch")))
+        button(pa, mut v, "push", "Push…", pa.control, pa.text, .Git(.Prepare("push")))
+        button(pa, mut v, "pull", "Pull…", pa.control, pa.text, .Git(.Prepare("pull")))
+    }
+    if source.report.files.is_empty() {
+        let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+            radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
+        v.field("target-${source.root}", "Local branch name", source.target, ui.FieldSpec { style: style, h: .Fixed { pt: 36.0 } },
+            { move t => Event.Git(.Branch(move t)) })
+        if !source.target.trim().is_empty() {
+            v.row("branch-actions", ui.Box.row(6.0)) { mut v =>
+                button(pa, mut v, "create", "Create and switch…", pa.control, pa.text, .Git(.Prepare("create")))
+                button(pa, mut v, "switch", "Switch…", pa.control, pa.text, .Git(.Prepare("switch")))
+            }
+        }
+    }
+}
+
+priv fn git_history(pa: Palette, source: GitState, mut v: ui.View<Event>) {
+    let offset = source.history_offset
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+        radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
+    v.row("follow", ui.Box.row(6.0)) { mut v =>
+        v.field("path-${source.root}", "File path from repository root", source.history_filter,
+            ui.FieldSpec { style: style, h: .Fixed { pt: 34.0 } }, { move t => Event.Git(.Filter(move t)) })
+        button(pa, mut v, "apply", "Follow renames", pa.control, pa.text, .Git(.Follow(source.history_filter.clone())))
+    }
+    v.row("history-pages", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "changes", "Changes", pa.control, pa.text, .Git(.Refresh))
+        if !source.history_path.is_empty() { button(pa, mut v, "all", "All commits", pa.control, pa.text, .Git(.Follow(""))) }
+        if offset >= 50 { button(pa, mut v, "newer", "Newer", pa.control, pa.text, .Git(.History(offset - 50))) }
+        if source.report.more { button(pa, mut v, "older", "Older", pa.control, pa.text, .Git(.History(offset + 50))) }
+    }
+    if !source.history_path.is_empty() { caption(pa, mut v, "tracking", "Following ${source.history_path} across renames", 13.0, pa.muted) }
+    if source.report.history.is_empty() { caption(pa, mut v, "none", "No matching commits on this page.", 14.0, pa.muted) }
+    let commit_style = button_style(pa, mut v, pa.control, pa.title)
+    v.scroll("history-${source.history_path}-$offset", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+        for i in 0..source.report.history.len() {
+            let row = source.report.history[i]
+            v.button_box("subject-$i", row.title, .Fill, .Fixed { pt: 32.0 }, commit_style, .Git(.Inspect(row.number.clone())))
+            caption(pa, mut v, "info-$i", row.detail, 13.0, pa.muted)
+        }
+    }
+}
+
+priv fn git_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let root = repository_root(s)
+    let busy = s.scanning.contains("Source Control")
+    let source = s.source
+    v.col("source", ui.Box { h: .Fill, gap: 9.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            caption(pa, mut v, "title", "Source Control", 22.0, pa.title)
+            if busy { caption(pa, mut v, "busy", "Running Git…", 13.0, pa.accent) }
+            else if !root.is_empty() { action_icon(pa, mut v, "refresh", "\u{e72c}", "Refresh changes", false, .Git(.Refresh)) }
+            let link = button_style(pa, mut v, pa.control, pa.text)
+            v.button_box("github", "GitHub", .Fixed { pt: 84.0 }, .Fixed { pt: 32.0 }, link, .Panel("GitHub"))
+        }
+        if root.is_empty() {
+            caption(pa, mut v, "empty", "Choose a project folder in chat to view changes.", 15.0, pa.text)
+        } else {
+            caption(pa, mut v, "path", root, 13.0, pa.muted)
+            if !busy && root == source.root {
+                let report = source.report
+                if !source.notice.is_empty() { caption(pa, mut v, "notice", source.notice, 14.0, pa.warning) }
+                if !report.ok {
+                    caption(pa, mut v, "error", report.output, 14.0, pa.warning)
+                    if source.operation == "show" || source.operation == "history" {
+                        button(pa, mut v, "back-changes", "Back to changes", pa.control, pa.text, .Git(.Refresh))
+                    }
+                } else if source.operation == "show" {
+                    button(pa, mut v, "back-log", "Back to history", pa.control, pa.text, .Git(.History(source.history_offset)))
+                    v.scroll("commit-${source.path}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+                        git_patch_page(pa, source, mut v)
+                    }
+                } else if source.operation == "branches" {
+                    button(pa, mut v, "back-branches", "Changes", pa.control, pa.text, .Git(.Refresh))
+                    v.scroll("branches", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+                        for i in 0..report.branches.len() {
+                            let name = report.branches[i]
+                            if name == report.local_branch { caption(pa, mut v, "active-$i", "$name  ·  Current", 14.0, pa.accent) }
+                            else { button(pa, mut v, "branch-$i", name, pa.control, pa.text, .Git(.SelectBranch(name.clone()))) }
+                        }
+                    }
+                } else if source.operation == "history" {
+                    git_history(pa, source, mut v)
+                } else {
+                    git_tools(pa, source, mut v)
+                    caption(pa, mut v, "branch", report.branch, 15.0, pa.accent)
+                    if source.operation != "conflict" && source.operation != "diff" && source.operation != "staged-diff" && !report.output.is_empty() {
+                        caption(pa, mut v, "receipt", report.output, 14.0, pa.text)
+                    }
+                    let staged = git_count(report, true)
+                    if source.confirm {
+                        caption(pa, mut v, "review", "Commit all $staged staged changes locally on ${report.branch}?", 15.0, pa.title)
+                        caption(pa, mut v, "message", source.message, 14.0, pa.text)
+                        v.row("confirm", ui.Box.row(6.0)) { mut v =>
+                            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Git(.Cancel))
+                            button(pa, mut v, "commit", "Confirm commit", pa.accent, pa.on_accent, .Git(.Commit))
+                        }
+                    } else if staged > 0 && source.pending.is_empty() {
+                        let field_style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+                            radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
+                        v.field("message-$root", "Commit message", source.message, ui.FieldSpec { style: field_style, h: .Fixed { pt: 36.0 } },
+                            { move t => Event.Git(.Message(move t)) })
+                        if !source.message.trim().is_empty() {
+                            button(pa, mut v, "review", "Commit staged…", pa.accent, pa.on_accent, .Git(.Review))
+                        }
+                    }
+                    if report.files.is_empty() { caption(pa, mut v, "clean", "Working tree clean", 14.0, pa.green) }
+                    v.scroll("files-$root", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+                        git_conflict_panel(pa, source, mut v)
+                        git_group(pa, source, true, mut v)
+                        git_group(pa, source, false, mut v)
+                    }
+                }
+            } else if !busy {
+                button(pa, mut v, "load", "Load changes", pa.control, pa.text, .Git(.Refresh))
+            }
+        }
+    }
+}

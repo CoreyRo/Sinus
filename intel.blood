@@ -1,0 +1,247 @@
+namespace pulse
+
+pub struct LspCommand {
+    indent: str = ""
+    session: u64 = 0, request: u64 = 0, version: u64 = 0
+    action: str = "", compiler: str = "", root: str = "", file: str = "", text: str = ""
+    offset: u64 = 0, anchor: u64 = 0, argument: str = "", diagnostics: str = "[]"
+}
+
+pub struct LspUpdate {
+    legend: Vec<str> = [], modifiers: Vec<str> = []
+    session: u64 = 0, request: u64 = 0, version: u64 = 0
+    action: str = "", file: str = "", text: str = "", raw: str = "", resolve: bool = false
+}
+
+pub struct IntelState {
+    restart: LspRestart = LspRestart {}
+    action: str = "", status: str = "", query: str = ""
+    locations: Vec<IntelLocation> = [], actions: Vec<IntelAction> = []
+    opened: Vec<CompatDocument> = []
+    action_docs: Option<Vec<CompatDocument>> = .None
+    family: str = "", root: str = "", session: u64 = 0, version: u64 = 0
+    issued: u64 = 10, request: u64 = 10, file: str = "", offset: u64 = 0, anchor: u64 = 0
+    queued: str = "", argument: str = "", delay: u64 = 0
+    save: bool = false, refresh: bool = false, cancel: u64 = 0, ticks: u64 = 0,
+    active: bool = false, auto: bool = false, pending: bool = false
+    completion: str = "", original: str = ""
+}
+
+
+priv fn intel_interrupt(mut i: IntelState) {
+    if i.pending { i.cancel = i.request }
+    i.pending = false
+    i.queued = ""
+    i.issued += 1
+    i.request = i.issued
+    i.actions.clear()
+    i.action_docs = .None
+    i.locations.clear()
+    i.completion = ""
+    i.original = ""
+}
+
+priv fn intel_request(mut s: State, action: str, argument: str) {
+    if action == "semanticTokens" { return }
+    intel_interrupt(mut s.intel)
+    s.intel.auto = false
+    s.intel.action = action.clone()
+    s.intel.argument = argument.clone()
+    s.intel.status = ""
+    if action == "problems" || (action == "workspaceSymbols" && argument.is_empty()) { return }
+    if !s.studio.open || s.studio.active >= s.studio.tabs.len() {
+        intel_error(mut s, "Open a project file first.")
+        return
+    }
+    s.intel.queued = action.clone()
+    s.intel.delay = 0
+    s.intel.status = "Asking the language server…"
+}
+
+priv fn intel_event(mut s: State, action: str, argument: str) needs { std.sys.Fs } {
+    let index = std.num.parse_u64(argument) ?? std.u64.MAX
+    match action {
+        "query" => s.intel.query = argument.clone()
+        "diagnostic" => {
+            if index >= s.studio.diagnostics.len() { return }
+            jump_diagnostic(mut s.studio, index)
+            s.panel = ""
+            s.intel.refresh = true
+        }
+        "jump" => {
+            if index >= s.intel.locations.len() { return }
+            intel_jump(mut s.studio, s.intel.locations[index])
+            s.panel = ""
+            s.intel.refresh = true
+        }
+        "applyAction" => {
+            if index >= s.intel.actions.len() { return }
+            let item = s.intel.actions[index].clone()
+            if item.outline || !item.unresolved.is_empty() {
+                if s.studio.active >= s.studio.tabs.len() { return }
+                let tab = s.studio.tabs[s.studio.active]
+                if tab.path != s.intel.file || tab.caret >= tab.lines.len() || buffer_text(tab) != s.intel.original ||
+                    lsp_buffer_offset(tab) != s.intel.offset {
+                    intel_error(mut s, "The source changed. Request code actions again.")
+                    return
+                }
+                let selection = tab.lines[tab.caret].selection
+                if s.intel.offset - selection.caret + selection.anchor != s.intel.anchor {
+                    intel_error(mut s, "The selection changed. Request code actions again.")
+                    return
+                }
+                let offered = s.intel.action_docs ?? s.intel.opened.clone()
+                for doc in offered {
+                    for open in s.studio.tabs {
+                        if doc.file == open.path && doc.text != buffer_text(open) {
+                            intel_error(mut s, "A project draft changed. Request code actions again.")
+                            return
+                        }
+                    }
+                }
+                if item.outline { intel_request(mut s, "outlinePreview", "") }
+                else { intel_request(mut s, "resolveAction", item.unresolved) }
+                return
+            }
+            let docs = s.intel.action_docs ?? s.intel.opened.clone()
+            semantic_workspace(mut s, item.edit, docs, item.title)
+        }
+        _ => {
+            if action != "completion" && action != "hover" { s.panel = "Intelligence" }
+            intel_request(mut s, action, argument)
+        }
+    }
+}
+
+priv fn intel_changed(mut s: State, typing: bool, save: bool) {
+    if s.refactor.pending { semantic_error(mut s, "The document changed. Request a fresh rename preview.") }
+    intel_interrupt(mut s.intel)
+    s.intel.refresh = true
+    s.intel.delay = if typing { 3 } else { 0 }
+    s.intel.save = save && s.studio.status == "Saved"
+    if !s.studio.open || s.studio.active >= s.studio.tabs.len() { return }
+    let b = s.studio.tabs[s.studio.active]
+    if !typing || !s.history.preferences.auto_suggest || b.caret >= b.lines.len() { return }
+    let row = b.lines[b.caret]
+    let pos = row.selection.caret
+    if pos == 0 || pos > row.value.len() || pos != row.selection.anchor { return }
+    let last = row.value.byte(pos-1)
+    let signature = last == 40 || last == 44
+    if !signature && last != 46 && !completion_char(last) { return }
+    s.intel.auto = true
+    s.intel.queued = if signature { "signature" } else { "completion" }
+}
+
+priv fn intel_error(mut s: State, detail: str) {
+    s.intel.pending = false
+    s.intel.status = detail.clone()
+    if s.intel.action == "rename" { semantic_error(mut s, detail) }
+    else if !s.intel.auto && s.panel.is_empty() { s.studio.status = detail.clone() }
+}
+
+priv fn intel_stop(mut s: State, commands: std.sync.Channel<LspCommand>) {
+    if s.intel.active { let _ = commands.try_send(LspCommand { action: "reset" }) }
+    intel_clear_tokens(mut s.studio)
+    s.intel.active = false
+    s.intel.session += 1
+    s.intel.actions.clear()
+    s.intel.opened.clear()
+    s.studio.diagnostics.clear()
+    s.intel.pending = false
+}
+
+priv fn intel_send(mut s: State, commands: std.sync.Channel<LspCommand>) {
+    let task = s.intel.queued.clone()
+    let saving = s.intel.save
+    s.intel.save = false
+    s.intel.refresh = false
+    s.intel.queued = ""
+    if !s.studio.open || s.studio.active >= s.studio.tabs.len() {
+        intel_stop(mut s, commands)
+        return
+    }
+
+    let file = s.studio.tabs[s.studio.active].path.clone()
+    let family = intel_family(file)
+    let background = s.history.preferences.language_services
+    if s.intel.auto && task == "completion" { s.studio.suggestions = completions(s.studio) }
+    if !background && (task.is_empty() || s.intel.auto) {
+        if s.intel.active { intel_stop(mut s, commands) }
+        return
+    }
+    if family != s.intel.family || s.studio.root != s.intel.root {
+        intel_stop(mut s, commands)
+        s.intel.root = s.studio.root.clone()
+        s.intel.family = family.clone()
+    }
+    s.intel.active = true
+    let compiler = if s.history.compiler.is_empty() { s.setup_paths.compiler.clone() } else { s.history.compiler.clone() }
+    let cmd = LspCommand { session: s.intel.session, root: s.studio.root.clone(), compiler: compiler.clone(), action: "close" }
+    for doc in s.intel.opened {
+        for tab in s.studio.tabs { if tab.path == doc.file { break } } else {
+            cmd.file = doc.file.clone()
+            clear_diagnostics(mut s.studio, doc.file)
+            if !commands.try_send(cmd.clone()).is_ok() { intel_error(mut s, "Language server busy. Retry the request."); return }
+        }
+    }
+    let opened: Vec<CompatDocument> = []
+    let current: u64 = 0
+    for tab in s.studio.tabs {
+        if intel_family(tab.path) != family { continue }
+        let text = buffer_text(tab)
+        let version: u64 = 0
+        for doc in s.intel.opened {
+            if doc.file == tab.path && doc.text == text { version = doc.version; break }
+        }
+        let dirty = version == 0
+        if dirty {
+            s.intel.version += 1
+            version = s.intel.version
+            clear_diagnostics(mut s.studio, tab.path)
+        }
+        let save = saving && tab.path == file && !tab.dirty
+        if dirty || save {
+            cmd.action = if save { "save" } else { "sync" }
+            cmd.file = tab.path.clone()
+            cmd.text = text.clone()
+            cmd.version = version
+            if !commands.try_send(cmd.clone()).is_ok() { intel_error(mut s, "Language server queue full."); return }
+        }
+        if tab.path == file { current = opened.len() }
+        opened.push(CompatDocument { file: tab.path.clone(), text, version })
+    }
+    s.intel.opened = move opened
+    if task.is_empty() {
+        intel_queue_tokens(mut s, current, cmd.compiler, commands)
+        return
+    }
+    cmd.version = s.intel.opened[current].version
+    let b = s.studio.tabs[s.studio.active]
+    cmd.file = file.clone()
+    cmd.text = s.intel.opened[current].text.clone()
+    cmd.action = task.clone()
+    cmd.request = s.intel.request
+    cmd.argument = s.intel.argument.clone()
+    if task == "formatting" || task == "rangeFormatting" { cmd.indent = editor_indent(s.history.preferences, file) }
+    cmd.offset = lsp_buffer_offset(b)
+    if b.caret >= b.lines.len() { return }
+    if task == "codeAction" { cmd.diagnostics = intel_problem_context(s.studio, file, b.caret) }
+    let selection = b.lines[b.caret].selection
+    cmd.anchor = cmd.offset - selection.caret + selection.anchor
+    if task == "rangeFormatting" && cmd.anchor == cmd.offset {
+        intel_error(mut s, "Select text first to format a range.")
+        return
+    }
+    s.intel.action = task.clone()
+    s.intel.offset = cmd.offset
+    s.intel.anchor = cmd.anchor
+    s.intel.file = file.clone()
+    s.intel.original = cmd.text.clone()
+    if task == "codeAction" || task == "organizeImports" || task == "resolveAction" || task == "outlinePreview" {
+        s.intel.action_docs = .Some(s.intel.opened.clone())
+    }
+    s.intel.ticks = 0
+    s.intel.pending = commands.try_send(move cmd).is_ok()
+    if !s.intel.pending { intel_error(mut s, "Language server queue full.") }
+    else { intel_queue_tokens(mut s, current, compiler, commands) }
+}

@@ -1,0 +1,45 @@
+namespace pulse
+
+test "minimap pointer spans the full file and clamps outside its bounds" {
+    assert minimap_line(-2.0, 100.0, 30000) == 0
+    assert minimap_line(50.0, 100.0, 30000) == 15000
+    assert minimap_line(100.0, 100.0, 30000) == 29999
+    assert minimap_line(120.0, 100.0, 1) == 0
+    assert minimap_line(10.0, 0.0, 0) == 0
+}
+
+test "editor lays out highlighted source behind editable fields with breakpoint gutter and minimap" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.map_end = 2
+    state.studio.breakpoints = [DapBreakpoints { file: state.studio.tabs[state.studio.active].path.clone(), lines: [2] }]
+    let scene = layout_scene(state, 1200.0)
+    let area = ui.key("workspace").child("screen").child("ide").child("editor").child("source-area")
+    let row = area.child("source-C:/project/main.blood-0").child("row-1")
+    assert scene.control(row.child("breakpoint")).is_some()
+    assert scene.control(row.child("line").child("code")).is_some()
+    assert inside_frame(scene, row.child("line").child("colors").child("token-0"), 1200.0)
+    let map = area.child("minimap")
+    assert inside_frame(scene, map.child("band-1").child("ink"), 1200.0)
+    let .Some(track) = scene.rect_of(map) else { assert false; return }
+    let x = track.x + track.w / 2.0
+    let y = track.y + track.h * 0.75
+    scene.input_with(mut state, .Down { x, y }, draw, record_source_click)
+    scene.input_with(mut state, .Up { x, y }, draw, record_source_click)
+    assert state.studio.status == "locate-1"
+    let .Some(gutter) = scene.rect_of(row.child("breakpoint")) else { assert false; return }
+    let gx = gutter.x + gutter.w / 2.0
+    let gy = gutter.y + gutter.h / 2.0
+    scene.input_with(mut state, .Down { x: gx, y: gy }, draw, record_source_click)
+    scene.input_with(mut state, .Up { x: gx, y: gy }, draw, record_source_click)
+    assert state.studio.status == "break-2"
+}
+
+priv fn record_source_click(mut state: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match event {
+        .Edit(.Locate(i)) => state.studio.status = "locate-$i"
+        .Breakpoint(n) => state.studio.status = "break-$n"
+        _ => ()
+    }
+    move cmds
+}

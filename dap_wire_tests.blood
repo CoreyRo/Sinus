@@ -1,0 +1,36 @@
+namespace pulse
+
+test "DAP breakpoint requests preserve paths and replace all lines for a source" {
+    let path = "C:\\project\\a \"quoted\" 雪.cpp"
+    let message = dap_request(3, "setBreakpoints", dap_breakpoint_args(path, [12, 0, 57]))
+    let .Some(req) = dap_message(message) else { fail std.Malformed { at: 0 } }
+    assert req.kind == "request" && req.seq == 3 && req.name == "setBreakpoints"
+    let args = std.json.Cursor.new(req.body)
+    assert args.field("source")?.field("path")?.as_str()? == path
+    assert args.field("breakpoints")?.index(1)?.field("line")?.as_u64()? == 57
+    let clear = dap_breakpoint_args(path, [])
+    let cleared = std.json.Cursor.new(clear).field("breakpoints")?
+    assert cleared.next_elem()?.is_none()
+}
+
+test "DAP routes responses and events and rejects missing fields or trailing data" {
+    let raw = r#"{"seq":0,"type":"response","request_seq":8,"success":false,"command":"launch","message":"missing program"}"#
+    let .Some(response) = dap_message(raw) else { fail std.Malformed { at: 0 } }
+    assert response.kind == "response" && response.request_seq == 8 && !response.success
+    assert response.name == "launch" && response.message == "missing program" && response.body == "{}"
+    assert dap_message("$raw{}").is_none()
+    assert dap_message(r#"{"seq":1,"type":"response","command":"launch"}"#).is_none()
+    let .Some(event) = dap_message(r#"{"seq":2,"type":"event","event":"stopped","body":{"threadId":9}}"#) else { fail std.Malformed { at: 0 } }
+    assert event.name == "stopped" && dap_thread(event.body) == 9
+    assert dap_thread("{}") == 0 && dap_thread_first(r#"{"threads":[{"id":42}]}"#) == 42
+}
+
+test "DAP reads optional frame sources and selects locals before other scopes" {
+    let frames = dap_frames(r#"{"stackFrames":[{"id":0,"name":"main","source":{"path":"程序.cpp"},"line":3},{"id":18,"name":"crt","line":0}]}"#)
+    assert frames.len() == 2 && frames[0].id == 0 && frames[0].file == "程序.cpp" && frames[0].line == 3
+    assert frames[1].name == "crt" && frames[1].file.is_empty()
+    assert dap_scope(r#"{"scopes":[{"name":"Globals","variablesReference":1},{"presentationHint":"locals","variablesReference":4}]}"#) == 4
+    assert dap_scope(r#"{"scopes":[{"name":"Registers","variablesReference":7,"expensive":true}]}"#) == 0
+    let values = dap_variables(r#"{"variables":[{"name":"count","value":"0"},{"name":"msg","value":"\"hi\""}]}"#, 1, 0)
+    assert values.len() == 2 && values[0].label == "count = 0" && values[1].label == "msg = \"hi\""
+}

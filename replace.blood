@@ -1,0 +1,39 @@
+namespace pulse
+
+priv fn replace_matches(mut b: Buffer, find: str, replacement: str) -> str {
+    if find.is_empty() { return "Enter text to find." }
+    if find == replacement { return "The replacement is identical." }
+    if find.contains("\r") || find.contains("\n") || replacement.contains("\r") || replacement.contains("\n") {
+        return "Find and replace use single lines."
+    }
+    if b.lines.len() > 30000 { return "Replace supports up to 30,000 lines." }
+    if !project_text(replacement) { return "Use plain replacement text up to 1 MiB." }
+
+    // Check the final size before expanding any matches or changing a field.
+    let size: u64 = 0
+    let count: u64 = 0
+    for i in 0..b.lines.len() {
+        if i > 0 { size = size + buffer_eol(b, i-1).len() }
+        let line = b.lines[i].value
+        let start: u64 = 0
+        loop {
+            let at = line.find_from(find, start) ?? line.len()
+            size = size + (at - start)
+            if at == line.len() { break }
+            count = count + 1
+            size = size + replacement.len()
+            start = at + find.len()
+        }
+        if size > 1048576 { return "Replacement would exceed 1 MiB." }
+    }
+    if count == 0 { return "No matches." }
+    for i in 0..b.lines.len() {
+        if b.lines[i].value.contains(find) {
+            let value = b.lines[i].value.replace(find, replacement)
+            b.lines[i] = ui.TextField { value: move value }
+        }
+    }
+    b.dirty = buffer_text(b) != b.original
+    if count == 1 { return "Replaced 1 match." }
+    "Replaced $count matches."
+}

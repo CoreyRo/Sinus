@@ -1,0 +1,180 @@
+namespace pulse
+
+test "native host closed-file snapshot matches the same project file identity before grouped review" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-host-closed")?
+        defer temp.close_quiet()
+        let project = temp.join("project")?
+        let pack = temp.join("extension")?
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.Fs.make_dir_all(pack)?
+        let open = std.path.join(project, "open.txt")
+        let closed = std.path.join(project, "closed.txt")
+        std.sys.Fs.write_atomic(open, "disk")?
+        std.sys.Fs.write_atomic(closed, "before")?
+        std.sys.Fs.write_atomic("$pack/package.json", r#"{"main":"entry.cjs","contributes":{"commands":[{"command":"review","title":"Review draft"}]}}"#)?
+        let script = r#"const v=require('vscode');exports.activate=()=>v.commands.registerCommand('review',async()=>{const d=await v.workspace.openTextDocument('closed.txt');const e=new v.WorkspaceEdit();e.insert(d.uri,new v.Position(0,0),'!');await v.workspace.applyEdit(e)});"#
+        std.sys.Fs.write_atomic("$pack/entry.cjs", script)?
+        let host = std.path.join(std.path.resolve(".") ?? "", "assets/compat/host.cjs")
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let request = CompatRequest { folder: pack.clone(), id: "review", file: open.clone(), text: "draft", caret: 0, anchor: 0, language: "plaintext" }
+        let result = checked_command_run(node, host, project, request, command_package(pack))
+        assert result.ok && result.extras.len() == 1
+        assert result.extras[0].disk_id == resource_disk_id(closed) && !result.extras[0].disk_id.is_empty()
+        let s = State { path: "", history: History {}, studio: Studio { root: project.clone(), open: true, tabs: [source_buffer(open, "draft")] } }
+        review_compat_workspace(mut s, open, FileEdit { original: "draft", content: "draft" }, result.extras)
+        assert s.refactor.plan.len() == 1 && s.studio.tabs.len() == 1
+        semantic_accept(mut s)
+        assert s.studio.tabs.len() == 2 && buffer_text(s.studio.tabs[1]) == "!before"
+        assert std.sys.Fs.read_text(closed)? == "before"
+    }
+}
+
+test "same-byte replacement invalidates closed extension review apply undo and save" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-closed-file")?
+        defer temp.close_quiet()
+        let root = temp.join("project")?
+        std.sys.Fs.make_dir_all(root)?
+        let a = std.path.join(root, "open.txt")
+        let b = std.path.join(root, "closed.txt")
+        std.sys.Fs.write_atomic(a, "disk")?
+        std.sys.Fs.write_atomic(b, "before")?
+        let s = State { path: "", history: History {}, studio: Studio { root: root.clone(), open: true, tabs: [source_buffer(a, "disk")] } }
+        s.studio.tabs[0].lines[0].value = "unsaved"
+        s.studio.tabs[0].dirty = true
+        let open = FileEdit { original: "unsaved", content: "first" }
+        let closed = workspace_test_change(b, "before", "after")
+        closed.closed_snapshot = true
+        closed.disk_id = resource_disk_id(b)
+        std.sys.Fs.write_atomic(b, "before")?
+        assert resource_disk_id(b) != closed.disk_id
+        review_compat_workspace(mut s, a, open, [closed.clone()])
+        assert s.refactor.plan.is_empty() && s.studio.tabs.len() == 1
+        closed.disk_id = resource_disk_id(b)
+        review_compat_workspace(mut s, a, open, [closed.clone()])
+        assert s.refactor.plan.len() == 2
+        std.sys.Fs.write_atomic(b, "before")?
+        semantic_accept(mut s)
+        assert s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == "unsaved"
+        closed.disk_id = resource_disk_id(b)
+        review_compat_workspace(mut s, a, open, [closed.clone()])
+        semantic_accept(mut s)
+        assert s.studio.tabs.len() == 2 && buffer_text(s.studio.tabs[1]) == "after"
+        std.sys.Fs.write_atomic(b, "before")?
+        semantic_undo(mut s)
+        assert s.refactor.undo.len() == 2 && buffer_text(s.studio.tabs[0]) == "first"
+        save_editor_buffer(mut s.studio, 1)
+        assert s.studio.tabs[1].dirty && s.studio.status.contains("replaced")
+        assert std.sys.Fs.read_text(b)? == "before" && std.sys.Fs.read_text(a)? == "disk"
+    }
+}
+
+test "closed extension edits stage drafts only and recheck disk before apply and undo" {
+    provide { std.sys.MemFs } {
+        let s = workspace_review_fixture()?
+        std.sys.Fs.write_atomic("/project/closed", "before")?
+        let closed = workspace_test_change("/project/closed", "before", "after")
+        closed.closed_snapshot = true
+        closed.disk_id = resource_disk_id("/project/closed")
+        review_compat_workspace(mut s, "/project/source", FileEdit { original: "draft", content: "open" }, [closed.clone()])
+        assert s.refactor.plan.len() == 2 && s.studio.tabs.len() == 2
+        std.sys.Fs.write_atomic("/project/closed", "changed")?
+        semantic_accept(mut s)
+        assert s.studio.tabs.len() == 2 && buffer_text(s.studio.tabs[0]) == "draft"
+        std.sys.Fs.write_atomic("/project/closed", "before")?
+        closed.disk_id = resource_disk_id("/project/closed")
+        review_compat_workspace(mut s, "/project/source", FileEdit { original: "draft", content: "open" }, [closed.clone()])
+        semantic_accept(mut s)
+        assert s.studio.tabs.len() == 3 && s.studio.tabs[2].dirty
+        assert buffer_text(s.studio.tabs[2]) == "after" && std.sys.Fs.read_text("/project/closed")? == "before"
+        save_editor_buffer(mut s.studio, 2)
+        assert s.studio.status == "Saved" && std.sys.Fs.read_text("/project/closed")? == "after"
+        semantic_undo(mut s)
+        assert buffer_text(s.studio.tabs[2]) == "before" && s.studio.tabs[2].dirty && buffer_text(s.studio.tabs[0]) == "draft"
+        assert std.sys.Fs.read_text("/project/closed")? == "after"
+        save_editor_buffer(mut s.studio, 2)
+        assert !s.studio.tabs[2].dirty && std.sys.Fs.read_text("/project/closed")? == "before"
+    }
+}
+
+priv fn workspace_test_change(path: str, before: str, after: str) -> WorkspaceChange {
+    WorkspaceChange { file: path.clone(), edit: FileEdit { original: before.clone(), content: after.clone() } }
+}
+
+priv fn workspace_review_fixture() -> State needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/project")?
+    std.sys.Fs.write_atomic("/project/source", "disk")?
+    std.sys.Fs.write_atomic("/project/other", "two")?
+    let ed = Studio { root: "/project", open: true, tabs: [source_buffer("/project/source", "disk"), source_buffer("/project/other", "two")] }
+    ed.tabs[0].lines[0].value = "draft"
+    ed.tabs[0].dirty = true
+    State { path: "", history: History {}, studio: move ed }
+}
+
+test "extension workspace review stages every changed tab and undoes the accepted batch" {
+    provide { std.sys.MemFs } {
+        let s = workspace_review_fixture()?
+        review_compat_workspace(mut s, "/project/source", FileEdit { original: "draft", content: "disk" },
+            [workspace_test_change("/project/other", "two", "second")])
+        assert s.panel == "Refactor" && s.refactor.plan.len() == 2 && s.refactor.plan_root == "/project"
+        assert buffer_text(s.studio.tabs[0]) == "draft" && buffer_text(s.studio.tabs[1]) == "two"
+        refactor_dispatch(mut s, .ReviewFile(1))
+        assert s.refactor.review.before == ["two"] && s.refactor.review.after == ["second"]
+        semantic_accept(mut s)
+        assert s.refactor.plan.is_empty() && s.refactor.undo.len() == 2
+        assert buffer_text(s.studio.tabs[0]) == "disk" && !s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[1]) == "second" && s.studio.tabs[1].dirty
+        s.studio.tabs[1].lines[0].value = "later"
+        semantic_undo(mut s)
+        assert s.refactor.undo.len() == 2 && buffer_text(s.studio.tabs[0]) == "disk"
+        assert buffer_text(s.studio.tabs[1]) == "later"
+        s.studio.tabs[1].lines[0].value = "second"
+        semantic_undo(mut s)
+        assert s.refactor.undo.is_empty()
+        assert buffer_text(s.studio.tabs[0]) == "draft" && s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[1]) == "two" && !s.studio.tabs[1].dirty
+        assert std.sys.Fs.read_text("/project/source")? == "disk" && std.sys.Fs.read_text("/project/other")? == "two"
+    }
+}
+
+test "extension workspace review retains focus for background changes and refuses to reopen a closed undo target" {
+    provide { std.sys.MemFs } {
+        let s = workspace_review_fixture()?
+        s.studio.preview = true
+        s.studio.suggestions = ["current"]
+        review_compat_workspace(mut s, "/project/source", FileEdit { original: "draft", content: "draft" },
+            [workspace_test_change("/project/other", "two", "second")])
+        assert s.refactor.plan.len() == 1 && s.refactor.plan[0].file == "/project/other"
+        semantic_accept(mut s)
+        assert s.studio.active == 0 && s.refactor.undo.len() == 1
+        assert s.studio.preview && !s.studio.changes && s.studio.suggestions == ["current"]
+        std.sys.Fs.write_atomic("/project/other", "second")?
+        let _ = (try s.studio.tabs.remove(1)).ok()
+        semantic_undo(mut s)
+        assert s.studio.tabs.len() == 1 && s.refactor.undo.len() == 1 && s.refactor.message.contains("no longer open")
+    }
+}
+
+test "extension workspace review rejects stale and closed targets without a partial apply" {
+    provide { std.sys.MemFs } {
+        for close in [false, true] {
+            let s = workspace_review_fixture()?
+            review_compat_workspace(mut s, "/project/source", FileEdit { original: "draft", content: "first" },
+                [workspace_test_change("/project/other", "two", "second")])
+            if close { let _ = (try s.studio.tabs.remove(1)).ok() }
+            else { s.studio.tabs[1].lines[0].value = "external" }
+            semantic_accept(mut s)
+            assert s.refactor.plan.is_empty() && s.refactor.undo.is_empty()
+            assert buffer_text(s.studio.tabs[0]) == "draft"
+            if close { assert s.studio.tabs.len() == 1 } else { assert buffer_text(s.studio.tabs[1]) == "external" }
+        }
+        for invalid in [workspace_test_change("/project/other", "stale", "second"), workspace_test_change("/project/missing", "two", "second"),
+            workspace_test_change("/project/source", "draft", "duplicate"), workspace_test_change("/project/other", "two", "a\r\nb\nc")] {
+            let s = workspace_review_fixture()?
+            review_compat_workspace(mut s, "/project/source", FileEdit { original: "draft", content: "first" }, [invalid.clone()])
+            assert s.refactor.plan.is_empty() && !s.studio.output.is_empty()
+            assert buffer_text(s.studio.tabs[0]) == "draft" && buffer_text(s.studio.tabs[1]) == "two"
+        }
+    }
+}

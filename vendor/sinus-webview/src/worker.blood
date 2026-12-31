@@ -1,0 +1,300 @@
+namespace cyclops.html
+
+// The restricted JavaScript subset has no ambient global object. Its complete
+// instruction set is immutable scalar bindings, registerCommand, a callback,
+// and one inert message or one Cyclops HTML panel. No code is given to Node.
+struct JsReader { tokens: Vec<str>, at: u64 = 0 }
+struct JsBinding { name: str, expression: Vec<str> }
+struct JsCommand {
+    declarations: Vec<JsBinding> = []
+    id: Vec<str> = []
+    locals: Vec<JsBinding> = []
+    output: Vec<str> = []
+    panel: bool = false
+}
+
+fn js_name_start(c: u8) -> bool { is_letter(c) || c == '_' || c == '$' }
+fn js_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+fn js_string(source: str, mut at: u64) -> Option<str> {
+    let quote = source.byte(at)
+    at += 1
+    let begin = at
+    // The leading quote distinguishes literal values from identifiers and
+    // punctuation even if their decoded contents happen to be identical.
+    let value = "\""
+    while at < source.len() {
+        let c = source.byte(at)
+        if c == '\n' || c == '\r' { return .None }
+        if c == quote {
+            value.push(source[begin..at])
+            at += 1
+            return .Some(move value)
+        }
+        if c != '\\' { at += 1; continue }
+        value.push(source[begin..at])
+        at += 1
+        if at >= source.len() { return .None }
+        let escaped = match source.byte(at) {
+            'n' => "\n", 'r' => "\r", 't' => "\t", '\\' => "\\", '\'' => "'", '"' => "\"", '/' => "/",
+            _ => return .None,
+        }
+        value.push(escaped)
+        at += 1
+        begin = at
+    }
+    .None
+}
+
+// Reject unrecognized bytes rather than letting another interpreter parse a
+// remainder. A page can contain Unicode, including emoji, in string literals.
+fn js_lex(source: str) -> Option<JsReader> {
+    // Neither non-ASCII line terminator may turn rejected statements into comments.
+    if source.contains("\u{2028}") || source.contains("\u{2029}") { return .None }
+    let r = JsReader { tokens: [] }
+    let at: u64 = 0
+    let newline = false
+    while at < source.len() {
+        if r.tokens.len() >= 1024 { return .None }
+        let ch = source.byte(at)
+        if ch >= 128 { return .None }
+        if is_space(ch) {
+            if ch == '\n' || ch == '\r' { newline = true }
+            at += 1
+            continue
+        }
+        if starts_at(source, at, "//") {
+            at = std.num.min(find(source, at + 2, "\n"), find(source, at + 2, "\r"))
+            continue
+        }
+        if starts_at(source, at, "/*") {
+            let end = find(source, at + 2, "*/")
+            if end == source.len() { return .None }
+            let comment = source[at..end]
+            if comment.contains("\n") || comment.contains("\r") { newline = true }
+            at = end + 2
+            continue
+        }
+        // This subset has no automatic semicolon insertion across a return or arrow.
+        if newline && (starts_at(source, at, "=>") || (!r.tokens.is_empty() && r.tokens[r.tokens.len() - 1] == "return")) {
+            return .None
+        }
+        newline = false
+        if ch == '\'' || ch == '"' {
+            let .Some(literal) = js_string(source, mut at) else { return .None }
+            r.tokens.push(move literal)
+            continue
+        }
+        let begin = at
+        at += 1
+        if js_name_start(ch) {
+            while at < source.len() && (js_name_start(source.byte(at)) || js_digit(source.byte(at))) { at += 1 }
+        } else if js_digit(ch) {
+            while at < source.len() && js_digit(source.byte(at)) { at += 1 }
+            if at - begin > 8 || (ch == '0' && at - begin > 1) { return .None }
+        } else if ch == '=' && at < source.len() && source.byte(at) == '>' { at += 1 }
+        else if !"{}().,;:=+*".contains(source[begin..at]) { return .None }
+        r.tokens.push(source[begin..at].clone())
+    }
+    .Some(move r)
+}
+
+fn JsReader.peek(r: JsReader) -> str {
+    if r.at < r.tokens.len() { r.tokens[r.at].clone() } else { "" }
+}
+
+fn JsReader.take(mut r: JsReader, token: str) -> bool {
+    if r.peek() != token { return false }
+    r.at += 1
+    true
+}
+
+fn JsReader.eat(mut r: JsReader, syntax: Vec<str>) -> bool {
+    for token in syntax { if !r.take(token) { return false } }
+    true
+}
+
+fn JsReader.binding(mut r: JsReader) -> Option<str> {
+    let name = r.peek()
+    if name.is_empty() || !js_name_start(name.byte(0)) || name.len() > 64 ||
+        (name is "var" | "let" | "const" | "function" | "import" | "export" | "new" | "return" | "class" |
+         "vscode" | "require" | "module" | "exports" | "this" | "globalThis" | "eval" | "process" | "constructor" |
+         "null" | "true" | "false" | "await" | "async" | "throw" | "while" | "for" | "if" | "else" | "default" |
+         "arguments" | "break" | "case" | "catch" | "continue" | "debugger" | "delete" | "do" | "enum" | "extends" |
+         "finally" | "in" | "instanceof" | "switch" | "super" | "try" | "typeof" | "void" | "with" | "yield" |
+         "implements" | "interface" | "package" | "private" | "protected" | "public" | "static") { return .None }
+    r.at += 1
+    .Some(move name)
+}
+
+fn JsReader.expression(mut r: JsReader) -> Option<Vec<str>> {
+    let atoms: Vec<str> = []
+    loop {
+        let atom = r.peek()
+        if atom.is_empty() || atoms.len() == 32 { return .None }
+        if atom.byte(0) == '"' || js_digit(atom.byte(0)) { r.at += 1 }
+        else if r.binding().is_none() { return .None }
+        atoms.push(move atom)
+        if !r.take("+") { break }
+    }
+    .Some(move atoms)
+}
+
+fn JsReader.declarations(mut r: JsReader, context: str) -> Option<Vec<JsBinding>> {
+    let bindings: Vec<JsBinding> = []
+    while r.peek() == "const" {
+        if bindings.len() >= 32 { return .None }
+        r.at += 1
+        let .Some(name) = r.binding() else { return .None }
+        if name == context || !r.take("=") { return .None }
+        if r.peek() == "vscode" { r.at -= 3; break }
+        let .Some(expression) = r.expression() else { return .None }
+        if !r.take(";") { return .None }
+        bindings.push(JsBinding { name: move name, expression: move expression })
+    }
+    .Some(move bindings)
+}
+
+fn JsReader.callback(mut r: JsReader, context: str, mut plan: JsCommand) -> bool {
+    let function = r.take("function")
+    if !r.eat(["(", ")"]) || (!function && !r.take("=>")) { return false }
+    let block = r.take("{")
+    if function && !block { return false }
+    if block {
+        let .Some(locals) = r.declarations(context) else { return false }
+        plan.locals = move locals
+    }
+    if block && r.take("const") {
+        let .Some(name) = r.binding() else { return false }
+        for binding in plan.locals { if binding.name == name { return false } }
+        for binding in plan.declarations { if binding.name == name { return false } }
+        if name == context || !r.eat(["=", "vscode", ".", "window", ".", "createWebviewPanel", "("]) { return false }
+        for i in 0..2 {
+            let literal = r.peek()
+            if literal.len() < 2 || literal.byte(0) != '"' { return false }
+            r.at += 1
+            if !r.take(",") { return false }
+        }
+        if !r.take("1") && !r.eat(["vscode", ".", "ViewColumn", ".", "One"]) { return false }
+        if r.take(",") {
+            if !r.take("{") { return false }
+            if r.take("enableScripts") && !r.eat([":", "false"]) { return false }
+            if !r.take("}") { return false }
+        }
+        if !r.eat([")", ";", name.clone(), ".", "webview", ".", "html", "="]) { return false }
+        plan.panel = true
+    } else {
+        if block { let _ = r.take("return") }
+        if !r.eat(["vscode", ".", "window", ".", "showInformationMessage", "("]) { return false }
+    }
+    let .Some(expression) = r.expression() else { return false }
+    plan.output = move expression
+    if !plan.panel && !r.take(")") { return false }
+    if block { let _ = r.take(";"); return r.take("}") }
+    true
+}
+
+fn js_parse(source: str) -> Option<JsCommand> {
+    let .Some(r) = js_lex(source) else { return .None }
+    if r.take("\"use strict") && !r.take(";") { return .None }
+    // `require` resolves only the virtual vscode import. No dynamic module loader.
+    let esm = r.take("import")
+    if esm {
+        if !r.eat(["*", "as", "vscode", "from", "\"vscode", ";"]) { return .None }
+    } else if !r.eat(["const", "vscode", "=", "require", "(", "\"vscode", ")", ";"]) { return .None }
+    let .Some(module_scope) = r.declarations("") else { return .None }
+    let named = !esm && r.peek() == "function"
+    if esm || named {
+        if (esm && !r.take("export")) || !r.eat(["function", "activate", "("]) { return .None }
+    } else {
+        if r.take("module") && !r.take(".") { return .None }
+        if !r.eat(["exports", ".", "activate", "="]) { return .None }
+    }
+    let regular = esm || named || r.take("function")
+    if !esm && !named && !r.take("(") { return .None }
+    let context = if r.peek() == ")" { "" } else { r.binding() ?? "" }
+    if !r.take(")") || (!regular && !r.take("=>")) || !r.take("{") { return .None }
+    let .Some(body) = r.declarations(context) else { return .None }
+    let wrapped = !context.is_empty() && r.peek() == context
+    if wrapped && !r.eat([context.clone(), ".", "subscriptions", ".", "push", "("]) { return .None }
+    if !r.eat(["vscode", ".", "commands", ".", "registerCommand", "("]) { return .None }
+    let .Some(command) = r.expression() else { return .None }
+    let plan = JsCommand { id: move command }
+    for binding in module_scope { plan.declarations.push(binding.clone()) }
+    for binding in body { plan.declarations.push(binding.clone()) }
+    if !r.take(",") || !r.callback(context, mut plan) || !r.take(")") || (wrapped && !r.take(")")) { return .None }
+    let _ = r.take(";")
+    if !r.take("}") { return .None }
+    let _ = r.take(";")
+    if named {
+        if !r.eat(["module", ".", "exports", "=", "{", "activate", "}"]) { return .None }
+        let _ = r.take(";")
+    }
+    if r.at != r.tokens.len() { return .None }
+    .Some(move plan)
+}
+
+struct JsValue { text: str, number: bool = false }
+struct JsScope { values: Map<str, JsValue> = Map.new(), bytes: u64 = 0 }
+
+fn js_term(scope: JsScope, atom: str) -> Option<JsValue> {
+    if atom.starts_with("\"") { return .Some(JsValue { text: atom[1..atom.len()].clone() }) }
+    if js_digit(atom.byte(0)) { return .Some(JsValue { text: atom.clone(), number: true }) }
+    (try scope.values.get(atom)).ok()
+}
+
+// Evaluate expression atoms in source order. '+' is integer addition until
+// either operand is a string, after which it is string concatenation.
+fn js_evaluate(scope: JsScope, atoms: Vec<str>) -> Option<JsValue> {
+    if atoms.is_empty() { return .None }
+    let .Some(value) = js_term(scope, atoms[0]) else { return .None }
+    for i in 1..atoms.len() {
+        let .Some(rhs) = js_term(scope, atoms[i]) else { return .None }
+        if value.number && rhs.number {
+            let a = std.num.parse_u64(value.text) ?? 0
+            let b = std.num.parse_u64(rhs.text) ?? 0
+            if a + b > 9007199254740991 { return .None }
+            value.text = std.text.show(a + b)
+        } else {
+            if value.text.len() + rhs.text.len() > 8192 { return .None }
+            value.number = false
+            value.text.push(rhs.text)
+        }
+    }
+    .Some(move value)
+}
+
+fn js_bind(mut scope: JsScope, statements: Vec<JsBinding>) -> bool {
+    for step in statements {
+        if scope.values.contains(step.name) { return false }
+        let .Some(value) = js_evaluate(scope, step.expression) else { return false }
+        scope.bytes += value.text.len()
+        if scope.bytes > 16384 { return false }
+        scope.values.insert(step.name.clone(), move value)
+    }
+    true
+}
+
+fn browser_id(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 { return false }
+    for c in name.chars() {
+        if !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) &&
+            c != 95 && c != 45 && c != 46 { return false }
+    }
+    true
+}
+
+fn browser_activate(request: Request) -> Option<Vec<Node>> {
+    if !browser_id(request.command) || !(request.entry.ends_with(".js") || request.entry.ends_with(".mjs") ||
+        request.entry.ends_with(".cjs")) { return .None }
+    let .Some(program) = js_parse(request.source) else { return .None }
+    let scope = JsScope {}
+    if !js_bind(mut scope, program.declarations) { return .None }
+    let .Some(id) = js_evaluate(scope, program.id) else { return .None }
+    if id.number || id.text != request.command || !js_bind(mut scope, program.locals) { return .None }
+    let .Some(result) = js_evaluate(scope, program.output) else { return .None }
+    if result.number || result.text.trim().is_empty() || !panel_text(result.text) { return .None }
+    if program.panel { return project(result.text, request.events) }
+    if !request.events.is_empty() { return .None }
+    .Some([Node { tag: "text", text: result.text.clone() }])
+}

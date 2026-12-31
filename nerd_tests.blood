@@ -1,0 +1,105 @@
+namespace pulse
+
+test "font transfer restricts GitHub redirects to signed release asset hosts" {
+    let path = "github-production-release-asset/123/id.zip?sig=a%2Fb&n=2"
+    for domain in ["release-assets.githubusercontent.com", "objects.githubusercontent.com"] {
+        let url = "https://$domain/$path"
+        assert font_asset_redirect("302:$url") == .Some(url.clone())
+        assert font_asset_redirect("307:$url") == .Some(url.clone())
+    }
+    for location in ["http://release-assets.githubusercontent.com/$path", "https://objects.githubusercontent.com.attacker.test/$path",
+        "https://objects.githubusercontent.com@attacker.test/$path", "https://objects.githubusercontent.com/other",
+        "https://objects.githubusercontent.com/$path\n--config", "file:///tmp/test", "https://example.org/$path"] {
+        assert font_asset_redirect("302:$location").is_none()
+    }
+    for archive in [true, false] {
+        let args = font_download_args("https://example.org/a[1-5]", archive)
+        assert args[0] == "--disable" && args[args.len()-2] == "--"
+        assert args.contains("--globoff") && args.contains("=https") && !args.contains("--location")
+        assert args.contains(if archive { "268435456" } else { "67108864" })
+        assert args.contains(if archive { "release.zip" } else { "Regular.ttf" })
+    }
+}
+
+test "nerd catalog has every release family without tools or duplicate names" {
+    let all = nerd_families()
+    assert all.len() == 72
+    assert all.contains("FiraCode") && all.contains("JetBrainsMono") && all.contains("NerdFontsSymbolsOnly")
+    assert !all.contains("FontPatcher")
+    let seen = Set.new<str>()
+    for item in all {
+        assert !seen.contains(item)
+        seen.insert(item.clone())
+    }
+}
+
+test "nerd face selection prefers regular mono TTF and supports OpenType-only families" {
+    assert nerd_choose(["FiraCodeNerdFont-Bold.ttf", "FiraCodeNerdFontMono-Light.ttf", "FiraCodeNerdFontPropo-Regular.ttf", "FiraCodeNerdFontMono-Regular.ttf"]) == "FiraCodeNerdFontMono-Regular.ttf"
+    assert nerd_choose(["JetBrainsMonoNLNerdFontMono-Regular.ttf", "JetBrainsMonoNerdFontMono-Regular.ttf"]) == "JetBrainsMonoNerdFontMono-Regular.ttf"
+    assert nerd_choose(["HackNerdFontMono-Regular.otf", "HackNerdFontMono-Regular.ttf"]) == "HackNerdFontMono-Regular.ttf"
+    assert nerd_choose(["CodeNewRomanNerdFontMono-Regular.otf"]) == "CodeNewRomanNerdFontMono-Regular.otf"
+    assert nerd_choose(["../escape.ttf", "C:\\escape.ttf", "--flag.ttf", "LICENSE", "not-a-font.txt"]).is_empty()
+    assert nerd_choose(["AUX.ttf", "COM1.otf"]).is_empty()
+}
+
+test "Nerd ZIP install publishes one face and notices without unpacking other paths" {
+    provide { std.sys.MemFs } {
+        let dir = nerd_directory("/app", "FiraCode", true)
+        let archive = zip.Archive.new()
+        archive.put("FiraCodeNerdFontMono-Regular.ttf", b"face", .Deflated)?
+        archive.put("FiraCodeNerdFont-Bold.ttf", b"other", .Stored)?
+        archive.put("LICENSE.txt", b"license", .Stored)?
+        archive.put("nested/file.txt", b"ignored", .Stored)?
+        assert nerd_publish(archive.to_bytes(), dir) == std.path.join(dir, "FiraCodeNerdFontMono-Regular.ttf")
+        assert std.sys.Fs.read_text(nerd_path("/app", "FiraCode"))? == "face"
+        assert std.sys.Fs.read_text(std.path.join(dir, "LICENSE.txt"))? == "license"
+        assert !(std.sys.Fs.exists(std.path.join(dir, "FiraCodeNerdFont-Bold.ttf")) ?? true)
+        assert !(std.sys.Fs.exists(std.path.join(dir, "nested")) ?? true)
+    }
+}
+
+test "Nerd ZIP install leaves corrupt and empty releases unpublished" {
+    provide { std.sys.MemFs } {
+        let dir = nerd_directory("/app", "FiraCode", true)
+        assert nerd_publish(b"corrupt", dir).is_empty()
+        let archive = zip.Archive.new()
+        archive.put("Regular.ttf", b"", .Stored)?
+        assert nerd_publish(archive.to_bytes(), dir).is_empty()
+        assert nerd_path("/app", "FiraCode").is_empty()
+    }
+}
+
+test "nerd cache exposes only published regular files and validates family and filename" {
+    provide { std.sys.MemFs } {
+        let folder = "/app"
+        assert nerd_path(folder, "FiraCode").is_empty()
+        assert nerd_directory(folder, "../Other", true).is_empty()
+        let dir = nerd_directory(folder, "FiraCode", true)
+        assert !dir.is_empty()
+        let name = "FiraCodeNerdFontMono-Regular.ttf"
+        let path = std.path.join(dir, name)
+        std.sys.Fs.write_atomic(path, "font")?
+        assert nerd_path(folder, "FiraCode").is_empty()
+        let marker = std.path.join(dir, "selected.txt")
+        std.sys.Fs.write_atomic(marker, "../escape.ttf")?
+        assert nerd_path(folder, "FiraCode").is_empty()
+        std.sys.Fs.write_atomic(marker, name)?
+        assert nerd_path(folder, "FiraCode") == path
+    }
+}
+
+test "editor font follows ligatures independently of the interface and working directory" {
+    provide { std.sys.MemFs } {
+        for family in ["FiraMono", "FiraCode"] {
+            let dir = nerd_directory("/app", family, true)
+            let name = if family == "FiraMono" { "FiraMonoNerdFontMono-Regular.otf" } else { "FiraCodeNerdFontMono-Regular.ttf" }
+            std.sys.Fs.write_atomic(std.path.join(dir, "selected.txt"), name)?
+            std.sys.Fs.write_atomic(std.path.join(dir, name), "font")?
+        }
+        assert editor_face("/app", true).ends_with("FiraCodeNerdFontMono-Regular.ttf")
+        assert editor_face("/app", false).ends_with("FiraMonoNerdFontMono-Regular.otf")
+        let dir = google_directory("/app", "Montserrat", true)
+        std.sys.Fs.write_atomic(std.path.join(dir, "Regular.ttf"), "ui")?
+        assert font_file("/profile", "Google:Montserrat", "/app") == std.path.join(dir, "Regular.ttf")
+    }
+}

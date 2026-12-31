@@ -1,0 +1,75 @@
+namespace pulse
+
+test "profile shortcuts preserve old defaults and reject collisions or reserved editor keys" {
+    let p = std.json.decode<Preferences>(r#"{"font_size":19}"#)?
+    assert p.shortcuts.help == "F1" && p.shortcuts.sidebar == "Ctrl + B" && p.shortcuts.preferences == "Ctrl + ,"
+    set_preference(mut p, .Shortcut(.Help, "F6"))
+    for reserved in ["F6", "Ctrl + S", "F2", "F12", "Ctrl + ,", "Ctrl + Space", ""] {
+        set_preference(mut p, .Shortcut(.Sidebar, reserved.clone()))
+        assert p.shortcuts.sidebar == "Ctrl + B"
+    }
+    set_preference(mut p, .Shortcut(.Help, "Off"))
+    set_preference(mut p, .Shortcut(.Preferences, "Off"))
+    set_preference(mut p, .Shortcut(.Sidebar, "F6"))
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    sanitize_preferences(mut restored)
+    assert restored.shortcuts.help == "Off" && restored.shortcuts.preferences == "Off" && restored.shortcuts.sidebar == "F6"
+    set_preference(mut restored, .ResetShortcuts)
+    assert restored.font_size == 19 && restored.shortcuts.help == "F1" && restored.shortcuts.sidebar == "Ctrl + B"
+}
+
+test "profile shortcuts repair malformed settings before dispatch and display" {
+    let p = Preferences { shortcuts: Shortcuts { help: "F7", preferences: "F7", sidebar: "F12" } }
+    sanitize_preferences(mut p)
+    assert p.shortcuts.help == "F7" && p.shortcuts.preferences == "Ctrl + ," && p.shortcuts.sidebar == "Ctrl + B"
+    let found = false
+    for item in help_topics(p.shortcuts) {
+        if item.title == "Open Help" { found = item.keys == "F7" }
+    }
+    assert found
+}
+
+priv fn shortcut_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match move event {
+        .Panel(name) => s.warning = move name
+        .Sidebar => s.warning = "sidebar"
+        _ => ()
+    }
+    move cmds
+}
+
+test "profile shortcuts dispatch only the chosen keys in the main window" {
+    let s = layout_fixture()
+    s.panel = "Preferences"
+    s.history.preferences.shortcuts = Shortcuts { help: "F6", preferences: "F7", sidebar: "F8" }
+    let scene = ui.Scene.open<Event>(2048, 1100.0, 740.0)
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .F { n: 1 }, mods: ui.Mods {} }, draw, shortcut_test_event)
+    scene.input_with(mut s, .Key { key: .Char { ch: 98 }, mods: ui.Mods { cmd: true } }, draw, shortcut_test_event)
+    scene.input_with(mut s, .Key { key: .Char { ch: 44 }, mods: ui.Mods { cmd: true } }, draw, shortcut_test_event)
+    assert s.warning.is_empty()
+    scene.input_with(mut s, .Key { key: .F { n: 6 }, mods: ui.Mods {} }, draw, shortcut_test_event)
+    assert s.warning == "Help"
+    scene.input_with(mut s, .Key { key: .F { n: 7 }, mods: ui.Mods {} }, draw, shortcut_test_event)
+    assert s.warning == "Preferences"
+    scene.input_with(mut s, .Key { key: .F { n: 8 }, mods: ui.Mods {} }, draw, shortcut_test_event)
+    assert s.warning == "sidebar"
+}
+
+test "profile shortcuts use host Control and leave the system key alone" {
+    let s = layout_fixture()
+    s.panel = "Preferences"
+    let scene = ui.Scene.open<Event>(2048, 1100.0, 740.0)
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Char { ch: 98 }, mods: ui.Mods { ctrl: true } }, draw, shortcut_test_event)
+    scene.input_with(mut s, .Key { key: .Char { ch: 44 }, mods: ui.Mods { ctrl: true } }, draw, shortcut_test_event)
+    assert s.warning.is_empty()
+    scene.input_with(mut s, .Key { key: .Char { ch: 98 }, mods: ui.Mods { cmd: true } }, draw, shortcut_test_event)
+    assert s.warning == "sidebar"
+    scene.input_with(mut s, .Key { key: .Char { ch: 44 }, mods: ui.Mods { cmd: true } }, draw, shortcut_test_event)
+    assert s.warning == "Preferences"
+}

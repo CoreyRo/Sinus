@@ -1,0 +1,170 @@
+namespace pulse
+
+priv struct SemanticReview {
+    before: Vec<str> = []
+    after: Vec<str> = []
+    first: u64 = 0
+    page: u64 = 0
+}
+
+priv fn semantic_review(edit: FileEdit) -> SemanticReview {
+    let old = edit.original.replace("\r\n", "\n").split("\n")
+    let new = edit.content.replace("\r\n", "\n").split("\n")
+    let first: u64 = 0
+    while first < old.len() && first < new.len() && old[first] == new[first] { first += 1 }
+    let a = old.len()
+    let b = new.len()
+    while a > first && b > first && old[a-1] == new[b-1] { a -= 1; b -= 1 }
+    SemanticReview { before: old.slice(first, a), after: new.slice(first, b), first }
+}
+
+priv fn semantic_workspace(mut s: State, raw: str, opened: Vec<CompatDocument>, title: str) needs { std.sys.Fs } {
+    rename_clear(mut s.refactor)
+    s.panel = "Refactor"
+    if resource_preview(mut s, raw, opened, title) { return }
+    let changes: Vec<WorkspaceChange> = []
+    let error = semantic_plan(s.studio, raw, opened, mut changes)
+    if !error.is_empty() { s.refactor.message = move error; return }
+    if changes.is_empty() { s.refactor.message = "The server returned no changes."; return }
+    s.refactor.review = semantic_review(changes[0].edit)
+    s.refactor.plan = move changes
+    s.refactor.plan_root = s.studio.root.clone()
+    s.refactor.title = title.clone()
+}
+
+priv fn semantic_error(mut s: State, message: str) {
+    if s.panel != "Refactor" || !s.refactor.pending { return }
+    rename_clear(mut s.refactor)
+    s.refactor.message = message.clone()
+}
+
+priv fn semantic_reply(mut s: State, raw: str) needs { std.sys.Fs } {
+    if s.panel != "Refactor" || !s.refactor.pending { return }
+    let envelope = std.json.Cursor.new(raw)
+    if (try envelope.field("error")) is .Ok(problem) {
+        semantic_error(mut s, problem.str_or("message", "Language server rename failed.") ?? "Language server rename failed.")
+        return
+    }
+    let .Ok(result) = try envelope.field("result") else {
+        semantic_error(mut s, "The language server returned an invalid rename response.")
+        return
+    }
+    let .Ok(bytes) = try result.raw() else {
+        semantic_error(mut s, "The language server returned an invalid workspace edit.")
+        return
+    }
+    let workspace = std.text.from_utf8_slice(bytes) ?? ""
+    if workspace == "null" { semantic_error(mut s, "The server cannot rename the symbol at the caret."); return }
+    let opened = s.intel.opened.clone()
+    semantic_workspace(mut s, workspace, opened, "Preview symbol rename")
+}
+
+priv fn semantic_undo(mut s: State) needs { std.sys.Fs } {
+    let r = s.refactor
+    if r.undo.is_empty() || r.undo_root != s.studio.root { return }
+    let changes = r.undo.clone()
+    for n in 0..changes.len() {
+        if changes[n].disk_id.is_empty() { continue }
+        if semantic_tab(s.studio, changes[n].file) is .Some(i) {
+            let b = s.studio.tabs[i]
+            if b.reviewed_origin_id == changes[n].disk_id && !b.reviewed_disk_id.is_empty() {
+                changes[n].disk_id = b.reviewed_disk_id.clone()
+            }
+        }
+    }
+    let error = semantic_apply(mut s.studio, changes)
+    if !error.is_empty() { s.refactor.message = "Undo unavailable. $error"; return }
+    rename_clear(mut s.refactor)
+    s.refactor.undo.clear()
+    s.refactor.message = "Restored the affected tabs. Save any dirty tabs to write the undo."
+    s.studio.status = s.refactor.message.clone()
+}
+
+priv fn semantic_accept(mut s: State) needs { std.sys.Fs } {
+    if s.refactor.plan.is_empty() || !s.refactor.resources.is_empty() { return }
+    let error = if s.refactor.plan_root != s.studio.root { "The project changed. Request a new preview." }
+        else { semantic_apply(mut s.studio, s.refactor.plan) }
+    if !error.is_empty() {
+        rename_clear(mut s.refactor)
+        s.refactor.message = move error
+        return
+    }
+    s.refactor.undo.clear()
+    s.refactor.undo_root = s.studio.root.clone()
+    for change in s.refactor.plan {
+        s.refactor.undo.push(WorkspaceChange { file: change.file.clone(), open_only: change.open_only || change.closed_snapshot, disk_id: change.disk_id.clone(),
+            edit: FileEdit { original: change.edit.content.clone(), content: change.edit.original.clone() } })
+    }
+    rename_clear(mut s.refactor)
+    s.refactor.message = "Applied the workspace edit to open tabs. Save the tabs to write the changes."
+    s.studio.status = s.refactor.message.clone()
+}
+
+priv fn refactor_dispatch(mut s: State, move action: RefactorAction) needs { std.sys.Fs } {
+    match action {
+        .Semantic => {
+            if s.refactor.pending { return }
+            rename_clear(mut s.refactor)
+            if s.refactor.target.trim().is_empty() {
+                s.refactor.message = "Enter the new symbol name."
+                return
+            }
+            s.refactor.pending = true
+            s.refactor.message = "Requesting a rename preview from the language server…"
+            let target = s.refactor.target.clone()
+            intel_request(mut s, "rename", target)
+        }
+        .FindRecovery => resource_find(mut s)
+        .RecoverResources => resource_recover(mut s)
+        .ApproveResources => resource_approve(mut s)
+        .CancelResources => { rename_clear(mut s.refactor); s.refactor.message = "File operations cancelled." }
+        .Accept => semantic_accept(mut s)
+        .Undo => semantic_undo(mut s)
+        .ReviewFile(n) => {
+            if n < s.refactor.plan.len() {
+                s.refactor.file = n
+                s.refactor.review = semantic_review(s.refactor.plan[n].edit)
+            }
+        }
+        .ReviewPage(n) => {
+            let r = s.refactor.review
+            let size = std.num.max(r.before.len(), r.after.len())
+            if size > 0 && n <= (size-1)/20 { s.refactor.review.page = n }
+        }
+        _ => refactor_update(mut s, move action)
+    }
+}
+
+priv fn semantic_review_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let r = s.refactor
+    if r.resources.is_empty() { caption(pa, mut v, "heading", r.title, 23.0, pa.title) }
+    caption(pa, mut v, "count", "Review changes in ${r.plan.len()} files before applying.", 14.0, pa.muted)
+    if r.resources.is_empty() { v.row("actions", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "apply", "Apply workspace edit", pa.selected, pa.title, .Refactor(.Accept))
+        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Panel(""))
+    } }
+    let change = r.plan[r.file]
+    v.row("files", ui.Box.row(6.0)) { mut v =>
+        if r.file > 0 { button(pa, mut v, "prev", "Previous file", pa.control, pa.text, .Refactor(.ReviewFile(r.file-1))) }
+        if r.file+1 < r.plan.len() { button(pa, mut v, "next", "Next file", pa.control, pa.text, .Refactor(.ReviewFile(r.file+1))) }
+        caption(pa, mut v, "path", "${r.file+1}/${r.plan.len()}  ${change.file}", 14.0, pa.title)
+    }
+    let review = r.review
+    let size = std.num.max(review.before.len(), review.after.len())
+    v.row("pages", ui.Box.row(6.0)) { mut v =>
+        if review.page > 0 { button(pa, mut v, "back", "Previous lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page-1))) }
+        if (review.page+1)*20 < size { button(pa, mut v, "forward", "Next lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page+1))) }
+    }
+    v.scroll("workspace-${r.file}-${review.page}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        if size == 0 { caption(pa, mut v, "eol", "Line endings changed.", 14.0, pa.text) }
+        for i in review.page*20..std.num.min((review.page+1)*20, size) {
+            let line = review.first+i+1
+            if i < review.before.len() && i < review.after.len() && review.before[i] == review.after[i] {
+                caption(pa, mut v, "same-$i", "$line   ${review.before[i]}", 13.0, pa.muted)
+            } else {
+                if i < review.before.len() { caption(pa, mut v, "old-$i", "− $line   ${review.before[i]}", 13.0, pa.warning) }
+                if i < review.after.len() { caption(pa, mut v, "new-$i", "+ $line   ${review.after[i]}", 13.0, pa.green) }
+            }
+        }
+    }
+}

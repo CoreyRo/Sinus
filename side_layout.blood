@@ -1,0 +1,78 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct SavedSideTab { kind: str, terminal: u64 = 0, room: u64 = 0 }
+
+@derive(std.Json)
+priv struct SavedSideLayout {
+    version: u64, open: bool, hidden: bool, expanded: bool, active: u64, tabs: Vec<SavedSideTab>
+}
+
+priv fn side_tab_kind(title: str) -> bool {
+    match title { "Agents" | "New tab" | "Terminal" | "Side chat" | "Files" => true, _ => false }
+}
+
+priv fn side_layout_encode(side: SidePanel, chat: u64 = 0) -> str {
+    let saved = SavedSideLayout { version: 1, open: side.open, hidden: side.hidden, expanded: side.expanded, active: side.active, tabs: [] }
+    for tab in side.tabs {
+        saved.tabs.push(if tab.title == "Terminal" {
+            SavedSideTab { kind: "Terminal", terminal: tab.terminal_number, room: tab.terminal_room }
+        } else if tab.title == "Side chat" {
+            SavedSideTab { kind: "Side chat", room: chat }
+        } else { SavedSideTab { kind: if side_tab_kind(tab.title) { tab.title.clone() } else { "New tab" } } })
+    }
+    std.json.encode(saved)
+}
+
+priv fn side_layout_decode(raw: str) -> Option<(SidePanel, u64)> {
+    let .Ok(saved) = try std.json.decode<SavedSideLayout>(raw) else { return .None }
+    if saved.version != 1 || saved.tabs.is_empty() || saved.active >= saved.tabs.len() { return .None }
+    let side = SidePanel { open: saved.open, hidden: saved.hidden, expanded: saved.expanded, active: saved.active, tabs: [] }
+    let numbers = Set.new<u64>()
+    let chat: u64 = 0
+    for tab in saved.tabs {
+        if !side_tab_kind(tab.kind) { return .None }
+        if tab.kind == "Terminal" {
+            if tab.terminal == 0 || tab.terminal > 4294967295 || !numbers.insert(tab.terminal) { return .None }
+            side.next_terminal_number = std.num.max(side.next_terminal_number, tab.terminal + 1)
+            side.tabs.push(SideTab { title: "Terminal", terminal_number: tab.terminal, terminal_room: tab.room })
+        } else {
+            if tab.kind == "Side chat" { chat = tab.room }
+            side.tabs.push(SideTab { title: tab.kind.clone() })
+        }
+    }
+    .Some((move side, chat))
+}
+
+priv const SIDE_LAYOUT_BYTES: u64 = 1048576
+
+priv fn side_layout_path(s: State) -> str {
+    if s.path.is_empty() { return "" }
+    let flavor = std.path.host_flavor()
+    let .Ok(folder) = try std.path.parent_in(flavor, s.path) else { return "" }
+    std.path.join_in(flavor, folder, "side-layout.json")
+}
+
+priv fn side_layout_load(mut s: State) needs { std.sys.Fs } {
+    let path = side_layout_path(s)
+    if path.is_empty() || !(std.sys.Fs.exists(path) ?? true) { return }
+    if (try std.sys.Fs.read_regular_bounded_nofollow(path, SIDE_LAYOUT_BYTES)) is .Ok(bytes) &&
+        (try bytes.to_str()) is .Ok(raw) && side_layout_decode(raw) is .Some((restored, chat)) {
+        s.side = move restored
+        s.side_chat = SideChat { id: chat }
+        if chat == 0 || side_room(s).is_none() { s.side_chat = SideChat {} }
+        return
+    }
+    s.side.layout_writable = false
+    if !s.warning.is_empty() { s.warning.push(" ") }
+    s.warning.push("Could not restore side tabs. The saved layout was preserved.")
+}
+
+priv fn side_layout_save(mut s: State) needs { std.sys.Fs } {
+    let path = side_layout_path(s)
+    if path.is_empty() || !s.side.layout_writable { return }
+    let data = side_layout_encode(s.side, if side_room(s).is_some() { s.side_chat.id } else { 0 })
+    if data.len() > SIDE_LAYOUT_BYTES || (try std.sys.Fs.write_atomic(path, data)).is_err() {
+        s.warning = "Could not save the side tab layout."
+    }
+}

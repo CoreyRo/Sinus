@@ -1,0 +1,112 @@
+namespace pulse
+
+// The fixture substitutes the executable only. The real adapter builds the
+// argv after staging and the real worker stream owns child lifetime and cleanup.
+priv fn review_probe_command(node: str, root: str, path: str, session: str, prompt: str, script: str) -> std.sys.Command {
+    let turn = Turn { agent: "Codex", workspace: root.clone(), prompt: prompt.clone(), session: session.clone(), configured: true, effort: "", image: path.clone() }
+    let original = command(turn, session)
+    let cmd = std.sys.command(node)
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 5000000000
+    cmd.args = ["-e", script.clone(), "--"]
+    for arg in original.args { cmd.args.push(arg.clone()) }
+    cmd
+}
+
+test "Space review process receives only approved crop or whole bytes for fresh and resumed Codex turns" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let tmp = std.r#test.TempDir.with_prefix("sinus-space-boundary")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = project_path(tmp.join("fixture workspace")?)
+        let profile = project_path(tmp.join("private profile")?)
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.make_dir_all(profile)?
+        let source = project_path(std.path.join(root, "private.png"))
+        let source_png = image.png_encode(image.Image { w: 2, h: 1, pixels: [210, 110, 220, 255, 23, 45, 67, 255] })?
+        std.sys.Fs.write(source, source_png)?
+        let s = State { history: History {}, path: "", panel: "Space" }
+        s.history.rooms[0].workspace = root.clone()
+        s.history.spaces.items.push(SpaceItem { id: 1, title: "Fixture", kind: "Image", project: root.clone(), body: "private.png" })
+        s.space.selected = 1
+        review_test_preview(mut s, root, "private.png")
+        review_update(mut s, .Region(1, 0, 5000, 0, 5000, 10000))
+        review_update(mut s, .Draft(1, 0, "Read label"))
+        review_update(mut s, .Post(1, 0))
+        review_update(mut s, .Agent(1, 0, "Codex"))
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let script = r#"const fs=require('node:fs');const args=process.argv.slice(1);const file=args[args.indexOf('--image')+1];console.log(JSON.stringify([...args, fs.readFileSync(file).toString('hex')]))"#
+        for crop in [true, false] {
+            s.history.rooms[0].draft = ""
+            review_update(mut s, .Agent(1, 0, "Codex"))
+            if crop { review_update(mut s, .Crop(1, 0, 0)) } else { review_update(mut s, .Attach(1, 0, 0)) }
+            let .Some(payload) = review_attachment(s, "Codex") else { assert false; return }
+            let prompt = s.history.rooms[0].draft.clone()
+            assert !prompt.contains("private.png") && !prompt.contains(root)
+            let .Some(file) = review_stage_in(profile, payload) else { assert false; return }
+            assert !file.contains(root) && !file.contains("private.png")
+            let session = if crop { "" } else { "fixture-run" }
+            let cmd = review_probe_command(node, root, file, session, prompt, script)
+            let .Some(out) = review_agent_stream(cmd, "Codex", file, 72, 3, stops, replies) else { assert false; return }
+            assert out.status == (std.sys.Exit.Code { code: 0 }) && !out.failed
+            let received = std.json.decode<Vec<str>>(out.stdout.trim())?
+            let expected: Vec<str> = ["exec", "--json", "--sandbox", "read-only"]
+            if !session.is_empty() { expected.push("resume") }
+            expected.push("--image")
+            expected.push(file.clone())
+            expected.push("--")
+            if !session.is_empty() { expected.push(session.clone()) }
+            expected.push(prompt.clone())
+            expected.push(std.enc.hex_str(payload))
+            assert received == expected
+            assert !std.sys.Fs.exists(file)? && std.sys.Fs.read(source)? == source_png
+            assert std.sys.Fs.list(std.path.join(profile, "review-attachments"))?.is_empty()
+            if crop {
+                let decoded = image.png_decode(payload.view_of(), image.Caps { max_pixels: 1 }, .Libpng)?
+                assert decoded.w == 1 && decoded.h == 1 && decoded.pixels == [23, 45, 67, 255]
+            } else { assert payload == source_png }
+        }
+    }
+}
+
+test "Space review process removes its private copy on launch failure CLI rejection and active cancellation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let tmp = std.r#test.TempDir.with_prefix("sinus-space-stop")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = project_path(tmp.path())
+        let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let .Some(missing) = review_stage_in(root, png) else { assert false; return }
+        let absent = std.sys.command(tmp.join("absent-binary")?)
+        let .Some(failed) = review_agent_stream(absent, "Codex", missing, 71, 2, stops, replies) else { assert false; return }
+        assert failed.failed && !std.sys.Fs.exists(missing)?
+        let .Some(bad) = review_stage_in(root, png) else { assert false; return }
+        let reject = review_probe_command(node, root, bad, "", "test", "process.exitCode=17")
+        let .Some(nonzero) = review_agent_stream(reject, "Codex", bad, 71, 3, stops, replies) else { assert false; return }
+        assert nonzero.status == (std.sys.Exit.Code { code: 17 }) && !std.sys.Fs.exists(bad)?
+        let .Some(slow) = review_stage_in(root, png) else { assert false; return }
+        let stall = review_probe_command(node, root, slow, "", "test", "setTimeout(()=>{},10000)")
+        stall.timeout_ns = 500000000
+        let .Some(expired) = review_agent_stream(stall, "Codex", slow, 71, 5, stops, replies) else { assert false; return }
+        assert expired.timed_out && !std.sys.Fs.exists(slow)?
+        let .Some(live) = review_stage_in(root, png) else { assert false; return }
+        let script = r#"const args=process.argv.slice(1);require('node:fs').readFileSync(args[args.indexOf('--image')+1]);console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'opened'}}));setTimeout(()=>{},10000)"#
+        let cmd = review_probe_command(node, root, live, "", "test", script)
+        scope {
+            let task = fork { review_agent_stream(cmd, "Codex", live, 71, 4, stops, replies) }
+            let ready = replies.recv_timeout(4000000000)
+            let exists = std.sys.Fs.exists(live) ?? false
+            let sent = stops.try_send(StopRun { id: 71, run: 4 }).is_ok()
+            let .Some(out) = std.tasks.Task.join_ok(move task) else { assert false; return }
+            assert ready.is_ok() && exists && sent && out.cancelled && out.partial == "opened"
+        }
+        assert !std.sys.Fs.exists(live)? && std.sys.Fs.list(tmp.join("review-attachments")?)?.is_empty()
+    }
+}

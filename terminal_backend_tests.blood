@@ -1,0 +1,106 @@
+namespace pulse
+
+test "terminal rejects missing project folders before launching" {
+    provide { std.sys.Host } {
+        assert open_terminal("", "Auto").contains("project folder")
+        assert open_terminal(".", "PowerShell").contains("project folder")
+        assert open_extensions_folder(".").contains("extensions folder")
+    }
+}
+
+test "terminal system selects Command Prompt and rejects unknown shell preferences" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-shell")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let windows = temp.join("Windows")?
+        let system = std.path.join(windows, "System32")
+        let cmd = std.path.join(windows, "System32/cmd.exe")
+        std.sys.Fs.make_dir_all(system)?
+        assert terminal_shell(windows, "System").is_empty()
+        std.sys.Fs.write_atomic(cmd, "")?
+        assert terminal_shell(windows, "System") == cmd
+        assert terminal_shell(windows, "Bash") != cmd
+        assert terminal_shell(windows, "PowerShell") != cmd
+        assert terminal_shell(windows, "custom").is_empty()
+    }
+}
+
+test "terminal chooses the first installed executable" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-terminal")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let bash = temp.join("git-bash.exe")?
+        let powershell = temp.join("pwsh.exe")?
+        let choices: Vec<str> = [bash.clone(), powershell.clone()]
+        std.sys.Fs.write_atomic(powershell, "")?
+        assert terminal_program(choices) == powershell
+        std.sys.Fs.write_atomic(bash, "")?
+        assert terminal_program(choices) == bash
+        assert !terminal_directory(bash)
+    }
+}
+
+test "terminal program validates POSIX command links and skips unusable targets" {
+    provide { std.sys.MemFs } {
+        let root = if pulse_windows() { "C:/tools" } else { "/tools" }
+        std.sys.Fs.make_dir_all(root)?
+        let file = std.path.join(root, "node")
+        std.sys.Fs.write_atomic(file, "fixture")?
+        let alias = std.path.join(root, "node-current")
+        std.sys.Fs.symlink(file, alias)?
+        let directory = std.path.join(root, "directory")
+        let dangling = std.path.join(root, "dangling")
+        let cycle = std.path.join(root, "cycle")
+        std.sys.Fs.symlink(root, directory)?
+        std.sys.Fs.symlink(std.path.join(root, "missing"), dangling)?
+        std.sys.Fs.symlink(cycle, cycle)?
+        assert terminal_program([directory.clone(), dangling.clone(), cycle.clone()]).is_empty()
+        let result = terminal_program([dangling.clone(), alias.clone(), file.clone()])
+        if pulse_windows() { assert result == file } else { assert result == alias }
+    }
+}
+
+test "terminal passes project paths as data to a separate window" {
+    provide { std.sys.Host } {
+        let folder = "C:\\src\\a & %PATH% !name! (test)"
+        let program = "C:\\Program Files\\PowerShell\\pwsh.exe"
+        let cmd = terminal_launch_command("C:\\Windows", program, folder, false)
+        assert cmd.program == "C:\\Windows\\System32\\cmd.exe"
+        let env = cmd.env ?? []
+        assert env.contains("PULSE_LAUNCH_PROGRAM=${program}")
+        assert env.contains("PULSE_LAUNCH_FOLDER=${folder}")
+        let args = cmd.raw_win_args ?? ""
+        assert !args.contains(folder) && !args.contains(program)
+        assert args.contains("/v:off") && args.contains("start \"\" /d")
+        assert !args.contains("/wait")
+        assert cmd.timeout_ns == 5000000000
+        let explorer = terminal_launch_command("C:\\Windows", "C:\\Windows\\explorer.exe", folder, true)
+        assert explorer.program == "C:\\Windows\\explorer.exe" && explorer.args == [folder.clone()]
+        assert explorer.raw_win_args.is_none() && explorer.cwd == "C:\\Windows"
+        let bash = terminal_launch_command("C:\\Windows", "C:\\Program Files\\Git\\git-bash.exe", folder, false)
+        assert bash.program == "C:\\Program Files\\Git\\git-bash.exe" && bash.args.is_empty()
+        assert bash.raw_win_args.is_none() && bash.cwd == folder
+    }
+}
+
+test "terminal direct desktop launch honors denied native spawning and console launch uses process service" {
+    provide { std.sys.Process.Test, std.sys.Env.Test } {
+        // This layer permits command simulation but denies creating a native process.
+        assert terminal_start("C:/Windows", "C:/Windows/explorer.exe", "C:/work", true).contains("Could not open")
+        assert terminal_start("C:/Windows", "C:/Program Files/Git/git-bash.exe", "C:/work", false).contains("Could not start")
+        assert terminal_start("C:/Windows", "C:/Windows/System32/cmd.exe", "C:/work", false).is_empty()
+        assert !terminal_start("Windows", "C:/Windows/System32/cmd.exe", "C:/work", false).is_empty()
+        assert !terminal_start("C:/Windows", "cmd.exe", "C:/work", false).is_empty()
+    }
+}
+
+test "terminal Linux separate windows require a display and preserve the launcher's argv convention" {
+    provide { std.sys.MemFs, std.sys.Process.Test, std.sys.Env.Test } {
+        if pulse_windows() { return }
+        std.sys.Fs.make_dir_all("/usr/bin")?
+        std.sys.Fs.write_atomic("/usr/bin/setsid", "fixture")?
+        assert terminal_linux_start("/project", "Bash", false).contains("desktop display")
+        assert terminal_linux_flag("/usr/bin/gnome-terminal") == "--"
+        assert terminal_linux_flag("/usr/bin/xterm") == "-e"
+    }
+}

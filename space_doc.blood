@@ -1,0 +1,494 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct SpaceSlide { text: str = "", image: str = "" }
+
+pub struct SpaceCellEdit {
+    item: u64
+    source: str
+    row: u64
+    column: u64
+    start: u64
+    end: u64
+}
+
+pub struct SpaceDocState {
+    page: u64 = 0
+    presenting: bool = false
+    column: u64 = 0
+    row: u64 = 0
+    cell: Option<SpaceCellEdit> = .None
+    return_page: Option<u64> = .None
+    editing: bool = false
+    title: str = ""
+    image: str = ""
+    draft: Buffer = Buffer { path: "", name: "", original: "" }
+}
+
+priv enum SpaceDocAction {
+    Edit, Cancel, Save, AddSlide, CopySlide, Present, Page(u64), Column(u64), Row(u64), Cell(u64, u64, u64), Task(u64, u64), Title(str), Image(str), Source(EditAction)
+}
+
+priv fn space_slides(body: str) -> Vec<SpaceSlide> {
+    if (try std.json.decode<Vec<SpaceSlide>>(body)) is .Ok(slides) {
+        if slides.is_empty() { slides.push(SpaceSlide {}) }
+        return slides
+    }
+    let slides: Vec<SpaceSlide> = []
+    for part in body.replace("\r\n", "\n").split("\n---\n") { slides.push(SpaceSlide { text: part.clone() }) }
+    if slides.is_empty() { slides.push(SpaceSlide {}) }
+    slides
+}
+
+priv fn space_doc_slide(body: str, page: u64) -> SpaceSlide {
+    space_slides(body).get_cloned(page) ?? SpaceSlide {}
+}
+
+priv fn space_doc_image_source(s: State, item: SpaceItem) -> Option<(u64, str)> {
+    if item.kind == "Image" && !item.body.trim().is_empty() { return .Some((0, item.body.trim())) }
+    if item.kind == "Slides" {
+        let slide = space_doc_slide(item.body, s.space_doc.page)
+        if !slide.image.trim().is_empty() { return .Some((s.space_doc.page, slide.image.trim())) }
+    }
+    .None
+}
+
+priv fn space_doc_begin(mut doc: SpaceDocState, item: SpaceItem) {
+    let slide = if item.kind == "Slides" { space_doc_slide(item.body, doc.page) } else { SpaceSlide { text: item.body.clone() } }
+    doc.editing = true
+    doc.title = item.title.clone()
+    doc.image = if item.kind == "Image" { item.body.clone() } else { slide.image.clone() }
+    doc.draft = source_buffer("space-${item.id}-${doc.page}", slide.text)
+}
+
+priv fn sync_space_doc_caret(mut s: State, mut runner: ui.app.Runner<PulseWindow, Event>) -> bool {
+    if s.panel != "Space" || !s.space_doc.editing { return false }
+    let .Some(index) = runner.find_slot(.Main) else { return false }
+    let .Some(slot) = runner.take_slot(index) else { return false }
+    defer runner.restore_slot(index, move slot)
+    let scope = ui.key("workspace").child("screen").child("panel").child("space-doc-${s.space.selected}")
+    sync_buffer_selection(mut s.space_doc.draft, scope, slot.session.scene)
+}
+
+priv fn space_doc_update(mut s: State, move action: SpaceDocAction, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+    let .Some(i) = space_index(s.history.spaces, s.space.selected) else { return }
+    let item = s.history.spaces.items[i]
+    let copy_slide = action is .CopySlide
+    match move action {
+        .Edit => { if !s.space_doc.editing && !s.space_doc.presenting { space_doc_begin(mut s.space_doc, item) } }
+        .Present => {
+            if item.kind == "Slides" && !s.space_doc.editing { s.space_doc.presenting = !s.space_doc.presenting }
+        }
+        .Cancel => s.space_doc = SpaceDocState { page: s.space_doc.return_page ?? s.space_doc.page, row: s.space_doc.row, column: s.space_doc.column }
+        .Page(page) => {
+            if !s.space_doc.editing && item.kind == "Slides" && page < space_slides(item.body).len() { s.space_doc.page = page }
+        }
+        .Column(column) => {
+            if item.kind == "Sheet" && !s.space_doc.editing && column % 4 == 0 && column < space_sheet_width(space_sheet_rows(item.body)) {
+                s.space_doc.column = column
+            }
+        }
+        .Row(row) => {
+            if item.kind == "Sheet" && !s.space_doc.editing && row % 50 == 0 && row < space_sheet_rows(item.body).len() {
+                s.space_doc.row = row
+            }
+        }
+        .Cell(id, row, column) => {
+            if id != item.id || item.kind != "Sheet" || s.space_doc.editing { return }
+            let sheet = space_sheet_parse(item.body, row, column)
+            let .Some((start, end)) = sheet.span else { return }
+            if !sheet.valid { s.warning = "Correct CSV quoting in the source editor before changing a cell."; return }
+            s.space_doc.editing = true
+            s.space_doc.title = item.title.clone()
+            s.space_doc.cell = .Some(SpaceCellEdit { item: id, source: item.body.clone(), row, column, start, end })
+            s.space_doc.draft = source_buffer("space-$id-cell-$row-$column", sheet.rows[row][column], true)
+        }
+        .Task(id, offset) => {
+            if item.id != id || item.kind != "Meeting" || s.space_doc.editing || offset >= item.body.len() { return }
+            if offset > 0 && item.body.byte(offset - 1) != 10 { return }
+            let tail = item.body[offset..item.body.len()]
+            if !space_task(tail) { return }
+            let mark = if tail.byte(3) == 32 { "x" } else { " " }
+            let original = item.clone()
+            s.history.spaces.items[i].body = "${item.body[0..offset+3]}$mark${tail[4..tail.len()]}"
+            s.history.spaces.items[i].updated = s.now
+            save(mut s)
+            if !s.warning.is_empty() { s.history.spaces.items[i] = move original }
+        }
+        .AddSlide | .CopySlide => {
+            if item.kind != "Slides" || s.space_doc.editing || s.space_doc.presenting { return }
+            let slides = space_slides(item.body)
+            let source = s.space_doc.page
+            if source >= slides.len() { return }
+            let empty = slides.len() == 1 && slides[0].text.is_empty() && slides[0].image.is_empty()
+            if empty && copy_slide { return }
+            s.space_doc.return_page = .Some(s.space_doc.page)
+            if !empty { s.space_doc.page = slides.len() }
+            space_doc_begin(mut s.space_doc, item)
+            if copy_slide {
+                s.space_doc.image = slides[source].image.clone()
+                s.space_doc.draft = source_buffer("space-${item.id}-${s.space_doc.page}", slides[source].text)
+            }
+        }
+        .Title(text) => { if s.space_doc.editing && s.space_doc.cell.is_none() { s.space_doc.title = move text } }
+        .Image(path) => { if s.space_doc.editing { s.space_doc.image = move path } }
+        .Source(edit) => { if s.space_doc.editing { edit_source(mut s.space_doc.draft, move edit, mut cmds) } }
+        .Save => {
+            if !s.space_doc.editing || s.space_doc.title.trim().is_empty() { return }
+            let original = item.clone()
+            let bind_project = (item.kind == "Image" || item.kind == "Slides") && item.project.is_empty() && !s.space_doc.image.trim().is_empty()
+            let body = buffer_text(s.space_doc.draft)
+            if s.space_doc.cell is .Some(cell) {
+                if item.id != cell.item || item.kind != "Sheet" || item.body != cell.source {
+                    s.warning = "The sheet changed. Cancel and open the cell again."
+                    return
+                }
+                if body == s.space_doc.draft.original {
+                    s.space_doc = SpaceDocState { column: s.space_doc.column, row: s.space_doc.row }
+                    return
+                }
+                let encoded = space_sheet_encode(body)
+                s.history.spaces.items[i].body = "${item.body[0..cell.start]}$encoded${item.body[cell.end..item.body.len()]}"
+            } else if item.kind == "Slides" {
+                let slides = space_slides(item.body)
+                if s.space_doc.return_page.is_some() && s.space_doc.page == slides.len() { slides.push(SpaceSlide {}) }
+                if s.space_doc.page >= slides.len() { return }
+                slides[s.space_doc.page] = SpaceSlide { text: move body, image: s.space_doc.image.trim() }
+                s.history.spaces.items[i].body = std.json.encode(slides)
+            } else if item.kind == "Image" { s.history.spaces.items[i].body = s.space_doc.image.trim() }
+            else { s.history.spaces.items[i].body = move body }
+            if bind_project {
+                s.history.spaces.items[i].project = project_path(s.history.rooms[s.current].workspace.trim())
+            }
+            if s.space_doc.cell.is_none() { s.history.spaces.items[i].title = s.space_doc.title.trim() }
+            s.history.spaces.items[i].updated = s.now
+            save(mut s)
+            if s.warning.is_empty() {
+                if s.space_doc.cell.is_some() { s.space_doc = SpaceDocState { column: s.space_doc.column, row: s.space_doc.row } }
+                else { s.space_doc = SpaceDocState { page: s.space_doc.page } }
+            }
+            else { s.history.spaces.items[i] = move original }
+        }
+    }
+}
+
+priv struct SpaceSheet {
+    rows: Vec<Vec<str>> = []
+    valid: bool = true
+    span: Option<(u64, u64)> = .None
+}
+
+priv fn space_sheet_encode(value: str) -> str {
+    if value.is_empty() || value.contains(",") || value.contains("\"") || value.contains("\r") || value.contains("\n") {
+        let escaped = value.replace("\"", "\"\"")
+        return "\"$escaped\""
+    }
+    value.clone()
+}
+
+// Track the original byte span alongside the decoded cell, leaving every other byte intact.
+priv fn space_sheet_parse(body: str, target_row: u64, target_column: u64) -> SpaceSheet {
+    let sheet = SpaceSheet {}
+    let rows: Vec<Vec<str>> = []
+    let row: Vec<str> = []
+    let cell = ""
+    let quoted = false
+    let closed = false
+    let i: u64 = 0
+    let start: u64 = 0
+    let field: u64 = 0
+    while i < body.len() {
+        let c = body.byte(i)
+        if c == 34 && (quoted || i == field) {
+            cell.push(body[start..i])
+            i += 1
+            if quoted && i < body.len() && body.byte(i) == 34 { cell.push("\""); i += 1 }
+            else { quoted = !quoted; closed = !quoted }
+            start = i
+        } else if !quoted && (c == 44 || c == 10 || c == 13) {
+            if rows.len() == target_row && row.len() == target_column { sheet.span = .Some((field, i)) }
+            cell.push(body[start..i])
+            row.push(move cell)
+            cell = ""
+            if c != 44 { rows.push(move row); row = [] }
+            i += 1
+            if c == 13 && i < body.len() && body.byte(i) == 10 { i += 1 }
+            start = i
+            field = i
+            closed = false
+        } else {
+            if c == 34 || closed { sheet.valid = false }
+            i += 1
+        }
+    }
+    if quoted { sheet.valid = false }
+    if field < body.len() || !row.is_empty() || rows.is_empty() {
+        if rows.len() == target_row && row.len() == target_column { sheet.span = .Some((field, body.len())) }
+        cell.push(body[start..body.len()])
+        row.push(move cell)
+        rows.push(move row)
+    }
+    sheet.rows = move rows
+    sheet
+}
+
+priv fn space_sheet_rows(body: str) -> Vec<Vec<str>> {
+    let sheet = space_sheet_parse(body, 0, 0)
+    move sheet.rows
+}
+
+priv fn space_doc_label(kind: str) -> str {
+    match kind {
+        "Sheet" => "CSV source", "Site" => "HTML source · Preview headings, paragraphs and lists locally", "Meeting" => "Meeting notes · Start an action with - [ ]",
+        "Space" => "Description", "Slides" => "Slide text", _ => "Markdown"
+    }
+}
+
+priv fn space_doc_editor(pa: Palette, s: State, item: SpaceItem, mut v: ui.View<Event>) {
+    let doc = s.space_doc
+    let field = space_field_style(pa, mut v)
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    let spec = ui.FieldSpec { style: field }
+    if doc.cell.is_none() { v.field("title", "Title", doc.title, spec, { move value => Event.SpaceDoc(.Title(move value)) }) }
+    if item.kind == "Image" || item.kind == "Slides" {
+        caption(pa, mut v, "image-label", "Project image path", 13.0, pa.muted)
+        v.field("image", "Relative path in the current project", doc.image, spec, { move value => Event.SpaceDoc(.Image(move value)) })
+    }
+    if item.kind != "Image" {
+        if doc.cell is .Some(cell) {
+            caption(pa, mut v, "source-label", "Row ${cell.row+1} · Column ${cell.column+1}", 15.0, pa.accent)
+        } else { caption(pa, mut v, "source-label", space_doc_label(item.kind), 13.0, pa.muted) }
+        let b = doc.draft
+        let (first, end) = code_range(b)
+        let parent = v.scope_id()
+        v.scroll("source-${b.path}-$first", ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+            for i in first..end {
+                let line = b.lines[i]
+                v.row("row-$i", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    v.stack("line", ui.Box { h: .Fixed { pt: 36.0 } }) { mut v =>
+                        v.text_field("code", "Line ${i+1}", line, spec, { move change => Event.SpaceDoc(.Source(.Change(i, move change, parent))) })
+                        v.on_key(.Enter, ui.Mods {}, .SpaceDoc(.Source(.Split(i, parent))))
+                        if i > 0 {
+                            v.on_key(.Up, ui.Mods {}, .SpaceDoc(.Source(.Jump(i-1, parent))))
+                            if line.selection.anchor == 0 && line.selection.caret == 0 { v.on_key(.Backspace, ui.Mods {}, .SpaceDoc(.Source(.Join(i, parent)))) }
+                        }
+                        if i + 1 < b.lines.len() { v.on_key(.Down, ui.Mods {}, .SpaceDoc(.Source(.Jump(i+1, parent)))) }
+                        v.on_key(.Char { ch: 115 }, ui.Mods { cmd: true }, .SpaceDoc(.Save))
+                    }
+                }
+            }
+        }
+        if b.lines.len() > 100 {
+            v.row("pages", ui.Box.row(5.0)) { mut v =>
+                if b.page > 0 { v.button_box("prev", "Previous lines", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Source(.Page(b.page-1)))) }
+                if end < b.lines.len() { v.button_box("next", "Next lines", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Source(.Page(b.page+1)))) }
+            }
+        }
+    }
+    v.row("edit-actions", ui.Box.row(6.0)) { mut v =>
+        v.button_box("cancel", "Cancel", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Cancel))
+        if !doc.title.trim().is_empty() {
+            let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+            v.button_box("save", "Save edits", .Hug, .Fixed { pt: 32.0 }, primary, .SpaceDoc(.Save))
+        }
+    }
+}
+
+priv fn space_sheet_width(rows: Vec<Vec<str>>) -> u64 {
+    let width: u64 = 0
+    for row in rows { width = std.num.max(width, row.len()) }
+    width
+}
+
+priv fn space_doc_sheet(pa: Palette, item: SpaceItem, doc: SpaceDocState, mut v: ui.View<Event>) {
+    let sheet = space_sheet_parse(item.body, 0, 0)
+    let rows = sheet.rows
+    let first = doc.column
+    let width = space_sheet_width(rows)
+    let end = std.num.min(width, first + 4)
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    v.row("columns", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        if first > 0 { v.button_box("prev", "Previous", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Column(first-4))) }
+        caption(pa, mut v, "summary", "${rows.len()} rows · Columns ${first+1}–$end of $width", 13.0, pa.muted)
+        if end < width { v.button_box("next", "Next", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Column(end))) }
+    }
+    let last = std.num.min(rows.len(), doc.row + 50)
+    if rows.len() > 50 {
+        v.row("rows", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            if doc.row > 0 { v.button_box("up", "Earlier", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Row(doc.row-50))) }
+            caption(pa, mut v, "range", "Rows ${doc.row+1}–$last", 13.0, pa.muted)
+            if last < rows.len() { v.button_box("down", "Later", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Row(last))) }
+        }
+    }
+    if !sheet.valid { caption(pa, mut v, "invalid", "Correct CSV quoting in Edit to enable cell changes.", 13.0, pa.muted) }
+    for i in doc.row..last {
+        let row = rows[i]
+        v.row("row-$i", ui.Box { gap: 2.0 }) { mut v =>
+            v.text_box("index", "${i+1}", .Fixed { pt: 45.0 }, .Hug, chip)
+            for j in first..end {
+                let style = v.style(ui.Style { bg: .Some(ink(if i == 0 { pa.selected } else { pa.control })),
+                    color: .Some(ink(if i == 0 { pa.accent } else { pa.title })), font: ui.Font.sized(14.0, pa.face), pad: ui.Insets.all(6.0) })
+                v.text_box("cell-$j", row.get_cloned(j) ?? "", .Fill, .Hug, style)
+                if sheet.valid && j < row.len() {
+                    v.on_click(.SpaceDoc(.Cell(item.id, i, j)))
+                    v.describe_label("Edit row ${i+1}, column ${j+1}")
+                }
+            }
+        }
+    }
+}
+
+priv fn space_task(line: str) -> bool {
+    line.starts_with("- [ ] ") || line.starts_with("- [x] ") || line.starts_with("- [X] ")
+}
+
+// Render only inert text blocks. Never load a resource or execute site code.
+priv fn space_site_blocks(body: str) -> str {
+    let visible = ""
+    let hidden = ""
+    let start: u64 = 0
+    while start < body.len() {
+        let rest = body[start..body.len()]
+        let open = rest.find("<") ?? rest.len()
+        if hidden.is_empty() { visible.push(rest[0..open]) }
+        if open == rest.len() { break }
+        let tag = rest[open+1..rest.len()]
+        let .Ok(close) = try tag.find(">") else { break }
+        let name = std.text.ascii_lower_str(tag[0..close].trim()).replace("\t", " ").replace("\r", " ").replace("\n", " ").split(" ")[0].clone()
+        start += open + close + 2
+        if !hidden.is_empty() {
+            if name == "/$hidden" { hidden = "" }
+            continue
+        }
+        match name {
+            "script" | "style" | "head" => hidden = name.clone()
+            "h1" => visible.push("\n# ")
+            "h2" => visible.push("\n## ")
+            "h3" => visible.push("\n### ")
+            "li" => visible.push("\n- ")
+            "p" | "br" | "br/" | "div" | "section" | "/p" | "/li" | "/h1" | "/h2" | "/h3" => visible.push("\n")
+            _ => {}
+        }
+    }
+    visible.trim().replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&nbsp;", " ").replace("&amp;", "&")
+}
+
+priv fn space_doc_text(pa: Palette, s: State, item: SpaceItem, text: str, page: u64, mut v: ui.View<Event>) {
+    if text.is_empty() { return }
+    let preview = if item.kind == "Site" { space_site_blocks(text) } else { text.clone() }
+    let lines = preview.lines()
+    let offset: u64 = 0
+    let chip = button_style(pa, mut v, pa.surface, pa.muted)
+    let selected = review_text_region(s, item.id, page)
+    for i in 0..lines.len() {
+        let line = lines[i]
+        let size: f32 = 15.0
+        let content = line.clone()
+        let start = offset
+        offset += line.len()
+        if offset < preview.len() && preview.byte(offset) == 13 { offset += 1 }
+        if offset < preview.len() && preview.byte(offset) == 10 { offset += 1 }
+        let task = item.kind == "Meeting" && space_task(line)
+        if task { content = line[6..line.len()].clone() }
+        else if item.kind == "Slides" && i == 0 && !line.starts_with("#") { size = 26.0 }
+        else {
+            if line.starts_with("# ") { size = 24.0; content = line[2..line.len()].clone() }
+            else if line.starts_with("## ") { size = 20.0; content = line[3..line.len()].clone() }
+            else if line.starts_with("### ") { size = 17.0; content = line[4..line.len()].clone() }
+            else if line.starts_with("- ") { content = "• ${line[2..line.len()]}" }
+        }
+        if line.is_empty() { v.spacer("blank-$i", .Fill, .Fixed { pt: 7.0 }); continue }
+        let y = (i * 10000) / lines.len()
+        let h = std.num.max(1, ((i + 1) * 10000) / lines.len() - y)
+        let selected_line = selected is .Some(area) && area.y == y && area.h == h
+        v.row("line-$i", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            if task {
+                v.button_box("task", if line.byte(3) == 32 { "To do" } else { "Done" }, .Hug, .Fixed { pt: 28.0 }, chip, .SpaceDoc(.Task(item.id, start)))
+            }
+            if s.space_doc.presenting {
+                caption(pa, mut v, "text", content, size * 1.4, pa.title)
+            } else {
+                caption(pa, mut v, "text", content, size, if selected_line { pa.accent } else { pa.title })
+                v.button_box("comment", "+", .Fixed { pt: 28.0 }, .Fixed { pt: 26.0 }, chip, .Review(.TextRegion(item.id, page, 0, y, 10000, h)))
+                v.describe_label("Select line ${i+1} for a comment")
+            }
+        }
+    }
+}
+
+priv fn space_doc_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let .Some(i) = space_index(s.history.spaces, s.space.selected) else { return }
+    let item = s.history.spaces.items[i]
+    let page = s.space_doc.page
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    v.col("space-doc-${item.id}", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        if s.space_doc.editing {
+            let heading = if s.space_doc.cell.is_some() { "Edit cell" } else if item.kind == "Slides" { "Edit slide ${page + 1}" } else { "Edit ${item.kind}" }
+            caption(pa, mut v, "heading", heading, 22.0, pa.title)
+            space_doc_editor(pa, s, item, mut v)
+        } else {
+            v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                v.button_box("back", "Back", .Hug, .Fixed { pt: 32.0 }, chip, .Space(.Back))
+                caption(pa, mut v, "title", item.title, 24.0, pa.title)
+                if !s.space_doc.presenting { v.button_box("edit", "Edit", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Edit)) }
+            }
+            if item.kind == "Slides" {
+                let slides = space_slides(item.body)
+                let count = slides.len()
+                let first_empty = count == 1 && slides[0].text.is_empty() && slides[0].image.is_empty()
+                v.row("slides", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    if page > 0 { v.button_box("previous", "Previous", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Page(page-1))) }
+                    caption(pa, mut v, "count", "Slide ${page+1} of $count", 14.0, pa.text)
+                    if page + 1 < count { v.button_box("next", "Next", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Page(page+1))) }
+                    if !s.space_doc.presenting {
+                        v.button_box("add", if first_empty { "Create first slide" } else { "Add slide" }, .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.AddSlide))
+                    }
+                    if !first_empty || s.space_doc.presenting {
+                        v.button_box("present", if s.space_doc.presenting { "End show" } else { "Present" }, .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Present))
+                        if s.space_doc.presenting && s.menu.is_empty() {
+                            v.on_key(.Escape, ui.Mods {}, .SpaceDoc(.Cancel))
+                            if page > 0 { v.key(.Left, ui.Mods {}, .SpaceDoc(.Page(page-1))) }
+                            if page + 1 < count { v.key(.Right, ui.Mods {}, .SpaceDoc(.Page(page+1))) }
+                        }
+                    }
+                }
+                if !s.space_doc.presenting && !first_empty {
+                    v.row("organize", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                        v.button_box("duplicate", "Duplicate slide", .Hug, .Fixed { pt: 30.0 }, chip, .SpaceDoc(.CopySlide))
+                        let slide_threads: u64 = 0
+                        let open: u64 = 0
+                        for thread in item.threads {
+                            if thread.page != page || thread.comments.is_empty() { continue }
+                            slide_threads += 1
+                            if !thread.resolved { open += 1 }
+                        }
+                        if slide_threads > 0 { caption(pa, mut v, "reviews", "$open open · ${slide_threads-open} resolved", 13.0, pa.muted) }
+                    }
+                }
+            }
+            v.row("document-and-comments", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+                v.scroll("detail-$page", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+                    if item.kind == "Slides" {
+                        let slide = space_doc_slide(item.body, page)
+                        space_doc_text(pa, s, item, slide.text, page, mut v)
+                        if !slide.image.is_empty() { space_image_view(pa, s, item, page, slide.image, mut v) }
+                        if slide.text.is_empty() && slide.image.is_empty() { caption(pa, mut v, "empty", "Edit this slide to add text or a project image.", 14.0, pa.muted) }
+                    } else if item.kind == "Image" { space_image_view(pa, s, item, 0, item.body, mut v) }
+                    else if item.kind == "Sheet" { space_doc_sheet(pa, item, s.space_doc, mut v) }
+                    else if !item.body.is_empty() { space_doc_text(pa, s, item, item.body, 0, mut v) }
+                    else { caption(pa, mut v, "empty", "Edit to add ${std.text.ascii_lower_str(space_doc_label(item.kind))}.", 14.0, pa.muted) }
+                    if item.kind == "Space" {
+                        v.row("contents", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            caption(pa, mut v, "contents-title", "Items", 18.0, pa.title)
+                            v.button_box("add-item", "Create item", .Hug, .Fixed { pt: 32.0 }, chip, .Space(.Create("Page")))
+                        }
+                        for child in s.history.spaces.items {
+                            if child.parent == item.id { space_entry(pa, child, s.now, false, mut v) }
+                        }
+                    }
+                }
+                if !s.space_doc.presenting { review_panel(pa, s, page, mut v) }
+            }
+        }
+    }
+}

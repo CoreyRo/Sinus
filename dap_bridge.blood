@@ -1,0 +1,146 @@
+namespace pulse
+
+priv fn dap_notice(mut s: State, message: str) {
+    if s.panel == "Debug" { s.studio.output = message.clone() } else { s.studio.status = message.clone() }
+}
+
+priv fn dap_queue(mut s: State, commands: std.sync.Channel<DapCommand>, move command: DapCommand) -> bool {
+    if commands.try_send(move command).is_ok() { return true }
+    dap_notice(mut s, "The debugger command queue is unavailable. Try again.")
+    false
+}
+
+priv fn dap_lines(groups: Vec<DapBreakpoints>, path: str) -> Vec<u64> {
+    for group in groups {
+        if semantic_same_file(group.file, path) { return group.lines.clone() }
+    }
+    []
+}
+
+priv fn dap_breakpoint(mut s: State, line: u64, commands: std.sync.Channel<DapCommand>) {
+    if s.studio.active >= s.studio.tabs.len() || line == 0 { return }
+    let b = s.studio.tabs[s.studio.active]
+    if line > b.lines.len() { return }
+    let lines = dap_lines(s.studio.breakpoints, b.path)
+    if lines.contains(line) {
+        lines = lines.filter { n => n != line }
+    } else {
+        lines.push(line)
+        lines.sort()
+    }
+    let file = b.path.clone()
+    if dap_active(s.dap.phase) && !dap_queue(mut s, commands, DapCommand {
+        session: s.dap.session, action: "breakpoints", file: file.clone(), lines: lines.clone()
+    }) { return }
+    s.studio.breakpoints = s.studio.breakpoints.filter { group => !semantic_same_file(group.file, file) }
+    if !lines.is_empty() { s.studio.breakpoints.push(DapBreakpoints { file, lines }) }
+}
+
+priv fn dap_editor_path(ed: Studio, path: str) -> str {
+    let file = project_path(path)
+    let root = ed.root
+    if !pulse_windows() || root.len() < 3 || root.byte(1) != 58 { return file }
+    for tab in ed.tabs {
+        if std.text.eq_ignore_ascii_case(file, tab.path) { return tab.path.clone() }
+    }
+    let prefix = if root.ends_with("/") { root.clone() } else { "$root/" }
+    if file.len() >= prefix.len() && std.text.ascii_lower_str(file).starts_with(std.text.ascii_lower_str(prefix)) {
+        return "${prefix}${file[prefix.len()..file.len()]}"
+    }
+    file
+}
+
+priv fn dap_source(mut s: State, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+    let file = dap_editor_path(s.studio, s.dap.file)
+    let root = s.studio.root.clone()
+    if s.dap.line == 0 || !project_allowed(root, file, false) {
+        dap_notice(mut s, "This frame has no accessible source inside the project.")
+        return
+    }
+    studio_action(mut s.studio, root, .File(file.clone()), mut cmds)
+    if s.studio.active >= s.studio.tabs.len() || s.studio.tabs[s.studio.active].path != file {
+        s.studio.output = s.studio.status.clone()
+        return
+    }
+    if s.dap.line > s.studio.tabs[s.studio.active].lines.len() {
+        dap_notice(mut s, "This frame refers to a line beyond the end of the file.")
+        return
+    }
+    studio_action(mut s.studio, root, .Locate(s.dap.line - 1), mut cmds)
+    s.studio.open = true
+    s.studio.preview = false
+    s.studio.changes = false
+    s.panel = ""
+}
+
+priv fn dap_start(mut s: State, commands: std.sync.Channel<DapCommand>) needs { std.sys.Fs } {
+    if dap_active(s.dap.phase) || s.scanning.contains("Project") { return }
+    for b in s.studio.tabs {
+        if b.dirty { dap_notice(mut s, "Save all edits before debugging."); return }
+    }
+    let file = project_path(s.studio.debug_file)
+    let root = project_path(s.studio.root)
+    let ext = std.text.ascii_lower_str(std.path.extension(file) ?? "")
+    if !dap_target(ext) || !project_allowed(root, file, false) {
+        dap_notice(mut s, "Select a saved project source supported by the integrated debugger.")
+        return
+    }
+    let program = if ext == "blood" { s.studio.debug_exe.clone() } else { "" }
+    if ext == "blood" && !debug_native_target(root, program) {
+        dap_notice(mut s, "Build the Blood debug executable and symbols in this project first.")
+        return
+    }
+    let session = s.dap.session + 1
+    let start = DapCommand { session, action: "start", root, file, program,
+        breakpoints: s.studio.breakpoints.clone() }
+    if !dap_queue(mut s, commands, move start) { return }
+    s.dap = DapUpdate { session, phase: "starting", detail: "Starting debug adapter…" }
+    s.studio.output = ""
+    s.studio.debug_line = 0
+    s.studio.debug_path = ""
+}
+
+priv fn dap_action(mut s: State, action: str, commands: std.sync.Channel<DapCommand>, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+    if s.panel != "Debug" { return }
+    if action == "start" { dap_start(mut s, commands); return }
+    if action == "breakpoint" { dap_breakpoint(mut s, dap_caret(s.studio), commands); return }
+    if !dap_active(s.dap.phase) { return }
+    if s.dap.phase == "stopped" {
+        if action.starts_with("watch-input:") {
+            s.studio.watch_expression = action[12..action.len()].clone()
+            return
+        }
+        if action == "evaluate" || action.starts_with("expand-") {
+            let _ = dap_queue(mut s, commands, DapCommand { session: s.dap.session, action: action.clone(),
+                expression: s.studio.watch_expression.trim(), frame_token: s.dap.frame_token })
+            return
+        }
+    }
+    if action == "source" {
+        if s.dap.phase == "stopped" { dap_source(mut s, mut cmds) }
+        return
+    }
+    let valid = match action {
+        "stop" => true
+        "pause" => s.dap.phase == "running"
+        "continue" | "next" | "stepIn" | "stepOut" => s.dap.phase == "stopped"
+        _ => action.starts_with("frame-") && s.dap.phase == "stopped" &&
+            (std.num.parse_u64(action[6..action.len()]) ?? s.dap.frames.len()) < s.dap.frames.len()
+    }
+    if valid { let _ = dap_queue(mut s, commands, DapCommand { session: s.dap.session, action: action.clone() }) }
+}
+
+priv fn dap_poll(mut s: State, updates: std.sync.Channel<DapUpdate>) {
+    for _ in 0..64 {
+        let .Ok(update) = updates.try_recv() else { break }
+        if update.session != s.dap.session || !dap_active(s.dap.phase) { continue }
+        if update.phase == "stopped" {
+            s.studio.debug_line = update.line
+            s.studio.debug_path = dap_editor_path(s.studio, update.file)
+        } else {
+            s.studio.debug_line = 0
+            s.studio.debug_path = ""
+        }
+        s.dap = move update
+    }
+}

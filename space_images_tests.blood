@@ -1,0 +1,71 @@
+namespace pulse
+
+test "image preview fits portrait and landscape without distorting the selection" {
+    let available = ui.Size { w: 320.0, h: 200.0 }
+    let wide = space_image_fit(800, 300, available)
+    let tall = space_image_fit(250, 500, available)
+    assert wide.w == 320.0 && wide.h == 120.0
+    assert tall.w == 100.0 && tall.h == 200.0
+    assert image_axis(160.0, wide.w) == 5000
+    assert image_axis(50.0, tall.h) == 2500
+    assert image_axis(-1.0, wide.w) == 0 && image_axis(400.0, wide.w) == 10000
+}
+
+test "space preview decodes project PNG pixels and rejects links and malformed paths" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/img")?
+        let pixels: Vec<u8> = [18, 36, 54, 255, 64, 128, 240, 128]
+        let png = image.png_encode(image.Image { w: 2, h: 1, pixels: pixels.clone() })?
+        std.sys.Fs.write("/src/img/test.PNG", png)?
+        std.sys.Fs.symlink("/src/img", "/src/alias")?
+        std.sys.Fs.write_atomic("/src/img/bad.png", "not a PNG")?
+        let .Some(img) = space_png("/src", "img/test.PNG") else { assert false; return }
+        assert img.w == 2 && img.h == 1 && img.pixels == pixels
+        for path in ["img/bad.png", "/src/img/test.PNG", "../src/img/test.PNG", "alias/test.PNG"] {
+            assert space_png("/src", path).is_none()
+        }
+    }
+}
+
+priv fn record_image_click(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .SpaceImage(action) {
+        provide { std.sys.MemFs } { space_image_update(mut s, move action) }
+    }
+    move cmds
+}
+
+test "native image preview handles two clicks and captured drag, cancellation and out-of-bounds release" {
+    let s = layout_fixture()
+    s.history.spaces.items = [SpaceItem { id: 7, kind: "Image", title: "Map", body: "map.png" }]
+    s.panel = "Space"
+    s.space.selected = 7
+    s.space_image = SpaceImageState { item: 7, path: "map.png", width: 400, height: 200 }
+    let scene = layout_scene(s, 1000.0)
+    let key = ui.key("workspace").child("screen").child("panel").child("space-doc-7").child("document-and-comments").child("detail-0").child("image-preview")
+    let .Some(rect) = scene.rect_of(key.child("selection")) else { assert false; return }
+    for fraction in [0.75f32, 0.25] {
+        let x = rect.x + rect.w * fraction
+        let y = rect.y + rect.h * fraction
+        scene.input_with(mut s, .Down { x, y }, draw, record_image_click)
+        scene.input_with(mut s, .Up { x, y }, draw, record_image_click)
+    }
+    let .Some(area) = review_region(s, 7, 0) else { assert false; return }
+    assert area.x == 2500 && area.y == 2500 && area.w == 5000 && area.h == 5000
+    let x = rect.x + rect.w * 0.75
+    let y = rect.y + rect.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, draw, record_image_click)
+    scene.input_with(mut s, .Move { x: rect.x + rect.w * 0.25, y: rect.y + rect.h * 0.25 }, draw, record_image_click)
+    let .Some(live) = s.space_image.dragging else { assert false; return }
+    assert live.w == 5000 && live.h == 2500
+    scene.input_with(mut s, .Cancel, draw, record_image_click)
+    assert s.space_image.dragging.is_none() && s.space_image.pressed.is_none()
+    let .Some(kept) = review_region(s, 7, 0) else { assert false; return }
+    assert kept.x == area.x && kept.y == area.y && kept.w == area.w && kept.h == area.h
+
+    scene.input_with(mut s, .Down { x, y }, draw, record_image_click)
+    scene.input_with(mut s, .Move { x: rect.x - 8.0, y: rect.y + rect.h * 0.25 }, draw, record_image_click)
+    scene.input_with(mut s, .Up { x: rect.x - 8.0, y: rect.y + rect.h * 0.25 }, draw, record_image_click)
+    let .Some(dragged) = review_region(s, 7, 0) else { assert false; return }
+    assert dragged.x == 0 && dragged.y == 2500 && dragged.w == 7500 && dragged.h == 2500
+    assert s.space_image.first.is_none() && s.space_image.dragging.is_none()
+}

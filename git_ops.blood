@@ -1,0 +1,424 @@
+namespace pulse
+
+pub struct GitRequest { action: str, path: str = "", message: str = "", review: str = "" }
+pub struct GitFile { path: str, xy: str, original: str = "" }
+pub struct GitReport {
+    branch: str = "", local_branch: str = "", files: Vec<GitFile> = [], output: str = "",
+    branches: Vec<str> = [],
+    resolution: str = "", issue: str = "",
+    ok: bool = false, review: str = "", history: Vec<GitHubRow> = [], more: bool = false
+}
+
+priv fn git_porcelain(data: str) -> GitReport {
+    let report = GitReport {}
+    let pending = false
+    for record in data.split("\u{0}") {
+        // In -z mode Git emits the destination followed by the literal source.
+        if pending {
+            if record.is_empty() { return GitReport { output: "Missing original Git path." } }
+            report.files[report.files.len() - 1].original = record.clone()
+            pending = false
+            continue
+        }
+        if record.is_empty() { continue }
+        if record.starts_with("## ") {
+            report.branch = record[3..record.len()].clone()
+        } else {
+            if record.len() <= 3 || record.byte(2) != 32 || record.byte(0) >= 128 || record.byte(1) >= 128 {
+                return GitReport { output: "Could not read Git status." }
+            }
+            let xy = record[0..2].clone()
+            pending = xy.contains("R") || xy.contains("C")
+            report.files.push(GitFile { xy: move xy, path: record[3..record.len()].clone() })
+        }
+    }
+    report.ok = !pending && !report.branch.is_empty()
+    if !report.ok { report.output = "Could not read the current Git branch." }
+    report
+}
+
+// The selected working directory must control Git discovery for every operation.
+// Keep identity, login and user transport settings, but discard inherited
+// repository routing and command-scoped config from the launching process.
+priv fn git_project_env(remote: bool = false) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    let blocked: Vec<str> = ["git_dir", "git_work_tree", "git_common_dir", "git_index_file", "git_object_directory",
+        "git_alternate_object_directories", "git_namespace", "git_shallow_file", "git_graft_file",
+        "git_replace_ref_base", "git_config", "git_config_count", "git_config_parameters", "git_exec_path",
+        "git_prefix", "git_quarantine_path", "git_internal_super_prefix", "git_implicit_work_tree"]
+    if !remote { blocked.push("git_allow_protocol"); blocked.push("git_no_lazy_fetch") }
+    append_inherited_env(mut env, blocked, false)
+    // Older Git lacks --no-lazy-fetch. Deny every transport for local operations.
+    if !remote { env.push("GIT_ALLOW_PROTOCOL="); env.push("GIT_NO_LAZY_FETCH=1") }
+    env
+}
+
+priv fn git_tool_path(path: str) -> bool {
+    if path.contains("\u{0}") || path.contains("\n") || path.contains("\r") || !std.path.OsPath.from_str(path).is_absolute() { return false }
+    if !pulse_windows() { return true }
+    let lower = std.text.ascii_lower_str(path)
+    !path.contains("\"") && (lower.ends_with(".exe") || lower.ends_with(".com"))
+}
+
+priv fn git_branch_name(name: str) -> bool {
+    if name.is_empty() || name == "HEAD" || name.starts_with("-") || name.ends_with(".")
+        || name.contains("..") || name.contains("@{") { return false }
+    for part in name.split("/") {
+        if part.is_empty() || part.starts_with(".") || part.ends_with(".lock") { return false }
+    }
+    for symbol in ["~", "^", ":", "?", "*", "[", "\\"] { if name.contains(symbol) { return false } }
+    for i in 0..name.len() {
+        if name.byte(i) <= 32 || name.byte(i) == 127 { return false }
+    }
+    true
+}
+
+// Limit the child streams before decoding or copying a patch into UI state.
+// A partial file preview must never count as a complete worktree review.
+priv fn git_diff_output(out: std.sys.BytesOutput, diff_exit: bool) -> GitReport {
+    if out.timed_out { return GitReport { output: "Git diff timed out. Refresh and try again." } }
+    if !out.truncated && out.status != (std.sys.Exit.Code { code: 0 }) && !(diff_exit && out.status == (std.sys.Exit.Code { code: 1 })) {
+        let reason = (std.text.from_utf8_slice(out.stderr.view_of()) ?? "").trim()
+        let end = reason.floor_char_boundary(std.num.min(2000, reason.len()))
+        return GitReport { output: "Git diff failed. ${reason[0..end]}" }
+    }
+    let warning = if out.truncated { "Diff preview reached the 2 MiB capture limit. Use Git to review the complete change." } else { "" }
+    let end = out.stdout.len()
+    while end > 0 {
+        let .Ok(text) = try std.text.from_utf8_slice(out.stdout.view_of()[0..end]) else {
+            // A truncated stream may end partway through a UTF-8 code point.
+            if !out.truncated || out.stdout.len() - end >= 3 { return GitReport { output: "Git returned a non-UTF-8 diff. Open this file in Git." } }
+            end -= 1
+            continue
+        }
+        return GitReport { ok: true, output: move text, issue: move warning }
+    }
+    GitReport { ok: !out.truncated, output: move warning }
+}
+
+priv fn git_invoke(git: str, folder: str, args: Vec<str>, diff_exit: bool) -> GitReport needs { std.sys.Process, std.sys.Env } {
+    if args.is_empty() || (git != pulse_program("git") && !git_tool_path(git)) { return GitReport { output: "Git is unavailable." } }
+    let cmd = std.sys.command(git)
+    cmd.cwd = folder.clone()
+    cmd.args = ["--no-pager", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false"]
+    if pulse_windows() { cmd.args.push("-c"); cmd.args.push("core.longpaths=true") }
+    let remote = args[0] == "fetch" || args[0] == "pull" || args[0] == "push"
+    cmd.env = .Some(git_project_env(remote))
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 30000000000
+    // Only Source Control's file previews may display a partial result.
+    // Repository review and diff --check still require complete output.
+    if (args[0] == "diff" || args[0] == "show") && args.contains("--find-renames") {
+        let .Ok(bytes) = try std.sys.run_bytes(cmd, 2097152) else { return GitReport { output: "Could not start Git diff." } }
+        return git_diff_output(bytes, diff_exit)
+    }
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return GitReport { output: "Could not start Git." } }
+    if out.timed_out { return GitReport { output: "Git timed out. Refresh to check repository status." } }
+    if out.status == (std.sys.Exit.Code { code: 0 }) || (diff_exit && out.status == (std.sys.Exit.Code { code: 1 })) {
+        return GitReport { output: out.stdout.clone(), ok: true }
+    }
+    let reason = if out.stderr.trim().is_empty() { out.stdout.trim() } else { out.stderr.trim() }
+    GitReport { output: "Git failed. ${reason[0..reason.floor_char_boundary(std.num.min(2000, reason.len()))]}" }
+}
+
+// --short may return heads/main when a tag is also named main. Only a
+// symbolic local head is a valid destination for same-name push and pull.
+priv fn git_local_branch(output: str) -> str {
+    let name = output.trim()
+    if name.starts_with("refs/heads/") { name[11..name.len()].clone() } else { "" }
+}
+
+priv fn git_file_status(git: str, root: str) -> GitReport needs { std.sys.Process, std.sys.Env } {
+    let result = git_invoke(git, root, ["status", "--porcelain=v1", "-z", "--branch", "--renames", "--untracked-files=all"], false)
+    if !result.ok { return result }
+    let current = git_porcelain(result.output)
+    if !current.ok { return current }
+    // --revs-only returns no object ID before the first commit. write-tree
+    // identifies the exact staged content, including names and modes.
+    let head = git_invoke(git, root, ["rev-parse", "--revs-only", "HEAD"], false)
+    let branch = git_invoke(git, root, ["symbolic-ref", "--quiet", "HEAD"], false)
+    if branch.ok { current.local_branch = git_local_branch(branch.output) }
+    let tree = git_invoke(git, root, ["write-tree"], false)
+    if head.ok && tree.ok {
+        current.review = "$root\u{0}${current.branch}\u{0}${head.output.trim()}\u{0}${tree.output.trim()}"
+    }
+    current
+}
+
+priv fn git_commit_review(current: GitReport, review: str) -> str {
+    if current.review.is_empty() { return "Git could not verify the staged tree. Resolve any conflicts and refresh." }
+    if review.is_empty() || review != current.review { return "The branch, HEAD, or staged changes changed. Refresh and review before committing." }
+    ""
+}
+
+priv fn git_branch_args(current: GitReport, request: GitRequest) -> Vec<str> {
+    if request.review.is_empty() || current.review != request.review { return [] }
+    let branch = current.local_branch
+    let target = request.path
+    match request.action {
+        "create" | "switch" => {
+            if !current.files.is_empty() || !git_branch_name(target) { return [] }
+            if request.action == "create" { ["switch", "-c", target.clone()] }
+            else { ["switch", "--no-guess", "--", target.clone()] }
+        }
+        "fetch" => ["fetch", "--no-recurse-submodules", "origin"],
+        "push" => if branch.is_empty() { [] } else { ["push", "--no-force", "--no-follow-tags", "origin", "HEAD:refs/heads/$branch"] },
+        "pull" => if branch.is_empty() || !current.files.is_empty() { [] }
+            else { ["pull", "--ff-only", "--no-rebase", "--no-autostash", "--no-recurse-submodules", "origin", "refs/heads/$branch"] },
+        _ => [],
+    }
+}
+
+priv fn git_commit_oid(value: str) -> bool {
+    if value.len() != 40 && value.len() != 64 { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !(b >= 48 && b <= 57 || b >= 97 && b <= 102) { return false }
+    }
+    true
+}
+
+priv fn git_history_path(path: str) -> bool {
+    if path.is_empty() || path.contains("\u{0}") || path.contains("\\") || path.contains(":") { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part == ".git" { return false }
+    }
+    true
+}
+
+priv fn git_history_page(mut report: GitReport, output: str, skip: u64 = 0) {
+    let history = git_commits(output)
+    if skip >= history.rows.len() { return }
+    report.more = history.rows.len() - skip > 50
+    for i in skip..std.num.min(skip + 50, history.rows.len()) {
+        let row = history.rows[i].clone()
+        let .Ok(space) = try row.detail.find(" ") else { continue }
+        let oid = row.detail[0..space].clone()
+        if git_commit_oid(oid) {
+            row.number = oid.clone()
+            row.detail = "${oid[0..10]}${row.detail[space..row.detail.len()]}"
+        }
+        report.history.push(move row)
+    }
+}
+
+priv fn git_conflict(xy: str) -> bool {
+    match xy {
+        "DD" | "AU" | "UD" | "UA" | "DU" | "AA" | "UU" => true,
+        _ => false,
+    }
+}
+
+priv fn git_has_markers(text: str) -> bool {
+    for raw in text.lines() {
+        let line = raw.trim()
+        // Include diff3 bases, indented markers and non-default marker lengths.
+        for marker in ["<<<", "|||", "===", ">>>"] {
+            if line.starts_with(marker) || line.starts_with("\u{feff}$marker") { return true }
+        }
+    }
+    false
+}
+
+// Unmerged entries are mode, object ID and stage, then a tab and the literal
+// filename. Refuse symlinks, submodules and ambiguous executable-bit merges.
+priv fn git_resolution_mode(stages: str, path: str) -> str {
+    let mode = ""
+    for entry in stages.split("\u{0}") {
+        if entry.is_empty() { continue }
+        let .Ok(tab) = try entry.find("\t") else { return "" }
+        if entry[tab + 1..entry.len()] != path { return "" }
+        let header = entry[0..tab].clone()
+        let fields = header.split(" ")
+        if fields.len() != 3 || (fields[0] != "100644" && fields[0] != "100755") { return "" }
+        if fields[2] == "1" { continue }
+        if fields[2] != "2" && fields[2] != "3" { return "" }
+        if !mode.is_empty() && fields[0] != mode { return "" }
+        mode = fields[0].clone()
+    }
+    mode
+}
+
+priv fn git_resolution_token(root: str, path: str, stages: str, text: str) -> str {
+    "$root\u{0}$path\u{0}$stages\u{0}$text"
+}
+
+priv fn git_conflict_preview(git: str, root: str, path: str, mut report: GitReport) needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    report.review = ""
+    let index = git_invoke(git, root, ["ls-files", "--unmerged", "-z", "--", path.clone()], false)
+    if !index.ok { report.issue = index.output.clone(); return }
+    let file = std.path.join(root, path)
+    let .Some(text) = project_read(root, file) else {
+        report.issue = "Cannot preview this path. Resolve deletions, links, binary files or files over 1 MiB in Git."
+        return
+    }
+    report.output = text.clone()
+    if git_has_markers(text) {
+        report.issue = "Conflict markers remain. Edit and save the file, then reload this preview."
+        return
+    }
+    if git_resolution_mode(index.output, path).is_empty() {
+        report.issue = "Resolve the file type or permission conflict in Git."
+        return
+    }
+    report.resolution = git_resolution_token(root, path, index.output, text)
+}
+
+priv fn git_stage_resolution(git: str, root: str, request: GitRequest, current: GitReport) -> GitReport needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let path = request.path
+    let stale = GitReport { output: "The file or conflict changed. Reload and review this file before staging." }
+    if request.review.is_empty() || current.resolution.is_empty() || request.review != current.resolution { return stale }
+    // Pin the exact object before touching the index. Never run add on a path
+    // that an editor could rewrite after the check.
+    let saved = git_invoke(git, root, ["hash-object", "-w", "--", path.clone()], false)
+    if !saved.ok { return saved }
+    let oid = saved.output.trim()
+    if oid.len() != 40 && oid.len() != 64 { return stale }
+    let blob = git_invoke(git, root, ["cat-file", "blob", oid.clone()], false)
+    if !blob.ok { return blob }
+    // Git may normalize line endings. Reject other filter transformations.
+    if blob.output.replace("\r\n", "\n") != current.output.replace("\r\n", "\n") || git_has_markers(blob.output) { return stale }
+    let entries = git_invoke(git, root, ["ls-files", "--unmerged", "-z", "--", path.clone()], false)
+    if !entries.ok { return entries }
+    let mode = git_resolution_mode(entries.output, path)
+    let .Some(latest) = project_read(root, std.path.join(root, path)) else { return stale }
+    if mode.is_empty() || git_resolution_token(root, path, entries.output, latest) != request.review { return stale }
+    git_invoke(git, root, ["update-index", "--cacheinfo", "$mode,$oid,$path"], false)
+}
+
+priv fn git_operation(git: str, root: str, request: GitRequest) -> GitReport needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let action = request.action
+    let path = request.path
+    if !git_tool_path(git) { return GitReport { output: "Git is unavailable." } }
+    if !std.path.OsPath.from_str(root).is_absolute() { return GitReport { output: "Choose an absolute project folder." } }
+    // Reading history does not need a status scan or a change to the index.
+    if action == "show" {
+        if !git_commit_oid(path) { return GitReport { output: "Choose a commit from History." } }
+        return git_invoke(git, root, ["show", "--no-ext-diff", "--no-textconv", "--no-color", "--no-show-signature", "--no-notes", "--no-decorate", "--find-renames", "--format=fuller", "--stat", "--patch", "--end-of-options", "$path^{commit}", "--"], false)
+    }
+    if action == "history" {
+        let skip = std.num.parse_u64(path) ?? 0
+        let args: Vec<str> = ["log", "--no-ext-diff", "--no-textconv", "--no-show-signature", "--no-decorate", "--no-notes", "--pretty=format:%H  %as  %an%x09%s"]
+        let folder = root.clone()
+        let offset: u64 = 0
+        if request.message.is_empty() {
+            args.push("-51")
+            args.push("--skip=$skip")
+        } else {
+            if !git_history_path(request.message) { return GitReport { output: "Use a repository-relative file path with forward slashes." } }
+            // Git applies --skip before following renames. Page the filtered
+            // results instead, or unrelated commits can duplicate boundary rows.
+            if skip > 2147483596 { return GitReport { output: "History page is out of range." } }
+            offset = skip
+            let working = git_invoke(git, root, ["rev-parse", "--show-toplevel"], false)
+            if !working.ok { return working }
+            folder = working.output.trim_end()
+            if !std.path.OsPath.from_str(folder).is_absolute() { return GitReport { output: "Could not find the working tree." } }
+            args.push("-${skip + 51}")
+            args.push("--follow")
+            args.push("--find-renames")
+            args.push("--")
+            args.push(request.message.clone())
+        }
+        let log = git_invoke(git, folder, args, false)
+        if !log.ok { return log }
+        let history = GitReport { ok: true }
+        git_history_page(mut history, log.output, offset)
+        return history
+    }
+    match action {
+        "branches" | "status" | "conflict" | "resolve" | "create" | "switch" | "fetch" | "pull" | "push" | "commit" | "stage" | "unstage" | "diff" | "staged-diff" => {}
+        _ => return GitReport { output: "Unknown Git operation." },
+    }
+    let location = git_invoke(git, root, ["rev-parse", "--show-toplevel"], false)
+    if !location.ok { return location }
+    // Remove the record terminator without stripping spaces from a repository name.
+    let length = location.output.len()
+    let end = if (std.os.target() is .Windows) && location.output.ends_with("\r\n") { length - 2 }
+        else if location.output.ends_with("\n") { length - 1 } else { length }
+    let folder = location.output[0..end].clone()
+    if !std.path.OsPath.from_str(folder).is_absolute() { return GitReport { output: "Could not locate the working tree." } }
+    let current = git_file_status(git, folder)
+    if !current.ok || action == "status" { return current }
+    if action == "branches" {
+        let refs = git_invoke(git, folder, ["for-each-ref", "--sort=refname", "--format=%(refname)", "refs/heads/"], false)
+        if !refs.ok { return refs }
+        for line in refs.output.lines() {
+            let branch = git_local_branch(line)
+            if !branch.is_empty() { current.branches.push(move branch) }
+        }
+        return current
+    }
+    let args: Vec<str> = []
+    let untracked_diff = false
+    if action == "conflict" || action == "resolve" {
+        for file in current.files {
+            if file.path != path || !git_conflict(file.xy) { continue }
+            git_conflict_preview(git, folder, path, mut current)
+            if action == "conflict" { return current }
+            let staged = git_stage_resolution(git, folder, request, current)
+            if !staged.ok { return staged }
+            let refreshed = git_file_status(git, folder)
+            if refreshed.ok { refreshed.output = "Staged the reviewed resolution for $path." }
+            return refreshed
+        }
+        return GitReport { output: "This path is no longer conflicted. Refresh to check the working tree." }
+    } else if action == "create" || action == "switch" || action == "fetch" || action == "pull" || action == "push" {
+        args = git_branch_args(current, request)
+        if args.is_empty() { return GitReport { output: "Refresh and review the branch. Switch, create and pull require a clean working tree. Push and pull require a local branch." } }
+    } else if action == "commit" {
+        if request.message.trim().is_empty() { current.ok = false; current.output = "Enter a commit message."; return current }
+        let issue = git_commit_review(current, request.review)
+        if !issue.is_empty() { current.ok = false; current.output = issue; return current }
+        args = ["commit", "-m", request.message.clone()]
+    } else {
+        let xy = ""
+        let original = ""
+        for file in current.files {
+            if file.path == path { xy = file.xy.clone(); original = file.original.clone(); break }
+        }
+        if xy.is_empty() || path.ends_with("/") {
+            current.ok = false
+            current.output = "Choose a changed file and refresh if the working tree changed."
+            return current
+        }
+        if git_conflict(xy) {
+            return GitReport { output: "Preview this conflict and review the saved file before staging." }
+        }
+        let diff_flags: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--find-renames"]
+        match action {
+            "stage" => { args = ["add"] }
+            "unstage" => { args = ["reset", "--quiet"] }
+            "diff" | "staged-diff" => {
+                args = move diff_flags
+                if action == "staged-diff" { args.push("--cached") }
+                untracked_diff = action == "diff" && xy == "??"
+                if untracked_diff { args.push("--no-index") }
+            }
+            _ => { current.ok = false; current.output = "Unknown Git operation."; return current }
+        }
+        args.push("--")
+        if untracked_diff { args.push("/dev/null") }
+        args.push(path.clone())
+        if !original.is_empty() && ((xy.starts_with("R") && (action == "unstage" || action == "staged-diff"))
+            || (xy.ends_with("R") && (action == "stage" || action == "diff"))) {
+            args.push(original.clone())
+        }
+    }
+    let result = git_invoke(git, folder, args, untracked_diff)
+    if !result.ok { current.ok = false; current.output = result.output.clone(); return current }
+    if action == "diff" || action == "staged-diff" {
+        current.issue = move result.issue
+        current.output = move result.output
+        if current.output.is_empty() { current.output = "No differences." }
+        return current
+    }
+    let refreshed = git_file_status(git, folder)
+    if !refreshed.ok { refreshed.output = "Git completed the operation. ${refreshed.output}"; return refreshed }
+    refreshed.output = match action {
+        "stage" => "Staged $path",
+        "unstage" => "Unstaged $path",
+        _ => result.output.trim(),
+    }
+    refreshed
+}

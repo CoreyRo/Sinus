@@ -1,0 +1,65 @@
+namespace pulse
+
+// Only these two files are reviewed. The helper never opens a package or sees its root.
+@derive(Eq)
+pub struct BrowserEntry {
+    folder: str, root_id: str, parent_id: str, manifest: str
+    entry: str, source: str, commands: Vec<str>
+}
+
+priv fn browser_command_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 128 { return false }
+    for c in id.chars() {
+        if !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) && c != 95 && c != 45 && c != 46 { return false }
+    }
+    true
+}
+
+priv fn browser_entry(folder: str, manifest: str, pkg: std.json.Cursor) -> Option<BrowserEntry> needs { std.sys.Fs } {
+    if (try pkg.field("main")).is_ok() { return .None }
+    let entry = vscode_field(pkg, "browser")
+    if entry.starts_with("./") { entry = entry[2..entry.len()].clone() }
+    if entry.len() > 256 || entry.contains("\\") || entry.contains(":") ||
+        !(entry.ends_with(".js") || entry.ends_with(".cjs") || entry.ends_with(".mjs")) { return .None }
+    for part in entry.split("/") { if !project_file_name(part) || part.trim() != part { return .None } }
+    let .Ok(contributes) = try pkg.field("contributes") else { return .None }
+    let .Ok(items) = try contributes.field("commands") else { return .None }
+    let commands: Vec<str> = []
+    for i in 0..65 {
+        let .Ok(item) = try items.index(i) else { break }
+        let id = vscode_field(item, "command")
+        if i == 64 || !browser_command_id(id) || commands.contains(id) { return .None }
+        commands.push(move id)
+    }
+    if commands.is_empty() { return .None }
+    let root_id = context_link_id(folder)
+    let parent_id = context_link_id(resource_parent(std.path.join(folder, entry)))
+    if root_id.is_empty() || parent_id.is_empty() { return .None }
+    let .Some(source) = vscode_read(folder, entry, 8192) else { return .None }
+    if source.trim().is_empty() || !formatter_text(source) { return .None }
+    for c in source.chars() {
+        if (c >= 127 && c <= 159) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return .None }
+    }
+    .Some(BrowserEntry { folder: folder.clone(), root_id, parent_id, manifest: manifest.clone(), entry, source, commands })
+}
+
+priv fn browser_entry_current(ext: BrowserEntry, folder: str) -> bool needs { std.sys.Fs } {
+    if folder != ext.folder || !project_allowed(folder, folder, true) || context_link_id(folder) != ext.root_id { return false }
+    let parent = resource_parent(std.path.join(folder, ext.entry))
+    if !project_allowed(folder, parent, true) || context_link_id(parent) != ext.parent_id { return false }
+    let .Some(raw) = vscode_read(folder, "package.json", 262144) else { return false }
+    let .Some(source) = vscode_read(folder, ext.entry, 8192) else { return false }
+    raw == ext.manifest && source == ext.source
+}
+
+priv fn browser_review_entry(mut s: State, serial: u64, command: str) needs { std.sys.Fs } {
+    if serial != s.browser.serial || s.browser.proposal.is_some() || !s.import_confirm.is_empty() { return }
+    let .Some(ext) = s.import_data.browser else { return }
+    if !ext.commands.contains(command) { return }
+    browser_reset(mut s)
+    if !browser_entry_current(ext, s.import_folder) { s.import_status = "The browser entry changed. Preview the folder again."; return }
+    s.browser.entry = .Some(ext.clone())
+    s.browser.command = command.clone()
+    s.browser.proposal = .Some(BrowserProposal { title: "Browser command: $command", html: ext.source.clone() })
+    s.import_status = ""
+}

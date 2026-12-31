@@ -1,0 +1,18 @@
+namespace pulse
+
+test "rail keyboard focus distinguishes Serum and every navigation destination" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    let scene = layout_scene(s, 960.0)
+    let rail = ui.key("workspace").child("screen").child("root").child("rail")
+    let group = rail.child("destinations")
+    for id in [rail.child("studio"), rail.child("new"), group.child("Threads"), group.child("Space"), group.child("Context"), group.child("Scheduled")] {
+        let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
+        let style = scene.slab.v.decl.style_of(i.to_u64())
+        assert style.border_w >= 2.0 && style.pressed_border.is_some()
+        assert style.pressed_border != style.bg && style.pressed_border != style.border
+        assert scene.control(id).is_some()
+    }
+    let announcement = scene.a11y.speak(rail.child("studio"))
+    if !announcement.contains("Open Serum IDE") { std.test.fail_msg("Serum rail action announces [$announcement].") }
+}

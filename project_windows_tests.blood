@@ -1,0 +1,179 @@
+namespace pulse
+
+priv fn project_test_reopen(first: str, second: str) -> bool needs { std.sys.Fs } {
+    let .Some(two) = std.sys.Fs.try_lock_path(second) ?? .None else { return false }
+    defer std.sys.Fs.Lock.release(move two)
+    let .Some(one) = std.sys.Fs.try_lock_path(first) ?? .None else { return false }
+    std.sys.Fs.Lock.release(move one)
+    let .Some(again) = std.sys.Fs.try_lock_path(first) ?? .None else { return false }
+    std.sys.Fs.Lock.release(move again)
+    if (std.sys.Fs.try_lock_path(second) ?? .None) is .Some(extra) {
+        std.sys.Fs.Lock.release(move extra)
+        return false
+    }
+    true
+}
+
+priv fn draw_project_gesture(s: State, mut v: ui.View<Event>) {
+    draw_window(editor_window(s.history.preferences.editor_popout), s, mut v)
+}
+
+test "project windows isolate history drafts and leases across roots and reopening order" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-project-windows")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let a = project_path(temp.join("A")?)
+        let b = project_path(temp.join("B")?)
+        std.sys.Fs.make_dir_all(a)?
+        std.sys.Fs.make_dir_all(b)?
+        let pa = project_window_folder(temp.path(), a)
+        let pb = project_window_folder(temp.path(), b)
+        assert !pa.is_empty() && !pb.is_empty() && pa != pb
+        assert project_window_folder(temp.path(), "relative").is_empty()
+        for reverse in [false, true] {
+            let first = if reverse { pb } else { pa }
+            let second = if reverse { pa } else { pb }
+            std.sys.Fs.make_dir_all(first)?
+            std.sys.Fs.make_dir_all(second)?
+            let x = std.path.join(first, "pulse-history.json")
+            let y = std.path.join(second, "pulse-history.json")
+            assert project_test_reopen(x, y)
+        }
+        let left = load(std.path.join(pa, "pulse-history.json"))
+        let right = load(std.path.join(pb, "pulse-history.json"))
+        initialize_project_window(mut left, a)
+        initialize_project_window(mut right, b)
+        assert left.studio.open && right.studio.open && left.studio.root == a && right.studio.root == b
+        left.studio.tabs.push(source_buffer(std.path.join(a, "draft.txt"), "private draft"))
+        left.studio.tabs[0].dirty = true
+        assert save_edits(left.studio, std.path.join(pa, "editor-drafts.json"))
+        assert !(std.sys.Fs.exists(std.path.join(pb, "editor-drafts.json"))?)
+        assert right.studio.tabs.is_empty() && left.history.rooms[0].workspace == a
+        left.menu = "File"
+        assert menu_items(left).contains("Open project in new window")
+        assert menu_action(mut left, "Open project in new window") is .Project("new-window")
+    }
+}
+
+test "project window editor grip detaches and redocks at different logical pixel scales" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = false
+    state.history.preferences.sidebar = false
+    let shell = ui.FakeShell {}
+    for detached in [false, true] {
+        assert state.history.preferences.editor_popout == detached
+        let scene = ui.Scene.open<Event>(512, 900.0, 680.0)
+        scene.prefer(.Instant)
+        scene.set_pixel_scale(if detached { 2.0 } else { 1.25 })
+        let _ = scene.step_with(state, mut shell, ui.OutlineText {}, draw_project_gesture)
+        let id = editor_group_scope(detached).child("actions").child("dock-grip")
+        let .Some(rect) = scene.rect_of(id) else { assert false; return }
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * 0.5
+        scene.input_with(mut state, .Down { x, y }, draw_project_gesture, editor_popout_test_input)
+        scene.input_with(mut state, .Move { x: 1.0, y: 1.0 }, draw_project_gesture, editor_popout_test_input)
+        assert state.history.preferences.editor_popout == detached
+        scene.input_with(mut state, .Up { x: 1.0, y: 1.0 }, draw_project_gesture, editor_popout_test_input)
+        assert state.history.preferences.editor_popout != detached
+    }
+}
+
+test "project window placement recovers each group after a mixed DPI display disappears" {
+    let primary = ui.Rect.new(0.0, 0.0, 960.0, 600.0)
+    let left = ui.Rect.new(-1536.0, -160.0, 1536.0, 864.0)
+    let saved: Vec<DetachedPlace> = []
+    for i in 0..4 {
+        let p = DetachedPlace { x: -1300.0 + i.to_f32() * 10.0, y: -80.0, w: 1050.0, h: 720.0 }
+        let installed = fit_detached(p, left)
+        assert installed.x == p.x && installed.y == p.y
+        saved.push(move installed)
+    }
+    let raw = std.json.encode(Preferences { detached_places: saved })
+    let prefs = std.json.decode<Preferences>(raw)?
+    assert prefs.detached_places.len() == 4
+    for p in prefs.detached_places {
+        let recovered = fit_detached(p, primary)
+        assert recovered.x == 0.0 && recovered.y == 0.0
+        assert recovered.w == 960.0 && recovered.h == 600.0
+    }
+}
+
+priv fn draw_project_panel(s: State, mut v: ui.View<Event>) {
+    let group: PulseWindow = if s.panel == "sidebar" { .Sidebar } else if s.panel == "chat" { .Chat } else { .Terminal }
+    draw_window(group, s, mut v)
+}
+
+test "project window puts only the dragged tools chat or terminal group back in the main window" {
+    for group in ["sidebar", "chat", "terminal"] {
+        let s = layout_fixture()
+        s.studio.open = true
+        s.panel = group.clone()
+        s.history.preferences.chat_popout = true
+        s.history.preferences.sidebar_popout = true
+        s.history.preferences.terminal_popout = true
+        let scene = ui.Scene.open<Event>(512, 660.0, 480.0)
+        scene.set_pixel_scale(1.75)
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_project_panel)
+        let base = ui.key("popout").child("pane")
+        let label = if group == "sidebar" { base.child("files").child("brand") }
+            else if group == "chat" { base.child("chat").child("thread") }
+            else { base.child("terminal").child("title") }
+        let .Some(rect) = scene.rect_of(label) else { assert false; return }
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * 0.5
+        scene.input_with(mut s, .Down { x, y }, draw_project_panel, editor_popout_test_input)
+        scene.input_with(mut s, .Move { x: x + 24.0, y: y + 10.0 }, draw_project_panel, editor_popout_test_input)
+        scene.input_with(mut s, .Up { x: x + 24.0, y: y + 10.0 }, draw_project_panel, editor_popout_test_input)
+        assert s.history.preferences.chat_popout && s.history.preferences.sidebar_popout && s.history.preferences.terminal_popout
+        scene.input_with(mut s, .Down { x, y }, draw_project_panel, editor_popout_test_input)
+        scene.input_with(mut s, .Move { x: 659.0, y }, draw_project_panel, editor_popout_test_input)
+        scene.input_with(mut s, .Up { x: 659.0, y }, draw_project_panel, editor_popout_test_input)
+        assert s.history.preferences.chat_popout == (group != "chat")
+        assert s.history.preferences.sidebar_popout == (group != "sidebar")
+        assert s.history.preferences.terminal_popout == (group != "terminal")
+    }
+}
+
+test "project window split minimaps retain independent carets across a mixed scale change on a shared long file" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.history.preferences.editor_popout = true
+    let rows: Vec<str> = []
+    for _ in 0..3200 { rows.push("row") }
+    s.studio.tabs = [source_buffer("long.txt", std.text.join(rows, "\n"))]
+    s.studio.active = 0
+    split_same_file(mut s.studio)
+    let scene = ui.Scene.open<Event>(512, 1100.0, 780.0)
+    scene.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let split = editor_group_scope(true).child("split")
+    for right in [false, true] {
+        scene.set_pixel_scale(if right { 2.0 } else { 1.25 })
+        scene.input_with(mut s, .Resize { width: if right { 640.0 } else { 1100.0 }, height: 780.0 }, draw_editor_test_window, editor_popout_test_input)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_editor_test_window)
+        let pane = split.child(split_pane_key(right)).child("source-area")
+        let .Some(rect) = scene.rect_of(pane.child("minimap")) else { assert false; return }
+        let x = rect.x + rect.w * 0.5
+        let y = rect.y + rect.h * (if right { 0.8125 } else { 0.1875 })
+        scene.input_with(mut s, .Down { x, y }, draw_editor_test_window, editor_popout_test_input)
+        scene.input_with(mut s, .Up { x, y }, draw_editor_test_window, editor_popout_test_input)
+        assert s.studio.split_right == right
+        let caret = s.studio.tabs[0].caret
+        if right { assert caret >= 2599 && caret <= 2600 } else { assert caret >= 599 && caret <= 600 }
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_editor_test_window)
+        let id = source_field_id(pane, s.studio.tabs[0], caret)
+        scene.input_with(mut s, .Focus { id }, draw_editor_test_window, editor_popout_test_input)
+        let _ = sync_source_selection(mut s.studio, scene, true)
+        scene.input_with(mut s, .Commit { text: if right { "R" } else { "L" } }, draw_editor_test_window, editor_popout_test_input)
+        assert s.studio.tabs[0].lines[caret].value.contains(if right { "R" } else { "L" })
+    }
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw_editor_test_window)
+    let _ = sync_map_scene(mut s.studio, s.history.preferences, scene)
+    assert s.studio.map_first > 2500 && s.studio.peer_map_first > 500 && s.studio.peer_map_first < 700
+    activate_split_side(mut s.studio, false)
+    assert s.studio.tabs[0].caret >= 599 && s.studio.tabs[0].caret <= 600
+    assert buffer_text(s.studio.tabs[0]).contains("R") && buffer_text(s.studio.tabs[0]).contains("L")
+}

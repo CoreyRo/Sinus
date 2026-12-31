@@ -1,0 +1,61 @@
+namespace pulse
+
+priv fn blood_symbol_query(query: str) -> bool {
+    if query.is_empty() || query.len() > 128 { return false }
+    let start = true
+    for i in 0..query.len() {
+        let c = query.byte(i)
+        if c == 46 {
+            if start { return false }
+            start = true
+        } else {
+            if !syntax_letter(c) && (start || !syntax_digit(c)) { return false }
+            start = false
+        }
+    }
+    true
+}
+
+priv fn blood_symbol_command(compiler: str, root: str, query: str) -> Option<std.sys.Command> {
+    if !project_tool_allowed(compiler, root) { return .None }
+    if !blood_symbol_query(query) { return .None }
+    // Blood map rejects --offline. Use only the existing store and locked dependencies.
+    let cmd = std.sys.command(compiler)
+    cmd.args = ["map", "--sig", "${query}*", "--frozen", "--read-only-store", "--no-color", "--limit", "32"]
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 5000000000
+    return .Some(cmd)
+}
+
+priv fn blood_signature_lines(output: str, query: str) -> Vec<str> {
+    let rows: Vec<str> = []
+    let prefix = std.text.ascii_lower_str(query)
+    for line in output.lines() {
+        let sig = line.trim()
+        if sig.starts_with("pub ") { sig = sig[4..sig.len()].trim() }
+        if sig.len() > 512 { continue }
+        let split = sig.find(" ") ?? 0
+        if split == 0 { continue }
+        match sig[0..split] {
+            "fn" | "struct" | "enum" | "trait" | "type" | "const" => {},
+            _ => { continue },
+        }
+        let name = sig[(split + 1)..sig.len()].clone()
+        if !std.text.ascii_lower_str(name).starts_with(prefix) { continue }
+        if !rows.contains(sig) { rows.push(sig.clone()) }
+        if rows.len() == 32 { break }
+    }
+    rows
+}
+
+priv fn blood_signatures(compiler: str, root: str, query: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } {
+    let .Some(cmd) = blood_symbol_command(compiler, root, query) else { return [] }
+    if !project_tool_available(compiler, root) { return [] }
+    let .Ok(exe) = try std.sys.Fs.stat(compiler) else { return [] }
+    if exe.kind != .File { return [] }
+    let .Ok(dir) = try std.sys.Fs.stat(root) else { return [] }
+    if dir.kind != .Dir { return [] }
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return [] }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) || out.stdout.len() > 1048576 { return [] }
+    blood_signature_lines(out.stdout, query)
+}

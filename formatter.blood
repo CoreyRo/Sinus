@@ -1,0 +1,218 @@
+namespace pulse
+
+pub struct FormatResult { browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, extras: Vec<WorkspaceChange> = [], outline: Vec<CompatSymbol> = [], open_terminal: bool = false, status: str, text: str = "", ok: bool = false }
+
+priv fn formatter_install_dirs(name: str) -> Vec<str> needs { std.sys.Env } {
+    if name == "rustfmt" || name == "cargo" { return lsp_install_dirs("rust-analyzer") }
+    if name == "shfmt" { return lsp_install_dirs("gopls") }
+    if name == "clang-format" || name == "clang" || name == "clang++" || name == "ld.lld" {
+        let dirs = lsp_install_dirs("clangd")
+        if !pulse_windows() { dirs.push("/usr/lib/llvm-19/bin") }
+        return dirs
+    }
+    let dirs: Vec<str> = []
+    if name == "gofmt" || name == "go" {
+        if std.sys.Env.var_non_empty("GOROOT") is .Some(dir) { dirs.push(std.path.join(dir, "bin")) }
+        if pulse_windows() {
+            if std.sys.Env.var_non_empty("ProgramFiles") is .Some(dir) { dirs.push(std.path.join(dir, "Go/bin")) }
+        } else { dirs.push("/usr/local/go/bin") }
+    }
+    if name == "black" || name == "ruff" {
+        if std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) is .Some(home) {
+            dirs.push(std.path.join(home, ".local/bin"))
+        }
+    }
+    dirs
+}
+
+priv fn toolchain_binary(name: str, root: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let program = pulse_program(name)
+    if std.sys.which(program, .BinaryOnly) is .Some(path) && debug_host_tool(path, root) { return path }
+    for dir in formatter_install_dirs(name) {
+        let candidate = std.path.join(dir, program)
+        if !lsp_host_path(candidate, root) { continue }
+        if std.sys.which(candidate, .BinaryOnly) is .Some(path) && debug_host_tool(path, root) { return path }
+    }
+    ""
+}
+
+priv fn formatter_tools(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let tools: Vec<str> = []
+    for name in ["node", "ruff", "black", "gofmt", "rustfmt", "clang-format", "shfmt"] {
+        let path = toolchain_binary(name, root)
+        if !path.is_empty() { tools.push("${name}=${path}") }
+    }
+    if !root.is_empty() {
+        let folder = project_path(root)
+        tools.push("prettier-root=$folder")
+        let script = formatter_prettier(folder)
+        if !script.is_empty() { tools.push("prettier=$script") }
+    }
+    tools
+}
+
+priv fn formatter_prettier(root: str) -> str needs { std.sys.Fs } {
+    for entry in ["node_modules/prettier/bin/prettier.cjs", "node_modules/prettier/bin-prettier.js"] {
+        let script = check_file(root, entry)
+        if !script.is_empty() { return script }
+    }
+    ""
+}
+
+priv fn formatter_plan(root: str, path: str, tools: Vec<str>) -> CheckTool needs { std.sys.Fs } {
+    let lang = language_for(path).name
+    match lang {
+        "JavaScript" | "JSX" | "TypeScript" | "TSX" | "JSON" | "JSONC" | "JSON5" | "CSS" | "SCSS" |
+        "Less" | "HTML" | "Vue" | "Markdown" | "YAML" | "GraphQL" => {
+            let script = formatter_prettier(root)
+            if !script.is_empty() { return runner(["node"], [script, "--stdin-filepath", path.clone()]) }
+            check_issue("Prettier is missing from this project's node_modules.")
+        }
+        "Python" => {
+            if !check_setting(tools, "ruff").is_empty() {
+                return runner(["ruff"], ["format", "--stdin-filename", path.clone(), "-"])
+            }
+            if check_setting(tools, "black").is_empty() { return check_issue("Install Ruff or Black on PATH to format Python.") }
+            runner(["black"], ["--quiet", "--stdin-filename", path.clone(), "-"])
+        }
+        "Go" => {
+            if std.text.ascii_lower_str(std.path.extension(path) ?? "") != "go" { return check_issue("Open a .go source file to use gofmt.") }
+            runner(["gofmt"], [])
+        }
+        "Rust" => runner(["rustfmt"], ["--emit", "stdout"])
+        "C" | "C++" | "Objective-C" | "Objective-C++" | "CUDA" => runner(["clang-format"], ["--assume-filename=${path}"])
+        "Shell" => {
+            let name = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(), path) ?? "")
+            if name.ends_with(".fish") || name.ends_with(".zsh") || name.ends_with(".zshrc") || name == ".zprofile" {
+                return check_issue("shfmt supports POSIX shell, Bash and mksh.")
+            }
+            runner(["shfmt"], ["--filename", path.clone()])
+        }
+        _ => check_issue("No formatter is configured for ${lang}.")
+    }
+}
+
+priv fn formatter_text(text: str) -> bool {
+    if !project_text(text) { return false }
+    let lines: u64 = 1
+    let crlf = text.contains("\r\n")
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c == 13 && (i + 1 == text.len() || text.byte(i + 1) != 10) { return false }
+        if c == 10 {
+            if crlf && (i == 0 || text.byte(i - 1) != 13) { return false }
+            lines += 1
+            if lines > 30000 { return false }
+        }
+    }
+    true
+}
+
+priv fn formatter_failed(error: std.sys.IoError) -> FormatResult {
+    FormatResult { status: if error.kind == .TimedOut { "Formatter timed out after 30 seconds." } else { "Could not run the formatter or read its output." } }
+}
+
+priv fn formatter_selection(b: Buffer) -> (u64, u64) {
+    if b.caret >= b.lines.len() { return (0, 0) }
+    let selection = b.lines[b.caret].selection
+    let base = lsp_buffer_offset(b) - selection.caret
+    (base + std.num.min(selection.anchor, selection.caret), base + std.num.max(selection.anchor, selection.caret))
+}
+
+priv fn formatter_range(plan: CheckTool, text: str, start: u64, end: u64) -> CheckTool {
+    if !plan.issue.is_empty() || start == end { return plan.clone() }
+    if start > end || end > text.len() || !lsp_edit_boundary(text, start) || !lsp_edit_boundary(text, end) {
+        return check_issue("Select a valid text range and retry.")
+    }
+    let ranged = plan.clone()
+    match plan.names[0] {
+        "node" => {
+            // Prettier indexes its JavaScript string in UTF-16 code units.
+            let first = std.utf16.utf8_to_utf16(text[0..start].clone()).len()
+            let last = first + std.utf16.utf8_to_utf16(text[start..end].clone()).len()
+            ranged.args.push("--range-start")
+            ranged.args.push("$first")
+            ranged.args.push("--range-end")
+            ranged.args.push("$last")
+        }
+        "clang-format" => {
+            ranged.args.push("--offset=$start")
+            ranged.args.push("--length=${end - start}")
+        }
+        _ => return check_issue("This formatter only supports full documents here. Try Format selection with LSP.")
+    }
+    ranged
+}
+
+// Range formatters can expand to a surrounding statement. Refuse the entire
+// result if any bytes outside the user's selection would be changed.
+priv fn formatter_contains(text: str, output: str, start: u64, end: u64) -> bool {
+    if start > end || end > text.len() || !lsp_edit_boundary(text, start) || !lsp_edit_boundary(text, end) { return false }
+    if start == end { return true }
+    let suffix = text.len() - end
+    output.len() >= start + suffix && output.starts_with(text[0..start]) && output.ends_with(text[end..text.len()])
+}
+
+priv fn formatter_lsp(text: str, raw: str, start: u64, end: u64) -> FormatResult {
+    let invalid = FormatResult { status: "The language server returned invalid formatting edits." }
+    let .Ok(edits) = try std.json.Cursor.new(raw).field("result") else { return invalid }
+    let .Ok(kind) = try edits.kind() else { return invalid }
+    if kind == .Null { return FormatResult { status: "Already formatted.", text: text.clone(), ok: true } }
+    let .Some(output) = semantic_replace(text, edits) else { return invalid }
+    formatter_output(text, move output, start, end)
+}
+
+priv fn formatter_output(text: str, move output: str, start: u64, end: u64) -> FormatResult {
+    if !formatter_text(output) || (output.is_empty() && !text.trim().is_empty()) {
+        return FormatResult { status: "Formatter returned empty or unsupported editor text." }
+    }
+    if !formatter_contains(text, output, start, end) {
+        return FormatResult { status: "The formatter changed text outside the selection. Select a larger range and retry." }
+    }
+    FormatResult { status: if output == text { "Already formatted." } else { "Formatted." }, text: move output, ok: true }
+}
+
+priv fn format_source(root: str, file: str, text: str, tools: Vec<str>, start: u64 = 0, end: u64 = 0) -> FormatResult needs { std.sys.Process, std.sys.Fs } {
+    let folder = project_path(root)
+    let path = project_path(file)
+    if !project_allowed(folder, path, false) { return FormatResult { status: "Open a regular file inside the project to format it." } }
+    if !formatter_text(text) { return FormatResult { status: "Format supports text up to 1 MiB and 30,000 lines with consistent line endings." } }
+    let plan = formatter_range(formatter_plan(folder, path, tools), text, start, end)
+    if !plan.issue.is_empty() { return FormatResult { status: plan.issue.clone() } }
+    let name = plan.names[0]
+    let exe = check_setting(tools, name)
+    if !project_tool_available(exe, folder) { return FormatResult { status: "Install ${name} on PATH outside the workspace to format this file." } }
+    let cmd = std.sys.command(exe)
+    cmd.args = plan.args.clone()
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = 30000000000
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = match try std.sys.spawn_io(cmd, options) {
+        .Ok(value) => move value
+        .Err(error) => return formatter_failed(error)
+    }
+    if (try child.write_all(text)) is .Err(error) {
+        child.abort()
+        return formatter_failed(error)
+    }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let count = match try child.read_stdout_some(mut bytes) {
+            .Ok(n) => n
+            .Err(error) => { child.abort(); return formatter_failed(error) }
+        }
+        if bytes.len() > 1048576 {
+            child.abort()
+            return FormatResult { status: "Formatter output exceeds 1 MiB." }
+        }
+        if count == 0 { break }
+    }
+    let exit = match try child.wait() {
+        .Ok(value) => value
+        .Err(error) => return formatter_failed(error)
+    }
+    if exit != (std.sys.Exit.Code { code: 0 }) { return FormatResult { status: "Formatter failed. Check the source syntax and project configuration." } }
+    let .Ok(output) = try bytes.to_str() else { return FormatResult { status: "Formatter returned invalid UTF-8." } }
+    formatter_output(text, move output, start, end)
+}

@@ -1,0 +1,19 @@
+namespace pulse
+
+test "native symbol search includes reviewed names only for the matching draft" {
+    let b = source_buffer("station.txt", "visible\nelsewhere")
+    b.symbols_snapshot = buffer_text(b)
+    b.extension_symbols = [CompatSymbol { line: 1, name: "Sensor Alias" }, CompatSymbol { line: 0, name: "Other" }]
+    let window = ui.Window.headless(.Dark)
+    for revision in 0..2 {
+        if revision == 1 { b.lines[0].value = "unsaved" }
+        let frame = ui.Scene.open<Event>(128, 340.0, 280.0)
+        let _ = frame.step_with(b, mut window, ui.OutlineText {}, { buffer, mut v =>
+            outline_rows(palette(blood_theme(), false), buffer, "aLiAs", mut v)
+        })
+        let root = ui.key("outline-station.txt-aLiAs")
+        assert frame.control(root.child("extension-0")).is_some() == (revision == 0)
+        assert frame.control(root.child("extension-1")).is_none()
+        assert frame.rect_of(root.child("empty")).is_some() == (revision == 1)
+    }
+}

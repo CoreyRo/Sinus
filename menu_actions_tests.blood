@@ -1,0 +1,178 @@
+namespace pulse
+
+test "File and Edit menus expose file commands only with an open Serum tab" {
+    let s = State { history: History {}, path: "", menu: "File" }
+    assert menu_items(s) == ["New conversation"]
+    s.menu = "Edit"
+    assert menu_items(s) == ["Preferences"]
+
+    s.studio.open = true
+    assert menu_items(s) == ["Preferences", "Find", "Problems", "Intelligence"]
+    assert menu_action(mut s, "Intelligence") is .Panel("Intelligence")
+    s.menu = "File"
+    assert menu_items(s) == ["New conversation", "New file"]
+    s.studio.tabs.push(source_buffer("C:/project/main.blood", "namespace demo"))
+    assert menu_items(s) == ["New conversation", "New file", "Save", "Close file"]
+    s.menu = "Edit"
+    assert menu_items(s) == ["Preferences", "Find", "Go to definition", "Find references", "Document symbols",
+        "Workspace symbols", "Signature help", "Rename symbol", "Code actions", "Organize imports",
+        "Toggle comment", "Format document", "Format selection", "Format document with LSP",
+        "Format selection with LSP", "Problems", "Intelligence"]
+    s.studio.open = false
+    assert menu_items(s) == ["Preferences"]
+}
+
+test "Edit routes language commands to the editor and dismisses the previous panel" {
+    let s = State { history: History {}, path: "", menu: "Edit", studio: Studio { open: true } }
+    s.studio.tabs.push(source_buffer("/project/main.blood", "namespace demo"))
+    let names = ["Go to definition", "Find references", "Document symbols", "Workspace symbols",
+        "Signature help", "Code actions", "Organize imports", "Problems"]
+    let actions = ["definition", "references", "symbols", "workspaceSymbols", "signature", "codeAction", "organizeImports", "problems"]
+    for i in 0..names.len() {
+        s.panel = "Help"
+        let .Intel(action, argument) = menu_action(mut s, names[i]) else { assert false; return }
+        assert action == actions[i] && argument.is_empty() && s.panel.is_empty()
+    }
+}
+
+test "View menu reflects the active workspace and sidebar visibility" {
+    let s = State { history: History {}, path: "", menu: "View", skills_open: true }
+    assert menu_items(s) == ["Serum IDE", "Hide sidebar", "Extensions", "Reset layout",
+        "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
+    assert menu_action(mut s, "Hide sidebar") is .Sidebar
+    assert menu_action(mut s, "Extensions") is .Skills
+    assert !s.skills_open
+    assert menu_action(mut s, "Serum IDE") is .Edit(.Toggle)
+
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = false
+    assert menu_items(s) == ["Back to Sinus", "Show sidebar", "Extensions", "Terminal", "Debug",
+        "Move sidebar right", "Pop out editor group", "Pop out sidebar", "Pop out terminal", "Move terminal to top", "Show chat", "Pop out chat", "Reset layout",
+        "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
+    assert menu_action(mut s, "Show sidebar") is .Sidebar
+    assert menu_action(mut s, "Show chat") is .Preference(.Chat)
+    assert menu_action(mut s, "Extensions") is .Edit(.Tool("Extensions"))
+    assert s.history.preferences.sidebar
+    assert menu_action(mut s, "Terminal") is .Edit(.Terminal)
+    assert menu_action(mut s, "Debug") is .Debug("")
+    assert menu_action(mut s, "Back to Sinus") is .Edit(.Toggle)
+}
+
+test "Intelligence displays workspace search and routes a visible symbol result" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.panel = "Intelligence"
+    s.intel.action = "workspaceSymbols"
+    s.intel.query = "answer"
+    s.intel.locations.push(IntelLocation { file: s.studio.tabs[1].path.clone(), name: "answer", line: 1, character: 4 })
+    let scene = layout_scene(s, 960.0)
+    let panel = ui.key("workspace").child("screen").child("panel")
+    assert inside_frame(scene, panel.child("lookup").child("symbol"), 960.0)
+    assert inside_frame(scene, panel.child("results-workspaceSymbols").child("location-0"), 960.0)
+    assert inside_frame(scene, panel.child("heading").child("back"), 960.0)
+}
+
+test "the last tab page keeps the active file and previous group reachable" {
+    let s = layout_fixture()
+    s.studio.open = true
+    for i in 2..64 { s.studio.tabs.push(source_buffer("C:/project/file-$i.txt", "")) }
+    s.studio.active = 63
+    let scene = layout_scene(s, 960.0)
+    let editor = ui.key("workspace").child("screen").child("ide").child("editor")
+    assert inside_frame(scene, editor.child("tab-pages").child("previous-tabs"), 960.0)
+    assert scene.rect_of(editor.child("tab-pages").child("next-tabs")) is .None
+    let row = editor.child("tabs-1")
+    assert inside_frame(scene, row.child("file-63").child("tab-63"), 960.0) || inside_frame(scene, row.child("tab-63"), 960.0)
+    assert scene.rect_of(editor.child("tabs-0").child("file-0")) is .None
+    assert scene.rect_of(editor.child("tabs-0").child("tab-0")) is .None
+}
+
+test "View layout commands follow the current Serum dock positions" {
+    let s = State { history: History {}, path: "", menu: "View", studio: Studio { open: true } }
+    let initial = menu_items(s)
+    assert menu_action(mut s, "Hide chat") is .Preference(.Chat)
+    assert menu_action(mut s, "Move sidebar right") is .Preference(.SidebarRight)
+    assert menu_action(mut s, "Pop out editor group") is .Preference(.EditorPopout(true))
+    assert menu_action(mut s, "Pop out sidebar") is .Preference(.SidebarPopout)
+    assert menu_action(mut s, "Pop out terminal") is .Preference(.TerminalPopout)
+    assert menu_action(mut s, "Move terminal to top") is .Preference(.TerminalTop)
+    assert menu_action(mut s, "Pop out chat") is .Preference(.ChatPopout)
+    set_preference(mut s.history.preferences, .SidebarRight)
+    set_preference(mut s.history.preferences, .EditorPopout(true))
+    set_preference(mut s.history.preferences, .SidebarPopout)
+    set_preference(mut s.history.preferences, .TerminalPopout)
+    set_preference(mut s.history.preferences, .TerminalTop)
+    set_preference(mut s.history.preferences, .ChatPopout)
+    assert menu_items(s) == ["Back to Sinus", "Hide sidebar", "Extensions", "Terminal", "Debug",
+        "Move sidebar left", "Redock editor group", "Redock sidebar", "Redock terminal", "Move terminal to bottom", "Hide chat", "Redock chat", "Reset layout",
+        "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
+    assert menu_action(mut s, "Move sidebar left") is .Preference(.SidebarRight)
+    assert menu_action(mut s, "Redock editor group") is .Preference(.EditorPopout(false))
+    assert menu_action(mut s, "Redock sidebar") is .Preference(.SidebarPopout)
+    assert menu_action(mut s, "Redock terminal") is .Preference(.TerminalPopout)
+    assert menu_action(mut s, "Move terminal to bottom") is .Preference(.TerminalTop)
+    assert menu_action(mut s, "Redock chat") is .Preference(.ChatPopout)
+    assert menu_action(mut s, "Reset layout") is .Preference(.ResetLayout)
+    set_preference(mut s.history.preferences, .ResetLayout)
+    assert menu_items(s) == initial
+}
+
+test "menu commands route to panels and help links" {
+    let s = State { history: History {}, path: "", menu: "Help" }
+    assert menu_items(s) == ["User guide", "Agent guide", "License and source", "Check for updates", "Blood website"]
+    assert menu_action(mut s, "License and source") is .Panel("License")
+    assert menu_action(mut s, "Check for updates") is .Panel("Updates")
+    assert menu_action(mut s, "Agent guide") is .Panel("AgentHelp")
+    assert menu_action(mut s, "User guide") is .Panel("Help")
+    assert menu_action(mut s, "Blood website") is .BloodSite
+    for name in ["Preferences", "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"] {
+        let .Panel(target) = menu_action(mut s, name) else { assert false; return }
+        assert target == name
+    }
+}
+
+test "Serum menu commands restore tool visibility and route file edits" {
+    let s = State { history: History {}, path: "", studio: Studio { open: true, tool: "Find", creating: true } }
+    s.history.preferences.sidebar = false
+    assert menu_action(mut s, "New file") is .Edit(.BeginFile)
+    assert s.history.preferences.sidebar && s.studio.tool == "Files" && !s.studio.creating
+    s.history.preferences.sidebar = false
+    assert menu_action(mut s, "Find") is .Edit(.Tool("Find"))
+    assert s.history.preferences.sidebar
+    assert menu_action(mut s, "Save") is .Edit(.Save)
+    assert menu_action(mut s, "Close file") is .Edit(.Close)
+    assert menu_action(mut s, "Toggle comment") is .Edit(.Comment)
+    assert menu_action(mut s, "Format document") is .Project("format")
+    assert menu_action(mut s, "Format selection") is .Project("format-selection")
+    assert menu_action(mut s, "Format document with LSP") is .Project("lsp-format")
+    assert menu_action(mut s, "Format selection with LSP") is .Project("lsp-format-selection")
+}
+
+test "only explicit discard confirms a pending dirty file close from the File menu" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "", menu: "File", studio: Studio { open: true, root: "/src" } }
+        s.studio.tabs.push(source_buffer("/src/main.blood", "namespace demo"))
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut s.studio, "/src", .Split(0, ui.key("test")), mut cmds)
+        assert s.studio.tabs[0].dirty
+        for attempt in 0..2 {
+            let .Edit(action) = menu_action(mut s, "Close file") else { assert false; return }
+            studio_action(mut s.studio, "/src", move action, mut cmds)
+            assert s.studio.tabs.len() == 1 && s.studio.discard
+            assert menu_items(s) == ["New conversation", "Open project in new window", "New file", "Save", "Discard unsaved changes?"]
+        }
+        let .Edit(confirm) = menu_action(mut s, "Discard unsaved changes?") else { assert false; return }
+        studio_action(mut s.studio, "/src", move confirm, mut cmds)
+        assert s.studio.tabs.is_empty() && !s.studio.discard
+        assert menu_items(s) == ["New conversation", "Open project in new window", "New file"]
+    }
+}
+
+test "New conversation leaves Serum and dismisses a pending panel confirmation" {
+    let s = State { history: History {}, path: "", panel: "Extensions", import_confirm: "extension" }
+    s.studio.open = true
+    assert menu_action(mut s, "New conversation") is .New
+    assert !s.studio.open
+    assert s.panel == "" && s.import_confirm == ""
+}

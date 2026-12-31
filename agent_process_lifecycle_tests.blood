@@ -1,0 +1,213 @@
+namespace pulse
+
+// Linux containers can leave an orphaned zombie for PID 1 to reap. ESRCH is
+// required for the direct child. A zombie descendant can no longer execute.
+priv fn fixture_process_gone(pid: u64, descendant: bool) -> bool needs { std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + 2000000000
+    while std.sys.Clock.now() < deadline {
+        let probed = try std.sys.Process.kill(pid, 0)
+        if probed is .Err(error) { return error.code == std.os.ESRCH }
+        if descendant && std.os.target() is .Linux {
+            let stat = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+            if stat.contains(") Z ") { return true }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+test "agent process stop timeout and failed exit preserve partial answers and terminate descendants" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-stop-cli")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for mode in ["stop", "timeout", "failed"] {
+            let marker = temp.join(mode)?
+            let cmd = std.sys.command(node)
+            cmd.cwd = temp.path().clone()
+            cmd.env = .Some([])
+            if pulse_windows() {
+                let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+                cmd.env = .Some(["SystemRoot=$system", "PATH=${std.path.join(system, "System32")}"])
+            }
+            cmd.timeout_ns = if mode == "timeout" { 3000000000 } else { 9000000000 }
+            cmd.args = ["-e", """
+                const [mode,marker,node] = process.argv.slice(1);
+                const child = require('child_process').spawn(node,
+                    ['-e',"process.stdout.write('ready');setTimeout(()=>{},20000)"],
+                    {stdio:'pipe',cwd:require('path').dirname(node)});
+                child.once('error', e=>require('fs').writeFileSync(marker,'spawn '+e.code));
+                child.stdout.once('data',()=>{
+                    require('fs').writeFileSync(marker,process.pid+' '+child.pid);
+                    const text = s => JSON.stringify({type:'item.updated',item:{type:'agent_message',text:s}});
+                    const tool = JSON.stringify({type:'item.started',item:{type:'command_execution',command:'private command'}});
+                    const newline = String.fromCharCode(10);
+                    const output = text('First answer')+newline+tool+newline+(mode==='stop' ? '' : text('Last answer'));
+                    process.stdout.write(output,()=>{if(mode==='failed') process.exit(7)});
+                });
+                """, mode.clone(), marker.clone(), node.clone()]
+            let stops = std.sync.Channel.unbounded<StopRun>()
+            let replies = std.sync.Channel.unbounded<ResultMessage>()
+            defer std.sync.Channel.release(move stops)
+            defer std.sync.Channel.release(move replies)
+            scope {
+                let job = fork { agent_stream(cmd, "Codex", 12, 8, stops, replies) }
+                let visible = replies.recv_timeout(5000000000)
+                if mode == "stop" {
+                    let s = State { history: History {}, path: "", running_jobs: [RunPermit { worker: 1, id: 12, run: 8, agent: "Codex" }] }
+                    signal_stop(s, 12, 8, stops, stops, stops)
+                }
+                let out = std.tasks.Task.join_ok(move job)
+                if visible.is_err() {
+                    let observation = std.sys.Fs.read_text(marker) ?? "no marker"
+                    std.sys.Stdio.write_out("Fixture $mode: $observation; exit=${std.text.show(out.status)} timed_out=${out.timed_out} failed=${out.failed}\n")?
+                }
+                let assert .Ok(preview) = visible
+                assert preview.id == 12 && preview.run_id == 8 && preview.entry.author == "Codex"
+                assert !preview.entry.text.contains("private") && !out.partial.contains("private")
+                if mode == "stop" { assert out.cancelled && !out.timed_out && out.partial == "First answer" }
+                if mode == "timeout" { assert out.timed_out && !out.cancelled && out.partial == "Last answer" }
+                if mode == "failed" {
+                    assert out.status == (std.sys.Exit.Code { code: 7 }) && out.partial == "Last answer"
+                    let quota = AccountQuota {}
+                    let turn = Turn { agent: "Codex", workspace: "", session: "prior", prompt: "" }
+                    let answer = adapter_result(turn, "fresh", out, mut quota)
+                    assert answer.failed && answer.session == "prior" && answer.text.contains("Partial response\nLast answer")
+                    assert !answer.text.contains("private")
+                }
+                let pids = std.sys.Fs.read_text(marker)?.split(" ")
+                assert pids.len() == 2
+                let leader = std.num.parse_u64(pids[0])?
+                let descendant = std.num.parse_u64(pids[1])?
+                assert leader > 0 && descendant > 0 && leader != descendant
+                assert fixture_process_gone(leader, false) && fixture_process_gone(descendant, true)
+            }
+        }
+    }
+}
+
+test "agent process approval control is informational and unrecognized requests cannot replace assistant text" {
+    let p = AgentPreview { text: "Partial answer", partial: "Partial answer" }
+    let request = r#"{"type":"control_request","request_id":"private-id","request":{"subtype":"can_use_tool","tool_name":"private-tool","input":{"token":"private-input"}}}"#
+    agent_preview_event("Claude", request, mut p)?
+    assert p.text == "CLI requested tool approval." && p.partial == "Partial answer"
+    agent_preview_event("Claude", request.replace("can_use_tool", "unknown"), mut p)?
+    agent_preview_event("Claude", r#"{"type":"control_response","response":{"content":"private-response"}}"#, mut p)?
+    assert p.text == "CLI requested tool approval." && p.partial == "Partial answer"
+}
+
+test "agent process queued stop prevents invocation and an explicit retry runs exactly once" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-queue-stop")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let marker = temp.join("invocations")?
+        let s = child_test_state()
+        s.path = temp.join("tasks.json")?
+        s.history.rooms[0].workspace = temp.path().clone()
+        s.history.rooms[0].enabled = ["Fixture"]
+        s.history.rooms[0].target = "Fixture"
+        s.available = ["Fixture"]
+        s.custom = [Harness { name: "Fixture", executable: node.clone(),
+            args: ["-e", "require('fs').appendFileSync('invocations','invoked\\n');console.log('Fixture finished')", "{prompt}"] }]
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let controls = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        let model = std.sync.Channel.unbounded<u64>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move controls)
+        defer std.sync.Channel.release(move replies)
+        defer std.sync.Channel.release(move model)
+        child_test_form(mut s, "Test queued stop")
+        s.child_editor.owner = "Fixture"
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let stopped = false
+        let finished = false
+        scope {
+            let task = fork { provide { std.sys.Env.Snapshot } { worker([], jobs, replies, 1, controls, model) } }
+            if replies.recv_timeout(4000000000) is .Ok(first) && first.started && first.id == 2 {
+                s.permits.push(RunPermit { worker: 1, id: 2, run: first.run_id, agent: "Fixture" })
+                child_update(mut s, .AskStop(2, first.run_id), jobs)
+                stopped = stop_assignment(mut s, 2, first.run_id)
+                permit_jobs(mut s, controls, controls, controls)
+                child_update(mut s, .Start(2, first.run_id), jobs)
+                if replies.recv_timeout(4000000000) is .Ok(retry) && retry.started && retry.run_id == first.run_id + 1 {
+                    s.permits.push(RunPermit { worker: 1, id: 2, run: retry.run_id, agent: "Fixture" })
+                    permit_jobs(mut s, controls, controls, controls)
+                    if replies.recv_timeout(5000000000) is .Ok(done) {
+                        finished = !done.started && !done.entry.failed && done.run_id == retry.run_id && done.entry.text == "Fixture finished"
+                    }
+                }
+            }
+            jobs.close()
+            controls.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        assert stopped && finished && std.sys.Fs.read_text(marker)? == "invoked\n"
+    }
+}
+
+test "agent process cancellation enriches exactly the matching history row without changing its retry" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Stop and retry")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let job = jobs.try_recv()?
+        let visible = ResultMessage { id: job.id, run_id: job.run_id, entry: message("Codex", "Using a tool…"), preview_partial: "Earlier" }
+        live_progress(mut s, visible)
+        child_update(mut s, .AskStop(job.id, job.run_id), jobs)
+        assert stop_assignment(mut s, job.id, job.run_id)
+        let row = s.history.rooms[1].log.len() - 1
+        let cancelled = s.history.rooms[1].log[row].text.clone()
+        assert cancelled == cancelled_text("Earlier")
+        let parent_rows = s.history.rooms[0].log.len()
+        child_update(mut s, .Start(job.id, job.run_id), jobs)
+        let retry = jobs.try_recv()?
+        let updated = ResultMessage { id: job.id, run_id: job.run_id, entry: Entry { author: "Codex", target: "", demo: false,
+            failed: true, cancelled_run: job.run_id, text: cancelled_text("Later assistant text") } }
+        let invalid = updated.clone()
+        invalid.entry.author = "Claude"
+        accept(mut s, invalid.clone())
+        invalid = updated.clone()
+        invalid.run_id = retry.run_id
+        accept(mut s, invalid.clone())
+        invalid = updated.clone()
+        invalid.entry.text = "Unrelated diagnostic"
+        accept(mut s, move invalid)
+        assert s.history.rooms[1].log[row].text == cancelled
+        accept(mut s, updated.clone())
+        let duplicate = updated.clone()
+        duplicate.entry.text = cancelled_text("Duplicate")
+        accept(mut s, move duplicate)
+        assert s.history.rooms[1].log[row].text == cancelled_text("Later assistant text")
+        assert s.history.children[0].status == "Running" && s.history.children[0].run_id == retry.run_id
+        assert s.pending.contains(job.id) && s.history.rooms[1].waiting == ["Codex"]
+        assert s.history.rooms[0].log.len() == parent_rows
+        save(mut s)
+        assert load(s.path).history.rooms[1].log[row].text == cancelled_text("Later assistant text")
+    }
+}
+
+test "agent process diagnostics classify partial answers without storing them" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-partial")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let entry = Entry { author: "Codex", target: "", demo: false, failed: true,
+            cancelled_run: 2, text: cancelled_text("private fixture") }
+        log_reply(mut s, ResultMessage { id: 81, run_id: 2, entry: entry.clone() })
+        entry.cancelled_run = 0
+        entry.text = "The CLI exceeded its five-minute timeout.\n\nPartial response\nprivate fixture"
+        log_reply(mut s, ResultMessage { id: 81, run_id: 3, entry: entry.clone() })
+        entry.failed = false
+        log_reply(mut s, ResultMessage { id: 81, run_id: 4, entry: move entry })
+        for status in ["cancelled", "timeout", "ok"] {
+            let line = agent_log_tail(temp.path(), "codex", AgentLogQuery { event: "turn", result: status.clone() })
+            let record = std.json.decode<AgentLogRecord>(line.trim())?
+            assert record.result == status && record.correlation_id == 81
+        }
+        assert !agent_log_tail(temp.path(), "codex").contains("private")
+    }
+}

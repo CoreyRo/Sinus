@@ -1,0 +1,34 @@
+namespace pulse
+
+// Use only local definitions so neither synthetic workspace needs a registry.
+test "installed rust-analyzer restarts and completes an unsaved Rust function call" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("SINUS_LIVE_RUST_LSP") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("sinus-rust-lsp")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        std.sys.Fs.write_atomic(temp.join("Cargo.toml")?,
+            "[package]\nname = \"sinus_fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n")?
+        std.sys.Fs.make_dir_all(temp.join("src")?)?
+        let file = project_path(temp.join("src/main.rs")?)
+        let prefix = "fn double_value(n: u32) -> u32 { n + n }\nfn main() { double_va"
+        let draft = prefix.clone()
+        draft.push("; }\n")
+        live_language_server(root, file, "fn main() { let broken = ; }\n", draft, prefix.len(), "double_value")?
+    }
+}
+
+test "installed gopls restarts and completes an unsaved Go function call" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("SINUS_LIVE_GO_LSP") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("sinus-go-lsp")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        std.sys.Fs.write_atomic(temp.join("go.mod")?, "module fixture.invalid/sinus\n\ngo 1.24\n")?
+        let file = project_path(temp.join("main.go")?)
+        let prefix = "package main\nfunc doubleValue(n int) int { return n + n }\nfunc main() { doubleVa"
+        let draft = prefix.clone()
+        draft.push("() }\n")
+        live_language_server(root, file, "package main\nfunc main() { var broken = }\n", draft, prefix.len(), "doubleValue")?
+    }
+}

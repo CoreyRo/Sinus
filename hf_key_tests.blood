@@ -1,0 +1,200 @@
+namespace pulse
+
+test "Hugging Face credentials resolve environment vault and CLI precedence with synthetic sources" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-hf-precedence")?
+        defer temp.close_quiet()
+        let file = temp.join("token")?
+        std.sys.Fs.write_atomic(file, "hf_fixtureCLI\n")?
+        let lookup = std.sys.command(node)
+        lookup.cwd = temp.path().clone()
+        lookup.args = ["-e", "process.stdout.write('hf_fixtureVault')"]
+        lookup.env = .Some(hf_system_env())
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("HF_TOKEN_PATH", file)
+            std.sys.Env.Test.set("HF_TOKEN", "hf_fixtureEnv")
+            // No OS credential manager is reachable from the public entry points in this layer.
+            provide { std.sys.Process.Test } {
+                assert hf_token() == "hf_fixtureEnv" && hf_key_source() == "HF_TOKEN"
+                std.sys.Env.Test.set("HF_TOKEN", "invalid multiline\nvalue")
+                assert hf_key_source() == "hf CLI" && hf_token() == "hf_fixtureCLI"
+            }
+            let saved = hf_resolve_local(lookup)
+            assert saved.key == "hf_fixtureVault" && saved.source == "Sinus"
+            lookup.args = ["-e", "process.stdout.write('hf_fixtureRejected');process.exitCode=1"]
+            let cli = hf_resolve_local(lookup)
+            assert cli.key == "hf_fixtureCLI" && cli.source == "hf CLI"
+            std.sys.Fs.remove(file)?
+            let none = hf_resolve_local(lookup)
+            assert none.key.is_empty() && none.source.is_empty()
+        }
+    }
+}
+
+test "Hugging Face credentials reject unrelated clipboard contents before saving" {
+    assert hf_clipboard_token("  hf_fixture123\r\n") == "hf_fixture123"
+    for raw in ["", "   ", "unrelated", "hf_", "hf_one\nhf_two", "hf_bad!"] {
+        assert hf_clipboard_token(raw).is_empty()
+    }
+}
+
+test "Hugging Face credentials resolve only absolute active CLI token paths" {
+    let base = if pulse_windows() { "C:/hf-fixture" } else { "/hf-fixture" }
+    let direct = "$base/explicit"
+    let hf_home = "$base/hub-home"
+    let cache = "$base/cache"
+    assert hf_cli_path(direct, hf_home, [cache.clone(), base.clone()]) == direct
+    assert hf_cli_path("", hf_home, [cache.clone(), base.clone()]) == "$hf_home/token"
+    assert hf_cli_path("", "", [cache.clone(), base.clone()]) == "$cache/huggingface/token"
+    assert hf_cli_path("", "", ["", base.clone()]) == "$base/.cache/huggingface/token"
+    assert hf_cli_path("", "", ["", ""]).is_empty()
+    assert hf_cli_path("workspace-token", hf_home, [cache.clone(), base.clone()]).is_empty()
+    assert hf_cli_path("//remote/share/token", hf_home, [cache.clone(), base.clone()]).is_empty()
+}
+
+test "Hugging Face credentials accept a single bounded token from an offline CLI fixture" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-hf-cli")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("token")?
+        assert hf_cli_token(path).is_empty()
+        std.sys.Fs.write_atomic(path, "hf_fixture-test123\r\n")?
+        assert hf_cli_token(path) == "hf_fixture-test123"
+        let large = ""
+        for _i in 0..1030 { large.push("x") }
+        for bad in ["", "  ", "hf_a\nInjected", "hf_a\rb", r"hf_$literal", "hf_a b", "hf_é", large] {
+            std.sys.Fs.write_atomic(path, bad)?
+            assert hf_cli_token(path).is_empty()
+        }
+    }
+}
+
+test "Hugging Face credentials use stdin and discard failed vault output" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let cmd = std.sys.command(node)
+        cmd.args = ["-e", "process.stdin.pipe(process.stdout)"]
+        assert (hf_vault_io(cmd, "hf_fixture123") ?? "") == "hf_fixture123"
+        cmd.args = ["-e", "process.stdout.write('hf_fixture123'); process.exitCode=1"]
+        assert hf_vault_io(cmd, "").is_none()
+        cmd.args = ["-e", "process.stdout.write('x'.repeat(1025))"]
+        assert hf_vault_io(cmd, "").is_none()
+        for action in ["store", "lookup", "clear"] {
+            let built = if pulse_windows() { hf_vault_cmd(action) } else { hf_linux_vault(action, "", "/run/user/1000") }
+            let args = std.text.join(built.args, " ")
+            assert !args.contains("hf_fixture123") && built.env.is_some()
+            if pulse_windows() {
+                assert args.contains("CoreyRo/Sinus/HuggingFace") && args.contains("Persist=2")
+                if action == "store" { assert args.contains("[Console]::In.ReadToEnd()") }
+            } else {
+                assert built.args[0] == action && args.ends_with("application CoreyRo.Sinus provider huggingface")
+            }
+        }
+    }
+}
+
+test "Hugging Face credentials restrict Secret Service to a single local bus" {
+    provide { std.sys.Host } {
+        let local = "unix:path=/run/user/1000/bus,guid=123"
+        assert hf_local_bus(local, "") == local
+        assert hf_local_bus("unix:abstract=/tmp/session", "") == "unix:abstract=/tmp/session"
+        let cmd = hf_linux_vault("store", "", "/run/user/1000")
+        assert cmd.program == "/usr/bin/secret-tool"
+        assert (cmd.env ?? []).contains("DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus")
+        for bus in ["tcp:host=example.invalid", "autolaunch:", "unix:path=/tmp/test;tcp:host=example.invalid"] {
+            assert hf_linux_vault("store", bus, "/run/user/1000").program.is_empty()
+        }
+        for runtime in ["", "relative", "/run/user/a;b", "/run/user/name%2cbad"] {
+            assert hf_linux_vault("lookup", "", runtime).program.is_empty()
+        }
+    }
+}
+
+priv fn hf_test_adapter(node: str, folder: str, action: str) -> std.sys.Command needs { std.sys.Env } {
+    let cmd = hf_linux_vault(action, "unix:abstract=sinus-fixture", "")
+    let args: Vec<str> = ["fixture.cjs"]
+    for item in cmd.args { args.push(item.clone()) }
+    cmd.args = move args
+    cmd.program = node.clone()
+    cmd.cwd = folder.clone()
+    cmd.env = .Some([])
+    cmd
+}
+
+test "Hugging Face credentials create replace and erase only the synthetic service" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("sinus-vault-service")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let vault = temp.join("vault.json")?
+        std.sys.Fs.write_atomic(vault, r#"{"unrelated":"synthetic-neighbor"}"#)?
+        let script = std.text.join([
+            "const fs = require('node:fs');",
+            "const [action, ...args] = process.argv.slice(2);",
+            "if (action === 'store' && args.shift() !== '--label=Sinus Hugging Face') process.exit(2);",
+            "if (JSON.stringify(args) !== JSON.stringify(['application','CoreyRo.Sinus','provider','huggingface'])) process.exit(2);",
+            "const service = require('node:path').basename(process.cwd()) + '/' + args.join('/');",
+            "const items = JSON.parse(fs.readFileSync('vault.json', 'utf8'));",
+            "const input = fs.readFileSync(0, 'utf8');",
+            "if (action === 'lookup') { if (input || !(service in items)) process.exit(1); process.stdout.write(items[service]); }",
+            "else {",
+            "  if (action === 'store' && input.startsWith('hf_fixture')) items[service] = input;",
+            "  else if (action === 'clear' && !input) delete items[service];",
+            "  else process.exit(2);",
+            "  fs.writeFileSync('vault.json', JSON.stringify(items));",
+            "}"], "\n")
+        std.sys.Fs.write_atomic(temp.join("fixture.cjs")?, script)?
+        assert hf_vault_io(hf_test_adapter(node, folder, "lookup"), "").is_none()
+        for key in ["hf_fixtureFirst", "hf_fixtureSecond"] {
+            let store = hf_test_adapter(node, folder, "store")
+            assert !std.text.join(store.args, " ").contains(key)
+            assert hf_vault_io(store, key).is_some()
+            assert (hf_vault_io(hf_test_adapter(node, folder, "lookup"), "") ?? "") == key
+        }
+        assert hf_vault_io(hf_test_adapter(node, folder, "clear"), "").is_some()
+        assert hf_vault_io(hf_test_adapter(node, folder, "lookup"), "").is_none()
+        assert std.sys.Fs.read_text(vault)? == r#"{"unrelated":"synthetic-neighbor"}"#
+    }
+}
+
+// Exercise the production Windows PowerShell dispatch using a file-backed test
+// type with no native bindings. The child can access only synthetic fixture data
+// through these methods. Its working directory names the disposable service.
+priv fn hf_test_windows_vault(folder: str, action: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let lines = hf_windows_script(action).lines()
+    let script = std.text.join([
+        r#"$ErrorActionPreference = 'Stop'"#,
+        "class SinusCredential {",
+        r#"  static [bool] Save([string] $key) { [IO.File]::WriteAllText('fixture-key', $key); return $true }"#,
+        r#"  static [string] Read() { if ([IO.File]::Exists('fixture-key')) { return [IO.File]::ReadAllText('fixture-key') }; return '' }"#,
+        r#"  static [bool] Remove() { [IO.File]::Delete('fixture-key'); return $true }"#,
+        "}",
+        lines[lines.len() - 1].clone()], "\n")
+    let cmd = hf_windows_cmd(script)
+    cmd.cwd = folder.clone()
+    cmd
+}
+
+test "Hugging Face credentials Windows PowerShell dispatch swaps only the synthetic credential" {
+    if !pulse_windows() { return }
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-wincred-service")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path()
+        let neighbor = temp.join("unrelated-item")?
+        std.sys.Fs.write_atomic(neighbor, "synthetic-neighbor")?
+        assert (hf_vault_io(hf_test_windows_vault(folder, "lookup"), "") ?? "failed") == ""
+        for key in ["hf_fixtureFirst", "hf_fixtureReplacement"] {
+            let cmd = hf_test_windows_vault(folder, "store")
+            assert !std.text.join(cmd.args, " ").contains(key)
+            assert hf_vault_io(cmd, key).is_some()
+            assert (hf_vault_io(hf_test_windows_vault(folder, "lookup"), "") ?? "failed") == key
+        }
+        assert hf_vault_io(hf_test_windows_vault(folder, "clear"), "").is_some()
+        assert (hf_vault_io(hf_test_windows_vault(folder, "lookup"), "") ?? "failed") == ""
+        assert !(std.sys.Fs.exists(temp.join("fixture-key")?) ?? true)
+        assert std.sys.Fs.read_text(neighbor)? == "synthetic-neighbor"
+    }
+}

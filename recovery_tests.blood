@@ -1,0 +1,51 @@
+namespace pulse
+
+test "loading an interrupted request records the waiting agent's failure once" {
+    provide { std.sys.MemFs } {
+        let s = load("history.json")
+        s.history.rooms[0].waiting.push("Claude")
+        save(mut s)
+        assert s.warning.is_empty()
+
+        let restored = load("history.json")
+        assert restored.warning.is_empty()
+        assert restored.pending.is_empty()
+        assert restored.history.rooms[0].waiting.is_empty()
+        assert restored.history.rooms[0].log.len() == 1
+        assert restored.history.rooms[0].log[0].author == "Claude"
+        assert restored.history.rooms[0].log[0].failed
+        assert !restored.history.rooms[0].log[0].text.is_empty()
+
+        save(mut restored)
+        assert restored.warning.is_empty()
+        let reopened = load("history.json")
+        assert reopened.warning.is_empty()
+        assert reopened.history.rooms[0].log.len() == 1
+    }
+}
+
+test "accept marks only background replies unread and clears the responding agent" {
+    provide { std.sys.MemFs } {
+        let s = load("history.json")
+        s.history.rooms.push(Room { id: 2, waiting: ["Claude", "Grok"] })
+        s.history.next = 3
+        s.history.rooms[0].waiting.push("Codex")
+        s.pending = [1, 2, 2]
+
+        accept(mut s, ResultMessage { id: 2, entry: Entry {
+            author: "Claude", target: "All agents", demo: true, text: "background reply"
+        } })
+        assert s.current == 0
+        assert s.history.rooms[1].unread
+        assert s.history.rooms[1].waiting.len() == 1
+        assert s.history.rooms[1].waiting[0] == "Grok"
+        assert !s.history.rooms[0].unread
+
+        accept(mut s, ResultMessage { id: 1, entry: Entry {
+            author: "Codex", target: "Codex", demo: true, text: "current reply"
+        } })
+        assert s.history.rooms[0].waiting.is_empty()
+        assert !s.history.rooms[0].unread
+        assert s.history.rooms[1].unread
+    }
+}

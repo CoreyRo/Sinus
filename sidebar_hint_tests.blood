@@ -1,0 +1,176 @@
+namespace pulse
+
+priv fn audit_child_view(s: State, mut v: ui.View<Event>) {
+    let pa = palette(blood_theme(), false)
+    v.stack("audit", ui.Box.fill()) { mut v =>
+        child_card(pa, s, s.history.children[0], mut v)
+        hint_box(pa, s.tip, mut v)
+    }
+}
+
+priv fn audit_hover(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if event is .Hover(h) { s.tip = h.clone(); s.tip.visible = true }
+    move cmds
+}
+
+test "open child conversation shows the agent reply hint" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let job = jobs.try_recv()?
+        let scene = ui.Scene.open<Event>(256, 500.0, 900.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        let open = ui.key("audit").child("child-${job.id}").child("child-conversation")
+        let assert .Some(rect) = scene.rect_of(open)
+        scene.input_with(mut s, .Move { x: rect.x + 8.0, y: rect.y + 8.0 }, audit_child_view, audit_hover)
+        assert s.tip.owner == open && s.tip.text == "View this agent’s replies."
+    }
+}
+
+test "rail and tooltip audit hides a cancelled child hint without another pointer move" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        child_update(mut s, .AskStop(first.id, first.run_id), jobs)
+        let scene = ui.Scene.open<Event>(256, 500.0, 900.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        let card = ui.key("audit").child("child-${first.id}")
+        let confirm = card.child("confirm-${first.run_id}")
+        let .Some(rect) = scene.rect_of(confirm) else { assert false; return }
+        scene.input_with(mut s, .Move { x: rect.x + 8.0, y: rect.y + 8.0 }, audit_child_view, audit_hover)
+        assert s.tip.owner == confirm && s.tip.text.contains("Confirm stop run")
+        let overlay = ui.key("audit").child("tip-position").child("tip")
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        assert scene.rect_of(overlay).is_some()
+        assert stop_assignment(mut s, first.id, first.run_id)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        assert scene.control(confirm).is_none() && scene.rect_of(overlay).is_none()
+        let retry = card.child("start-${first.run_id}")
+        let .Some(next) = scene.rect_of(retry) else { assert false; return }
+        scene.input_with(mut s, .Move { x: next.x + 8.0, y: next.y + 8.0 }, audit_child_view, audit_hover)
+        assert s.tip.owner == retry && s.tip.text.contains("Retry after run")
+    }
+}
+
+test "stationary hover reacquires a replaced child action at the last native pointer position" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        s.history.preferences.tips = true
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let job = jobs.try_recv()?
+        let scene = ui.Scene.open<Event>(256, 500.0, 900.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        let card = ui.key("audit").child("child-${job.id}")
+        let stop = card.child("stop-${job.run_id}")
+        let confirm = card.child("confirm-${job.run_id}")
+        let assert .Some(rect) = scene.rect_of(stop)
+        scene.input_with(mut s, .Move { x: rect.x + 8.0, y: rect.y + 8.0 }, audit_child_view, audit_hover)
+        assert s.tip.owner == stop
+        child_update(mut s, .AskStop(job.id, job.run_id), jobs)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        assert hover_target_changed(mut s, scene)
+        refresh_replaced_hint(mut s, mut scene, audit_child_view)
+        assert s.tip.owner == confirm && s.tip.text.contains("Confirm stop run") && !s.tip.visible
+        child_update(mut s, .AskStop(0, 0), jobs)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        assert hover_target_changed(mut s, scene)
+        refresh_replaced_hint(mut s, mut scene, audit_child_view)
+        assert s.tip.owner == stop && s.tip.text.contains("Stop run")
+        child_update(mut s, .AskStop(job.id, job.run_id), jobs)
+        assert stop_assignment(mut s, job.id, job.run_id)
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        let retry = card.child("start-${job.run_id}")
+        let assert .Some(button) = scene.rect_of(retry)
+        scene.input_with(mut s, .Move { x: button.x + 8.0, y: button.y + 8.0 }, audit_child_view, audit_hover)
+        assert s.tip.owner == retry
+        s.history.children[0].status = "Running"
+        s.history.children[0].run_id += 1
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        assert hover_target_changed(mut s, scene)
+        refresh_replaced_hint(mut s, mut scene, audit_child_view)
+        s.history.children[0].status = "Cancelled"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
+        assert hover_target_changed(mut s, scene)
+        refresh_replaced_hint(mut s, mut scene, audit_child_view)
+        let attempt = s.history.children[0].run_id
+        assert s.tip.owner == card.child("start-$attempt") && s.tip.text.contains("Retry after run #$attempt")
+        assert !hover_target_changed(mut s, scene)
+    }
+}
+
+test "rail and tooltip audit displays project leaves and aligned labeled navigation targets" {
+    let s = layout_fixture()
+    s.history.rooms[0].workspace = "C:\\Users\\Example\\Workspaces\\專案-Blue\\"
+    s.history.preferences.sidebar = true
+    let scene = layout_scene(s, 1200.0)
+    let groups = rail_groups(s)
+    assert groups[0].label == "專案-Blue" && groups[0].path == s.history.rooms[0].workspace
+    let rail = ui.key("workspace").child("screen").child("root").child("rail")
+    let heading = scene.a11y.speak(rail.child("threads").child("folder-0"))
+    let folder = rail.child("threads").child("folder-0")
+    assert hint_stamp(scene.slab.v, folder) == folder.child("⌄   專案-Blue")
+    assert heading.contains("Blue") && !heading.contains("Workspaces")
+    let base = rail.child("destinations")
+    let previous: f32 = 0.0
+    for name in ["Threads", "Space", "Context", "Scheduled"] {
+        let row = base.child(name)
+        assert scene.control(row).is_some()
+        let .Some(icon) = scene.rect_of(row.child("icon")) else { assert false; return }
+        let .Some(label) = scene.rect_of(row.child("label")) else { assert false; return }
+        assert icon.w == 16.0 && icon.h == 16.0 && icon.y > previous
+        assert label.x >= icon.x + icon.w + 7.0 && scene.a11y.speak(row).contains(name)
+        previous = icon.y
+    }
+}
+
+test "compact rail keeps the selected room and full editable project path accessible" {
+    let s = layout_fixture()
+    let prefix = "C:/long-project-parent/a-long-segment/to/a/local/project/"
+    let path = "${prefix}Emberfall"
+    s.history.rooms = [
+        Room { id: 99, workspace: path.clone(), title: "Release readiness" },
+        Room { id: 98, workspace: "${prefix}Aurora", title: "Lighting pass" }
+    ]
+    s.history.preferences.sidebar = true
+    s.studio.status = "Loaded 0 Serum extensions."
+    let scene = ui.Scene.open<Event>(512, 960.0, 640.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    let rail = ui.key("workspace").child("screen").child("root").child("rail")
+    let list = rail.child("threads")
+    let .Some(scroll) = scene.rect_of(list) else { assert false; return }
+    let .Some(selected) = scene.rect_of(list.child("room-0")) else { assert false; return }
+    assert selected.y >= scroll.y && selected.y + selected.h <= scroll.y + scroll.h
+    assert scene.rect_of(rail.child("studio-help")).is_none()
+    let field = rail.child("folder-99")
+    assert scene.control(field).is_some() && scene.a11y.speak(field).contains(path)
+    assert scene.a11y.speak(rail.child("hint")).contains("Emberfall")
+    s.studio.status = "Skipped an unreadable manifest."
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert scene.rect_of(rail.child("studio-help")).is_some()
+}

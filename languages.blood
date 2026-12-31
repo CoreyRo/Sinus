@@ -1,0 +1,132 @@
+namespace pulse
+
+pub struct Language { name: str, comment: str = "", indent: str = "    " }
+
+priv fn language_for(path: str) -> Language {
+    let file = std.path.file_name_in(std.path.host_flavor(), path) ?? ""
+    let name = std.text.ascii_lower_str(file)
+    // Match complete filenames before the extension (CMakeLists.txt, .env.local).
+    if name == "dockerfile" || name.starts_with("dockerfile.") || name.ends_with(".dockerfile") ||
+        name == "containerfile" || name.starts_with("containerfile.") {
+        return Language { name: "Dockerfile", comment: "#" }
+    }
+    if name == ".env" || name.starts_with(".env.") || name.ends_with(".env") {
+        return Language { name: "dotenv", comment: "#" }
+    }
+    match name {
+        "makefile" | "gnumakefile" | "bsdmakefile" => return Language { name: "Makefile", comment: "#", indent: "\t" }
+        "cmakelists.txt" => return Language { name: "CMake", comment: "#", indent: "  " }
+        "gemfile" | "rakefile" | "podfile" | "vagrantfile" | "guardfile" => return Language { name: "Ruby", comment: "#", indent: "  " }
+        "jenkinsfile" => return Language { name: "Groovy", comment: "//" }
+        "build" | "workspace" => return Language { name: "Starlark", comment: "#" }
+        "go.mod" | "go.work" => return Language { name: "Go", comment: "//", indent: "\t" }
+        ".bashrc" | ".bash_profile" | ".zshrc" | ".profile" | ".zprofile" => return Language { name: "Shell", comment: "#" }
+        ".gitignore" | ".dockerignore" | ".npmignore" | ".ignore" | ".prettierignore" | ".eslintignore" => return Language { name: "Ignore", comment: "#" }
+        ".gitattributes" => return Language { name: "Git Attributes", comment: "#" }
+        ".gitconfig" | ".gitmodules" => return Language { name: "Git Config", comment: "#", indent: "\t" }
+        ".editorconfig" | ".npmrc" | ".pypirc" => return Language { name: "INI", comment: ";" }
+        ".eslintrc" | ".babelrc" | ".prettierrc" => return Language { name: "JSON", indent: "  " }
+        _ => ()
+    }
+    if !name.contains(".") { return Language { name: "Plain Text" } }
+    let parts = name.split(".")
+    language_by_extension(parts[parts.len() - 1])
+}
+
+priv fn language_by_extension(ext: str) -> Language {
+    match ext {
+        "blood" => Language { name: "Blood", comment: "//" }
+        "c" | "h" => Language { name: "C", comment: "//" }
+        "cc" | "cpp" | "cxx" | "c++" | "hpp" | "hh" | "hxx" | "inl" | "ipp" | "ixx" | "tpp" => Language { name: "C++", comment: "//" }
+        "cs" | "csx" => Language { name: "C#", comment: "//" }
+        "fs" | "fsx" | "fsi" => Language { name: "F#", comment: "//" }
+        "vb" => Language { name: "Visual Basic", comment: "'" }
+        "vbs" => Language { name: "VBScript", comment: "'" }
+        "m" => Language { name: "Objective-C", comment: "//" }
+        "mm" => Language { name: "Objective-C++", comment: "//" }
+        "swift" => Language { name: "Swift", comment: "//" }
+        "java" => Language { name: "Java", comment: "//" }
+        "kt" | "kts" => Language { name: "Kotlin", comment: "//" }
+        "scala" | "sc" | "sbt" => Language { name: "Scala", comment: "//", indent: "  " }
+        "groovy" | "gradle" | "gvy" => Language { name: "Groovy", comment: "//" }
+        "rs" => Language { name: "Rust", comment: "//" }
+        "go" => Language { name: "Go", comment: "//", indent: "\t" }
+        "zig" | "zon" => Language { name: "Zig", comment: "//" }
+        "d" | "di" => Language { name: "D", comment: "//" }
+        "nim" | "nims" => Language { name: "Nim", comment: "#", indent: "  " }
+        "dart" => Language { name: "Dart", comment: "//", indent: "  " }
+        "py" | "pyw" | "pyi" => Language { name: "Python", comment: "#" }
+        "pyx" | "pxd" | "pxi" => Language { name: "Cython", comment: "#" }
+        "rb" | "rake" | "gemspec" | "ru" => Language { name: "Ruby", comment: "#", indent: "  " }
+        "php" | "phtml" | "php3" | "php4" | "php5" | "phps" => Language { name: "PHP", comment: "//" }
+        "pl" | "pm" | "t" => Language { name: "Perl", comment: "#" }
+        "lua" | "luau" => Language { name: "Lua", comment: "--" }
+        "gd" => Language { name: "GDScript", comment: "#", indent: "\t" }
+        "r" | "rprofile" => Language { name: "R", comment: "#", indent: "  " }
+        "matlab" => Language { name: "MATLAB", comment: "%" }
+        "jl" => Language { name: "Julia", comment: "#" }
+        "f" | "f90" | "f95" | "f03" | "f08" | "for" => Language { name: "Fortran", comment: "!", indent: "  " }
+        "hs" | "lhs" => Language { name: "Haskell", comment: "--", indent: "  " }
+        "ex" | "exs" => Language { name: "Elixir", comment: "#", indent: "  " }
+        "erl" | "hrl" => Language { name: "Erlang", comment: "%" }
+        "clj" | "cljs" | "cljc" | "edn" => Language { name: "Clojure", comment: ";", indent: "  " }
+        "lisp" | "lsp" | "el" | "cl" => Language { name: "Lisp", comment: ";", indent: "  " }
+        "ml" | "mli" => Language { name: "OCaml", indent: "  " }
+        "sol" => Language { name: "Solidity", comment: "//" }
+        "asm" => Language { name: "Assembly", comment: ";", indent: "\t" }
+        "s" => Language { name: "Assembly", comment: "#", indent: "\t" }
+        "cu" | "cuh" => Language { name: "CUDA", comment: "//" }
+        "glsl" | "vert" | "frag" | "geom" | "tesc" | "tese" | "comp" => Language { name: "GLSL", comment: "//" }
+        "hlsl" | "hlsli" | "cginc" | "compute" => Language { name: "HLSL", comment: "//" }
+        "shader" => Language { name: "ShaderLab", comment: "//" }
+        "wgsl" => Language { name: "WGSL", comment: "//", indent: "  " }
+        _ => web_and_config_language(ext)
+    }
+}
+
+priv fn web_and_config_language(ext: str) -> Language {
+    match ext {
+        "js" | "mjs" | "cjs" => Language { name: "JavaScript", comment: "//", indent: "  " }
+        "jsx" => Language { name: "JSX", comment: "//", indent: "  " }
+        "ts" | "cts" | "mts" => Language { name: "TypeScript", comment: "//", indent: "  " }
+        "tsx" => Language { name: "TSX", comment: "//", indent: "  " }
+        "coffee" => Language { name: "CoffeeScript", comment: "#", indent: "  " }
+        "html" | "htm" | "xhtml" | "shtml" => Language { name: "HTML", indent: "  " }
+        "vue" => Language { name: "Vue", indent: "  " }
+        "svelte" => Language { name: "Svelte", indent: "  " }
+        "astro" => Language { name: "Astro", indent: "  " }
+        "razor" | "cshtml" => Language { name: "Razor" }
+        "css" => Language { name: "CSS", indent: "  " }
+        "scss" => Language { name: "SCSS", comment: "//", indent: "  " }
+        "sass" => Language { name: "Sass", comment: "//", indent: "  " }
+        "less" => Language { name: "Less", comment: "//", indent: "  " }
+        "md" | "markdown" | "mdown" | "mdx" | "rmd" => Language { name: "Markdown", indent: "  " }
+        "rst" => Language { name: "reStructuredText" }
+        "tex" | "sty" | "cls" => Language { name: "LaTeX", comment: "%", indent: "  " }
+        "json" | "ipynb" | "geojson" | "webmanifest" | "asmdef" | "asmref" => Language { name: "JSON", indent: "  " }
+        "jsonc" | "code-workspace" => Language { name: "JSONC", comment: "//", indent: "  " }
+        "json5" => Language { name: "JSON5", comment: "//", indent: "  " }
+        "yaml" | "yml" => Language { name: "YAML", comment: "#", indent: "  " }
+        "toml" => Language { name: "TOML", comment: "#", indent: "  " }
+        "xml" | "xsd" | "xslt" | "xsl" | "svg" | "xaml" | "uxml" | "plist" | "resx" | "csproj" | "fsproj" |
+        "vbproj" | "vcxproj" | "props" | "targets" | "slnx" | "nuspec" | "config" => Language { name: "XML", indent: "  " }
+        "sln" => Language { name: "Visual Studio Solution", comment: "#", indent: "\t" }
+        "ini" | "cfg" => Language { name: "INI", comment: ";" }
+        "conf" | "properties" => Language { name: "Properties", comment: "#" }
+        "csv" => Language { name: "CSV" }
+        "tsv" => Language { name: "TSV", indent: "\t" }
+        "sql" | "ddl" | "dml" | "psql" | "plsql" => Language { name: "SQL", comment: "--" }
+        "graphql" | "gql" | "graphqls" => Language { name: "GraphQL", comment: "#", indent: "  " }
+        "proto" => Language { name: "Protocol Buffers", comment: "//", indent: "  " }
+        "sh" | "bash" | "zsh" | "fish" | "ksh" | "bashrc" | "zshrc" => Language { name: "Shell", comment: "#" }
+        "ps1" | "psm1" | "psd1" => Language { name: "PowerShell", comment: "#" }
+        "bat" | "cmd" => Language { name: "Batch", comment: "REM" }
+        "mk" | "mak" => Language { name: "Makefile", comment: "#", indent: "\t" }
+        "cmake" => Language { name: "CMake", comment: "#", indent: "  " }
+        "bzl" | "bazel" => Language { name: "Starlark", comment: "#" }
+        "tf" | "tfvars" | "hcl" => Language { name: "HCL", comment: "#", indent: "  " }
+        "nix" => Language { name: "Nix", comment: "#", indent: "  " }
+        "diff" | "patch" => Language { name: "Diff" }
+        _ => Language { name: "Plain Text" }
+    }
+}

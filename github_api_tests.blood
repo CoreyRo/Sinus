@@ -1,0 +1,116 @@
+namespace pulse
+
+test "GitHub refresh paginates known REST lists" {
+    assert github_read_args("Overview", GitHubRead {})[1] == "view"
+    for category in ["Pull requests", "Issues", "Actions"] {
+        let args = github_read_args(category, GitHubRead { page: 2 })
+        assert args[0] == "api" && args[3].ends_with("per_page=30&page=2") && args.contains("--jq")
+        assert !args.contains("--web") && !args.contains("--method")
+    }
+    assert github_read_args("pr create", GitHubRead {}).is_empty()
+}
+
+test "GitHub overview handles description and empty default branch" {
+    let raw = r#"{"nameWithOwner":"team/app","description":"A desktop app","defaultBranchRef":{"name":"main"},"visibility":"PRIVATE","url":"https://github.com/team/app"}"#
+    let result = github_parse("Overview", raw)
+    assert result.rows.len() == 2
+    assert result.rows[0].title == "team/app" && result.rows[0].detail == "PRIVATE · main"
+    assert result.rows[1].detail == "A desktop app"
+    let empty = github_parse("Overview", raw.replace(r#"{"name":"main"}"#, "null"))
+    assert empty.rows.len() == 2 && empty.rows[0].detail == "PRIVATE"
+}
+
+test "GitHub lists distinguish drafts and workflow status and filter links" {
+    let ticket = r#"[{"number":42,"title":"First\nchange","updatedAt":"2026-12-30","isDraft":true,"url":"file:///tmp/a"}]"#
+    let pr = github_parse("Pull requests", ticket)
+    assert pr.rows.len() == 1 && pr.rows[0].title == "#42 First change"
+    assert pr.rows[0].detail.starts_with("Draft") && pr.rows[0].url.is_empty()
+    let issue = github_parse("Issues", ticket.replace(r#""isDraft":true,"#, ""))
+    assert issue.rows.len() == 1 && issue.rows[0].detail.starts_with("Open")
+    let run = r#"[{"databaseId":199,"number":7,"displayTitle":"Build","workflowName":"CI","status":"completed","conclusion":"failure","headBranch":"main","url":"https://github.com/team/app/actions/runs/7"}]"#
+    let actions = github_parse("Actions", run)
+    assert actions.rows.len() == 1 && actions.rows[0].detail == "failure · CI · main"
+    assert actions.rows[0].url.ends_with("/7") && actions.rows[0].number == "199"
+    assert github_parse("Actions", run.replace("failure", "")).rows[0].detail.starts_with("completed")
+    assert github_parse("Issues", "[]").status == "No open issues found."
+    assert github_parse("Issues", "{}").status.contains("unreadable")
+}
+
+test "GitHub errors never surface raw process diagnostics" {
+    let out = std.sys.Output { status: .Code { code: 4 }, stdout: "", stderr: "sensitive diagnostics" }
+    assert github_response("Overview", out).status.contains("gh auth login")
+    out.status = .Code { code: 1 }
+    assert !github_response("Overview", out).status.contains("sensitive")
+    out.timed_out = true
+    assert github_response("Overview", out).status.contains("timed out")
+}
+
+test "GitHub private fixture pagination preserves bodies and rejects partial patches" {
+    let head = "c".repeat(40)
+    let base = "d".repeat(40)
+    let ticket = "[{\"number\":48,\"title\":\"Private PR\",\"updatedAt\":\"today\",\"url\":\"https://github.com/team/private/pull/48\",\"body\":\"First line\\nSecond line\",\"head\":\"$head\",\"base\":\"$base\"}]"
+    let page = "{\"more\":false,\"items\":${std.json.encode(ticket)}}"
+    let read = GitHubRead { page: 2 }
+    let output = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: std.text.into_bytes(page).into_vec() }
+    let result = github_read_response("Pull requests", read, output, [])
+    assert result.page == 2 && !result.more && result.rows.len() == 1
+    assert result.rows[0].body == "First line\nSecond line" && result.rows[0].head == head && result.rows[0].base == base
+    read.kind = "Patch"
+    output.stdout = std.text.into_bytes("@@ -1 +1 @@\n-a\n+b").into_vec()
+    assert github_read_response("Pull requests", read, output, []).loaded
+    output.truncated = true
+    assert !github_read_response("Pull requests", read, output, []).loaded
+    output.truncated = false
+    output.status = .Code { code: 1 }
+    output.stderr = std.text.into_bytes("secret: HTTP 401").into_vec()
+    let expired = github_read_response("Pull requests", read, output, [])
+    assert expired.status.contains("gh auth login") && !expired.status.contains("secret")
+}
+
+test "GitHub worker fetches another private repository page from an offline CLI double" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-private-page")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let script = temp.join("api")?
+        std.sys.Fs.write_atomic(script, "const a=process.argv.slice(2); if (!a.includes('repos/{owner}/{repo}/issues?per_page=30&page=2')) process.exit(1); console.log(JSON.stringify({more:true,items:'[]'}));")?
+        let result = github_read_fetch(node, temp.path(), "Issues", GitHubRead { page: 2 }, github_env())
+        assert result.page == 2 && result.more && result.rows.is_empty() && result.status.contains("this page")
+    }
+}
+
+test "GitHub inline patch anchors count right-side lines across pages and hunks" {
+    let patch = "diff --git a/app b/app\n--- a/app\n+++ b/app\n@@ -7,2 +9,3 @@\n unchanged\n-removed\n+replacement\n+++ header-like text\n@@ -30 +50 @@\n+new hunk\ndiff --git a/gone b/gone\n+++ /dev/null\n@@ -3 +0,0 @@\n-removed"
+    let rows = github_patch_lines(patch.split("\n"), 5, 14)
+    assert rows[0].line == 0 && rows[1].line == 10 && rows[1].path == "app"
+    assert rows[2].line == 11 && rows[4].line == 50 && rows[4].path == "app"
+    assert rows[8].line == 0
+}
+
+test "GitHub workflow logs honor escaped percent masks throughout the log" {
+    let log = github_display_log("Build start\nvalue%off\n::ADD-MASK::value%25off\nvalue%25off\nBuild passed", [])
+    assert log == "Build start\n[redacted]\n[redacted]\n[redacted]\nBuild passed"
+    assert github_display_log("::add-mask::one%0Atwo\none\ntwo", []).contains("multiline")
+}
+
+test "GitHub offline safety fixture redacts credentials and rejects oversized workflow logs" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly) else { assert false; return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-gh-logs")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let script = temp.join("run")?
+        let env = github_env()
+        env.push("GH_TOKEN=fixture-local-value")
+        std.sys.Fs.write_atomic(script, r#"console.log(['Start build','::add-mask::custom-fixture','printed custom-fixture', 'Authorization: Bearer fixture-bearer','TOKEN = fixture-variable','remote ghp_fixture','private fixture-local-value','-----BEGIN PRIVATE KEY-----','fixture-private-key','-----END PRIVATE KEY-----','Build passed'].join('\n'))"#)?
+        let read = GitHubRead { kind: "Logs", repo: "mock/private", number: "123" }
+        let logs = github_read_fetch(node, temp.path(), "Actions", read, env)
+        assert logs.loaded && logs.content.starts_with("Start build") && logs.content.contains("Build passed")
+        assert logs.content.contains("[redacted]") && !logs.content.contains("fixture")
+        std.sys.Fs.write_atomic(script, "process.stdout.write('x'.repeat(1048577))")?
+        let oversized = github_read_fetch(node, temp.path(), "Actions", read, env)
+        assert !oversized.loaded && oversized.content.is_empty() && oversized.status.contains("display limit")
+        std.sys.Fs.write_atomic(script, "console.error('secret-fixture HTTP 401');process.exitCode=1")?
+        let denied = github_read_fetch(node, temp.path(), "Actions", read, env)
+        assert !denied.loaded && denied.content.is_empty() && denied.status.contains("gh auth login") && !denied.status.contains("fixture")
+    }
+}

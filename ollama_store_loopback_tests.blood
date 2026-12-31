@@ -1,0 +1,145 @@
+namespace pulse
+
+// The synthetic CLI uses the same pull/list argv and output shape as the
+// application. Both programs exchange real HTTP only on the fixture's port.
+priv fn ollama_fixture_server() -> str {
+    r#"
+const http = require('node:http');
+const fs = require('node:fs');
+const models = new Map();
+let interruptions = 0;
+const digest = '123456789abc';
+const line = value => JSON.stringify(value) + '\n';
+const server = http.createServer(async (req, res) => {
+    if (req.method === 'GET' && req.url === '/api/tags') {
+        return res.end(JSON.stringify({models: [...models.values()]}));
+    }
+    if (req.method !== 'POST' || req.url !== '/api/pull') {
+        res.writeHead(404); return res.end();
+    }
+    let body = '';
+    for await (const chunk of req) body += chunk;
+    const {model} = JSON.parse(body);
+    fs.appendFileSync('requests', model + '\n');
+    if (model === 'tiny:error') { res.writeHead(500); return res.end('synthetic error'); }
+    res.writeHead(200, {'Content-Type': 'application/x-ndjson'});
+    res.write(line({status:'pulling layer', completed:3, total:12}));
+    if (model === 'tiny:cancel' || model === 'tiny:timeout') {
+        res.on('close', () => fs.appendFileSync('closed', model + '\n'));
+        return;
+    }
+    if (model === 'tiny:retry' && interruptions++ === 0) {
+        return setTimeout(() => res.destroy(), 80);
+    }
+    const name = model === 'tiny:wrong' ? 'another:tag' : model;
+    const size = model === 'tiny:remote' ? 0 : 12;
+    const id = model === 'tiny:badid' ? 'not-an-id' : digest;
+    models.set(name, {name, size, digest:id});
+    res.end(line({status:'success'}));
+});
+server.listen(0, '127.0.0.1', () => {
+    fs.writeFileSync('port', String(server.address().port));
+    process.stdout.write('ready\n');
+});
+"#
+}
+
+priv fn ollama_fixture_client() -> str {
+    r#"
+const fs = require('node:fs');
+async function main() {
+    const port = Number(fs.readFileSync('port', 'utf8'));
+    if (!Number.isInteger(port) || port < 1 || port === 11434) throw Error('fixture port');
+    const origin = 'http://127.0.0.1:' + port;
+    if (process.argv[1].endsWith('list')) {
+        const data = await (await fetch(origin + '/api/tags')).json();
+        console.log('NAME ID SIZE MODIFIED');
+        for (const m of data.models) {
+            console.log(m.name, m.digest, m.size ? m.size + ' B' : '-', 'now');
+        }
+        return;
+    }
+    const response = await fetch(origin + '/api/pull', {method:'POST',
+        headers:{'Content-Type':'application/json'}, body:JSON.stringify({model:process.argv[2]})});
+    if (!response.ok) throw Error('pull error');
+    let pending = '';
+    let done = false;
+    for await (const bytes of response.body) {
+        pending += Buffer.from(bytes).toString();
+        const lines = pending.split('\n');
+        pending = lines.pop();
+        for (const line of lines) {
+            const event = JSON.parse(line);
+            if (event.total) process.stderr.write(Math.floor(event.completed * 100 / event.total) + '%\r');
+            if (event.status === 'success') done = true;
+        }
+    }
+    if (!done) throw Error('interrupted');
+}
+main().catch(() => { process.exitCode = 1; });
+"#
+}
+
+priv fn ollama_fixture_pull(node: str, folder: str, tag: str, timeout: u64, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let pull = ollama_store_command(node, tag)
+    let list = ollama_store_command(node, "")
+    pull.cwd = folder.clone()
+    list.cwd = folder.clone()
+    let env = hf_system_env()
+    env.push("HOME=$folder")
+    env.push("USERPROFILE=$folder")
+    pull.env = .Some(env.clone())
+    list.env = .Some(move env)
+    pull.timeout_ns = timeout
+    ollama_pull_verified(pull, list, tag, id, stops, replies)
+}
+
+test "Ollama loopback fixture verifies identity retries cancellation interruption errors and timeouts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-ollama-loopback")?
+        defer tmp.close_quiet()
+        let folder = tmp.path().clone()
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        std.sys.Fs.write_atomic(std.path.join(folder, "server.cjs"), ollama_fixture_server())?
+        for entry in ["pull", "list"] {
+            std.sys.Fs.write_atomic(std.path.join(folder, entry), ollama_fixture_client())?
+        }
+        let cmd = std.sys.command(node)
+        cmd.cwd = folder.clone()
+        cmd.env = .Some(hf_system_env())
+        cmd.args = ["server.cjs"]
+        cmd.timeout_ns = 45000000000
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+        let server = std.sys.spawn_io(cmd, options)?
+        defer server.abort()
+        let ready = std.bytes.Bytes.new()
+        assert server.read_stdout_within(mut ready, 5000000000)? > 0
+        assert ready.to_str()?.contains("ready")
+        let stops = std.sync.Channel.unbounded<u64>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        scope {
+            let observer = fork {
+                let measured = false
+                for _ in 0..4 {
+                    let .Ok(event) = replies.recv_timeout(3000000000) else { break }
+                    if event.run_id == 1 && event.progress && event.entry.text == "Ollama pull · 25%" { measured = true; break }
+                }
+                let sent = stops.try_send(1).is_ok()
+                measured && sent
+            }
+            let result = ollama_fixture_pull(node, folder, "tiny:cancel", 10000000000, 1, stops, replies)
+            assert std.tasks.Task.join_ok(move observer) && result.contains("Stopped")
+        }
+        assert ollama_fixture_pull(node, folder, "tiny:retry", 5000000000, 2, stops, replies).contains("could not finish")
+        assert ollama_fixture_pull(node, folder, "tiny:retry", 5000000000, 3, stops, replies).is_empty()
+        for tag in ["tiny:wrong", "tiny:remote", "tiny:badid"] {
+            assert ollama_fixture_pull(node, folder, tag, 5000000000, 4, stops, replies).contains("did not list")
+        }
+        assert ollama_fixture_pull(node, folder, "tiny:error", 5000000000, 5, stops, replies).contains("could not finish")
+        assert ollama_fixture_pull(node, folder, "tiny:timeout", 1500000000, 6, stops, replies).contains("timed out")
+        assert std.sys.Fs.read_text(std.path.join(folder, "requests"))?.lines().len() == 8
+        assert std.sys.Fs.read_text(std.path.join(folder, "closed"))?.contains("tiny:cancel")
+    }
+}

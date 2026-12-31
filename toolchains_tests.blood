@@ -1,0 +1,89 @@
+namespace pulse
+
+test "toolchains expose formatters debuggers and language servers independently of build tools" {
+    let groups = toolchain_addons()
+    assert groups.len() == 4
+    for name in ["prettier", "node", "ruff", "black", "gofmt", "rustfmt", "clang-format", "shfmt"] {
+        assert groups[0].names.contains(name)
+    }
+    for name in ["gdb", "lldb", "netcoredbg"] { assert groups[1].names.contains(name) }
+    for name in ["rust-analyzer", "clangd", "gopls", "typescript-language-server", "yaml-language-server"] {
+        assert groups[2].names.contains(name)
+    }
+    assert toolchain_path("prettier", ["prettier=/project/node_modules/prettier/bin/prettier.cjs"], "", "") == "/project/node_modules/prettier/bin/prettier.cjs"
+}
+
+test "toolchains show native build prerequisites and missing formatter guidance per platform" {
+    let windows = native_build_tools(true)
+    let linux = native_build_tools(false)
+    assert windows.names == ["clang", "cl", "link", "rc"] && windows.setup.contains("Windows SDK")
+    assert linux.names == ["clang", "ld.lld"] && linux.setup.contains("LLVM 19")
+    let groups = toolchain_addons()
+    for name in groups[0].names {
+        for windows_host in [true, false] { assert !formatter_setup(name, windows_host).is_empty() }
+    }
+    assert formatter_setup("rustfmt", false).contains("rustup")
+    assert formatter_setup("shfmt", true).contains("GOBIN")
+    assert formatter_setup("gofmt", false).contains("GOROOT")
+    assert formatter_setup("ruff", true).contains("Scripts")
+    assert !formatter_setup("black", false).contains("Scripts")
+    assert toolchain_notice("blood", "/old/blood", ["unavailable-blood=/old/blood"], "/workspace").contains("unavailable")
+    assert toolchain_notice("blood", "/new/blood", ["unavailable-blood=/old/blood"], "/workspace").is_empty()
+}
+
+test "toolchains tie local Prettier to the scanned workspace and distinguish missing Node" {
+    let tools: Vec<str> = ["prettier-root=/trusted", "prettier=/trusted/prettier.cjs"]
+    let script = check_setting(tools, "prettier")
+    assert toolchain_notice("prettier", script, tools, "").contains("Open a project")
+    assert toolchain_notice("prettier", script, tools, "/second").contains("Rescan")
+    assert toolchain_notice("prettier", script, tools, "/trusted/").contains("Node")
+    tools.push("node=/tools/node")
+    assert toolchain_notice("prettier", script, tools, "/trusted").is_empty()
+    assert toolchain_notice("prettier", "", tools, "/trusted").contains("node_modules")
+}
+
+test "toolchains honor local Go Rust and Python install directories without running tools" {
+    provide { std.sys.Env.Test } {
+        let home = if pulse_windows() { "C:/Users/Tester" } else { "/home/tester" }
+        std.sys.Env.Test.set(if pulse_windows() { "USERPROFILE" } else { "HOME" }, home)
+        std.sys.Env.Test.set("GOROOT", std.path.join(home, "go-sdk"))
+        std.sys.Env.Test.set("GOBIN", std.path.join(home, "tools"))
+        std.sys.Env.Test.set("CARGO_HOME", std.path.join(home, "cargo"))
+        assert formatter_install_dirs("rustfmt").contains(std.path.join(home, "cargo/bin"))
+        assert formatter_install_dirs("shfmt").contains(std.path.join(home, "tools"))
+        assert formatter_install_dirs("gofmt").contains(std.path.join(home, "go-sdk/bin"))
+        assert formatter_install_dirs("ruff").contains(std.path.join(home, ".local/bin"))
+        assert formatter_install_dirs("black").contains(std.path.join(home, ".local/bin"))
+        assert formatter_install_dirs("node").is_empty()
+    }
+}
+
+test "toolchain paths use the project compiler and exact executable keys" {
+    let tools: Vec<str> = ["go-env:PATH=private", "python3=C:/Python/python3.exe", "clang++=C:/LLVM/clang++.exe", "node=C:/Program Files/node.exe"]
+    assert toolchain_path("blood", tools, "C:/Sinus/blood.exe", "D:/bin/blood.exe") == "C:/Sinus/blood.exe"
+    assert toolchain_path("blood", tools, "", "D:/bin/blood.exe") == "D:/bin/blood.exe"
+    assert toolchain_path("blood", tools, "", "").is_empty()
+    assert toolchain_path("python", tools, "", "").is_empty()
+    assert toolchain_path("clang", tools, "", "").is_empty()
+    assert toolchain_path("go", tools, "", "").is_empty()
+    assert toolchain_path("node", tools, "", "") == "C:/Program Files/node.exe"
+}
+
+test "toolchains list each native executable once and explain project dependencies" {
+    let names = toolchain_names()
+    assert names.len() == 17
+    for name in ["dotnet", "cargo", "go", "mvnd", "mvn", "gradle", "javac", "node", "python", "python3", "ruby", "php", "ctest", "clang", "gcc", "clang++", "g++"] {
+        assert names.contains(name)
+    }
+    let web = false
+    for group in toolchains() {
+        assert !group.setup.is_empty()
+        if group.languages.contains("TSX") {
+            web = true
+            assert group.names.contains("node")
+            assert group.setup.contains("tsconfig.json")
+            assert group.setup.contains("tsc")
+        }
+    }
+    assert web
+}

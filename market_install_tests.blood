@@ -1,0 +1,91 @@
+namespace pulse
+
+test "Open VSX installs a pinned package without executing code or replacing an existing version" {
+    provide { std.sys.MemFs } {
+        let archive = zip.Archive.new()
+        archive.put("extension/package.json", r#"{"publisher":"Pub","name":"tool","version":"1.2.3","main":"./dist/main.js"}"#, .Deflated)?
+        archive.put("extension/dist/main.js", b"throw Error()", .Stored)?
+        archive.put("extension.vsixmanifest", b"metadata", .Stored)?
+        let item = MarketItem { publisher: "pub", name: "tool", id: "pub.tool", version: "1.2.3" }
+        let dest = "/app/open-vsx/vsix-pub.tool@1.2.3"
+        std.sys.Fs.make_dir_all("/app/open-vsx/stage")?
+        let result = market_publish(archive.to_bytes(), "/app/open-vsx/stage", dest, item)
+        assert result.folder == dest
+        assert std.sys.Fs.read_text("$dest/dist/main.js")? == "throw Error()"
+        assert !(std.sys.Fs.exists("$dest/extension.vsixmanifest") ?? true)
+        let installed = market_installed("/app")
+        assert installed.len() == 1 && installed[0].id == "Pub.tool" && installed[0].version == item.version
+        std.sys.Fs.write("$dest/dist/main.js", std.bytes.of_str("keep"))?
+        assert market_publish(archive.to_bytes(), "/app/open-vsx/stage", dest, item).folder.is_empty()
+        assert std.sys.Fs.read_text("$dest/dist/main.js")? == "keep"
+    }
+}
+
+test "Open VSX rejects unsafe Windows paths and link attributes" {
+    for path in ["../x", "/x", "C:/x", "extension//file", "extension/../x", "extension/./x", "extension/a\\b", "extension/LPT1.txt", "extension/file:stream", "extension/dir. /foo"] {
+        assert !market_safe_entry(path, 0, 0)
+    }
+    assert !market_safe_entry("extension/link", 0xa1ff0000u32, 12)
+    assert !market_safe_entry("extension/link", 0x400u32, 12)
+    assert market_safe_entry("extension/src/", 0x41ed0010u32, 0)
+    assert market_safe_entry("extension/src/main.js", 0x81a40000u32, 1)
+}
+
+test "Open VSX rejects corrupt archives, oversized manifests and mismatched releases" {
+    provide { std.sys.MemFs } {
+        let item = MarketItem { publisher: "pub", name: "tool", id: "pub.tool", version: "1" }
+        std.sys.Fs.make_dir_all("/stage")?
+        assert !market_extract(b"broken", "/stage", item)
+        let archive = zip.Archive.new()
+        archive.put("extension/package.json", r#"{"publisher":"pub","name":"tool","version":"2"}"#, .Stored)?
+        assert !market_extract(archive.to_bytes(), "/stage", item)
+        std.sys.Fs.make_dir_all("/second")?
+        archive.put("extension/package.json", "x".repeat(262145), .Stored)?
+        assert !market_extract(archive.to_bytes(), "/second", item)
+        assert !(std.sys.Fs.exists("/second/extension") ?? true)
+    }
+}
+
+
+
+test "Open VSX local activation rolls back a reviewed conversion and rejects changed packages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/extensions")?
+        for version in ["1.0.0", "2.0.0"] {
+            let path = "/app/open-vsx/vsix-pub.tool@$version"
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.write_atomic("$path/package.json", "{\"name\":\"tool\",\"publisher\":\"pub\",\"version\":\"$version\",\"contributes\":{\"snippets\":[{\"path\":\"text.json\"}]}}")?
+            std.sys.Fs.write_atomic("$path/text.json", "{\"Version\":{\"prefix\":\"v\",\"body\":\"$version\"}}")?
+        }
+        let s = State { path: "", history: History {}, panel: "Marketplace" }
+        s.gallery.folder = "/app"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        market_update(mut s, .Installed, jobs)
+        assert s.market.installed.len() == 2
+        let i: u64 = if s.market.installed[0].version == "1.0.0" { 0 } else { 1 }
+        let old = s.market.installed[i].clone()
+        let latest = s.market.installed[1 - i].clone()
+        market_update(mut s, .Switch(1 - i), jobs)
+        assert s.market.confirm
+        market_update(mut s, .Activate(latest.folder.clone()), jobs)
+        assert s.studio.packages.len() == 1 && s.studio.packages[0].version == "2.0.0"
+        market_update(mut s, .Switch(i), jobs)
+        assert s.market.review_text.contains("Roll back")
+        std.sys.Fs.write_atomic("${old.folder}/text.json", "{}")?
+        market_update(mut s, .Activate(old.folder.clone()), jobs)
+        assert plasma_packages("/app/extensions")[0].version == "2.0.0"
+        std.sys.Fs.write_atomic("${old.folder}/text.json", r#"{"Version":{"prefix":"v","body":"1.0.0"}}"#)?
+        market_update(mut s, .Switch(i), jobs)
+        market_update(mut s, .Activate(old.folder.clone()), jobs)
+        assert s.studio.packages.len() == 1 && s.studio.packages[0].version == "1.0.0"
+        assert market_matches("/app", old) && market_matches("/app", latest)
+        market_update(mut s, .Remove(i), jobs)
+        market_update(mut s, .Uninstall(old.folder.clone()), jobs)
+        assert market_matches("/app", latest) && s.studio.packages.is_empty()
+        market_update(mut s, .Switch(0), jobs)
+        market_update(mut s, .Activate(latest.folder.clone()), jobs)
+        assert s.studio.packages.len() == 1 && s.studio.packages[0].version == "2.0.0"
+        assert jobs.try_recv().is_err()
+    }
+}

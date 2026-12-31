@@ -1,0 +1,231 @@
+namespace pulse
+
+test "agent stream parses only visible provider events" {
+    let p = AgentPreview {}
+    agent_preview_event("Codex", r#"{"type":"item.completed","item":{"type":"agent_message","text":"First answer"}}"#, mut p)?
+    assert p.text == "First answer"
+    agent_preview_event("Codex", r#"{"type":"item.started","item":{"type":"command_execution","command":"private command"}}"#, mut p)?
+    assert p.text == "Using a tool…" && p.partial == "First answer"
+    agent_preview_event("Claude", r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Visible"}]}}"#, mut p)?
+    assert p.text == "Visible"
+    agent_preview_event("Claude", r#"{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"private"}}}"#, mut p)?
+    assert p.text == "Visible"
+    agent_preview_event("OpenCode", r#"{"type":"text","part":{"type":"text","text":"Updated"}}"#, mut p)?
+    assert p.text == "Updated"
+    agent_preview_event("Pi", r#"{"type":"message_update","message":{"role":"assistant"},"assistantMessageEvent":{"type":"text_start"}}"#, mut p)?
+    for fragment in ["Hello", " world"] {
+        let line = "{\"type\":\"message_update\",\"message\":{\"role\":\"assistant\"},\"assistantMessageEvent\":{\"type\":\"text_delta\",\"delta\":${std.json.encode(fragment)}}}"
+        agent_preview_event("Pi", line, mut p)?
+    }
+    assert p.text == "Hello world"
+    agent_preview_event("Pi", r#"{"type":"message_end","message":{"role":"toolResult","content":[{"type":"text","text":"private result"}]}}"#, mut p)?
+    agent_preview_event("", r#"{"type":"item.completed","item":{"type":"agent_message","text":"private"}}"#, mut p)?
+    assert p.text == "Hello world"
+}
+
+test "agent stream frames fragmented UTF-8 and final unterminated events" {
+    let p = AgentPreview {}
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(r#"{"type":"text","part":{"type":"text","text":""#)
+    bytes.push_byte(226)
+    agent_preview_lines("OpenCode", bytes, 0, false, mut p)
+    assert p.text.is_empty()
+    let offset = bytes.len()
+    bytes.push_byte(156)
+    bytes.push_byte(147)
+    bytes.push_str("\"}}\r\n")
+    bytes.push_str(r#"{"type":"tool_use","part":{"type":"tool","state":{"input":"private contents"}}}"#)
+    agent_preview_lines("OpenCode", bytes, offset, false, mut p)
+    assert p.text == "✓"
+    agent_preview_lines("OpenCode", bytes, bytes.len(), true, mut p)
+    assert p.text == "Using a tool…" && p.partial == "✓"
+}
+
+test "agent stream drains stale stops and cancels only the matching run" {
+    let stops = std.sync.Channel.unbounded<StopRun>()
+    defer std.sync.Channel.release(move stops)
+    assert stops.try_send(StopRun { id: 7, run: 1 }).is_ok()
+    assert stops.try_send(StopRun { id: 8, run: 2 }).is_ok()
+    assert stops.try_send(StopRun { id: 7, run: 2, permit: true }).is_ok()
+    assert !agent_stop_requested(stops, 7, 2)
+    assert stops.try_send(StopRun { id: 7, run: 1 }).is_ok()
+    assert stops.try_send(StopRun { id: 7, run: 2 }).is_ok()
+    assert agent_stop_requested(stops, 7, 2)
+    assert stops.len() == 0
+    stops.close()
+    assert agent_stop_requested(stops, 7, 3)
+}
+
+test "agent stream captures stdout preserves exit and times out after pipe closure" {
+    provide { std.sys.Host } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let missing = std.sys.command("pulse-agent-stream-missing-executable")
+        assert agent_stream(missing, "", 1, 2, stops, replies).failed
+        assert stops.try_send(StopRun { id: 1, run: 2 }).is_ok()
+        assert agent_stream(missing, "", 1, 2, stops, replies).cancelled
+        if std.sys.which("node", .BinaryOnly) is .Some(node) {
+            let cmd = std.sys.command(node)
+            cmd.args = ["-e", "console.error('excluded'); console.log('hello'); process.exitCode=7"]
+            let out = agent_stream(cmd, "", 1, 3, stops, replies)
+            assert !out.failed && !out.timed_out && !out.cancelled
+            assert out.stdout.trim() == "hello" && out.status == (std.sys.Exit.Code { code: 7 })
+            let raw = cmd.clone()
+            raw.raw_win_args = .Some("--version")
+            assert agent_stream(raw, "", 1, 3, stops, replies).failed
+            cmd.args = ["-e", "console.log(JSON.stringify({type:'item.updated',item:{type:'agent_message',text:'partial answer'}})); console.log(JSON.stringify({type:'item.started',item:{type:'command_execution',command:'private command'}})); process.stdout.end(); setTimeout(()=>{},10000)"]
+            cmd.timeout_ns = 1500000000
+            let timed = agent_stream(cmd, "Codex", 1, 4, stops, replies)
+            assert timed.timed_out && timed.partial == "partial answer"
+        }
+    }
+}
+
+test "agent stream publishes progress before a matching stop aborts the active child" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let cmd = std.sys.command(node)
+        cmd.args = ["-e", "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'ready'}})); setTimeout(()=>{},10000)"]
+        cmd.timeout_ns = 5000000000
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        scope {
+            let task = fork { agent_stream(cmd, "Codex", 17, 3, stops, replies) }
+            let received = replies.recv_timeout(4000000000)
+            let sent = stops.try_send(StopRun { id: 17, run: 3 }).is_ok()
+            let out = std.tasks.Task.join_ok(move task)
+            assert sent && out.cancelled && !out.timed_out && out.partial == "ready"
+            assert received.is_ok()
+            let .Ok(progress) = received else { return }
+            assert progress.progress && progress.id == 17 && progress.run_id == 3
+            assert progress.entry.author == "Codex" && progress.entry.text == "ready" && progress.preview_partial == "ready"
+        }
+    }
+}
+
+test "agent stream tool activity redacts every payload while preserving assistant text" {
+    let p = AgentPreview { text: "Visible", partial: "Visible" }
+    agent_preview_event("Codex", r#"{"type":"item.started","item":{"type":"web_search","query":"private query"}}"#, mut p)?
+    assert p.text == "Using a tool…" && p.partial == "Visible"
+    agent_preview_event("Claude", r#"{"type":"user","message":{"content":[{"type":"text","text":"private input"},{"type":"tool_result","is_error":true,"content":"private failure"}]}}"#, mut p)?
+    assert p.text == "Tool failed." && p.partial == "Visible"
+    agent_preview_event("OpenCode", r#"{"type":"tool_use","part":{"type":"tool","state":{"status":"completed","output":"private output"}}}"#, mut p)?
+    assert p.text == "Tool finished." && p.partial == "Visible"
+    agent_preview_event("Pi", r#"{"type":"tool_execution_update","args":{"token":"private"},"partialResult":{"text":"private"}}"#, mut p)?
+    assert p.text == "Using a tool…" && p.partial == "Visible"
+    agent_preview_event("Pi", r#"{"type":"tool_execution_end","isError":true,"result":{"text":"private"}}"#, mut p)?
+    assert p.text == "Tool failed." && p.partial == "Visible"
+}
+
+test "agent stream verbose transcript recovers the final answer session and actual usage within output caps" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let cmd = std.sys.command(node)
+        cmd.env = .Some([])
+        cmd.timeout_ns = 25000000000
+        cmd.args = ["-e", """
+            const write = o => console.log(JSON.stringify(o));
+            write({type:'thread.started',thread_id:'fixture'});
+            write({type:'turn.started'});
+            const tool = {type:'item.completed',item:{type:'command_execution',output:'x'.repeat(65536)}};
+            for(let i=0;i<257;i++) write(tool);
+            write({type:'item.completed',item:{type:'agent_message',text:'Recovered answer'}});
+            write({type:'turn.completed',usage:{input_tokens:90,output_tokens:11}});
+            """]
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let out = agent_stream(cmd, "Codex", 48, 4, stops, replies)
+        assert !out.failed && !out.timed_out && out.stdout.len() < 1024
+        let reply = message("Codex", "")
+        for line in out.stdout.lines() { codex_event(line, mut reply)? }
+        let usage = parse_usage("Codex", out.stdout)
+        assert reply.session == "fixture" && reply.text == "Recovered answer"
+        assert usage.reported && usage.input == 90 && usage.output == 11
+        cmd.args = ["-e", "process.stdout.write('x'.repeat(16777217))"]
+        assert agent_stream(cmd, "", 48, 5, stops, replies).failed
+        assert agent_stream(cmd, "Codex", 48, 6, stops, replies).failed
+        // Entirely disposable frames still count against the transport ceiling.
+        cmd.args = ["-e", "const line=JSON.stringify({type:'tool_execution_update',partialResult:'x'.repeat(262144)});for(let n=0;n<257;n++) console.log(line)"]
+        let oversized = agent_stream(cmd, "Pi", 48, 7, stops, replies)
+        assert oversized.failed && !oversized.timed_out && oversized.stdout.is_empty() && oversized.partial.is_empty()
+    }
+}
+
+test "agent stream concurrent tool and assistant events stay bound to each run" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let codex = std.sys.command(node)
+        codex.env = .Some([])
+        codex.timeout_ns = 8000000000
+        codex.args = ["-e", "console.log(JSON.stringify({type:'item.started',item:{type:'web_search',query:'private'}}));setInterval(()=>{},1000)"]
+        let pi = codex.clone()
+        pi.args = ["-e", "console.log(JSON.stringify({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'Pi only'}]}}));setInterval(()=>{},1000)"]
+        let left = std.sync.Channel.unbounded<StopRun>()
+        let right = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move left)
+        defer std.sync.Channel.release(move right)
+        defer std.sync.Channel.release(move replies)
+        scope {
+            let one = fork { agent_stream(codex, "Codex", 48, 3, left, replies) }
+            let two = fork { agent_stream(pi, "Pi", 49, 4, right, replies) }
+            let codex_seen = false
+            let pi_seen = false
+            for _ in 0..2 {
+                let .Ok(msg) = replies.recv_timeout(3000000000) else { break }
+                if msg.progress && msg.id == 48 && msg.run_id == 3 && msg.entry.author == "Codex" {
+                    codex_seen = msg.entry.text == "Using a tool…" && msg.preview_partial.is_empty()
+                }
+                if msg.progress && msg.id == 49 && msg.run_id == 4 && msg.entry.author == "Pi" {
+                    pi_seen = msg.entry.text == "Pi only" && msg.preview_partial == "Pi only"
+                }
+            }
+            left.close()
+            right.close()
+            let a = std.tasks.Task.join_ok(move one)
+            let b = std.tasks.Task.join_ok(move two)
+            assert codex_seen && pi_seen && a.cancelled && a.partial.is_empty() && b.cancelled && b.partial == "Pi only"
+        }
+    }
+}
+
+test "agent stream compaction preserves per-provider quota usage and session transitions" {
+    provide { std.sys.MemFs } {
+        for agent in ["Claude", "OpenCode", "Pi"] {
+            let lines: Vec<str> = match agent {
+                "Claude" => [
+                    r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"transient"}]}}"#,
+                    r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.2}}"#,
+                    r#"{"type":"result","subtype":"success","is_error":false,"session_id":"final","result":"Done","usage":{"input_tokens":9,"output_tokens":3}}"#],
+                "OpenCode" => [
+                    r#"{"type":"text","sessionID":"first","part":{"type":"text","text":"Done"}}"#,
+                    r#"{"type":"tool_use","sessionID":"first","part":{"type":"tool","output":"transient"}}"#,
+                    r#"{"type":"step_finish","part":{"id":"s","type":"step-finish","tokens":{"input":9,"output":3},"cost":0.2}}"#,
+                    r#"{"type":"tool_use","sessionID":"final","part":{"type":"tool"}}"#],
+                _ => [
+                    r#"{"type":"tool_execution_update","partialResult":"transient"}"#,
+                    r#"{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"Done"}],"stopReason":"stop","usage":{"input":9,"output":3}}}"#],
+            }
+            let bytes = std.bytes.Bytes.new()
+            bytes.push_str(std.text.join(lines, "\r\n"))
+            let size = bytes.len()
+            let retained = std.bytes.Bytes.new()
+            let session = ""
+            assert agent_retain_frames(agent, mut bytes, size, mut retained, mut session)
+            let saved = retained.to_str()?
+            assert !saved.contains("transient")
+            let turn = Turn { agent: agent.clone(), prompt: "", workspace: "", session: "" }
+            let limits = AccountQuota {}
+            let result = adapter_result(turn, "final", AgentOutput { stdout: saved, status: .Code { code: 0 } }, mut limits)
+            assert !result.failed && result.session == "final" && result.text == "Done"
+            assert result.usage.reported && result.usage.input == 9 && result.usage.output == 3
+            if agent == "Claude" { assert limits.windows.len() == 1 && limits.windows[0].used == 20 }
+        }
+    }
+}

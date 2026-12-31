@@ -1,0 +1,135 @@
+namespace pulse
+
+priv fn shell_active(shell: ShellState) -> bool { shell.active }
+
+priv fn shell_layout_grid(s: State, side: bool, status: str) -> (u64, u64) {
+    let shell = s.shell
+    let prefs = s.history.preferences
+    let width = if shell.main_width > 0.0 { shell.main_width } else { prefs.width.to_f32() }
+    let height = if shell.main_height > 0.0 { shell.main_height } else { prefs.height.to_f32() }
+    let pane_width = width
+    let pane_height = shell_dock_height(height)
+    if !side {
+        if prefs.terminal_popout {
+            pane_width = shell.detached_width
+            pane_height = shell.detached_height
+        }
+    } else {
+        if !s.side.expanded && width >= 785.0 { pane_width = 328.0 }
+        // The menu and side tab header occupy the top of the main window.
+        pane_height = height - 76.0
+    }
+    let chrome: f32 = if status.is_empty() { 122.0 } else { 146.0 }
+    let rows = std.num.clamp((pane_height - chrome) / 18.0, 1.0, 256.0).to_u64()
+    let cols = std.num.clamp((pane_width - 28.0) / 8.0, 1.0, 512.0).to_u64()
+    (rows, cols)
+}
+
+priv fn shell_resize_layout(mut s: State, requests: std.sync.Channel<ShellRequest>) {
+    if !s.shell.open || !s.shell.active { return }
+    let (rows, cols) = shell_layout_grid(s, false, s.shell.status)
+    shell_resize_grid(mut s.shell, requests, rows, cols)
+}
+
+priv fn shell_resize_grid(mut shell: ShellState, requests: std.sync.Channel<ShellRequest>, rows: u64, cols: u64) {
+    if rows == shell.rows && cols == shell.cols { return }
+    if requests.try_send(ShellRequest { id: shell.id, action: "resize", rows, cols }).is_ok() {
+        shell.rows = rows
+        shell.cols = cols
+        shell_follow(mut shell)
+    }
+}
+
+priv fn shell_start(mut shell: ShellState, folder: str, preference: str, requests: std.sync.Channel<ShellRequest>) {
+    let rows = shell.rows
+    let cols = shell.cols
+    shell_start_sized(mut shell, folder, preference, requests, rows, cols)
+}
+
+priv fn shell_start_sized(mut shell: ShellState, folder: str, preference: str, requests: std.sync.Channel<ShellRequest>, rows: u64, cols: u64) {
+    let id = shell.id + 1
+    if requests.try_send(ShellRequest { id, action: "open", folder: folder.clone(), preference: preference.clone(), rows, cols }).is_ok() {
+        shell = ShellState { open: true, active: true, id, folder: folder.clone(), preference: preference.clone(),
+            rows, cols, main_width: shell.main_width, main_height: shell.main_height,
+            detached_width: shell.detached_width, detached_height: shell.detached_height }
+    } else {
+        shell.open = true
+        shell.status = "Could not start the shell. Try opening the terminal again."
+    }
+}
+
+priv fn shell_action(mut s: State, action: ShellAction, requests: std.sync.Channel<ShellRequest>) {
+    let shell = s.shell
+    match action {
+        .WindowSize(detached, width, height) => {
+            if width <= 0.0 || height <= 0.0 { return }
+            if detached { s.shell.detached_width = width; s.shell.detached_height = height }
+            else { s.shell.main_width = width; s.shell.main_height = height }
+            shell_resize_layout(mut s, requests)
+        }
+        .Open(folder, preference) => {
+            if shell.folder == folder && shell.preference == preference && shell.active {
+                s.shell.open = true
+                return
+            }
+            let (rows, cols) = shell_layout_grid(s, false, shell.status)
+            shell_start_sized(mut s.shell, folder, preference, requests, rows, cols)
+        }
+        .Restart => {
+            let folder = shell.folder.clone()
+            let preference = shell.preference.clone()
+            let (rows, cols) = shell_layout_grid(s, false, shell.status)
+            shell_start_sized(mut s.shell, folder, preference, requests, rows, cols)
+        }
+        .External => s.studio.terminal = true
+        _ => shell_interact(mut s.shell, action, requests)
+    }
+}
+
+priv fn shell_interact(mut shell: ShellState, action: ShellAction, requests: std.sync.Channel<ShellRequest>) {
+    match action {
+        .Clear => {
+            if !shell.active || requests.try_send(ShellRequest { id: shell.id, action: "clear" }).is_ok() {
+                shell_update(mut shell, .Clear)
+            } else { shell.status = "Could not clear the terminal. Try again." }
+        }
+        .Run => {
+            if !shell_can_run(shell) { return }
+            if requests.try_send(ShellRequest { id: shell.id, action: "line", input: shell.input.clone() }).is_ok() {
+                shell_record(mut shell)
+            } else { shell.status = "Command queue full. Try again." }
+        }
+        .Interrupt => {
+            if shell.active && requests.try_send(ShellRequest { id: shell.id, action: "interrupt" }).is_err() {
+                shell.status = "Could not interrupt the command. Try again."
+            }
+        }
+        _ => shell_update(mut shell, action)
+    }
+}
+
+priv fn shell_poll(mut s: State, replies: std.sync.Channel<ShellUpdate>) {
+    poll_terminal(mut s.shell, replies)
+}
+
+priv fn poll_terminal(mut shell: ShellState, replies: std.sync.Channel<ShellUpdate>) {
+    for i in 0..32 {
+        let .Ok(reply) = replies.try_recv() else { break }
+        shell_receive(mut shell, reply)
+    }
+}
+
+priv fn shell_receive(mut shell: ShellState, reply: ShellUpdate) {
+    if reply.id != shell.id { return }
+    if !reply.warning.is_empty() { shell.status = reply.warning.clone(); return }
+    shell.prompt = if reply.closed { "" } else { reply.prompt.clone() }
+    if reply.closed {
+        shell.active = false
+        shell.status = if reply.text.is_empty() { "Shell exited. Restart the terminal to continue." } else { reply.text.clone() }
+    } else if shell.offset > 0 || shell.selection_end > shell.selection_start {
+        // The user is reading history. Keep one latest snapshot to show when they return.
+        shell.pending_screen = .Some(reply.text.clone())
+    } else {
+        shell.transcript = reply.text.clone()
+    }
+}

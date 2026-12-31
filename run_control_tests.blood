@@ -1,0 +1,191 @@
+namespace pulse
+
+test "child task worker limits admit requests in order and reuse released slots" {
+    provide { std.sys.MemFs } {
+        for limit in [1u64, 2, 3] {
+            let a = std.sync.Channel.unbounded<StopRun>()
+            let b = std.sync.Channel.unbounded<StopRun>()
+            let c = std.sync.Channel.unbounded<StopRun>()
+            defer std.sync.Channel.release(move a)
+            defer std.sync.Channel.release(move b)
+            defer std.sync.Channel.release(move c)
+            let s = State { history: History {}, path: "", pending: [11, 12, 13] }
+            set_preference(mut s.history.preferences, .MaxWorkers(limit))
+            for worker in [1u64, 2, 3] {
+                s.permits.push(RunPermit { worker, id: 10 + worker, run: 0, agent: "Codex" })
+            }
+            permit_jobs(mut s, a, b, c)
+            assert s.running_jobs.len() == limit && s.permits.len() == 3 - limit
+            assert a.len() == 1 && b.len() == (if limit >= 2 { 1 } else { 0 })
+            assert c.len() == (if limit == 3 { 1 } else { 0 })
+            for i in 0..limit { assert s.running_jobs[i].worker == i + 1 }
+            for worker in 1..4 {
+                release_worker(mut s, worker)
+                permit_jobs(mut s, a, b, c)
+                assert s.running_jobs.len() == std.num.min(limit, 3 - worker)
+            }
+            assert s.permits.is_empty() && s.running_jobs.is_empty()
+            let first = a.try_recv()?
+            let second = b.try_recv()?
+            let third = c.try_recv()?
+            assert first.permit && first.id == 11 && second.permit && second.id == 12 && third.permit && third.id == 13
+            assert a.len() == 0 && b.len() == 0 && c.len() == 0
+        }
+    }
+}
+
+test "child task cancelled in the queue is denied even when all slots are busy" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let a = std.sync.Channel.unbounded<StopRun>()
+        let b = std.sync.Channel.unbounded<StopRun>()
+        let c = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move a)
+        defer std.sync.Channel.release(move b)
+        defer std.sync.Channel.release(move c)
+        child_test_form(mut s, "Count")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let job = jobs.try_recv()?
+        set_preference(mut s.history.preferences, .MaxWorkers(1))
+        s.running_jobs.push(RunPermit { worker: 1, id: 1, run: 0, agent: "Claude" })
+        s.permits.push(RunPermit { worker: 2, id: job.id, run: job.run_id, agent: "Codex" })
+        permit_jobs(mut s, a, b, c)
+        assert s.permits.len() == 1 && b.len() == 0
+        child_update(mut s, .AskStop(job.id, job.run_id), jobs)
+        assert stop_assignment(mut s, job.id, job.run_id)
+        assert !s.pending.contains(job.id)
+        permit_jobs(mut s, a, b, c)
+        let denial = b.try_recv()?
+        assert !denial.permit && denial.id == job.id && denial.run == job.run_id
+        assert s.permits.is_empty() && s.running_jobs.len() == 1 && s.running_jobs[0].worker == 1
+        assert a.len() == 0 && b.len() == 0 && c.len() == 0
+    }
+}
+
+test "child task stale progress cannot replace a live preview or revive a cancelled run" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Count")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let job = jobs.try_recv()?
+        let reply = ResultMessage { id: job.id, run_id: job.run_id, preview_partial: "Assistant text", entry: message("Codex", "Current") }
+        live_progress(mut s, reply)
+        assert s.live.len() == 1 && s.live[0].text == "Current"
+        live_progress(mut s, ResultMessage { id: job.id, run_id: job.run_id + 1, entry: message("Codex", "Stale") })
+        live_progress(mut s, ResultMessage { id: job.id, run_id: job.run_id, entry: message("Claude", "Wrong owner") })
+        assert s.live.len() == 1 && s.live[0].text == "Current"
+        child_update(mut s, .AskStop(job.id, job.run_id), jobs)
+        assert stop_assignment(mut s, job.id, job.run_id)
+        live_progress(mut s, reply)
+        assert s.live.is_empty()
+        let cancellation = s.history.rooms[1].log[s.history.rooms[1].log.len() - 1]
+        assert cancellation.failed && cancellation.text.contains("Assistant text") && !cancellation.text.contains("Current")
+        child_update(mut s, .Start(job.id, job.run_id), jobs)
+        let retry = jobs.try_recv()?
+        assert retry.run_id != job.run_id
+        live_progress(mut s, ResultMessage { id: retry.id, run_id: retry.run_id, entry: message("Codex", "Retry") })
+        live_progress(mut s, reply)
+        assert s.live.len() == 1 && s.live[0].text == "Retry"
+    }
+}
+
+test "child task stop reaches only the workers running the matching room and run" {
+    let a = std.sync.Channel.unbounded<StopRun>()
+    let b = std.sync.Channel.unbounded<StopRun>()
+    let c = std.sync.Channel.unbounded<StopRun>()
+    defer std.sync.Channel.release(move a)
+    defer std.sync.Channel.release(move b)
+    defer std.sync.Channel.release(move c)
+    let s = State { history: History {}, path: "", running_jobs: [
+        RunPermit { worker: 1, id: 7, run: 2, agent: "Codex" },
+        RunPermit { worker: 2, id: 7, run: 3, agent: "Codex" },
+        RunPermit { worker: 3, id: 8, run: 2, agent: "Claude" }
+    ] }
+    signal_stop(s, 7, 2, a, b, c)
+    assert a.len() == 1 && b.len() == 0 && c.len() == 0
+    signal_stop(s, 7, 3, a, b, c)
+    signal_stop(s, 8, 2, a, b, c)
+    let first = a.try_recv()?
+    let second = b.try_recv()?
+    let third = c.try_recv()?
+    assert !first.permit && first.id == 7 && first.run == 2
+    assert !second.permit && second.id == 7 && second.run == 3
+    assert !third.permit && third.id == 8 && third.run == 2
+    assert a.len() == 0 && b.len() == 0 && c.len() == 0
+}
+
+test "child task retry waits for cancelled worker exit while a different room can run" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let a = std.sync.Channel.unbounded<StopRun>()
+        let b = std.sync.Channel.unbounded<StopRun>()
+        let c = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move a)
+        defer std.sync.Channel.release(move b)
+        defer std.sync.Channel.release(move c)
+        child_test_form(mut s, "Count")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        s.running_jobs.push(RunPermit { worker: 1, id: first.id, run: first.run_id, agent: "Codex" })
+        child_update(mut s, .AskStop(first.id, first.run_id), jobs)
+        assert stop_assignment(mut s, first.id, first.run_id)
+        child_update(mut s, .Start(first.id, first.run_id), jobs)
+        let retry = jobs.try_recv()?
+        s.permits.push(RunPermit { worker: 2, id: retry.id, run: retry.run_id, agent: "Codex" })
+        s.pending.push(1)
+        s.permits.push(RunPermit { worker: 3, id: 1, run: 0, agent: "Claude" })
+        permit_jobs(mut s, a, b, c)
+        assert b.try_recv().is_err() && c.try_recv()?.permit && s.permits.len() == 1
+        release_worker(mut s, 1)
+        permit_jobs(mut s, a, b, c)
+        let grant = b.try_recv()?
+        assert grant.permit && grant.id == first.id && grant.run == retry.run_id && s.permits.is_empty()
+    }
+}
+
+test "child task permit rejects revoked dependency approval without clearing other runs" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let a = std.sync.Channel.unbounded<StopRun>()
+        let b = std.sync.Channel.unbounded<StopRun>()
+        let c = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move a)
+        defer std.sync.Channel.release(move b)
+        defer std.sync.Channel.release(move c)
+        child_test_form(mut s, "First")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        child_test_form(mut s, "Dependent")
+        child_update(mut s, .Dependency(1, 2), jobs)
+        child_update(mut s, .AutoStart(1), jobs)
+        child_update(mut s, .Assign(1, 2, 3), jobs)
+        accept(mut s, ResultMessage { id: first.id, run_id: first.run_id, entry: message("Codex", "Reported") })
+        child_update(mut s, .ReviewCheck(2, 1, "Passed"), jobs)
+        child_update(mut s, .ReviewNote(2, 1, "Verified fixture"), jobs)
+        child_update(mut s, .Decide(2, 1, true), jobs)
+        let dependent = jobs.try_recv()?
+        assert dependent.id == 3 && s.pending.contains(3)
+        s.permits.push(RunPermit { id: 3, run: dependent.run_id, worker: 2, agent: "Codex" })
+        // The worktree return action requests changes after queueing and before pickup.
+        s.history.children[0].status = "Changes requested"
+        s.pending.push(1)
+        s.history.rooms[0].waiting.push("Claude")
+        s.permits.push(RunPermit { id: 1, run: 0, worker: 3, agent: "Claude" })
+        permit_jobs(mut s, a, b, c)
+        let denied = b.try_recv()?
+        assert !denied.permit && denied.run == dependent.run_id && c.try_recv()?.permit
+        assert s.pending == [1] && s.history.rooms[0].waiting == ["Claude"] && s.history.rooms[2].waiting.is_empty()
+        assert s.running_jobs.len() == 1 && s.running_jobs[0].id == 1
+        assert s.history.children[1].status == "Blocked" && !s.history.children[1].auto_start
+        let restored = load(s.path)
+        assert restored.history.children[1].status == "Blocked" && restored.history.rooms[2].waiting.is_empty()
+    }
+}

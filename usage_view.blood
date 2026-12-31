@@ -1,0 +1,161 @@
+namespace pulse
+
+priv fn usage_line(counts: TokenUsage) -> str {
+    let line = "${counts.input} in · ${counts.output} out"
+    if counts.cached > 0 { line.push(" · ${counts.cached} cached") }
+    if counts.reasoning > 0 { line.push(" · ${counts.reasoning} reasoning") }
+    if !counts.cost_usd.is_empty() { line.push(" · est. USD ${counts.cost_usd}") }
+    line
+}
+
+priv fn reply_usage(item: Entry) -> str {
+    if item.demo || item.author == "You" || !item.usage.reported { return "" }
+    let line = if item.author == "Claude" { "Session · " } else { "" }
+    if !item.requested_model.is_empty() { line.push("${item.requested_model} · ") }
+    line.push(usage_line(item.usage))
+    line
+}
+
+priv fn thread_usage(room: Room, agent: str) -> str {
+    let counts = TokenUsage {}
+    let reports: u64 = 0
+    let replies: u64 = 0
+    let sessions = Set.new<str>()
+    let anonymous = TokenUsage {}
+    let cost: f64 = 0.0
+    let known_cost = true
+    for offset in 0..room.log.len() {
+        let item = room.log[room.log.len() - 1 - offset]
+        if item.author != agent || item.demo { continue }
+        replies += 1
+        if !item.usage.reported { continue }
+        if agent == "Claude" {
+            // Only the newest snapshot for each resumed session contributes.
+            if item.session.is_empty() {
+                if !anonymous.reported { anonymous = item.usage.clone() }
+                continue
+            }
+            if sessions.contains(item.session) { continue }
+            sessions.insert(item.session.clone())
+        }
+        reports += 1
+        if !add_usage(mut counts, item.usage) { return "Token totals unavailable" }
+        let amount = std.json.decode<f64>(item.usage.cost_usd) ?? -1.0
+        if amount < 0.0 || !std.f64.is_finite(amount) { known_cost = false } else { cost += amount }
+    }
+    if replies == 0 { return "No live replies in this thread" }
+    if reports == 0 && anonymous.reported { return "Latest session report · ${usage_line(anonymous)}" }
+    if reports == 0 { return "Token usage unavailable from this CLI" }
+    if known_cost && std.f64.is_finite(cost) { counts.cost_usd = std.text.show(cost) }
+    let scope = if agent != "Claude" { "$reports of $replies replies" }
+        else if reports == 1 { "Latest session report" } else { "$reports session reports" }
+    if anonymous.reported { scope.push(" · Unidentified session reports excluded") }
+    "$scope · ${usage_line(counts)}"
+}
+
+priv fn quota_status(window: QuotaWindow, now: u64) -> str {
+    if window.resets > 0 && now >= window.resets { return "${window.label} · Reset passed · Awaiting new report" }
+    let line = "${window.label} · ${window.used}% used"
+    if window.resets > 0 && now > 0 { line.push(" · Resets in ${activity_time(window.resets - now)}") }
+    line
+}
+
+priv fn usage_meter(pa: Palette, mut v: ui.View<Event>, window: QuotaWindow, now: u64, color: u32) {
+    let expired = window.resets > 0 && now >= window.resets
+    let tone = if expired { pa.muted } else if window.used >= 90 { pa.warning } else { color }
+    caption(pa, mut v, "status", quota_status(window, now), 13.0, if expired { pa.muted } else { pa.text })
+    if expired { return }
+    let track = panel(pa, mut v, pa.control, 4.0)
+    v.row("track", ui.Box { style: track, w: .Fixed { pt: 180.0 }, h: .Fixed { pt: 7.0 } }) { mut v =>
+        if window.used > 0 {
+            signal_bar(mut v, "used", tone, 1.8 * std.num.min(window.used, 100).to_f32(), 7.0)
+        }
+    }
+}
+
+priv fn usage_account(pa: Palette, s: State, agent: str, quota: AccountQuota, mut v: ui.View<Event>) {
+    let color = tint(pa, agent)
+    let style = panel(pa, mut v, mix(pa.surface, color, 0.06), 12.0)
+    v.col("account-$agent", ui.Box { style, gap: 8.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        v.row("head", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "agent", agent, 17.0, color)
+            if agent == "Codex" {
+                if s.scanning.contains("Codex limits") {
+                    caption(pa, mut v, "busy", "Checking…", 13.0, pa.muted)
+                } else {
+                    let refresh = button_style(pa, mut v, pa.control, pa.title)
+                    v.button_box("refresh", "Refresh limits", .Hug, .Fixed { pt: 32.0 }, refresh, .RefreshQuota)
+                }
+            }
+        }
+        if !quota.note.is_empty() { caption(pa, mut v, "note", quota.note, 13.0, pa.text) }
+        if quota.windows.is_empty() && quota.note.is_empty() {
+            let hint = if agent == "Claude" { "Limits appear when Claude reports them during a live chat." }
+                else { "Refresh to check limits with the local Codex CLI." }
+            caption(pa, mut v, "missing", hint, 13.0, pa.muted)
+        }
+        for i in 0..quota.windows.len() {
+            v.col("window-$i", ui.Box { gap: 5.0 }) { mut v =>
+                usage_meter(pa, mut v, quota.windows[i], s.now, color)
+            }
+        }
+        if quota.checked > 0 && s.now >= quota.checked {
+            caption(pa, mut v, "checked", "Checked ${activity_time(s.now - quota.checked)} ago", 12.0, pa.muted)
+        }
+    }
+}
+
+priv fn usage_fallback(agent: str, model: str) -> str {
+    match agent {
+        "Grok" => "Check the Grok dashboard for plan usage or xAI API billing for key-based charges."
+        "Cursor" => "Check usage and spending limits for the signed-in Cursor account."
+        "Copilot" => "Check GitHub billing and budgets for the account or organization paying for Copilot."
+        "Devin" => "Check plans and billing for the workspace selected in the Devin CLI."
+        "Aorta" => "Check the account of the provider selected in the Aorta terminal."
+        "Ollama" => "Local counts cover this chat. Check the local server for model and resource limits."
+        "Pi" | "OpenCode" => {
+            if usage_links(agent, model).is_empty() { return "Check the provider configured in $agent. The billing route is unknown." }
+            "Links follow the selected $agent model. Earlier turns may use another provider."
+        }
+        _ => "Check your configured provider for limits and billing."
+    }
+}
+
+priv fn usage_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let room = s.history.rooms[s.current]
+    v.scroll("usage", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "title", "Usage & limits", 25.0, pa.title)
+            let close = button_style(pa, mut v, pa.control, pa.text)
+            v.button_box("close", "Close", .Hug, .Fixed { pt: 32.0 }, close, .Panel(""))
+        }
+        caption(pa, mut v, "accounts", "Account limits", 18.0, pa.title)
+        caption(pa, mut v, "quota-source", "CLI snapshots · After switching accounts, refresh Codex or wait for a new Claude report. Check the signed-in dashboard for current limits.", 13.0, pa.muted)
+        usage_account(pa, s, "Codex", s.codex_limits, mut v)
+        usage_account(pa, s, "Claude", s.claude_limits, mut v)
+        caption(pa, mut v, "thread", "Thread usage · ${room.title}", 18.0, pa.title)
+        caption(pa, mut v, "scope", "Cached input and reasoning output are included. Demo replies are excluded. Token counts cannot tell you how much quota remains.", 13.0, pa.muted)
+        caption(pa, mut v, "billing", "Costs are estimates for reported replies. Provider links open in your browser.", 13.0, pa.muted)
+        let names = agents()
+        if !names.contains("Aorta") { names.push("Aorta") }
+        for tool in s.custom { if !names.contains(tool.name) { names.push(tool.name.clone()) } }
+        for name in room.enabled { if !names.contains(name) { names.push(name.clone()) } }
+        for name in names {
+            let style = panel(pa, mut v, pa.surface, 10.0)
+            v.col("agent-$name", ui.Box { style, pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
+                caption(pa, mut v, "name", name, 16.0, tint(pa, name))
+                caption(pa, mut v, "totals", thread_usage(room, name), 13.0, pa.text)
+                let model = choice(room, name).model
+                let links = usage_links(name, model)
+                if links.is_empty() || name != "Codex" && name != "Claude" {
+                    caption(pa, mut v, "unavailable", usage_fallback(name, model), 12.0, pa.muted)
+                }
+                for link in links {
+                    if !usage_url(link.url) { continue }
+                    let action = button_style(pa, mut v, pa.control, pa.accent)
+                    v.button_box(link.label, "${link.label} ↗", .Hug, .Fixed { pt: 32.0 }, action, .WebLink(link.url.clone()))
+                }
+            }
+        }
+    }
+}

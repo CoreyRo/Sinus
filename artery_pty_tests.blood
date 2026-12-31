@@ -1,0 +1,54 @@
+namespace pulse
+
+test "Aorta PTY recognizes only prompts at the live cursor" {
+    let term = vt.Terminal.new(8, 84)
+    term.feed_str("artery> ")
+    assert artery_cursor_prompt(term).is_empty()
+    term.feed_str("\r\n")
+    term.feed_str("aorta> ")
+    assert artery_cursor_prompt(term) == "chat"
+    term.feed_str("\r\n")
+    assert artery_cursor_prompt(term).is_empty()
+    term.feed_str("Apply edit? [y/N] ")
+    assert artery_cursor_prompt(term) == "edit"
+    term.feed_str("\r\n")
+    assert artery_cursor_prompt(term).is_empty()
+}
+
+test "Aorta PTY exits installed chat from an isolated Blood package" {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+        if (std.sys.Env.var_non_empty("PULSE_AORTA_PTY") ?? "") != "1" { return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-aorta-pty")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        std.sys.Fs.write_atomic(temp.join("package.blood")?, "Package { name: \"fixture\" }")?
+        std.sys.Fs.write_atomic(temp.join("main.blood")?, "namespace fixture\npub fn main() -> u64 { 0 }\n")?
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        let replies = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        assert requests.try_send(ShellRequest { id: 1, action: "open", preference: "Aorta", folder: temp.path().clone() }).is_ok()
+        let sent = false
+        let exited = false
+        let status = "Timed out waiting for Aorta."
+        scope {
+            let job = fork { provide { std.sys.Env.Snapshot } { shell_worker(requests, replies) } }
+            let deadline = std.sys.Clock.now() + 30000000000
+            while std.sys.Clock.now() < deadline {
+                let .Ok(update) = replies.recv_timeout(100000000) else { continue }
+                if update.closed {
+                    status = update.text.clone()
+                    exited = status == "Shell exited with code 0." || status == "Shell exited."
+                    break
+                }
+                if !sent && update.prompt == "chat" {
+                    sent = requests.try_send(ShellRequest { id: 1, action: "line", prompt: "chat", input: "/exit" }).is_ok()
+                }
+            }
+            requests.close()
+            replies.close()
+            std.tasks.Task.join_ok(move job)
+        }
+        if !sent || !exited { std.sys.Stdio.write_out("Aorta PTY: /exit sent=${sent}, ${status}\n")? }
+        assert sent && exited
+    }
+}

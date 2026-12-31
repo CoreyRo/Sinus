@@ -1,0 +1,178 @@
+namespace pulse
+
+test "terminal history restores the current draft and limits retained commands" {
+    let shell = ShellState { open: true, active: true }
+    for i in 0..105 {
+        shell_update(mut shell, .Input("echo $i"))
+        shell_record(mut shell)
+    }
+    assert shell.history.len() == 100 && shell.history[0] == "echo 5"
+    shell_update(mut shell, .Input("draft"))
+    shell_update(mut shell, .History(true))
+    assert shell.input == "echo 104"
+    shell_update(mut shell, .History(false))
+    assert shell.input == "draft"
+    shell_update(mut shell, .History(false))
+    assert shell.input == "draft"
+    for i in 0..102 { shell_update(mut shell, .History(true)) }
+    assert shell.input == "echo 5"
+}
+
+test "terminal follows the latest screen and pages back in reading order" {
+    let shell = ShellState { transcript: "one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\nnine\nten" }
+    assert shell_page(shell.transcript, 0) == "three\nfour\nfive\nsix\nseven\neight\nnine\nten"
+    shell_update(mut shell, .Page(true))
+    shell_update(mut shell, .Page(true))
+    assert shell_page(shell.transcript, shell.offset) == "one\ntwo"
+    shell_update(mut shell, .Page(false))
+    assert shell.offset == 0
+}
+
+test "terminal keeps the active session and draft when restart or open cannot be queued" {
+    let s = State { history: History {}, path: "" }
+    let requests = std.sync.Channel.new<ShellRequest>(1)
+    defer std.sync.Channel.release(move requests)
+    shell_action(mut s, .Open("/home/dev/project one", "Auto"), requests)
+    let id = s.shell.id
+    shell_action(mut s, .Input("pending"), requests)
+    shell_action(mut s, .Restart, requests)
+    assert s.shell.active && s.shell.id == id && s.shell.input == "pending" && !s.shell.status.is_empty()
+    shell_action(mut s, .Open("/tmp/two", "Bash"), requests)
+    assert s.shell.folder == "/home/dev/project one" && s.shell.preference == "Auto" && s.shell.id == id
+    let first = requests.try_recv()?
+    assert first.folder == "/home/dev/project one"
+    shell_action(mut s, .Restart, requests)
+    let restart = requests.try_recv()?
+    assert restart.folder == first.folder && restart.id == id + 1
+    assert s.shell.active && s.shell.id == restart.id && s.shell.input.is_empty()
+}
+
+test "terminal resizes the detached session and retries a full request queue" {
+    let s = State { history: History {}, path: "" }
+    s.studio.open = true
+    s.history.preferences.terminal_popout = true
+    let requests = std.sync.Channel.new<ShellRequest>(1)
+    defer std.sync.Channel.release(move requests)
+    shell_action(mut s, .Open("/project", "System"), requests)
+    shell_action(mut s, .WindowSize(true, 1028.0, 482.0), requests)
+    let opening = requests.try_recv()?
+    assert opening.cols == 99 && opening.rows == 18
+    shell_resize_layout(mut s, requests)
+    let resize = requests.try_recv()?
+    assert resize.id == opening.id && resize.action == "resize"
+    assert resize.rows == 20 && resize.cols == 125
+    shell_action(mut s, .WindowSize(false, 200.0, 130.0), requests)
+    shell_action(mut s, .WindowSize(true, 0.0, 0.0), requests)
+    assert requests.len() == 0
+    shell_action(mut s, .WindowSize(true, 3.0, 3.0), requests)
+    let tiny = requests.try_recv()?
+    assert tiny.rows == 1 && tiny.cols == 1
+}
+
+test "terminal scrollback uses the current grid height for Unicode rows" {
+    let shell = ShellState { rows: 2, transcript: "α\nβ\nγ\nδ\nε" }
+    assert shell_page_rows(shell.transcript, shell.offset, shell.rows) == "δ\nε"
+    shell_update(mut shell, .Page(true))
+    assert shell_page_rows(shell.transcript, shell.offset, shell.rows) == "β\nγ"
+    shell_update(mut shell, .Page(true))
+    assert shell_page_rows(shell.transcript, shell.offset, shell.rows) == "α"
+    shell_update(mut shell, .Page(false))
+    assert shell.offset == 2
+}
+
+priv fn shell_headless_pane(s: State, mut v: ui.View<Event>) {
+    let colors = palette(active_theme(s.history.appearance), false)
+    shell_surface(colors, s, s.shell, mut v, true)
+}
+
+test "terminal headless scrollback stays on the selected Unicode page during output" {
+    let s = layout_fixture()
+    s.shell = ShellState { id: 4, open: true, active: true, rows: 2, transcript: "α\nβ\n界\nδ\n🙂\nζ" }
+    shell_update(mut s.shell, .Page(true))
+    shell_receive(mut s.shell, ShellUpdate { id: 4, text: "α\nβ\n界\nδ\n🙂\nζ\nη" })
+    shell_receive(mut s.shell, ShellUpdate { id: 4, text: "α\nβ\n界\nδ\n🙂\nζ\nη\nθ" })
+    assert shell_page_rows(s.shell.transcript, s.shell.offset, 2) == "界\nδ"
+    let scene = ui.Scene.open<Event>(256, 328.0, 460.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, shell_headless_pane)
+    let root = ui.key("terminal")
+    for name in ["older", "newer", "interrupt", "restart", "clear"] {
+        let key = root.child("toolbar").child(name)
+        assert scene.control(key) is .Some(_) && inside_frame(scene, key, 328.0)
+    }
+    assert scene.rect_of(root.child("scrollback-2").child("screen")) is .Some(_)
+    shell_update(mut s.shell, .Page(false))
+    assert shell_page_rows(s.shell.transcript, s.shell.offset, 2) == "η\nθ"
+    shell_update(mut s.shell, .Page(true))
+    shell_receive(mut s.shell, ShellUpdate { id: 4, text: "fresh" })
+    shell_update(mut s.shell, .Clear)
+    assert s.shell.transcript.is_empty() && s.shell.offset == 0 && s.shell.pending_screen.is_none()
+}
+
+test "terminal side tabs retain independent drafts output and lifetime" {
+    provide { std.sys.Host } {
+        let s = layout_fixture()
+        let commands = ui.Cmds.new<Event>()
+        let input = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move input)
+        let output = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move output)
+        for i in 0..2 {
+            side_update(mut s, .Launch("Terminal"), mut commands, input)
+            let launched = input.try_recv()?
+            assert launched.action == "open" && launched.id == i + 1
+            side_update(mut s, .Terminal(launched.id, .Input("draft-$i")), mut commands, input)
+            let _ = output.try_send(ShellUpdate { id: launched.id, text: "screen-$i" })
+        }
+        side_shell_poll(mut s, input, output)
+        assert !s.shell.active && s.shell.transcript.is_empty()
+        assert s.side.tabs[1].terminal.input == "draft-0" && s.side.tabs[1].terminal.transcript == "screen-0"
+        assert s.side.tabs[2].terminal.input == "draft-1" && s.side.tabs[2].terminal.transcript == "screen-1"
+        side_update(mut s, .Select(1), mut commands, input)
+        side_update(mut s, .Terminal(2, .Run), mut commands, input)
+        assert input.len() == 0
+        side_update(mut s, .Close, mut commands, input)
+        let closed = input.try_recv()?
+        assert closed.action == "close" && closed.id == 1
+        let _ = output.try_send(ShellUpdate { id: 1, text: "late", closed: true })
+        side_shell_poll(mut s, input, output)
+        assert s.side.tabs[s.side.active].terminal.id == 2 && s.side.tabs[s.side.active].terminal.active
+        side_update(mut s, .Terminal(2, .Run), mut commands, input)
+        let run = input.try_recv()?
+        assert run.id == 2 && run.input == "draft-1"
+    }
+}
+
+test "terminal reopens the same project and ignores old session replies after switching folders" {
+    let s = State { history: History {}, path: "" }
+    let requests = std.sync.Channel.unbounded<ShellRequest>()
+    defer std.sync.Channel.release(move requests)
+    let replies = std.sync.Channel.unbounded<ShellUpdate>()
+    defer std.sync.Channel.release(move replies)
+    shell_action(mut s, .Open("C:\\first", "Bash"), requests)
+    let first = requests.try_recv()?
+    assert first.action == "open" && first.folder == "C:\\first" && first.preference == "Bash"
+    shell_action(mut s, .Input("pwd"), requests)
+    shell_action(mut s, .Run, requests)
+    let line = requests.try_recv()?
+    assert line.action == "line" && line.input == "pwd" && line.id == first.id
+    assert s.shell.input.is_empty() && s.shell.history.len() == 1
+    shell_action(mut s, .Close, requests)
+    assert !s.shell.open && shell_active(s.shell)
+    shell_action(mut s, .Open("C:\\first", "Bash"), requests)
+    assert s.shell.open && requests.len() == 0
+    shell_action(mut s, .Open("C:\\second", "Auto"), requests)
+    let second = requests.try_recv()?
+    assert second.id != first.id && s.shell.history.is_empty()
+    assert replies.try_send(ShellUpdate { id: first.id, text: "stale", closed: true }).is_ok()
+    assert replies.try_send(ShellUpdate { id: second.id, text: "prompt" }).is_ok()
+    assert replies.try_send(ShellUpdate { id: second.id, text: "prompt >" }).is_ok()
+    shell_poll(mut s, replies)
+    assert shell_active(s.shell) && s.shell.transcript == "prompt >"
+    shell_action(mut s, .External, requests)
+    assert s.studio.terminal
+    assert replies.try_send(ShellUpdate { id: second.id, text: "exited", closed: true }).is_ok()
+    shell_poll(mut s, replies)
+    assert !shell_active(s.shell) && s.shell.status == "exited"
+}

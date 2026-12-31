@@ -1,0 +1,58 @@
+namespace pulse
+
+priv struct SyntaxPaint { run: SyntaxRun, style: ui.StyleId }
+
+priv fn syntax_provider_current(p: Preferences, ed: Studio, b: Buffer) -> bool {
+    p.language_services && !ed.root.is_empty() && p.semantic_root == ed.root &&
+        !b.semantic_tokens.is_empty() && b.semantic_source == buffer_text(b)
+}
+
+priv fn syntax_token_index(tokens: Vec<LspSemanticToken>, row: u64) -> u64 {
+    let low = 0u64
+    let high = tokens.len()
+    while low < high {
+        let middle = low + (high-low)/2
+        if tokens[middle].row < row { low = middle+1 } else { high = middle }
+    }
+    low
+}
+
+priv fn syntax_paint_row(pa: Palette, b: Buffer, row: u64, lexical: Vec<SyntaxRun>, needle: str, native: bool, provider: bool, size: f32, mut v: ui.View<Event>) -> Vec<SyntaxPaint> {
+    let paints: Vec<SyntaxPaint> = []
+    let index = if provider { syntax_token_index(b.semantic_tokens, row) } else { b.semantic_tokens.len() }
+    let language = vscode_language_id(language_for(b.path).name)
+    let runs = syntax_mark_find(b.lines[row].value, needle, lexical.clone(), !native)
+    let original = 0u64
+    for run in runs {
+        while original+1 < lexical.len() && lexical[original].end <= run.start { original += 1 }
+        let slot = syntax_slot(run.kind)
+        let face: u8 = if slot < pa.syntax_faces.len() { pa.syntax_faces[slot] } else { 18 }
+        let (lex_ink, lex_face) = vscode_lexical_visual(pa, b.path, b.lines[row].value, lexical[original], syntax_color(pa, run.kind), face)
+        let pos = run.start
+        while pos < run.end {
+            if !native && paints.len() >= 127 {
+                let style = v.style(ui.Style { color: .Some(ink(pa.text)), font: ui.Font.sized(size, 18) })
+                paints.push(SyntaxPaint { run: SyntaxRun { kind: .Plain, start: pos, end: b.lines[row].value.len() }, style })
+                return paints
+            }
+            let end = run.end
+            let color = lex_ink
+            let weight = lex_face
+            if index < b.semantic_tokens.len() && b.semantic_tokens[index].row == row {
+                let token = b.semantic_tokens[index]
+                if token.last <= pos { index += 1; continue }
+                if token.first <= pos {
+                    end = std.num.min(end, token.last)
+                    let (fg, font) = vscode_semantic_visual(pa, language, token, lex_ink, lex_face)
+                    color = fg
+                    weight = font
+                } else { end = std.num.min(end, token.first) }
+            }
+            let style = if run.found { syntax_find_style(pa, size, weight, mut v) }
+                else { v.style(ui.Style { color: .Some(ink(color)), font: ui.Font.sized(size, weight) }) }
+            paints.push(SyntaxPaint { run: SyntaxRun { kind: run.kind, found: run.found, start: pos, end }, style })
+            pos = end
+        }
+    }
+    paints
+}

@@ -1,0 +1,53 @@
+namespace pulse
+
+priv fn linter_tools() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let tools: Vec<str> = []
+    for name in ["node", "ruff", "shellcheck", "blood", "cargo", "cargo-clippy", "yamllint", "hadolint", "luacheck"] {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { tools.push("${name}=${path}") }
+    }
+    tools
+}
+
+priv fn lint_plan(root: str, file: str, language: str) -> CheckTool needs { std.sys.Fs } {
+    match language {
+        "JavaScript" | "TypeScript" | "JSX" | "TSX" => {
+            let cli = check_file(root, "node_modules/eslint/bin/eslint.js")
+            if cli.is_empty() { return check_issue("Install ESLint in the project's node_modules before linting.") }
+            runner(["node"], [cli, "--no-fix", "--", file.clone()])
+        }
+        "CSS" | "SCSS" | "Sass" | "Less" => {
+            let cli = check_file(root, "node_modules/stylelint/bin/stylelint.mjs")
+            if cli.is_empty() { return check_issue("Install Stylelint in the project's node_modules before linting.") }
+            runner(["node"], [cli, file.clone()])
+        }
+        "Python" => runner(["ruff"], ["check", "--no-fix", "--no-cache", "--", file.clone()])
+        "Shell" => runner(["shellcheck"], [file.clone()])
+        "Blood" => runner(["blood"], ["lint", file.clone()])
+        "Rust" => {
+            let manifest = check_file(root, "Cargo.toml")
+            if manifest.is_empty() { return check_issue("Choose a project folder containing Cargo.toml.") }
+            runner(["cargo"], ["clippy", "--frozen", "--manifest-path", manifest])
+        }
+        "YAML" => runner(["yamllint"], [file.clone()])
+        "Dockerfile" => runner(["hadolint"], [file.clone()])
+        "Lua" => runner(["luacheck"], [file.clone()])
+        _ => check_issue("No local linter is configured for ${language}.")
+    }
+}
+
+priv fn lint_source(root: str, file: str, compiler: str, tools: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } {
+    let folder = project_path(root)
+    let source = project_path(file)
+    if !project_allowed(folder, folder, true) { return "Choose an accessible absolute project folder." }
+    if !project_allowed(folder, source, false) { return "Open a saved file inside the project folder." }
+    let language = language_for(source).name
+    let plan = lint_plan(folder, source, language)
+    if !plan.issue.is_empty() { return plan.issue.clone() }
+    if language == "Blood" && !compiler.is_empty() {
+        return run_check_tool(plan, folder, language, "lint", ["blood=${compiler}"])
+    }
+    if language == "Rust" && check_setting(tools, "cargo-clippy").is_empty() {
+        return "Install the Clippy component for your Rust toolchain before linting."
+    }
+    run_check_tool(plan, folder, language, "lint", tools)
+}

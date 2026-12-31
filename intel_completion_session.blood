@@ -1,0 +1,104 @@
+namespace pulse
+
+// Positions stay in document byte offsets, including the buffer's native line endings.
+priv fn intel_snippet_target(session: IntelSnippetSession, current: u64, reverse: bool) -> u64 {
+    let candidate = session.stops.len()
+    let final_stop = session.stops.len()
+    for i in 0..session.stops.len() {
+        let n = session.stops[i].number
+        if n == 0 { if final_stop == session.stops.len() { final_stop = i }; continue }
+        if reverse {
+            if n >= current || (candidate < session.stops.len() && n <= session.stops[candidate].number) { continue }
+        } else {
+            if n <= current || (candidate < session.stops.len() && n >= session.stops[candidate].number) { continue }
+        }
+        candidate = i
+    }
+    if candidate < session.stops.len() { return candidate }
+    if reverse { session.index } else { final_stop }
+}
+
+priv fn intel_snippet_select(mut b: Buffer, index: u64) {
+    if index >= b.snippet.stops.len() { b.snippet = IntelSnippetSession {}; return }
+    let stop = b.snippet.stops[index].clone()
+    let offset: u64 = 0
+    for row in 0..b.lines.len() {
+        let end = offset + b.lines[row].value.len()
+        if stop.first >= offset && stop.last <= end {
+            b.lines[row].select(stop.first-offset, stop.last-offset)
+            b.caret = row
+            b.anchor = row
+            b.page = row/100
+            b.located = false
+            b.snippet.index = index
+            if stop.number == 0 { b.snippet = IntelSnippetSession {} }
+            return
+        }
+        offset = end + buffer_eol(b, row).len()
+    }
+    b.snippet = IntelSnippetSession {}
+}
+
+// Only reconcile edits contained inside the selected placeholder. An unrelated
+// draft edit invalidates the session before any mirror can overwrite it.
+priv fn intel_snippet_sync(mut b: Buffer, cycle: bool) -> bool {
+    if b.snippet.index >= b.snippet.stops.len() { return false }
+    let old = b.snippet.snapshot.clone()
+    let current = buffer_text(b)
+    let stop = b.snippet.stops[b.snippet.index].clone()
+    let suffix = old.len() - stop.last
+    if current.len() < stop.first + suffix || !current.starts_with(old[0..stop.first]) ||
+        !current.ends_with(old[stop.last..old.len()]) { return false }
+    let end = current.len()-suffix
+    let caret = lsp_buffer_offset(b)
+    if caret < stop.first || caret > end { return false }
+    let value = current[stop.first..end].clone()
+    if value.len() > 8192 || value.contains("\n") || value.contains("\r") { return false }
+    if cycle {
+        if stop.choices.is_empty() { return false }
+        let next: u64 = 0
+        for i in 0..stop.choices.len() { if stop.choices[i] == value { next = (i+1)%stop.choices.len(); break } }
+        value = stop.choices[next].clone()
+    } else if old == current { return true }
+    let out = ""
+    let consumed: u64 = 0
+    for i in 0..b.snippet.stops.len() {
+        let entry = b.snippet.stops[i].clone()
+        out.push(old[consumed..entry.first])
+        b.snippet.stops[i].first = out.len()
+        if entry.number == stop.number { out.push(value) } else { out.push(old[entry.first..entry.last]) }
+        if out.len() > 1048576 { return false }
+        b.snippet.stops[i].last = out.len()
+        consumed = entry.last
+    }
+    out.push(old[consumed..old.len()])
+    if !formatter_text(out) { return false }
+    buffer_set_text(mut b, out)
+    b.dirty = out != b.original
+    b.snippet.snapshot = move out
+    true
+}
+
+priv fn intel_snippet_focus(ed: Studio, mut cmds: ui.Cmds<Event>, force: bool = false) {
+    if ed.active >= ed.tabs.len() { return }
+    let b = ed.tabs[ed.active]
+    if !force && b.snippet.stops.is_empty() { return }
+    let scope = ui.key("workspace").child("screen").child("ide").child("editor")
+    if split_peer_index(ed).is_some() { scope = scope.child("split").child(split_pane_key(ed.split_right)) }
+    cmds.focus(source_field_id(scope.child("source-area"), b, b.caret))
+}
+
+priv fn intel_snippet_step(mut b: Buffer, reverse: bool) -> bool {
+    if !intel_snippet_sync(mut b, false) { b.snippet = IntelSnippetSession {}; return false }
+    let current = b.snippet.stops[b.snippet.index].number
+    let target = intel_snippet_target(b.snippet, current, reverse)
+    intel_snippet_select(mut b, target)
+    true
+}
+
+priv fn intel_snippet_choice(mut b: Buffer) -> bool {
+    if !intel_snippet_sync(mut b, true) { b.snippet = IntelSnippetSession {}; return false }
+    let target = b.snippet.index
+    intel_snippet_select(mut b, target)
+    true
+}

@@ -1,0 +1,78 @@
+/// The names of elements that the parser has rules for, as numbers.
+namespace cyclops.html
+
+@derive(Copy, Eq)
+enum Tag {
+    Other
+    A, Abbr, Address, Applet, Area, Article, Aside, B, Base, Basefont, Bgsound, Big, Blockquote, Body, Br, Button, Caption, Center, Code, Col, Colgroup,
+    Dd, Details, Dialog, Dir, Div, Dl, Dt, Em, Embed, Fieldset, Figcaption, Figure, Font, Footer, Form, Frame, Frameset, H1, H2, H3, H4, H5, H6, Head,
+    Header, Hgroup, Hr, Html, I, Iframe, Image, Img, Input, Keygen, Li, Link, Listing, Main, Marquee, Math, Menu, Meta, Nav, Nobr, Noembed, Noframes,
+    Noscript, Object, Ol, Optgroup, Option, P, Param, Plaintext, Pre, Rb, Rp, Rt, Rtc, Ruby, S, Script, Search, Section, Select, Small, Source, Span,
+    Strike, Strong, Style, Sub, Summary, Sup, Svg, Table, Tbody, Td, Template, Textarea, Tfoot, Th, Thead, Title, Tr, Track, Tt, U, Ul, Var, Wbr, Xmp, Mi,
+    Mo, Mn, Ms, Mtext, AnnotationXml, Mglyph, Malignmark, ForeignObject, Desc
+}
+
+fn tag_of(name: str) -> Tag {
+    match name.len() {
+        1 => match name {
+            "a" => .A, "b" => .B, "i" => .I, "p" => .P, "s" => .S, "u" => .U,
+            _ => .Other,
+        },
+        2 => match name {
+            "br" => .Br, "dd" => .Dd, "dl" => .Dl, "dt" => .Dt, "em" => .Em, "h1" => .H1, "h2" => .H2, "h3" => .H3, "h4" => .H4, "h5" => .H5, "h6" => .H6,
+            "hr" => .Hr, "li" => .Li, "ol" => .Ol, "rb" => .Rb, "rp" => .Rp, "rt" => .Rt, "td" => .Td, "th" => .Th, "tr" => .Tr, "tt" => .Tt, "ul" => .Ul,
+            "mi" => .Mi, "mo" => .Mo, "mn" => .Mn, "ms" => .Ms,
+            _ => .Other,
+        },
+        3 => match name {
+            "big" => .Big, "col" => .Col, "dir" => .Dir, "div" => .Div, "img" => .Img, "nav" => .Nav, "pre" => .Pre, "rtc" => .Rtc, "sub" => .Sub, "sup" => .Sup,
+            "svg" => .Svg, "var" => .Var, "wbr" => .Wbr, "xmp" => .Xmp,
+            _ => .Other,
+        },
+        4 => match name {
+            "abbr" => .Abbr, "area" => .Area, "base" => .Base, "body" => .Body, "code" => .Code, "font" => .Font, "form" => .Form, "head" => .Head,
+            "html" => .Html, "link" => .Link, "main" => .Main, "math" => .Math, "menu" => .Menu, "meta" => .Meta, "nobr" => .Nobr, "ruby" => .Ruby,
+            "span" => .Span, "desc" => .Desc,
+            _ => .Other,
+        },
+        5 => match name {
+            "aside" => .Aside, "embed" => .Embed, "frame" => .Frame, "image" => .Image, "input" => .Input, "param" => .Param, "small" => .Small,
+            "style" => .Style, "table" => .Table, "tbody" => .Tbody, "tfoot" => .Tfoot, "thead" => .Thead, "title" => .Title, "track" => .Track,
+            "mtext" => .Mtext,
+            _ => .Other,
+        },
+        6 => match name {
+            "applet" => .Applet, "button" => .Button, "center" => .Center, "dialog" => .Dialog, "figure" => .Figure, "footer" => .Footer, "header" => .Header,
+            "hgroup" => .Hgroup, "iframe" => .Iframe, "keygen" => .Keygen, "object" => .Object, "option" => .Option, "script" => .Script, "search" => .Search,
+            "select" => .Select, "source" => .Source, "strike" => .Strike, "strong" => .Strong, "mglyph" => .Mglyph,
+            _ => .Other,
+        },
+        7 => match name {
+            "address" => .Address, "article" => .Article, "bgsound" => .Bgsound, "caption" => .Caption, "details" => .Details, "listing" => .Listing,
+            "marquee" => .Marquee, "noembed" => .Noembed, "section" => .Section, "summary" => .Summary,
+            _ => .Other,
+        },
+        8 => match name {
+            "basefont" => .Basefont, "colgroup" => .Colgroup, "fieldset" => .Fieldset, "frameset" => .Frameset, "noframes" => .Noframes, "noscript" => .Noscript,
+            "optgroup" => .Optgroup, "template" => .Template, "textarea" => .Textarea,
+            _ => .Other,
+        },
+        9 => match name {
+            "plaintext" => .Plaintext,
+            _ => .Other,
+        },
+        10 => match name {
+            "blockquote" => .Blockquote, "figcaption" => .Figcaption, "malignmark" => .Malignmark,
+            _ => .Other,
+        },
+        13 => match name {
+            "foreignobject" => .ForeignObject,
+            _ => .Other,
+        },
+        14 => match name {
+            "annotation-xml" => .AnnotationXml,
+            _ => .Other,
+        },
+        _ => .Other,
+    }
+}

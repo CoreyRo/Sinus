@@ -1,0 +1,39 @@
+namespace pulse
+
+test "language navigation decodes single definitions, links, references and workspace symbols" {
+    let file = if pulse_windows() { "C:/src/a b" } else { "/src/a b" }
+    let uri = std.json.encode(lsp_uri(file))
+    let range = r#"{"start":{"line":3,"character":7}}"#
+    let loc = "{\"uri\":$uri,\"range\":$range}"
+    let single = intel_locations("{\"result\":$loc}", "")
+    assert single.len() == 1 && single[0].file == file && single[0].line == 3 && single[0].character == 7
+    let link = "{\"targetUri\":$uri,\"targetSelectionRange\":$range}"
+    let symbol = "{\"name\":\"run\",\"location\":$loc}"
+    let results = intel_locations("{\"result\":[$link,$loc,$symbol]}", "")
+    assert results.len() == 3 && results[0].file == file && results[1].character == 7 && results[2].name == "run"
+}
+
+test "document symbols prefer the selection and include children while ignoring unsafe locations" {
+    let raw = r#"{"result":[{"name":"A","range":{"start":{"line":0,"character":0}},"selectionRange":{"start":{"line":1,"character":2}},"children":[{"name":"B","selectionRange":{"start":{"line":4,"character":3}}}]},{"uri":"https://example.org","range":{"start":{"line":0,"character":0}}},{"uri":"file:///a","range":{"start":{"line":-1,"character":0}}}]}"#
+    let entries = intel_locations(raw, "/src/current")
+    assert entries.len() == 2 && entries[0].file == "/src/current" && entries[0].line == 1
+    assert entries[1].name == "B" && entries[1].line == 4 && entries[1].character == 3
+    assert intel_locations(r#"{"result":null}"#, "/src/current").is_empty()
+}
+
+test "navigation respects project boundaries and jumps in unsaved text using UTF-16 columns" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/a", "disk")?
+        std.sys.Fs.write_atomic("/outside", "secret")?
+        std.sys.Fs.symlink("/outside", "/src/link")?
+        let ed = Studio { root: "/src", tabs: [source_buffer("/src/a", "changed\n😀a")] }
+        ed.tabs[0].dirty = true
+        intel_jump(mut ed, IntelLocation { file: "/src/a", line: 1, character: 2 })
+        assert ed.tabs[0].caret == 1 && ed.tabs[0].lines[1].selection.caret == 4 && ed.tabs[0].dirty
+        for path in ["/outside", "/src/link"] {
+            intel_jump(mut ed, IntelLocation { file: path.clone(), line: 0, character: 0 })
+            assert ed.tabs.len() == 1 && ed.tabs[0].caret == 1 && !ed.status.is_empty()
+        }
+    }
+}

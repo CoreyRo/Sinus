@@ -1,0 +1,109 @@
+namespace pulse
+
+test "the default pair survives legacy loads and saved appearance restores" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("old.json", "{\"rooms\":[{\"id\":1}]}")?
+        let s = load("old.json")
+        assert s.history.appearance.font == "Google:Montserrat"
+        assert active_theme(s.history.appearance).name == "Blood"
+        assert active_theme(s.history.appearance).author == "Sinus"
+        let t = ThemeItem { name: "Light", author: "Test", background: "#ffffff", foreground: "#181818", accent: "#224466" }
+        use_theme(mut s.history.appearance, t)
+        use_theme(mut s.history.appearance, t)
+        s.history.appearance.font = "FiraCode"
+        save(mut s)
+        let restored = load("old.json")
+        assert restored.history.appearance.saved.len() == 1
+        assert active_theme(restored.history.appearance).name == "Light"
+        assert restored.history.appearance.font == "FiraCode"
+        let pa = palette(t, true)
+        assert pa.bg == 0xffffff
+        assert pa.face == 19
+        assert pa.text == 0x181818
+        assert rgb_value("invalid", 15) == 15
+    }
+}
+
+test "built-in themes switch without duplicating or replacing saved themes" {
+    let custom = ThemeItem { name: "Blood", author: "Test", background: "#101010", foreground: "#ffffff", accent: "#ff6600" }
+    let items = installed_themes(Appearance { saved: [custom.clone(), blood_theme(), one_dark()] })
+    assert items.len() == 3
+    assert items[0].name == "Blood" && items[0].author == "Sinus"
+    assert items[1].name == "One Dark Pro"
+    assert items[2].author == "Test"
+    let a = Appearance {}
+    use_theme(mut a, custom)
+    assert active_theme(a).author == "Test"
+    use_theme(mut a, one_dark())
+    assert active_theme(a).background == "#282C34"
+    use_theme(mut a, blood_theme())
+    assert active_theme(a).author == "Sinus"
+    assert a.saved.len() == 1 && a.saved[0].author == "Test"
+}
+
+test "an incomplete refresh preserves cached sources and search combines kind and name" {
+    provide { std.sys.MemFs } {
+        let lib = Library { path: "cache.json", remote: [Extension { name: "one", agent: "Claude", kind: "Plugins" }] }
+        cache_extensions(mut lib, Catalog { missing: ["Claude Plugins"], items: [Extension { name: "two", agent: "Grok", kind: "Skills" }] })
+        assert lib.remote.len() == 2
+        assert matching(lib.remote, "All", "CLAUDE").len() == 1
+        assert matching(lib.remote, "Plugins", "grok").is_empty()
+        assert matching(lib.remote, "Skills", "two").len() == 1
+    }
+}
+
+test "Pi treats a literal at sign as text instead of a file argument" {
+    let turn = Turn { agent: "Pi", workspace: "D:/project", prompt: "@notes", session: "" }
+    let cmd = command(turn, "session")
+    assert cmd.args[cmd.args.len()-1] == " @notes"
+    assert read_models("Pi", "No models available. Use /login now").is_empty()
+}
+
+
+test "light themes with dark activity bars keep the sidebar legible" {
+    let light = ThemeItem { name: "Contrast", author: "Test", background: "#FFFFFF", foreground: "#101010", accent: "#2277BB", sidebar: "#202020", panel: "#080808" }
+    let pa = palette(light, false)
+    assert luma(pa.rail) > 0.6
+    assert luma(pa.surface) > 0.6
+    assert pa.face == ui.FACE_REGULAR
+}
+
+test "a failed font switch keeps the previous face" {
+    let s = State { history: History {}, path: "", font_path: "previous.ttf" }
+    let reply = ResultMessage { id: 0, entry: message("Appearance", ""), task: .Font("Missing") }
+    provide { std.sys.MemFs } { finish_look(mut s, reply) }
+    assert s.font_path == "previous.ttf"
+    assert s.history.appearance.font == "Google:Montserrat"
+}
+
+
+test "legacy default changes once and later explicit font choices survive" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("legacy.json", "{\"rooms\":[{\"id\":1}],\"appearance\":{\"font\":\"EnvyCodeR\"}}")?
+        let s = load("legacy.json")
+        assert s.history.appearance.font == "Google:Montserrat"
+        s.history.appearance.font = "EnvyCodeR"
+        save(mut s)
+        assert load("legacy.json").history.appearance.font == "EnvyCodeR"
+    }
+}
+
+test "Kripa migrates once and other saved font selections survive the update" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("kripa.json", r#"{"rooms":[{"id":1}],"appearance":{"font":"Google:Kripa","font_version":1}}"#)?
+        let s = load("kripa.json")
+        assert s.history.appearance.font == "Google:Montserrat"
+        s.history.appearance.font = "Google:Kripa"
+        save(mut s)
+        assert load("kripa.json").history.appearance.font == "Google:Kripa"
+        std.sys.Fs.write_atomic("custom.json", r#"{"rooms":[{"id":1}],"appearance":{"font":"EnvyCodeR","font_version":1}}"#)?
+        assert load("custom.json").history.appearance.font == "EnvyCodeR"
+    }
+}
+
+test "Sinus keeps legacy Blood theme preferences without shadowing other authors" {
+    let old = Appearance { theme: "Blood", author: "Pulse" }
+    assert built_in_theme(old.theme, old.author) is .Some(_)
+    assert active_theme(old).author == "Sinus"
+    assert built_in_theme("Blood", "Example") is .None
+}

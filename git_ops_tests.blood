@@ -1,0 +1,165 @@
+namespace pulse
+
+test "source control history accepts literal tracked names and rejects revision syntax as commit IDs" {
+    for accepted in ["notes/雪 [1].txt", "-rename", "file name.txt", "name,old", "release@work"] {
+        assert git_history_path(accepted)
+    }
+    for bad in ["", ".", "..", "/root", "foo//name", ".git/config", "dir/../x", "X:/x", "../escape", "foo\u{0}--options", ":(glob)**"] {
+        assert !git_history_path(bad)
+    }
+    assert git_commit_oid("f".repeat(40)) && git_commit_oid("b".repeat(64))
+    let revision = "f".repeat(40)
+    revision.push("~1")
+    for bad in ["", "--output=unsafe", "HEAD~1", "main", "0".repeat(39), "g".repeat(40), revision.clone()] {
+        assert !git_commit_oid(bad)
+    }
+}
+
+test "source control rename pages skip filtered rows and retain full commit IDs" {
+    let log = ""
+    let oid = "a".repeat(40)
+    for i in 0..55 { log.push("$oid  2026-01-02  Lee\tRevision $i\n") }
+    let report = GitReport {}
+    git_history_page(mut report, log, 50)
+    assert !report.more && report.history.len() == 5
+    assert report.history[0].title == "Revision 50" && report.history[4].title == "Revision 54"
+    assert report.history[0].number == oid && report.history[0].detail == "aaaaaaaaaa  2026-01-02  Lee"
+    let past = GitReport {}
+    git_history_page(mut past, log, 55)
+    assert past.history.is_empty() && !past.more
+}
+
+test "source control diff capture distinguishes a partial UTF8 preview from a complete diff" {
+    let out = std.sys.BytesOutput { status: .Code { code: 1 }, stdout: std.text.into_bytes("prefix 雪").into_vec() }
+    assert !git_diff_output(out, false).ok
+    let full = git_diff_output(out, true)
+    assert full.ok && full.output == "prefix 雪" && full.issue.is_empty()
+    out.truncated = true
+    out.stdout.truncate(9)
+    let partial = git_diff_output(out, true)
+    assert partial.ok && partial.output == "prefix " && partial.issue.contains("2 MiB")
+    out.timed_out = true
+    assert !git_diff_output(out, true).ok
+    out.timed_out = false
+    out.truncated = false
+    assert !git_diff_output(out, true).ok
+}
+
+test "source control rejects unresolved markers and stale conflict reviews" {
+    let stages = "100644 abc 1\t-name.txt\u{0}100644 def 2\t-name.txt\u{0}100644 fed 3\t-name.txt\u{0}"
+    assert git_resolution_mode(stages, "-name.txt") == "100644"
+    assert git_resolution_mode(stages, "other").is_empty()
+    assert git_resolution_mode("120000 abc 2\t-name.txt\u{0}", "-name.txt").is_empty()
+    assert git_resolution_mode("100755 abc 2\t-name.txt\u{0}100644 def 3\t-name.txt\u{0}", "-name.txt").is_empty()
+    let review = git_resolution_token("/repo", "-name.txt", stages, "merged\r\n")
+    assert !review.is_empty() && review != git_resolution_token("/repo", "-name.txt", stages, "merged\n")
+    assert review != git_resolution_token("/repo", "-name.txt", stages, "changed\r\n")
+    assert review != git_resolution_token("/repo", "other", stages, "merged\r\n")
+    assert review != git_resolution_token("/repo", "-name.txt", "other index", "merged\r\n")
+    for marker in ["<<<<<<< ours", "||||||| base", "=======", ">>>>>>> incoming", "  <<<<<<<< ours", ">>> theirs"] {
+        assert git_has_markers("first\r\n$marker\r\nlast")
+    }
+    assert !git_has_markers("one\nlet ok = n >= 7\nfinal\n")
+}
+
+test "source control history skips working tree discovery and rejects unknown actions before launch" {
+    provide { std.sys.Process.Test, std.sys.Env.Test, std.sys.MemFs } {
+        let git = if pulse_windows() { "C:/tools/git.exe" } else { "/usr/bin/git" }
+        let root = if pulse_windows() { "C:/fixture" } else { "/fixture" }
+        // The process double has no working tree and returns an empty log.
+        let history = git_operation(git, root, GitRequest { action: "history", path: "50" })
+        assert history.ok && history.history.is_empty()
+        assert git_operation(git, root, GitRequest { action: "--exec-path" }).output == "Unknown Git operation."
+        assert !git_invoke(git, root, [], false).ok
+    }
+}
+
+test "source control accepts literal branch names and rejects revision expressions" {
+    let report = GitReport { review: "review", local_branch: "main" }
+    for action in ["create", "switch"] {
+        for bad in ["HEAD", "-", "topic~2", "main^", "main@{1}", "topic..x", "main:base", "topic\nother", "foo/.bad", "topic.lock", "a\\b", "a b"] {
+            assert git_branch_args(report, GitRequest { action: action.clone(), path: bad.clone(), review: "review" }).is_empty()
+        }
+        let args = git_branch_args(report, GitRequest { action: action.clone(), path: "topic/雪-42", review: "review" })
+        assert args[args.len() - 1] == "topic/雪-42"
+    }
+}
+
+test "source control rejects stale confirmations and detached remote updates" {
+    let report = GitReport { review: "new", local_branch: "main" }
+    for action in ["push", "pull", "fetch", "switch", "create"] {
+        assert git_branch_args(report, GitRequest { action: action.clone(), path: "topic", review: "old" }).is_empty()
+    }
+    report.local_branch = ""
+    for action in ["push", "pull"] {
+        assert git_branch_args(report, GitRequest { action: action.clone(), review: "new" }).is_empty()
+    }
+}
+
+test "source control pins the exact branch when tags share its name and rejects non-head refs" {
+    assert git_local_branch("refs/heads/main\n") == "main"
+    assert git_local_branch("refs/heads/heads/main\r\n") == "heads/main"
+    assert git_local_branch("refs/tags/main\n").is_empty()
+    assert git_local_branch("refs/remotes/origin/main\n").is_empty()
+    assert git_local_branch("").is_empty()
+}
+
+test "source control preserves changes past the first page and uses one extra commit as a sentinel" {
+    let status = "## main\u{0}"
+    for i in 0..101 { status.push("?? item-$i\u{0}") }
+    let report = git_porcelain(status)
+    assert report.files.len() == 101 && report.files[100].path == "item-100"
+    let log = ""
+    for i in 0..51 { log.push("abc  Author\tCommit $i\n") }
+    git_history_page(mut report, log)
+    assert report.more && report.history.len() == 50 && report.history[49].title == "Commit 49"
+    let last = GitReport {}
+    git_history_page(mut last, "def  Author\tCommit 50")
+    assert !last.more && last.history.len() == 1 && last.history[0].title == "Commit 50"
+}
+
+test "source control consumes rename paths literally and rejects missing sources" {
+    let report = git_porcelain("## main\u{0}RM new -> name\u{0}## old\nname\u{0}?? extra\u{0}")
+    assert report.ok && report.files.len() == 2
+    assert report.files[0].original == "## old\nname" && report.files[0].path == "new -> name"
+    assert report.files[1].path == "extra"
+    assert !git_porcelain("## main\u{0}R  new\u{0}").ok
+    assert !git_porcelain("## main\u{0}R  new\u{0}\u{0}").ok
+}
+
+test "source control branch commands require a reviewed clean tree and pin remote refs" {
+    let report = GitReport { review: "token", local_branch: "topic/x" }
+    assert git_branch_args(report, GitRequest { action: "push" }).is_empty()
+    assert git_branch_args(report, GitRequest { action: "switch", path: "--discard-changes", review: "token" }).is_empty()
+    let push = git_branch_args(report, GitRequest { action: "push", review: "token" })
+    assert push[push.len() - 1] == "HEAD:refs/heads/topic/x"
+    let pull = git_branch_args(report, GitRequest { action: "pull", review: "token" })
+    assert pull.contains("--ff-only") && pull.contains("refs/heads/topic/x")
+    report.files.push(GitFile { path: "conflict", xy: "UU" })
+    assert git_branch_args(report, GitRequest { action: "pull", review: "token" }).is_empty()
+    assert git_branch_args(report, GitRequest { action: "switch", path: "main", review: "token" }).is_empty()
+}
+
+test "source control status keeps literal filenames and both status columns" {
+    let report = git_porcelain("## No commits yet on main\u{0}AM [雪] -> space.txt\u{0}?? -file.txt\u{0}")
+    assert report.ok && report.branch == "No commits yet on main"
+    assert report.files.len() == 2
+    assert report.files[0].xy == "AM" && report.files[0].path == "[雪] -> space.txt"
+    assert report.files[1].xy == "??" && report.files[1].path == "-file.txt"
+}
+
+test "clean source control status still identifies the branch" {
+    let report = git_porcelain("## main...origin/main [ahead 1]\u{0}")
+    assert report.ok && report.files.is_empty() && report.branch == "main...origin/main [ahead 1]"
+    assert !git_porcelain("malformed").ok
+}
+
+test "commit requires a matching reviewed working tree, branch, head and index" {
+    let token = "worktree\u{0}main\u{0}head-one\u{0}tree-one"
+    let report = GitReport { review: token.clone() }
+    assert git_commit_review(report, token).is_empty()
+    for stale in ["", "other\u{0}main\u{0}head-one\u{0}tree-one", "worktree\u{0}topic\u{0}head-one\u{0}tree-one", "worktree\u{0}main\u{0}head-two\u{0}tree-one", "worktree\u{0}main\u{0}head-one\u{0}tree-two"] {
+        assert !git_commit_review(report, stale).is_empty()
+    }
+    assert !git_commit_review(GitReport {}, "").is_empty()
+}

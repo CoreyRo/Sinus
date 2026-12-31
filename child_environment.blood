@@ -1,0 +1,11 @@
+namespace pulse
+
+// Compare keys without case so inherited settings cannot duplicate a Windows override.
+priv fn append_inherited_env(mut env: Vec<str>, blocked: Vec<str>, block_git: bool) needs { std.sys.Env } {
+    for (key, value) in std.sys.Env.vars() {
+        if key.is_empty() || key.contains("=") { continue }
+        let lower = std.text.ascii_lower_str(key)
+        if (block_git && lower.starts_with("git_")) || blocked.contains(lower) { continue }
+        env.push("${key}=${value}")
+    }
+}

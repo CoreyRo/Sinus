@@ -1,0 +1,24 @@
+namespace pulse
+
+test "worktree keys exclude paths and registration binds a branch to one checkout" {
+    assert valid_worktree_key("0735a4e2-429a-4bf2-a1bb-c905b1d41d11")
+    assert !valid_worktree_key("0735a4e2-429a-4bf2-a1bb-../5b1d41d11")
+    let records = "worktree D:/one\u{0}branch refs/heads/main\u{0}\u{0}worktree D:/two\u{0}branch refs/heads/pulse/topic\u{0}"
+    assert worktree_registration(records, "D:/two", "pulse/topic") == .Some("")
+    assert worktree_registration(records, "D:/one", "pulse/topic") != .Some("")
+}
+
+test "worktree siblings require a native absolute checkout below the filesystem root" {
+    assert worktree_root("/home/dev/My Project", false)
+    assert !worktree_root("/", false)
+    assert !worktree_root("D:/repo", false)
+    assert !worktree_root("relative/repo", false)
+    assert !worktree_root("/repo\nother", false)
+    assert worktree_root("D:/repo", true)
+    assert !worktree_root("D:/", true)
+    assert !worktree_root("//server/share", true)
+    assert worktree_root("//server/share/repo", true)
+    let records = "worktree /home/dev/My Project\u{0}branch refs/heads/pulse/topic\u{0}"
+    assert worktree_registration(records, "/home/dev/My Project", "pulse/topic") == .Some("")
+    assert worktree_registration(records, "/home/dev/my project", "pulse/topic") != .Some("")
+}

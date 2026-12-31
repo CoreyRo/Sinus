@@ -1,0 +1,150 @@
+namespace pulse
+
+test "source control follows a tracked path across review pages and pins the selected commit" {
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = State { path: "", git: "/usr/bin/git", history: History { rooms: [Room { id: 1, workspace: "/fixture" }] } }
+    s.source = GitState { root: "/fixture", report: GitReport { ok: true } }
+    git_action(mut s, .Follow("-new [1].txt"), jobs)
+    let first = jobs.try_recv()?
+    assert first.turn.prompt == "history" && first.turn.tree == "0" && first.turn.model == "-new [1].txt"
+    git_received(mut s, "/fixture", GitReport { ok: true, more: true })
+    git_action(mut s, .History(50), jobs)
+    let second = jobs.try_recv()?
+    assert second.turn.tree == "50" && second.turn.model == "-new [1].txt"
+    let oid = "d".repeat(40)
+    git_received(mut s, "/fixture", GitReport { ok: true, history: [GitHubRow { number: oid.clone(), title: "Rename" }] })
+    git_action(mut s, .Inspect("a".repeat(40)), jobs)
+    assert jobs.try_recv().is_err()
+    git_action(mut s, .Inspect(oid.clone()), jobs)
+    let preview = jobs.try_recv()?
+    assert preview.turn.prompt == "show" && preview.turn.tree == oid
+    git_received(mut s, "/fixture", GitReport { ok: true, output: "rename from old.txt" })
+    let offset = s.source.history_offset
+    git_action(mut s, .History(offset), jobs)
+    let returned = jobs.try_recv()?
+    assert returned.turn.tree == "50" && returned.turn.model == "-new [1].txt"
+}
+
+test "source control lists branch choices without switching until confirmed" {
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = State { path: "", git: "/usr/bin/git", history: History { rooms: [Room { id: 1, workspace: "/fixture" }] } }
+    s.source = GitState { root: "/fixture", operation: "branches", report: GitReport { ok: true, review: "state", local_branch: "main", branches: ["main","topic"] } }
+    git_action(mut s, .SelectBranch("unknown"), jobs)
+    git_action(mut s, .SelectBranch("main"), jobs)
+    assert s.source.pending.is_empty() && jobs.try_recv().is_err()
+    git_action(mut s, .SelectBranch("topic"), jobs)
+    assert s.source.pending == "switch" && s.source.target == "topic" && jobs.try_recv().is_err()
+    git_action(mut s, .Run, jobs)
+    let swap = jobs.try_recv()?
+    assert swap.turn.prompt == "switch" && swap.turn.tree == "topic" && swap.git_review == "state"
+}
+
+test "source control conflict navigation wraps and only the active reviewed path can stage" {
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = State { path: "", git: "/usr/bin/git", history: History { rooms: [Room { id: 1, workspace: "/fixture" }] } }
+    s.source = GitState { root: "/fixture", report: GitReport { ok: true, files: [
+        GitFile { path: "one", xy: "UU" }, GitFile { path: "normal", xy: " M" }, GitFile { path: "two", xy: "AA" }
+    ] } }
+    assert git_cycle_conflict(s.source.report, "one", true) == "two"
+    assert git_cycle_conflict(s.source.report, "one", false) == "two"
+    assert git_cycle_conflict(s.source.report, "two", true) == "one"
+    git_action(mut s, .Stage("one", false), jobs)
+    git_action(mut s, .Resolve("one"), jobs)
+    assert jobs.try_recv().is_err()
+    git_action(mut s, .Cycle(true), jobs)
+    let first = jobs.try_recv()?
+    assert first.turn.prompt == "conflict" && first.turn.tree == "one"
+    let preview = s.source.report.clone()
+    preview.output = "merged\n"
+    preview.resolution = "reviewed"
+    git_received(mut s, "/fixture", preview)
+    git_action(mut s, .Resolve("two"), jobs)
+    assert jobs.try_recv().is_err()
+    git_action(mut s, .Resolve("one"), jobs)
+    let stage = jobs.try_recv()?
+    assert stage.turn.prompt == "resolve" && stage.turn.tree == "one" && stage.git_review == "reviewed"
+}
+
+test "source control pages a large single line diff without dropping multibyte text" {
+    let data = ""
+    for i in 0..50000 { data.push("雪") }
+    let start: u64 = 0
+    let restored = ""
+    while start < data.len() {
+        let end = git_patch_end(data, start)
+        assert end > start && end - start <= 8192
+        restored.push(data[start..end])
+        start = end
+    }
+    assert restored == data && start > 131072
+}
+
+test "source control reviews remote operations before sending and suppresses repeats" {
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = State { path: "", git: "/usr/bin/git", history: History { rooms: [Room { id: 1, workspace: "/home/demo" }] } }
+    s.source = GitState { root: "/home/demo", report: GitReport { ok: true, review: "tree", local_branch: "main" } }
+    git_action(mut s, .Run, jobs)
+    git_action(mut s, .Prepare("push"), jobs)
+    assert jobs.try_recv().is_err() && s.source.pending == "push"
+    git_action(mut s, .Cancel, jobs)
+    git_action(mut s, .Run, jobs)
+    assert jobs.try_recv().is_err()
+    git_action(mut s, .Prepare("fetch"), jobs)
+    git_action(mut s, .Run, jobs)
+    git_action(mut s, .Run, jobs)
+    let job = jobs.try_recv()?
+    assert job.turn.prompt == "fetch" && job.git_review == "tree" && jobs.try_recv().is_err()
+}
+
+test "source control groups partial stages twice and keeps conflicts out of the commit count" {
+    let report = GitReport { ok: true, files: [
+        GitFile { path: "edited", xy: "MM" },
+        GitFile { path: "new", xy: "??" },
+        GitFile { path: "deleted", xy: "D " },
+        GitFile { path: "conflict", xy: "UU" },
+        GitFile { path: "both deleted", xy: "DD" },
+    ] }
+    assert git_count(report, true) == 2
+    assert git_count(report, false) == 2
+    assert !git_in_group("UU", false) && !git_in_group("DD", false)
+    assert git_in_group(" M", false) && !git_in_group(" M", true)
+}
+
+test "source control commits require review and discard stale confirmations after changing folders" {
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = State { path: "", git: "git.exe", history: History { rooms: [Room { id: 1, workspace: "C:\\demo" }] } }
+    s.source = GitState { root: "C:\\demo", report: GitReport { ok: true, review: "review-a", files: [GitFile { path: "file", xy: "A " }] } }
+    git_action(mut s, .Message("First version"), jobs)
+    git_action(mut s, .Commit, jobs)
+    assert jobs.try_recv().is_err()
+    git_action(mut s, .Review, jobs)
+    assert s.source.confirm && jobs.try_recv().is_err()
+    s.history.rooms[0].workspace = "C:\\other"
+    git_action(mut s, .Commit, jobs)
+    assert !s.source.confirm && jobs.try_recv().is_err()
+}
+
+test "source control sends a confirmed message once and releases the worker on success" {
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    let s = State { path: "", git: "/usr/bin/git", history: History { rooms: [Room { id: 1, workspace: "/home/dev/demo" }] } }
+    s.source = GitState { root: "/home/dev/demo", message: "Fix rendering", report: GitReport { ok: true,
+        files: [GitFile { path: "src/render.blood", xy: "M " }] } }
+    git_action(mut s, .Review, jobs)
+    assert !s.source.confirm && jobs.try_recv().is_err()
+    s.source.report.review = "branch-head-tree"
+    git_action(mut s, .Review, jobs)
+    git_action(mut s, .Commit, jobs)
+    git_action(mut s, .Commit, jobs)
+    let job = jobs.try_recv()?
+    assert job.turn.prompt == "commit" && job.turn.model == "Fix rendering"
+    assert job.git_review == "branch-head-tree" && job.turn.workspace == "/home/dev/demo"
+    assert jobs.try_recv().is_err() && s.scanning.contains("Source Control")
+    git_received(mut s, "/home/dev/demo", GitReport { ok: true })
+    assert s.source.message.is_empty() && s.scanning.is_empty()
+}

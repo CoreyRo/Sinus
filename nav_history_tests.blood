@@ -1,0 +1,89 @@
+namespace pulse
+
+test "navigation preserves forward visits on repeated panels and drops them after a new visit" {
+    let s = State { history: History {}, path: "" }
+    nav_record(mut s)
+    s.panel = "Help"
+    nav_record(mut s)
+    nav_go(mut s, false)
+    assert s.panel.is_empty() && !nav_can(s, false) && nav_can(s, true)
+    nav_record(mut s)
+    nav_go(mut s, true)
+    assert s.panel == "Help"
+    nav_go(mut s, false)
+    s.panel = "Preferences"
+    nav_record(mut s)
+    assert !nav_can(s, true)
+    nav_go(mut s, false)
+    assert s.panel.is_empty()
+}
+
+test "navigation follows stable room IDs and skips deleted conversations" {
+    let s = State { path: "", history: History { rooms: [Room { id: 8, draft: "keep" }, Room { id: 3 }, Room { id: 12 }] } }
+    nav_record(mut s)
+    s.current = 1
+    nav_record(mut s)
+    s.current = 2
+    nav_record(mut s)
+    let _ = (try s.history.rooms.remove(1)).ok()
+    s.current = 1
+    s.history.rooms[0].unread = true
+    nav_go(mut s, false)
+    assert s.current == 0 && s.history.rooms[0].draft == "keep" && !s.history.rooms[0].unread
+    nav_go(mut s, true)
+    assert s.current == 1 && s.history.rooms[s.current].id == 12
+}
+
+test "navigation retains dirty Serum buffers and skips visits to replaced editor roots" {
+    let b = source_buffer("/a/file", "original")
+    b.dirty = true
+    let s = State { path: "", history: History {}, studio: Studio { root: "/a", tabs: [move b] } }
+    nav_record(mut s)
+    s.studio.open = true
+    nav_record(mut s)
+    s.studio.discard = true
+    nav_go(mut s, false)
+    assert !s.studio.open && !s.studio.discard && s.studio.tabs[0].dirty
+    nav_go(mut s, true)
+    assert s.studio.open && s.studio.tabs[0].dirty
+    s.studio.open = false
+    nav_record(mut s)
+    s.studio.root = "/b"
+    s.studio.open = true
+    nav_record(mut s)
+    nav_go(mut s, false)
+    assert !s.studio.open && !nav_can(s, false) && s.studio.root == "/b"
+}
+
+test "navigation restores Extensions and Manage agents in both directions" {
+    let s = State { history: History {}, path: "" }
+    nav_record(mut s)
+    s.skills_open = true
+    nav_record(mut s)
+    s.skills_open = false
+    s.settings = true
+    nav_record(mut s)
+    nav_go(mut s, false)
+    assert s.skills_open && !s.settings
+    nav_go(mut s, false)
+    assert !s.skills_open && !s.settings
+    nav_go(mut s, true)
+    assert s.skills_open && !s.settings
+    nav_go(mut s, true)
+    assert !s.skills_open && s.settings
+}
+
+test "navigation clears stale repository results and pending confirmations" {
+    let s = State { path: "", history: History {}, panel: "GitHub" }
+    nav_record(mut s)
+    s.panel = "Import"
+    nav_record(mut s)
+    s.repo_root = "/previous"
+    s.repo = GitHubResult { status: "old" }
+    s.repo_detail = 2
+    s.import_confirm = "old command"
+    s.confirm = true
+    nav_go(mut s, false)
+    assert s.panel == "GitHub" && s.repo.status.is_empty() && s.repo_detail == 0
+    assert s.import_confirm.is_empty() && !s.confirm
+}

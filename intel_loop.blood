@@ -1,0 +1,167 @@
+namespace pulse
+
+pub struct LspRestart {
+    root: str = "", family: str = "", attempts: u64 = 0, remaining: u64 = 0, healthy_ticks: u64 = 0
+}
+
+priv fn intel_restart_ready(mut s: State) -> bool {
+    if s.intel.restart.attempts == 0 { return true }
+    if s.studio.active >= s.studio.tabs.len() || !s.studio.open || !s.history.preferences.language_services ||
+        s.studio.root != s.intel.restart.root || intel_family(s.studio.tabs[s.studio.active].path) != s.intel.restart.family ||
+        (!s.intel.auto && !s.intel.queued.is_empty()) {
+        s.intel.restart = LspRestart {}
+        return true
+    }
+    if s.intel.active {
+        s.intel.restart.healthy_ticks += 1
+        if s.intel.restart.healthy_ticks >= 300 { s.intel.restart = LspRestart {} }
+        return true
+    }
+    if s.intel.restart.attempts > 3 { return false }
+    if s.intel.restart.remaining > 0 { s.intel.restart.remaining -= 1; return false }
+    s.intel.refresh = true
+    true
+}
+
+priv fn intel_accept(mut s: State, reply: LspUpdate) needs { std.sys.Fs } {
+    if reply.session != s.intel.session || !s.intel.active { return }
+    if reply.action == "semanticTokens" { intel_accept_tokens(mut s, reply); return }
+    if reply.action == "disconnected" {
+        intel_clear_tokens(mut s.studio)
+        if s.intel.pending { intel_error(mut s, reply.text) }
+        intel_interrupt(mut s.intel)
+        s.intel.cancel = 0
+        s.studio.suggestions.clear()
+        if s.history.preferences.language_services {
+            let attempts = std.num.min(s.intel.restart.attempts+1, 4)
+            s.intel.restart = LspRestart { attempts, remaining: if attempts == 1 { 10 } else if attempts == 2 { 40 } else { 160 },
+                root: s.intel.root.clone(), family: s.intel.family.clone() }
+        }
+        s.intel.session += 1
+        s.intel.active = false
+        s.intel.opened.clear()
+        s.intel.actions.clear()
+        s.studio.diagnostics.clear()
+        s.intel.status = reply.text.clone()
+        return
+    }
+    if reply.action == "diagnostics" {
+        for doc in s.intel.opened {
+            if doc.file != reply.file || doc.version != reply.version { continue }
+            for tab in s.studio.tabs {
+                if tab.path == doc.file && buffer_text(tab) == doc.text {
+                    intel_diagnostics(mut s.studio, reply.raw)
+                    return
+                }
+            }
+        }
+        return
+    }
+    if reply.request == 0 && !reply.text.is_empty() {
+        // A rejected sync concerns one document. Only a disconnect ends the session.
+        for i in 0..s.intel.opened.len() {
+            if s.intel.opened[i].file == reply.file && s.intel.opened[i].version == reply.version {
+                let _ = (try s.intel.opened.remove(i)).ok()
+                clear_diagnostics(mut s.studio, reply.file)
+                break
+            }
+        }
+        if !s.intel.pending { s.intel.status = reply.text.clone() }
+        return
+    }
+    if !s.intel.pending || reply.request != s.intel.request || reply.file != s.intel.file { return }
+    if reply.version != 0 {
+        for doc in s.intel.opened {
+            if doc.file == reply.file && doc.version == reply.version { break }
+        } else { return }
+    }
+    s.intel.pending = false
+    if s.studio.active >= s.studio.tabs.len() { return }
+    let b = s.studio.tabs[s.studio.active]
+    if b.path != reply.file || buffer_text(b) != s.intel.original || lsp_buffer_offset(b) != s.intel.offset {
+        intel_error(mut s, "The source changed. Retry at the current cursor.")
+        return
+    }
+    if b.caret >= b.lines.len() { return }
+    let selection = b.lines[b.caret].selection
+    if s.intel.offset - selection.caret + selection.anchor != s.intel.anchor {
+        intel_error(mut s, "The selection changed. Retry the request.")
+        return
+    }
+    if !reply.text.is_empty() { intel_error(mut s, reply.text); return }
+    let raw = reply.raw
+    if (try std.json.Cursor.new(raw).field("error")).is_ok() { intel_error(mut s, lsp_result(raw, false)); return }
+    s.intel.status = ""
+    match reply.action {
+        "rename" => semantic_reply(mut s, raw)
+        "formatting" | "rangeFormatting" => {
+            let range: (u64, u64) = if reply.action == "rangeFormatting" { formatter_selection(b) } else { (0, 0) }
+            let (start, end) = range
+            let result = formatter_lsp(s.intel.original, raw, start, end)
+            s.studio.output = result.status.clone()
+            if result.ok && result.text != s.intel.original {
+                accept_edit(mut s.studio, reply.file, FileEdit { original: s.intel.original.clone(), content: result.text.clone() })
+                intel_changed(mut s, false, false)
+            }
+        }
+        "completion" => {
+            let choices = intel_completions(raw, s.intel.original, s.intel.offset, b.path)
+            if !choices.is_empty() && s.intel.anchor == s.intel.offset {
+                s.studio.suggestions = move choices
+                s.intel.completion = raw.clone()
+                s.studio.status = ""
+            } else if !s.intel.auto { s.studio.output = lsp_result(raw, false) }
+        }
+        "hover" => s.studio.output = lsp_result(raw, true)
+        "signature" => {
+            let label = intel_signature(raw)
+            if s.intel.auto || s.intel.argument == "completion" { s.studio.status = label.clone() }
+            else { s.intel.status = if label.is_empty() { "No signature at the caret." } else { label.clone() } }
+        }
+        "outlinePreview" => {
+            let .Ok(edit) = try std.json.Cursor.new(raw).field("result") else { return }
+            let .Ok(bytes) = try edit.raw() else { return }
+            let .Ok(value) = try std.text.from_utf8_slice(bytes) else { return }
+            let docs = s.intel.action_docs ?? s.intel.opened.clone()
+            semantic_workspace(mut s, value, docs, "Move function body out of line")
+        }
+        "resolveAction" => {
+            let title = vscode_field(std.json.Cursor.new(s.intel.argument), "title").trim()
+            let .Some(item) = intel_resolved_action(raw, title) else {
+                intel_error(mut s, "The resolved action has no supported command-free edit.")
+                return
+            }
+            let docs = s.intel.action_docs ?? s.intel.opened.clone()
+            semantic_workspace(mut s, item.edit, docs, item.title)
+        }
+        "codeAction" | "organizeImports" => {
+            let range = intel_selection(s.intel.original, s.intel.offset, s.intel.anchor)
+            s.intel.actions = intel_actions(raw, reply.resolve, s.intel.file, range)
+            if s.intel.actions.is_empty() { s.intel.status = "No direct edits available for this selection." }
+        }
+        _ => {
+            s.intel.locations = intel_locations(raw, s.intel.file)
+            if s.intel.locations.is_empty() { s.intel.status = "No matching locations." }
+        }
+    }
+}
+
+priv fn intel_tick(mut s: State, commands: std.sync.Channel<LspCommand>, replies: std.sync.Channel<LspUpdate>) needs { std.sys.Fs } {
+    if s.intel.cancel != 0 {
+        if commands.try_send(LspCommand { session: s.intel.session, request: s.intel.cancel, action: "cancel" }).is_ok() { s.intel.cancel = 0 }
+    }
+    let ready = intel_restart_ready(mut s)
+    if s.intel.delay > 0 { s.intel.delay -= 1 }
+    else if ready && s.intel.cancel == 0 && (s.intel.refresh || !s.intel.queued.is_empty()) { intel_send(mut s, commands) }
+    for _ in 0..32 {
+        let .Ok(reply) = replies.try_recv() else { break }
+        intel_accept(mut s, reply)
+    }
+    if s.intel.pending {
+        s.intel.ticks += 1
+        if s.intel.ticks >= 300 {
+            s.intel.cancel = s.intel.request
+            intel_error(mut s, "Language server timed out. Retry the request.")
+        }
+    }
+}

@@ -1,0 +1,130 @@
+namespace pulse
+
+test "preferences load missing fields and round trip local choices" {
+    let p = std.json.decode<Preferences>("{\"font_size\":18,\"tips\":false}")?
+    assert p.font_size == 18 && !p.tips
+    assert !p.language_services
+    assert p.confirm_delete && p.shell == "Auto" && p.tab_size == 0
+    set_preference(mut p, .Shell("PowerShell"))
+    set_preference(mut p, .TabSize(4))
+    set_preference(mut p, .Window(1440, 900))
+    set_preference(mut p, .Delay(300))
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    assert restored.shell == "PowerShell" && restored.tab_size == 4
+    assert restored.width == 1440 && restored.height == 900
+    assert restored.delay == 300 && !restored.tips
+    assert !restored.language_services
+    set_preference(mut restored, .Reset)
+    assert !restored.language_services
+}
+
+test "preferences migrate worker limit and remember tabs and custom window sizes" {
+    let p = std.json.decode<Preferences>(r#"{"width":1234,"height":765,"font_size":17}"#)?
+    assert p.max_workers == 3
+    set_preference(mut p, .MaxWorkers(2))
+    set_preference(mut p, .TabSize(1))
+    set_preference(mut p, .Window(1386, 832))
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    sanitize_preferences(mut restored)
+    assert restored.width == 1386 && restored.height == 832
+    assert restored.max_workers == 2 && restored.tab_size == 1
+    set_preference(mut restored, .ResetLayout)
+    assert restored.max_workers == 2 && restored.width == 1386 && restored.tab_size == 1
+    set_preference(mut restored, .Reset)
+    assert restored.width == 1100 && restored.height == 740
+    assert restored.max_workers == 3 && restored.tab_size == 0
+}
+
+test "preferences bound agent concurrency on load and update" {
+    let p = std.json.decode<Preferences>(r#"{"max_workers":0}"#)?
+    sanitize_preferences(mut p)
+    assert p.max_workers == 1
+    set_preference(mut p, .MaxWorkers(std.u64.MAX))
+    assert p.max_workers == 3
+    set_preference(mut p, .MaxWorkers(1))
+    assert p.max_workers == 1
+}
+
+test "local language servers require opt-in independently of automatic suggestions" {
+    let p = std.json.decode<Preferences>(r#"{"auto_indent":false}"#)?
+    assert !p.language_services && p.auto_suggest
+    set_preference(mut p, .LanguageServices)
+    assert p.language_services && p.auto_suggest
+    set_preference(mut p, .AutoSuggest)
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    assert restored.language_services && !restored.auto_suggest
+    set_preference(mut restored, .Reset)
+    assert !restored.language_services && restored.auto_suggest
+}
+
+test "programming ligatures default on and remember an explicit opt-out" {
+    let p = std.json.decode<Preferences>("{}")?
+    assert p.ligatures
+    set_preference(mut p, .Ligatures)
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    assert !restored.ligatures
+    set_preference(mut restored, .Reset)
+    assert restored.ligatures
+}
+
+test "Serum dock and pop-out choices persist and reset independently" {
+    let p = std.json.decode<Preferences>(r#"{"font_size":18,"sidebar":false,"chat":false}"#)?
+    assert !p.sidebar_right && !p.terminal_top
+    assert !p.sidebar_popout && !p.chat_popout && !p.terminal_popout
+    set_preference(mut p, .SidebarRight)
+    set_preference(mut p, .TerminalTop)
+    set_preference(mut p, .SidebarPopout)
+    set_preference(mut p, .ChatPopout)
+    set_preference(mut p, .TerminalPopout)
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    assert restored.sidebar && restored.chat
+    assert restored.sidebar_right && restored.terminal_top
+    assert restored.sidebar_popout && restored.chat_popout && restored.terminal_popout
+    set_preference(mut restored, .Sidebar)
+    set_preference(mut restored, .Chat)
+    set_preference(mut restored, .ResetLayout)
+    assert restored.sidebar && restored.chat
+    assert !restored.sidebar_right && !restored.terminal_top
+    assert !restored.sidebar_popout && !restored.chat_popout && !restored.terminal_popout
+    assert restored.font_size == 18
+}
+
+test "preferences keep custom window dimensions within the supported range" {
+    let p = Preferences {}
+    let (width, height) = current_window_size(1379.6, 857.1)
+    set_preference(mut p, .Window(width, height))
+    assert p.width == 1380 && p.height == 857
+    let (wide, short) = current_window_size(3840.0, 489.0)
+    assert wide == 2560 && short == 640
+    let (narrow, tall) = current_window_size(780.0, 2160.0)
+    assert narrow == 960 && tall == 1600
+}
+
+test "preferences constrain persisted values before display and after changes" {
+    let p = Preferences { width: 0, height: 9999, tab_size: 3, font_size: 100, delay: std.u64.MAX, shell: "invalid" }
+    sanitize_preferences(mut p)
+    assert p.width == 960 && p.height == 1600
+    assert p.tab_size == 0 && p.font_size == 24
+    assert p.delay == 2000 && p.shell == "Auto"
+    set_preference(mut p, .FontSize(0))
+    set_preference(mut p, .Window(9999, 0))
+    set_preference(mut p, .Delay(0))
+    assert p.font_size == 10 && p.width == 2560 && p.height == 640
+    assert p.delay == 0
+}
+
+test "preferences restore defaults across Sinus and Serum" {
+    let p = Preferences { always_on_top: true }
+    set_preference(mut p, .Numbers)
+    set_preference(mut p, .Highlight)
+    set_preference(mut p, .AutoIndent)
+    set_preference(mut p, .Chat)
+    set_preference(mut p, .Sidebar)
+    set_preference(mut p, .Tips)
+    set_preference(mut p, .ConfirmDelete)
+    set_preference(mut p, .Compact)
+    assert !p.numbers && !p.highlight && !p.auto_indent && !p.chat
+    assert !p.sidebar && !p.tips && !p.confirm_delete && p.compact
+    set_preference(mut p, .Reset)
+    assert std.json.encode(p) == std.json.encode(Preferences {})
+}

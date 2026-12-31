@@ -1,0 +1,52 @@
+namespace pulse
+
+priv struct AgentDrop {
+    light: u32, shade: u32, lean: f32, glint: f32
+}
+
+priv fn agent_drop(id: str) -> AgentDrop {
+    let seed = std.hash.fnv1a(std.bytes.of_str(id).view_of())
+    let palette = match id {
+        "Codex" => 0u64
+        "Claude" => 1u64
+        "Grok" => 2u64
+        "Sinus" | "Project" | "Blood setup" | "Extensions" => 3u64
+        _ => seed % 6
+    }
+    let (light, shade): (u32, u32) = match palette {
+        0 => (0x63f4d4, 0x15af9c)
+        1 => (0xffbf80, 0xff6345)
+        2 => (0xa2ceff, 0x5488ec)
+        3 => (0xff7683, 0xf53252)
+        4 => (0xd9a8ff, 0xa06bfa)
+        _ => (0xffde83, 0xf4a12c)
+    }
+    AgentDrop { light, shade, lean: ((seed / 13) % 9).to_f32() - 4.0, glint: ((seed / 127) % 4).to_f32() * 0.6 }
+}
+
+// A small triangle fan keeps the silhouette and its gradient independent of icon fonts and DPI.
+priv fn paint_agent_drop(mut ctx: ui.canvas.Ctx, drop: AgentDrop, size: f32) {
+    let scale = size / 24.0
+    let tip = 12.0 + drop.lean
+    let center = ui.canvas.Pt.new(11.5 * scale, 14.0 * scale)
+    let rim: [(f32, f32); 14] = [(tip, 1.4), (tip + 1.8, 5.8), (17.4, 10.0), (19.1, 13.1),
+        (19.5, 16.1), (18.6, 18.8), (16.6, 20.8), (13.8, 22.0), (10.6, 22.1), (7.6, 21.2),
+        (5.4, 19.1), (4.5, 16.2), (5.0, 13.1), (8.2, 8.5)]
+    for n in 0..rim.len() {
+        let (x, y) = rim[n]
+        let (next_x, next_y) = rim[(n + 1) % rim.len()]
+        ctx.tri(center, ui.canvas.Pt.new(x * scale, y * scale), ui.canvas.Pt.new(next_x * scale, next_y * scale),
+            ink(drop.light), ink(mix(drop.light, drop.shade, y / 24.0)), ink(mix(drop.light, drop.shade, next_y / 24.0)), 0)
+    }
+    let glint = ui.canvas.StrokeStyle { width: 1.7 * scale, ink: ink(0xfff5f5) }
+    ctx.quad_bezier(ui.canvas.Pt.new((10.5 + drop.glint) * scale, 8.6 * scale),
+        ui.canvas.Pt.new(8.7 * scale, 11.0 * scale), ui.canvas.Pt.new(8.1 * scale, 13.0 * scale), glint)
+    let x = if drop.lean > 0.0 { 2.8 } else { 21.3 }
+    ctx.tri_solid(ui.canvas.Pt.new(x * scale, 5.0 * scale), ui.canvas.Pt.new((x + 1.3) * scale, 8.4 * scale),
+        ui.canvas.Pt.new((x - 1.3) * scale, 8.0 * scale), ink(drop.light), 0)
+}
+
+priv fn agent_avatar(mut v: ui.View<Event>, key: str, id: str, size: f32) {
+    let drop = agent_drop(id)
+    v.canvas(key, ui.Size { w: size, h: size }) { mut ctx, _ => paint_agent_drop(mut ctx, drop, size) }
+}

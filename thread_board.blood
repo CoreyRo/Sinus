@@ -1,0 +1,276 @@
+namespace pulse
+
+pub struct ThreadBoard {
+    query: str = "", collapsed: Vec<str> = []
+    actions: u64 = 0, renaming: bool = false, name: str = ""
+}
+priv enum ThreadAction {
+    Search(str), Collapse(str), Pin(u64), NeedsReply(u64),
+    Actions(u64), Rename(u64), Name(str), SaveName(u64), Fork(u64), Archive(u64), Restore(u64)
+}
+
+priv fn thread_archive_block(s: State, room: Room) -> str {
+    if s.pending.contains(room.id) || !room.waiting.is_empty() { return "Wait for agents to finish" }
+    for item in s.history.schedule.entries {
+        if item.room == room.id && (item.status == "Scheduled" || item.status.starts_with("Paused")) {
+            return "Remove scheduled prompts first"
+        }
+    }
+    ""
+}
+
+// Side chats share the project and agent settings. Only an explicit fork copies private context.
+priv fn related_room(history: History, index: u64) -> Option<Room> needs { std.sys.Random } {
+    let id = history.next
+    while activity_room(history, id).is_some() || id == 0 { id += 1 }
+    let source = history.rooms[index]
+    let child = Room { id, target: source.target.clone(), tree_base: source.tree_base.clone(), workspace: source.workspace.clone(),
+        skill: if source.local_skill.path.is_empty() { source.skill.clone() } else { "" },
+        blood_enabled: source.blood_enabled, enabled: source.enabled.clone(),
+        model: source.model.clone(), choices: source.choices.clone() }
+    if !source.tree.is_empty() {
+        let .Ok(uuid) = try std.Uuid.v4() else { return .None }
+        child.tree = uuid.text()
+        for room in history.rooms { if room.tree == child.tree { return .None } }
+    }
+    .Some(move child)
+}
+
+priv fn fork_thread(mut s: State, index: u64) needs { std.sys.Random } {
+    let .Some(child) = related_room(s.history, index) else { s.warning = "Could not allocate a fresh worktree ID."; return }
+    let source = s.history.rooms[index]
+    child.parent_id = source.id
+    child.title = "Fork · ${source.title}"
+    child.context = source.context.clone()
+    child.context.linked_root = ""
+    child.log = source.log.clone()
+    for entry in mut child.log { entry.session = "" }
+    s.history.next = child.id + 1
+    s.history.rooms.push(move child)
+    s.current = s.history.rooms.len() - 1
+    s.panel = ""
+    s.side.expanded = false
+    s.studio.open = false
+    s.settings = false
+    s.skills_open = false
+    s.picker = ""
+}
+
+priv fn board_update(mut s: State, move action: ThreadAction) needs { std.sys.Random } {
+    match move action {
+        .Search(value) => { s.board.query = move value }
+        .Collapse(name) => {
+            for i in 0..s.board.collapsed.len() {
+                if s.board.collapsed[i] == name {
+                    let _ = s.board.collapsed.remove(i) ?? ""
+                    return
+                }
+            }
+            s.board.collapsed.push(move name)
+        }
+        .Actions(id) => {
+            s.board.actions = if s.board.actions == id { 0 } else { id }
+            s.board.renaming = false
+        }
+        .Rename(id) => {
+            let .Some(i) = activity_room(s.history, id) else { return }
+            s.board.actions = id
+            s.board.renaming = true
+            s.board.name = s.history.rooms[i].title.clone()
+        }
+        .Name(value) => { s.board.name = move value }
+        .SaveName(id) => {
+            if !s.board.renaming || s.board.actions != id || s.board.name.trim().is_empty() { return }
+            let .Some(i) = activity_room(s.history, id) else { return }
+            s.history.rooms[i].title = s.board.name.trim()
+            s.board.renaming = false
+            s.board.actions = 0
+        }
+        .Fork(id) => {
+            let .Some(i) = activity_room(s.history, id) else { return }
+            fork_thread(mut s, i)
+            s.board.actions = 0
+        }
+        .Archive(id) => {
+            let .Some(i) = activity_room(s.history, id) else { return }
+            if !thread_archive_block(s, s.history.rooms[i]).is_empty() { return }
+            s.history.rooms[i].archived = true
+            s.board.actions = 0
+        }
+        .Restore(id) => {
+            let .Some(i) = activity_room(s.history, id) else { return }
+            s.history.rooms[i].archived = false
+            s.board.actions = 0
+        }
+        .Pin(id) => {
+            for room in mut s.history.rooms {
+                if room.id == id { room.pinned = !room.pinned; return }
+            }
+        }
+        .NeedsReply(id) => {
+            for room in mut s.history.rooms {
+                if room.id == id { room.needs_reply = !room.needs_reply; return }
+            }
+        }
+    }
+}
+
+priv fn thread_status(room: Room, pending: Vec<u64>) -> str {
+    if pending.contains(room.id) || !room.waiting.is_empty() { return "Active" }
+    if room.needs_reply { return "Waiting on you" }
+    "Idle"
+}
+
+priv fn thread_matches(room: Room, query: str) -> bool {
+    let needle = std.text.ascii_lower_str(query.trim())
+    if needle.is_empty() || std.text.ascii_lower_str(room.title).contains(needle) ||
+        std.text.ascii_lower_str(room.workspace).contains(needle) { return true }
+    for item in room.log {
+        if std.text.ascii_lower_str(item.text).contains(needle) { return true }
+    }
+    false
+}
+
+priv fn thread_indices(s: State, group: str, query: str) -> Vec<u64> {
+    let matches: Vec<u64> = []
+    for off in 0..s.history.rooms.len() {
+        let i = s.history.rooms.len() - 1 - off
+        let room = s.history.rooms[i]
+        let section = if room.archived { "Archived" } else if room.pinned { "Pinned" } else { thread_status(room, s.pending) }
+        if section != group { continue }
+        if thread_matches(room, query) { matches.push(i) }
+    }
+    matches
+}
+
+priv struct ThreadPull { number: str, url: str }
+
+priv fn thread_pull_links(text: str, mut links: Vec<ThreadPull>) {
+    let prefix = "https://github.com/"
+    let pos: u64 = 0
+    while pos < text.len() {
+        let .Ok(start) = try text.find_from(prefix, pos) else { break }
+        pos = start + prefix.len()
+        for _part in 0..2 {
+            let first = pos
+            while pos < text.len() {
+                let ch = text.byte(pos)
+                if !(ch >= 65 && ch <= 90 || ch >= 97 && ch <= 122 || ch >= 48 && ch <= 57 ||
+                    ch == 45 || ch == 46 || ch == 95) { break }
+                pos += 1
+            }
+            if pos == first || pos >= text.len() || text.byte(pos) != 47 { break }
+            pos += 1
+            if _part == 1 && text[pos..text.len()].starts_with("pull/") {
+                pos += 5
+                let digits = pos
+                while pos < text.len() && text.byte(pos) >= 48 && text.byte(pos) <= 57 { pos += 1 }
+                if pos > digits {
+                    let url = text[start..pos]
+                    let already = for link in links { if link.url == url { break true } } else { false }
+                    if !already { links.push(ThreadPull { number: text[digits..pos].clone(), url: url.clone() }) }
+                }
+            }
+        }
+    }
+}
+
+priv fn thread_preview(room: Room) -> str {
+    if room.log.is_empty() {
+        if room.draft.trim().is_empty() { return "No messages yet" }
+        return "Draft · ${outline_preview(room.draft.replace("\n", " "), "")}"
+    }
+    let last = room.log[room.log.len() - 1]
+    "${last.author} · ${outline_preview(last.text.replace("\r", " ").replace("\n", " "), "")}"
+}
+
+priv fn thread_row(pa: Palette, s: State, index: u64, mut v: ui.View<Event>) {
+    let room = s.history.rooms[index]
+    let status = thread_status(room, s.pending)
+    let tone = if status == "Active" { pa.green } else if status == "Waiting on you" { pa.orange } else { pa.muted }
+    let card = v.style(ui.Style { bg: .Some(ink(pa.surface)), radius: 7.0, border: .Some(ink(pa.line)), border_w: 1.0 })
+    v.row("thread-${room.id}", ui.Box { style: card, align: .Center, gap: 6.0, pad: ui.Insets.xy(10.0, 6.0) }) { mut v =>
+        let dot = panel(pa, mut v, tone, 4.0)
+        v.col("status", ui.Box { style: dot, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } }) { mut _v => () }
+        v.col("conversation", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
+            caption(pa, mut v, "title", room.title, 15.0, if room.unread { pa.accent } else { pa.title })
+            caption(pa, mut v, "preview", thread_preview(room), 12.0, pa.muted)
+        }
+        v.on_click(.Open(index))
+        v.describe_click_label("Open ${room.title}, $status")
+        let links: Vec<ThreadPull> = []
+        thread_pull_links(room.title, mut links)
+        for item in room.log { thread_pull_links(item.text, mut links) }
+        if !links.is_empty() {
+            v.col("pulls", ui.Box { w: .Hug, gap: 2.0 }) { mut v =>
+                for i in 0..links.len() {
+                    let link = links[i]
+                    let style = v.style(ui.Style { color: .Some(ink(pa.blue)), font: ui.Font.sized(12.0, pa.face),
+                        pad: ui.Insets.xy(4.0, 3.0), hover_bg: .Some(ink(pa.hover)), radius: 4.0 })
+                    v.button_box("pull-$i", "#${link.number}", .Hug, .Hug, style, .WebLink(link.url.clone()))
+                    hover_help(mut v, link.url, false)
+                }
+            }
+        }
+        action_icon(pa, mut v, "pin", "★", if room.pinned { "Unpin thread" } else { "Pin thread" }, room.pinned, .Board(.Pin(room.id)))
+        action_icon(pa, mut v, "reply", "\u{e76c}", if room.needs_reply { "Clear needs reply" } else { "Mark as needing your reply" }, room.needs_reply, .Board(.NeedsReply(room.id)))
+        action_icon(pa, mut v, "more", "\u{e712}", "Thread actions", s.board.actions == room.id, .Board(.Actions(room.id)))
+    }
+    if s.board.actions != room.id { return }
+    let id = room.id
+    v.row("actions-$id", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+        if s.board.renaming {
+            let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+                radius: 6.0, pad: ui.Insets.xy(8.0, 5.0), font: ui.Font.sized(14.0, pa.face) })
+            v.col("title-edit", ui.Box { w: .Fill }) { mut v =>
+                v.field("name-$id", "Thread name", s.board.name, ui.FieldSpec { style, h: .Fixed { pt: 32.0 } },
+                    { move value => Event.Board(.Name(move value)) })
+                v.on_key(.Enter, ui.Mods {}, .Board(.SaveName(id)))
+                v.on_key(.Escape, ui.Mods {}, .Board(.Actions(id)))
+            }
+            button(pa, mut v, "save-name", "Save", pa.selected, pa.title, .Board(.SaveName(id)))
+            button(pa, mut v, "cancel-name", "Cancel", pa.control, pa.text, .Board(.Actions(id)))
+        } else {
+            button(pa, mut v, "rename", "Rename", pa.control, pa.text, .Board(.Rename(id)))
+            button(pa, mut v, "fork", "Fork", pa.control, pa.text, .Board(.Fork(id)))
+            if room.parent_id != 0 {
+                let parent = activity_room(s.history, room.parent_id)
+                if parent is .Some(i) {
+                    button(pa, mut v, "parent", "Parent", pa.control, pa.accent, .Open(i))
+                }
+            }
+            let reason = thread_archive_block(s, room)
+            if room.archived {
+                button(pa, mut v, "restore", "Restore", pa.control, pa.accent, .Board(.Restore(id)))
+            } else if reason.is_empty() {
+                button(pa, mut v, "archive", "Archive", pa.control, pa.text, .Board(.Archive(id)))
+            } else {
+                caption(pa, mut v, "blocked", reason, 12.0, pa.muted)
+            }
+        }
+    }
+}
+
+priv fn thread_board(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let search = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 7.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
+    v.col("thread-board", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
+        v.field("search-threads", "Search threads", s.board.query, ui.FieldSpec { style: search, h: .Fixed { pt: 34.0 } },
+            { move value => Event.Board(.Search(move value)) })
+        let query = s.board.query.trim()
+        v.scroll("thread-groups", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+            let total: u64 = 0
+            for group in ["Pinned", "Active", "Waiting on you", "Idle", "Archived"] {
+                let members = thread_indices(s, group, query)
+                total += members.len()
+                let closed = s.board.collapsed.contains(group)
+                let arrow = if closed { "▸" } else { "▾" }
+                let header = v.style(ui.Style { font: ui.Font.sized(13.0, pa.face), color: .Some(ink(pa.text)),
+                    pad: ui.Insets.xy(3.0, 4.0), hover_bg: .Some(ink(pa.hover)), radius: 4.0 })
+                v.button_box("group-$group", "$arrow   $group   ${members.len()}", .Fill, .Fixed { pt: 28.0 }, header, .Board(.Collapse(group.clone())))
+                if !closed { for i in members { thread_row(pa, s, i, mut v) } }
+            }
+            if total == 0 && !query.is_empty() { caption(pa, mut v, "empty", "No matching threads", 14.0, pa.muted) }
+        }
+    }
+}

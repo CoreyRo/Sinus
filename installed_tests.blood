@@ -1,0 +1,49 @@
+namespace pulse
+
+test "installed catalog uses identifiers only and ignores malformed or missing profiles" {
+    provide { std.sys.MemFs } {
+        assert installed_extensions("").is_empty()
+        assert installed_extensions("home").is_empty()
+        std.sys.Fs.make_dir_all("home/.codex/skills/review")?
+        std.sys.Fs.make_dir_all("home/.codex/skills/empty")?
+        std.sys.Fs.write_atomic("home/.codex/skills/review/SKILL.md", "private")?
+        std.sys.Fs.write_atomic("home/.codex/config.toml", "[plugins.\"designer@private\"]\nenabled = true\n[mcp_servers.docs]\ncommand = 'private'\n[mcp_servers.docs.env]\nTOKEN = 'private'")?
+        std.sys.Fs.make_dir_all("home/.claude/plugins")?
+        std.sys.Fs.write_atomic("home/.claude/plugins/installed_plugins.json", "{\"plugins\":{\"notes@private\":[{\"installPath\":\"private\"}]}}")?
+        std.sys.Fs.write_atomic("home/.claude.json", "{invalid")?
+        std.sys.Fs.make_dir_all("home/.cursor")?
+        std.sys.Fs.write_atomic("home/.cursor/mcp.json", "{\"mcpServers\":{\"calendar\":{\"url\":\"private\"},\"C:/private\":{\"command\":\"private\"}}}")?
+        let items = installed_extensions("home")
+        assert items.len() == 5
+        assert items[0].name == "review" && items[0].kind == "Skills"
+        assert items[1].name == "designer" && items[1].agent == "Codex"
+        assert items[2].name == "docs" && items[2].kind == "Connectors"
+        assert items[3].name == "notes" && items[3].agent == "Claude"
+        assert items[4].name == "calendar" && items[4].agent == "Cursor"
+        for item in items {
+            assert item.installed && item.description.is_empty() && item.url.is_empty()
+        }
+    }
+}
+
+test "installed catalog finds local plugin entry points and deduplicates versions" {
+    provide { std.sys.MemFs } {
+        for revision in ["one", "two"] {
+            let folder = "home/.cursor/plugins/cache/public/mail/$revision/.cursor-plugin"
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write_atomic(std.path.join(folder, "plugin.json"), "{}")?
+        }
+        std.sys.Fs.make_dir_all("home/.config/opencode/plugins")?
+        std.sys.Fs.write_atomic("home/.config/opencode/plugins/check.ts", "private")?
+        std.sys.Fs.make_dir_all("home/.pi/agent/extensions/example")?
+        std.sys.Fs.write_atomic("home/.pi/agent/extensions/example/index.ts", "private")?
+        std.sys.Fs.make_dir_all("home/.grok/skills/planning")?
+        std.sys.Fs.write_atomic("home/.grok/skills/planning/SKILL.md", "private")?
+        let items = installed_extensions("home")
+        assert items.len() == 4
+        assert items[0].agent == "Grok" && items[0].name == "planning"
+        assert items[1].agent == "Cursor" && items[1].name == "mail"
+        assert items[2].agent == "OpenCode" && items[2].name == "check"
+        assert items[3].agent == "Pi" && items[3].name == "example"
+    }
+}

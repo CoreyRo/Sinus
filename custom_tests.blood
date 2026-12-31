@@ -1,0 +1,102 @@
+namespace pulse
+
+test "manual harnesses cannot shadow interactive or local agents even with different casing" {
+    let history = History {}
+    let warning = ""
+    let binary = if pulse_windows() { "C:/Tools/Test.exe" } else { "/opt/test" }
+    for name in ["ARTERY", "ollAMA", "Pi", "yOu", "ALL agents"] {
+        let raw = "[{\"name\":\"$name\",\"executable\":\"$binary\",\"args\":[\"{prompt}\"]}]"
+        assert parse_harnesses(raw, mut warning, mut history).is_empty()
+    }
+    assert harness_name("Aorta review") && harness_name("Ollama-helper")
+}
+
+test "custom configuration validates names, explicit executables and unique substitutions" {
+    let history = History {}
+    let warning = ""
+    let binary = if pulse_windows() { "C:/Tools/Test.exe" } else { "/opt/my tools/test" }
+    let entries = parse_harnesses("[{\"name\":\"A_1\",\"executable\":\"${binary}\",\"args\":[\"--text={prompt}\"]},{\"name\":\"a_1\",\"executable\":\"${binary}\",\"args\":[\"{prompt}\"]},{\"name\":\"Twice\",\"executable\":\"${binary}\",\"args\":[\"{prompt}{prompt}\"]}] ", mut warning, mut history)
+    assert entries.len() == 1 && entries[0].name == "A_1"
+    assert warning.contains("Skipped 2 of 3")
+    assert !harness_name("cOdEx") && !harness_name("All agents") && !harness_name("x/y")
+    assert harness_executable("d:\\Program Files\\agent.EXE", true)
+    assert !harness_executable("agent.exe", true) && !harness_executable("C:tool.exe", true)
+    assert !harness_executable("D:/tool.cmd", true) && !harness_executable("C:/Bin/PWSH.EXE", true)
+    assert parse_harnesses("invalid", mut warning, mut history).is_empty()
+    let turn = Turn { agent: "A_1", prompt: "-x & hello {prompt}", session: "", workspace: "D:/my project" }
+    let cmd = custom_command(entries[0], turn)
+    assert cmd.args.len() == 1 && cmd.args[0] == "--text=-x & hello {prompt}"
+    assert cmd.program == binary && cmd.cwd == turn.workspace && cmd.timeout_ns == 300000000000
+}
+
+test "manual harness reporting keeps valid peers without displaying configuration arguments" {
+    provide { std.sys.MemFs } {
+        let path = "/harnesses.json"
+        let history = History {}
+        let warning = "Previous"
+        assert load_harnesses(path, mut warning, mut history).is_empty() && warning.is_empty()
+        let binary = if pulse_windows() { "C:/Tools/Agent.exe" } else { "/opt/agent" }
+        let valid = "{\"name\":\"Review\",\"executable\":\"$binary\",\"args\":[\"{prompt}\"]}"
+        std.sys.Fs.write_atomic(path, "[{\"args\":[\"fixture-private\"]},$valid]")?
+        let accepted = load_harnesses(path, mut warning, mut history)
+        assert accepted.len() == 1 && accepted[0].name == "Review"
+        assert warning.contains("Skipped 1 of 2") && !warning.contains("fixture-private")
+        std.sys.Fs.write_atomic(path, "[$valid] trailing")?
+        assert load_harnesses(path, mut warning, mut history).is_empty() && warning.contains("JSON array")
+        std.sys.Fs.write_atomic(path, "[$valid]")?
+        assert load_harnesses(path, mut warning, mut history).len() == 1 && warning.is_empty()
+    }
+}
+
+test "Linux harnesses require absolute paths and reject shell commands" {
+    assert harness_executable("/opt/my cli/agent", false)
+    for path in ["agent", "./agent", "/opt/agent/", "/bin/bash", "/usr/bin/pwsh", "/opt/tool\nname", "C:/bin/agent.exe"] {
+        assert !harness_executable(path, false)
+    }
+}
+
+test "custom harness readiness refuses invalid commands unsupported operations and oversized replay before invoking" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-harness-ready")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let adapter = Harness { name: "Fixture", executable: node.clone(), args: ["-e", "require('fs').writeFileSync('invoked','yes')", "--", "{prompt}"] }
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let limits = AccountQuota {}
+        for index in 0..6 {
+            let h = adapter.clone()
+            let t = Turn { agent: "Fixture", workspace: temp.path().clone(), prompt: "private prompt", session: "" }
+            let expected = match index {
+                0 => { h.args = ["private-argument"]; "Invalid custom command" }
+                1 => { h.executable = temp.join("missing.exe")?; "executable unavailable" }
+                2 => { t.review_png = [1]; "text only" }
+                3 => { t.model = "fixture-model"; "model or effort" }
+                4 => { t.prompt = "private\u{0}prompt"; "NUL character" }
+                _ => { t.prompt = "Previous conversation:\n"; t.prompt.push("x".repeat(131073)); "expanded custom command is too large" }
+            }
+            t.custom = .Some(move h)
+            let result = respond(t, mut limits, 1, 1, stops, replies)
+            assert result.failed && result.text.contains(expected)
+            assert !result.text.contains("private")
+        }
+        assert !(std.sys.Fs.exists(temp.join("invoked")?) ?? true)
+    }
+}
+
+test "custom harness readiness counts Windows quoting Unicode and the Linux argv budget" {
+    assert harness_command_fits("x", ["a".repeat(32764)], true)
+    assert !harness_command_fits("x", ["a".repeat(32765)], true)
+    assert harness_command_fits("x", ["😀".repeat(16000)], true)
+    assert !harness_command_fits("x", ["\"".repeat(18000)], true)
+    assert harness_command_fits("/x", ["a".repeat(131068)], false)
+    assert !harness_command_fits("/x", ["a".repeat(131069)], false)
+    let h = Harness { name: "Fixture", executable: if pulse_windows() { "C:/Agent.exe" } else { "/agent" }, args: ["{prompt}", "a".repeat(131073)] }
+    let warning = ""
+    let history = History {}
+    let entries: Vec<Harness> = [move h]
+    assert parse_harnesses(std.json.encode(entries), mut warning, mut history).is_empty()
+    assert warning.contains("argument size") && !warning.contains("aaaa")
+}

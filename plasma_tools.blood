@@ -1,0 +1,130 @@
+namespace pulse
+
+priv fn plasma_sidebar_sized(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
+    let ed = s.studio
+    let rail = panel(pa, mut v, pa.rail, 0.0)
+    v.col("files", ui.Box { style: rail, w: .Fixed { pt: width }, h: .Fill, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        v.row("brand", ui.Box { justify: .Center, align: .Center, h: .Fixed { pt: 40.0 } }) { mut v =>
+            let logo = if s.history.preferences.sidebar_popout { s.art.sidebar_logo } else { s.art.editor_logo }
+            if !logo.is_none() { v.image("logo", ui.Size { w: 145.0, h: 40.0 }, logo) }
+        }
+        dock_gesture(mut v, .Sidebar, s.history.preferences.sidebar_popout)
+        button(pa, mut v, "back-chat", "Back to Sinus", pa.control, pa.accent, .Edit(.Toggle))
+        v.row("tools", ui.Box { justify: .Center, align: .Center, gap: 6.0 }) { mut v =>
+            action_icon(pa, mut v, "Files", "\u{e8b7}", "Files", ed.tool == "Files", .Edit(.Tool("Files")))
+            action_icon(pa, mut v, "Find", "\u{e721}", "Find", ed.tool == "Find", .Edit(.Tool("Find")))
+            action_icon(pa, mut v, "Extensions", "\u{ea86}", "Extensions", ed.tool == "Extensions", .Edit(.Tool("Extensions")))
+        }
+        shell_divider(pa, mut v, "tools-edge")
+        v.col("content", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            match ed.tool {
+                "Find" => plasma_search(pa, ed, mut v)
+                "Extensions" => plasma_extensions(pa, s, mut v)
+                _ => plasma_files(pa, ed, width - 24.0, mut v)
+            }
+        }
+        button(pa, mut v, "terminal", "Terminal", pa.control, pa.accent, .Edit(.Terminal))
+    }
+}
+
+priv fn plasma_files(pa: Palette, ed: Studio, width: f32, mut v: ui.View<Event>) {
+    let folder = std.path.file_name(ed.folder) ?? ed.folder.clone()
+    caption(pa, mut v, "folder", serum_label(folder, width - 16.0), 15.0, pa.title)
+    v.describe_label(ed.folder)
+    hover_help(mut v, ed.folder, false)
+    v.row("nav", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        if project_path(ed.folder) != project_path(ed.root) {
+            action_icon(pa, mut v, "parent", "\u{e74a}", "Parent folder", false, .Edit(.Browse(std.path.parent(ed.folder) ?? ed.root.clone())))
+        }
+        action_icon(pa, mut v, "refresh", "\u{e72c}", "Refresh folder", false, .Edit(.Browse(ed.folder.clone())))
+        if ed.creating {
+            button(pa, mut v, "new-file", "Cancel", pa.control, pa.text, .Edit(.BeginFile))
+        } else {
+            action_icon(pa, mut v, "new-file", "\u{e710}", "New file", false, .Edit(.BeginFile))
+        }
+    }
+    if ed.creating {
+        let style = button_style(pa, mut v, pa.control, pa.title)
+        let spec = ui.FieldSpec { style, h: .Fixed { pt: 34.0 } }
+        v.field("filename", "File name", ed.filename, spec, { move name => Event.Edit(.Name(move name)) })
+        v.on_key(.Enter, ui.Mods {}, .Edit(.Create))
+        button(pa, mut v, "create", "Create", pa.selected, pa.accent, .Edit(.Create))
+    }
+    v.scroll(ed.folder, ui.Box { h: .Fill, gap: 2.0 }) { mut v =>
+        if ed.files.is_empty() { caption(pa, mut v, "empty", "Folder empty or unavailable", 13.0, pa.muted) }
+        for file in ed.files {
+            let debug = !file.dir && std.text.ascii_lower_str(file.name).ends_with(".dll")
+            let current = !ed.tabs.is_empty() && ed.tabs[ed.active].path == file.path
+            let key = if debug { "dll-${file.name}" } else { "file-${file.name}" }
+            let prefix = if debug { "Debug · " } else if file.dir { "›   " } else { "" }
+            let name = serum_label(file.name, width - 28.0 - prefix.len().to_f32()*8.0)
+            let style = v.style(ui.Style {
+                pad: ui.Insets.xy(8.0, 6.0), radius: 5.0, bg: .Some(ink(if current { pa.selected } else { pa.rail })),
+                color: .Some(ink(if file.dir || current { pa.accent } else { pa.text })),
+                hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)), font: ui.Font.sized(13.0, pa.face)
+            })
+            let event: Event = if debug { .Debug(file.path.clone()) } else if file.dir { .Edit(.Browse(file.path.clone())) } else { .Edit(.File(file.path.clone())) }
+            v.button_box(key, "$prefix$name", .Fill, .Fixed { pt: 30.0 }, style, move event)
+            v.describe_label("$prefix${file.name}")
+            hover_help(mut v, file.path, false, .None, true)
+        }
+    }
+}
+
+priv fn command_event(command: PlasmaCommand) -> Event {
+    match command.action {
+        "insert" => .Edit(.Insert(command.text.clone()))
+        "snippet" => .Edit(.InsertSnippet(command.text.clone()))
+        "format" => .Project("format")
+        "lint" => .Project("lint")
+        "suggest" => .Suggest
+        "debug" => .Debug("")
+        "save" => .Edit(.Save)
+        "toggleChat" => .Edit(.Chat)
+        "check" => .Project("check")
+        "test" => .Project("test")
+        _ => .Cancel
+    }
+}
+
+priv fn plasma_extensions(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let packages = s.studio.packages
+    button(pa, mut v, "marketplace", "Marketplace", pa.selected, pa.accent, .Panel("Marketplace"))
+    button(pa, mut v, "installed", "Installed extensions", pa.control, pa.text, .Panel("MarketplaceInstalled"))
+    button(pa, mut v, "import", "Import VS Code", pa.selected, pa.accent, .Panel("Import"))
+    v.row("actions", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "folder-open", "Open folder", pa.control, pa.text, .Edit(.OpenFolder))
+        action_icon(pa, mut v, "reload", "\u{e72c}", "Reload extensions", false, .ReloadPlasma)
+    }
+    v.scroll("packages", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+        if packages.is_empty() {
+            caption(pa, mut v, "empty", "Add an extension folder containing plasma.json, then choose Reload.", 14.0, pa.muted)
+        }
+        for i in 0..packages.len() {
+            let pkg = packages[i]
+            v.col("package-$i", ui.Box { gap: 6.0 }) { mut v =>
+                caption(pa, mut v, "title", "${pkg.name}   ${pkg.version}", 15.0, pa.title)
+                for j in 0..pkg.commands.len() {
+                    let cmd = pkg.commands[j]
+                    button(pa, mut v, "command-$j", cmd.title, pa.control, pa.text, command_event(cmd))
+                }
+                for j in 0..pkg.themes.len() {
+                    let theme = pkg.themes[j]
+                    button(pa, mut v, "palette-$j", "Theme · ${theme.name}", pa.selected, pa.accent, .PlasmaTheme(theme.clone()))
+                }
+            }
+        }
+    }
+}
+
+priv fn plasma_search(pa: Palette, ed: Studio, mut v: ui.View<Event>) {
+    if ed.tabs.is_empty() { caption(pa, mut v, "none", "Open a file to search.", 14.0, pa.muted); return }
+    let style = button_style(pa, mut v, pa.control, pa.title)
+    let spec = ui.FieldSpec { style, h: .Fixed { pt: 34.0 } }
+    v.field("search", "Find text or symbols", ed.find, spec, { move q => Event.Edit(.Find(move q)) })
+    if !ed.find.is_empty() {
+        v.field("replacement", "Replace with", ed.replacement, spec, { move q => Event.Edit(.Replacement(move q)) })
+        button(pa, mut v, "replace", if ed.replace_confirm { "Confirm replace all" } else { "Replace all · Match case" }, pa.control, pa.accent, .Edit(.Replace))
+    }
+    outline_rows(pa, ed.tabs[ed.active], ed.find, mut v)
+}

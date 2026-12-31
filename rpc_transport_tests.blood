@@ -1,0 +1,79 @@
+namespace pulse
+
+test "RPC transport handles fragmented headers and multibyte bodies followed by another frame" {
+    let pending = std.bytes.Bytes.new()
+    pending.push_str("content-len")
+    assert (rpc_take(mut pending)?) is .None
+    pending.push_str("gth: 3\r\nContent-Type: application/json\r\n\r\n")
+    pending.push_byte(226)
+    assert (rpc_take(mut pending)?) is .None
+    pending.push_byte(156)
+    pending.push_byte(147)
+    pending.push_str(rpc_frame("{}")?)
+    assert (rpc_take(mut pending)? ?? "") == "✓"
+    assert (rpc_take(mut pending)? ?? "") == "{}"
+    assert pending.len() == 0
+}
+
+test "RPC transport rejects invalid sizes headers and UTF-8" {
+    for header in ["Content-Length: +2", "Content-Length: 0", "Content-Length: 2\r\nContent-Length: 2",
+        "Content-Length: 99999999999999", "Bad", "Content-Type: application/json", "Content-Length: 1\n"] {
+        let pending = std.bytes.Bytes.new()
+        pending.push_str("${header}\r\n\r\n{}")
+        assert (try rpc_take(mut pending)) is .Err(_)
+    }
+    let invalid = std.bytes.Bytes.new()
+    invalid.push_str("Content-Length: 1\r\n\r\n")
+    invalid.push_byte(255)
+    assert (try rpc_take(mut invalid)) is .Err(_)
+    let oversized = std.bytes.Bytes.zeroed(8192)
+    assert (try rpc_take(mut oversized)) is .Err(_)
+    assert rpc_frame("✓")? == "Content-Length: 3\r\n\r\n✓"
+}
+test "RPC transport rejects relative tools raw arguments and oversized argument lists before spawn" {
+    provide { std.sys.Process.Test } {
+        let exe = if pulse_windows() { "C:/host/tool.exe" } else { "/host/tool" }
+        for mode in ["relative", "cwd", "raw", "count", "timeout", "bytes"] {
+            let cmd = std.sys.command(exe)
+            match mode {
+                "relative" => cmd.program = "tool"
+                "cwd" => cmd.cwd = "../relative"
+                "raw" => cmd.raw_win_args = .Some("unparsed")
+                "count" => cmd.args = Vec.filled<str>(129, "x")
+                "timeout" => cmd.timeout_ns = 14400000000001
+                _ => cmd.args = [Vec.filled<u8>(131072, 65).to_str()?]
+            }
+            match try rpc_start(cmd) {
+                .Ok(child) => { child.abort(); assert false }
+                .Err(error) => assert error.kind == .Invalid && error.path == "RPC command"
+            }
+        }
+    }
+}
+
+test "RPC transport exchanges two messages with a live child over the same pipes" {
+    provide { std.sys.Host } {
+        let missing = std.sys.command("pulse-missing-rpc-test-executable")
+        let launched = match try rpc_start(missing) {
+            .Ok(child) => { child.abort(); true }
+            .Err(_) => false
+        }
+        assert !launched
+        if std.sys.which("node", .BinaryOnly) is .Some(node) {
+            let cmd = std.sys.command(node)
+            cmd.args = ["-e", "process.stderr.write('diagnostics');process.stdin.pipe(process.stdout)"]
+            cmd.timeout_ns = 5000000000
+            let child = rpc_start(cmd)?
+            defer child.abort()
+            let pending = std.bytes.Bytes.new()
+            let deadline = std.sys.Clock.now() + 5000000000
+            assert (rpc_poll(mut child, mut pending)?) is .None
+            let idle = try rpc_read(mut child, mut pending, std.sys.Clock.now() + 5000000)
+            assert idle is .Err(error) && error.kind == .TimedOut
+            for body in ["{\"id\":1}", "{\"result\":\"✓\"}"] {
+                rpc_send(mut child, body)?
+                assert rpc_read(mut child, mut pending, deadline)? == body
+            }
+        }
+    }
+}

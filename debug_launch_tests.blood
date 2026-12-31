@@ -1,0 +1,145 @@
+namespace pulse
+
+test "debug launcher sends all paths as data and chooses interactive local flags" {
+    provide { std.sys.Host } {
+        let root = "C:\\samples\\A & B (docs) %PATH% !project!"
+        let file = std.path.join(root, "try & it")
+        let runtime = "C:\\Program Files\\dotnet\\dotnet.exe"
+        for (name, flags) in [("python.exe", "-m pdb"), ("node.exe", "inspect --port=0"), ("ruby.exe", "-r debug/start"),
+                ("lldb.exe", "--no-lldbinit --"), ("gdb.exe", "-nx --args"), ("cdb.exe", "PROGRAM%\" \"%PULSE_DEBUG_TARGET%"),
+                ("netcoredbg.exe", "--interpreter=cli -- \"%PULSE_DEBUG_RUNTIME%\"")] {
+            let program = std.path.join("C:\\installed tools", name)
+            let cmd = debug_command("C:\\Windows", DebugConsole { program: program.clone(), folder: root.clone(), target: file.clone(), runtime: runtime.clone() })
+            let args = cmd.raw_win_args ?? ""
+            let env = cmd.env ?? []
+            assert args.contains(flags) && args.contains("/v:off") && !args.contains("/wait")
+            assert !args.contains(root) && !args.contains(file) && !args.contains(program) && !args.contains(runtime)
+            assert cmd.program == "C:\\Windows\\System32\\cmd.exe"
+            assert env.contains("PULSE_DEBUG_TARGET=${file.replace("/", "\\")}") && env.contains("PULSE_DEBUG_RUNTIME=${runtime}")
+            assert env.contains("PULSE_LAUNCH_PROGRAM=${program.replace("/", "\\")}") && env.contains("PULSE_LAUNCH_FOLDER=${root}")
+        }
+    }
+}
+
+test "debugger console and ruby probe pass runtime settings without startup hooks or provider secrets" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("OPENAI_API_KEY", "fixture")
+        std.sys.Env.Test.set("RUBYOPT", "fixture")
+        std.sys.Env.Test.set("NODE_OPTIONS", "fixture")
+        std.sys.Env.Test.set("GEM_HOME", "/host/gems")
+        std.sys.Env.Test.set("DBUS_SESSION_BUS_ADDRESS", "fixture-bus")
+        let env = debug_console_environment()
+        assert env.contains("GEM_HOME=/host/gems") && env.contains("DBUS_SESSION_BUS_ADDRESS=fixture-bus")
+        assert !env.contains("RUBYOPT=fixture") && !env.contains("NODE_OPTIONS=fixture") && !env.contains("OPENAI_API_KEY=fixture")
+        let cmd = debug_command("C:\\Windows", DebugConsole { program: "C:\\tools\\ruby.exe", folder: "C:\\project", target: "C:\\project\\main.rb" })
+        assert cmd.timeout_ns == 5000000000 && !(cmd.env ?? []).contains("OPENAI_API_KEY=fixture")
+    }
+}
+
+test "debug tool discovery rejects a project executable through a host path alias" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pulse-debug-host")?
+        defer tmp.close_quiet()
+        let root = project_path(tmp.join("project")?)
+        std.sys.Fs.make_dir_all(root)?
+        let tool = "$root/tool"
+        std.sys.Fs.write_atomic(tool, "fixture")?
+        assert !debug_host_tool(tool, root) && !debug_host_tool("relative", root)
+        let external = tmp.join("host-tool")?
+        std.sys.Fs.write_atomic(external, "fixture")?
+        assert debug_host_tool(external, root)
+        if !pulse_windows() {
+            let alias = tmp.join("alias")?
+            std.sys.Fs.symlink(tool, alias)?
+            assert !debug_host_tool(alias, root)
+        }
+    }
+}
+
+test "debug launcher passes Linux debugger paths and flags as separate arguments" {
+    let folder = "/tmp/space & \"quote\""
+    let target = "$folder/demo; echo hello"
+    for (name, flag) in [("python3", "pdb"), ("node", "inspect"), ("ruby", "debug/start"),
+            ("lldb", "--no-lldbinit"), ("gdb", "-nx"), ("netcoredbg", "--interpreter=cli")] {
+        let cmd = debug_linux_command("/usr/bin/setsid", "/usr/bin/gnome-terminal",
+            DebugConsole { program: "/usr/bin/$name", folder: folder.clone(), target: target.clone(), runtime: "/usr/bin/dotnet" })
+        assert cmd.program == "/usr/bin/setsid" && cmd.cwd == folder
+        assert cmd.args[3] == "--" && cmd.args[4] == "/usr/bin/$name" && cmd.args.contains(flag)
+        assert cmd.args[cmd.args.len() - 1] == target
+        if name == "netcoredbg" { assert cmd.args.contains("/usr/bin/dotnet") }
+    }
+}
+
+test "debug launcher recognizes ELF executables and rejects data and relocatable files" {
+    let image: Vec<u8> = Vec.filled(64, 0)
+    image.put_u32_le(0, 0x464c457f)
+    image[4] = 2
+    image[5] = 1
+    image[6] = 1
+    image[16] = 3
+    assert !debug_elf(image.view_of())
+    image[24] = 1
+    assert debug_elf(image.view_of())
+    image[16] = 2
+    assert debug_elf(image.view_of())
+    image[16] = 1
+    assert !debug_elf(image.view_of())
+    assert !debug_elf("MZ")
+}
+
+test "debug launcher checks the matching C or C++ executable before starting a debugger" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-cpp-debug")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = project_path(temp.path())
+        let name = pulse_program("a & b.demo.exe")
+        let file = project_path(temp.join(name)?)
+        for ext in ["c", "cc", "CPP", "cxx", "c++", "ixx"] {
+            let source = project_path(temp.join("a & b.demo.$ext")?)
+            std.sys.Fs.write_atomic(source, "")?
+            assert debug_compiled_path(source) == file
+            assert debug_launch(root, source, false).contains(name)
+        }
+        let source = project_path(temp.join("a & b.demo.c")?)
+        std.sys.Fs.write_atomic(file, "MZ")?
+        if !pulse_windows() {
+            assert debug_launch(root, source, false).contains("ELF")
+            return
+        }
+        assert debug_launch(root, source, false).contains("Windows executable header")
+        let image: Vec<u8> = Vec.filled(88, 0)
+        image[0] = 77
+        image[1] = 90
+        image.put_u32_le(60, 64)
+        image.put_u32_le(64, 0x4550)
+        image[86] = 2
+        image[87] = 32
+        std.sys.Fs.write_atomic(file, image.view_of())?
+        assert !debug_executable(file)
+        image[87] = 0
+        std.sys.Fs.write_atomic(file, image.view_of())?
+        assert debug_executable(file)
+    }
+}
+
+test "debug launcher accepts only a generated native artifact pair inside the project" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-debug-launch")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = project_path(temp.path())
+        let folder = project_path(temp.join(".pulse-debug-unique")?)
+        std.sys.Fs.make_dir_all(folder)?
+        let file = project_path(std.path.join(folder, "program.exe"))
+        std.sys.Fs.write_atomic(file, "")?
+        assert !debug_native_target(root, file)
+        std.sys.Fs.write_atomic(std.path.join(folder, "program.pdb"), "")?
+        assert debug_native_target(root, file) == pulse_windows()
+        assert !debug_native_target(folder, file)
+        let other = project_path(temp.join("program.exe")?)
+        std.sys.Fs.write_atomic(other, "")?
+        assert debug_launch(root, other, true).contains("Build the Blood")
+        assert debug_launch(root, other, false).contains("Select a Python")
+        assert debug_launch(folder, other, false).contains("inside the project")
+        assert debug_launch(root, "", false).contains("saved regular file")
+    }
+}

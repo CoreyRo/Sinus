@@ -1,0 +1,149 @@
+namespace pulse
+
+priv struct SemanticResource {
+    kind: str, source: str = "", destination: str = ""
+    original: Option<std.sys.Stat> = .None
+    source_dir: Option<std.sys.Stat> = .None
+    destination_dir: Option<std.sys.Stat> = .None
+}
+
+priv fn resource_parent(path: str) -> str { project_path(std.path.parent(path) ?? "") }
+
+priv fn resource_absent(path: str) -> bool needs { std.sys.Fs } {
+    let .Err(issue) = try std.sys.Fs.lstat(path) else { return false }
+    issue.kind == .NotFound
+}
+
+priv fn resource_identity(path: str, expected: Option<std.sys.Stat>, content: bool) -> bool needs { std.sys.Fs } {
+    let .Some(before) = expected else { return false }
+    let .Ok(now) = try std.sys.Fs.lstat(path) else { return false }
+    let .Some(id) = before.file_id() else { return false }
+    if now.kind != before.kind || now.file_id() != .Some(id) { return false }
+    !content || (now.len == before.len && now.modified == before.modified)
+}
+
+priv fn resource_dir(root: str, path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    let parent = resource_parent(path)
+    let name = std.path.file_name(path) ?? ""
+    if !project_allowed(root, parent, true) || !project_component(name, pulse_windows()) { return .None }
+    if pulse_windows() && !project_file_name(name) { return .None }
+    let .Ok(stat) = try std.sys.Fs.lstat(parent) else { return .None }
+    if stat.file_id().is_none() { return .None }
+    .Some(stat)
+}
+
+priv fn resource_check(ed: Studio, op: SemanticResource) -> str needs { std.sys.Fs } {
+    if !op.source.is_empty() {
+        if !project_allowed(ed.root, op.source, false) || !resource_identity(resource_parent(op.source), op.source_dir, false) ||
+            !resource_identity(op.source, op.original, true) { return "Source identity or content changed: ${op.source}" }
+        if semantic_tab(ed, op.source).is_some() { return "Close the source tab before applying: ${op.source}" }
+    }
+    if !op.destination.is_empty() {
+        if !project_allowed(ed.root, resource_parent(op.destination), true) ||
+            !resource_identity(resource_parent(op.destination), op.destination_dir, false) { return "Unsafe destination: ${op.destination}" }
+        if !resource_absent(op.destination) || semantic_tab(ed, op.destination).is_some() { return "Destination already in use: ${op.destination}" }
+    }
+    ""
+}
+
+priv fn resource_parse(ed: Studio, doc: std.json.Cursor, mut ops: Vec<SemanticResource>) -> str needs { std.sys.Fs } {
+    let kind = vscode_field(doc, "kind")
+    if kind != "create" && kind != "delete" && kind != "rename" { return "Unsupported file operation." }
+    let op = SemanticResource { kind: kind.clone() }
+    if kind != "create" {
+        let .Some(path) = lsp_file_path(vscode_field(doc, if kind == "rename" { "oldUri" } else { "uri" })) else { return "Invalid source URI." }
+        op.source = path.clone()
+        op.source_dir = resource_dir(ed.root, path)
+        if op.source_dir.is_none() || !project_allowed(ed.root, path, false) { return "Unsafe source: $path" }
+        let .Ok(stat) = try std.sys.Fs.lstat(path) else { return "Cannot identify $path." }
+        op.original = .Some(stat)
+    }
+    if kind != "delete" {
+        let .Some(path) = lsp_file_path(vscode_field(doc, if kind == "rename" { "newUri" } else { "uri" })) else { return "Invalid destination URI." }
+        op.destination = path.clone()
+        op.destination_dir = resource_dir(ed.root, path)
+    }
+    let issue = resource_check(ed, op)
+    if !issue.is_empty() { return issue }
+    for prior in ops {
+        for path in [op.source.clone(), op.destination.clone()] {
+            if !path.is_empty() && (semantic_same_file(path, prior.source) || semantic_same_file(path, prior.destination)) {
+                return "Dependent or repeated file operation on $path."
+            }
+        }
+    }
+    ops.push(move op)
+    ""
+}
+
+// Text edits in a mixed batch are staged as drafts. Reject dependent paths until
+// ordered edit/create/rename chains can be reviewed against intermediate states.
+priv fn resource_preview(mut s: State, raw: str, opened: Vec<CompatDocument>, title: str) -> bool needs { std.sys.Fs } {
+    if raw.len() > RPC_BODY_LIMIT { return false }
+    let stream = std.json.Cursor.new(raw)
+    let .Some(edit) = stream.next_doc() ?? .None else { return false }
+    if !stream.at_end() || (try edit.field("changes")).is_ok() { return false }
+    let .Ok(docs) = try edit.field("documentChanges") else { return false }
+    let ops: Vec<SemanticResource> = []
+    let texts = ""
+    let issue = ""
+    let count: u64 = 0
+    while true {
+        let .Ok(next) = try docs.next_elem() else { return false }
+        let .Some(doc) = next else { break }
+        count += 1
+        if (try doc.field("kind")).is_err() {
+            let .Ok(bytes) = try doc.raw() else { return false }
+            let .Ok(value) = try std.text.from_utf8_slice(bytes) else { return false }
+            if !texts.is_empty() { texts.push(",") }
+            texts.push(value)
+            continue
+        }
+        if count > 64 { issue = "File operation preview supports up to 64 entries."; break }
+        if issue.is_empty() { issue = resource_parse(s.studio, doc, mut ops) }
+    }
+    if ops.is_empty() && issue.is_empty() { return false }
+    if !texts.is_empty() && !issue.is_empty() { return false }
+    if !issue.is_empty() { s.refactor.message = move issue; return true }
+    if !texts.is_empty() {
+        let changes: Vec<WorkspaceChange> = []
+        let problem = semantic_plan(s.studio, "{\"documentChanges\":[$texts]}", opened, mut changes)
+        if !problem.is_empty() { s.refactor.message = move problem; return true }
+        for change in changes {
+            for op in ops {
+                if semantic_same_file(change.file, op.source) || semantic_same_file(change.file, op.destination) {
+                    s.refactor.message = "Review only: text and file operations depend on the same path."
+                    return true
+                }
+            }
+        }
+        s.refactor.review = semantic_review(changes[0].edit)
+        s.refactor.plan = move changes
+    }
+    s.refactor.resources = move ops
+    s.refactor.plan_root = s.studio.root.clone()
+    s.refactor.title = title.clone()
+    true
+}
+
+priv fn resource_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    caption(pa, mut v, "heading", s.refactor.title, 21.0, pa.title)
+    caption(pa, mut v, "warning", "Approval changes the files on disk immediately.", 14.0, pa.warning)
+    v.row("actions", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "approve", "Approve file operations", pa.selected, pa.title, .Refactor(.ApproveResources))
+        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources))
+    }
+    v.scroll("operations", ui.Box { h: if s.refactor.plan.is_empty() { .Fill } else { .Fixed { pt: 100.0 } }, gap: 6.0 }) { mut v =>
+        for i in 0..s.refactor.resources.len() {
+            let op = s.refactor.resources[i]
+            let label = match op.kind {
+                "rename" => "Move  ${op.source}  →  ${op.destination}"
+                "create" => "Create  ${op.destination}"
+                _ => "Delete  ${op.source}"
+            }
+            caption(pa, mut v, "operation-$i", label, 14.0, pa.text)
+        }
+    }
+    if !s.refactor.plan.is_empty() { semantic_review_view(pa, s, mut v) }
+}
+

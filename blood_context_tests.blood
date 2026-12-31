@@ -1,0 +1,102 @@
+namespace pulse
+
+test "setup enables only the original thread and leaves the user message unchanged" {
+    let s = State { history: History { rooms: [Room { id: 4, draft: "help" }, Room { id: 5 }] },
+        setup_thread: 4, current: 1, path: "", scanning: ["Pi", "Blood setup"] }
+    let compiler = if pulse_windows() { "C:/Program Files/Blood/bin/blood.exe" } else { "/home/user/.blood/bin/blood" }
+    let reply = Entry { author: "Blood setup", target: compiler.clone(), text: "Ready", demo: false }
+    finish_setup(mut s, reply)
+    assert s.history.rooms[0].blood_enabled
+    assert !s.history.rooms[1].blood_enabled
+    assert s.scanning.len() == 1
+    assert s.scanning[0] == "Pi"
+    s.current = 0
+    let jobs = std.sync.Channel.new<Job>(0)
+    defer std.sync.Channel.release(move jobs)
+    submit(mut s, jobs)
+    let job = jobs.try_recv()?
+    assert job.turn.prompt.starts_with("For Blood work, prioritize Aorta")
+    assert job.turn.prompt.contains("SKILL.md")
+    assert job.turn.prompt.contains(compiler)
+    if !pulse_windows() { assert job.turn.prompt.contains("share/skill/SKILL.md") }
+    assert job.turn.prompt.ends_with("help")
+    assert s.history.rooms[0].log[0].text == "help"
+}
+
+test "Blood manifests prioritize local Aorta for every selected agent without setup" {
+    provide { std.sys.MemFs } {
+        let root = if pulse_windows() { "C:/project" } else { "/project" }
+        std.sys.Fs.make_dir_all(root)?
+        assert !blood_project(root)
+        assert !blood_project("")
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        for marker in ["package.blood", "workspace.blood"] {
+            let manifest = std.path.join(root, marker)
+            std.sys.Fs.write_atomic(manifest, "")?
+            let s = State { path: "", available: ["Codex", "Claude"], history: History { rooms: [
+                Room { id: 7, workspace: root.clone(), enabled: ["Codex", "Claude"], target: "All agents",
+                    draft: "review", choices: [Choice { agent: "Codex", model: "chosen", effort: "medium" }] }
+            ] } }
+            submit_context(mut s, jobs)
+            for agent in ["Codex", "Claude"] {
+                let job = jobs.try_recv()?
+                assert job.turn.agent == agent
+                assert job.turn.prompt.starts_with("For Blood work, prioritize Aorta")
+                assert job.turn.prompt.contains(".agents/skills/aorta/aorta.exe")
+                assert job.turn.prompt.contains("verified Aorta installation")
+                assert job.turn.prompt.contains("doctor")
+                assert job.turn.prompt.contains("context")
+                assert job.turn.prompt.contains("reuse")
+                assert job.turn.prompt.contains("verify")
+                assert job.turn.prompt.contains("finish")
+                assert job.turn.prompt.ends_with("review")
+                if agent == "Codex" {
+                    assert job.turn.model == "chosen"
+                    assert job.turn.effort == "medium"
+                }
+            }
+            assert s.history.rooms[0].log[0].text == "review"
+            assert !s.history.rooms[0].blood_enabled
+            std.sys.Fs.remove(manifest)?
+        }
+    }
+}
+
+test "Blood guidance reaches the Ollama request without project paths, pins or compiler details" {
+    provide { std.sys.MemFs } {
+        let root = if pulse_windows() { "C:/private-project" } else { "/private-project" }
+        std.sys.Fs.make_dir_all(root)?
+        let pinned = std.path.join(root, "private-notes.txt")
+        std.sys.Fs.write_atomic(pinned, "private pin contents")?
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        for mode in ["ordinary", "enabled", "manifest"] {
+            if mode == "manifest" { std.sys.Fs.write_atomic(std.path.join(root, "package.blood"), "private manifest contents")? }
+            let s = State { path: "", history: History { compiler: "private-compiler", rooms: [
+                Room { id: 1, workspace: root.clone(), enabled: ["Ollama"], target: "Ollama", draft: "How can I check this?",
+                    blood_enabled: mode == "enabled", choices: [Choice { agent: "Ollama", model: "qwen3:8b" }],
+                    log: [Entry { author: "Ollama", target: "", text: "Earlier reply", demo: false }],
+                    context: RoomContext { instructions: "private instructions", pin_root: root.clone(), pins: [pinned.clone()] } }
+            ] } }
+            submit_context(mut s, jobs)
+            let job = jobs.try_recv()?
+            let body = ollama_body(job.turn)
+            assert !body.contains("private") && job.turn.workspace.is_empty() && job.turn.pins.pins.is_empty()
+            let payload = std.json.decode<OllamaRequest>(body)?
+            assert payload.model == "qwen3:8b" && payload.messages.len() == 2 && payload.messages[0].content == "Earlier reply"
+            let last = payload.messages[1]
+            assert last.role == "user" && last.content.ends_with("How can I check this?")
+            assert last.content.contains("Aorta") == (mode != "ordinary")
+            assert s.history.rooms[0].log[1].text == "How can I check this?"
+        }
+    }
+}
+
+test "failed setup can be retried and does not enable the thread" {
+    let s = State { history: History {}, setup_thread: 1, path: "", scanning: ["Blood setup"] }
+    finish_setup(mut s, Entry { author: "Blood setup", text: "Failed", target: "", demo: false })
+    assert s.scanning.is_empty()
+    assert !s.history.rooms[0].blood_enabled
+    assert s.history.compiler.is_empty()
+}

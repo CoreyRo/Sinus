@@ -1,0 +1,237 @@
+namespace pulse
+
+// A transport shim maps each approved logical HTTPS origin to a distinct
+// ephemeral loopback HTTP server. Real system curl still handles request
+// bodies, the header pipe, redirect reporting, size limits and disk output.
+// No hostname from the test can ever reach DNS or become curl's wire target.
+priv fn hf_fixture_bridge() -> str {
+    r#"
+const fs = require('node:fs');
+const path = require('node:path');
+const spawn = require('node:child_process').spawnSync;
+const ports = JSON.parse(fs.readFileSync(path.join(__dirname, 'ports'), 'utf8'));
+const args = process.argv.slice(3);
+const curl = process.argv[2];
+if (args[0] !== '--disable' || args.includes('--location') || args.includes('-L')) process.exit(80);
+const proto = args.indexOf('--proto');
+if (proto < 0 || args[proto + 1] !== '=https') process.exit(81);
+args[proto + 1] = '=http';
+args.splice(1, 0, '--noproxy', '*', '--max-redirs', '0');
+function mapURL(text) {
+    const u = new URL(text);
+    const port = ports[u.hostname];
+    if (u.protocol !== 'https:' || u.port || u.username || u.password || !Number.isInteger(port)) {
+        fs.appendFileSync(path.join(__dirname, 'rejected'), 'unknown origin\n'); process.exit(82);
+    }
+    return 'http://127.0.0.1:' + port + u.pathname + u.search;
+}
+let input = fs.readFileSync(0, 'utf8');
+if (args.includes('--config')) {
+    const lines = input.trimEnd().split('\n');
+    if (lines.length > 2 || !/^url = "[^"]+"$/.test(lines[0]) ||
+        (lines[1] && !/^header = "Authorization: Bearer [A-Za-z0-9_]+"$/.test(lines[1]))) process.exit(83);
+    lines[0] = 'url = "' + mapURL(lines[0].slice(7, -1)) + '"';
+    input = lines.join('\n') + '\n';
+} else {
+    if (args.at(-2) !== '--') process.exit(84);
+    args[args.length - 1] = mapURL(args.at(-1));
+}
+const run = spawn(path.normalize(curl), args, {input,env:{...process.env,PATH:path.dirname(curl)}, stdio:['pipe','pipe','pipe'], maxBuffer:5*1024*1024});
+if (run.stdout) process.stdout.write(run.stdout);
+process.exitCode = run.status ?? 85;
+"#
+}
+
+priv fn hf_fixture_server() -> str {
+    r#"
+const http = require('node:http');
+const fs = require('node:fs');
+const {once} = require('node:events');
+const hosts = ['huggingface.co','cdn-lfs.hf.co','cas-bridge.xethub.hf.co'];
+const ports = {};
+const commit = '0123456789012345678901234567890123456789';
+const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad';
+function serve(host, req, res) {
+    const u = new URL(req.url, 'http://fixture.invalid');
+    const auth = req.headers.authorization === undefined ? 'anonymous' :
+        req.headers.authorization === 'Bearer hf_fixture_only' ? 'fixture' : 'unexpected';
+    const basename = u.pathname.split('/').at(-1);
+    fs.appendFileSync('trace', host + ' ' + u.pathname + ' ' + auth + '\n');
+    const send = (code, body) => { res.writeHead(code); res.end(body); };
+    const redirect = (code, location) => { res.writeHead(code, {Location:location}); res.end(); };
+    if (req.method !== 'GET') return send(405, '');
+    if (host === hosts[0]) {
+        if (u.pathname === '/api/models') {
+            const query = u.searchParams.get('search');
+            if (query === 'public & query' && auth === 'anonymous') return send(200, JSON.stringify([{id:'org/public'}]));
+            if (query === 'restricted' && auth === 'fixture') return send(200, JSON.stringify([{id:'org/restricted'}]));
+            return send(403, 'untrusted server diagnostic');
+        }
+        if (u.pathname === '/api/models/org/restricted' || u.pathname === '/api/models/org/public') {
+            if (u.pathname.endsWith('/restricted') && auth !== 'fixture') return send(401, 'untrusted server diagnostic');
+            return send(200, JSON.stringify({sha:commit, cardData:{license:'mit'},
+                siblings:[{rfilename:'model.gguf',size:3,lfs:{sha256}}]}));
+        }
+        if (u.pathname.startsWith('/org/public/resolve/' + commit + '/') && auth === 'anonymous') return redirect(302, 'https://' + hosts[1] + '/objects/' + basename);
+        if (!u.pathname.startsWith('/org/restricted/resolve/' + commit + '/')) return send(404, '');
+        if (auth !== 'fixture') return send(403, '');
+        if (basename === 'blocked.gguf') return redirect(302, 'https://outside.invalid/artifact');
+        if (basename === 'limited.gguf') return send(429, '');
+        return redirect(302, 'https://' + hosts[1] + '/objects/' + basename);
+    }
+    if (auth !== 'anonymous') return send(403, '');
+    if (host === hosts[1]) return redirect(307, 'https://' + hosts[2] + '/objects/' + basename + '?signature=fixture');
+    if (u.searchParams.get('signature') !== 'fixture') return send(400, '');
+    if (basename === 'slow.gguf') {
+        // Synthetic GGUF v3: one 131056-element F32 tensor of zeros at offset 64.
+        const bytes = Buffer.alloc(524288);
+        bytes.write('GGUF'); bytes.writeUInt32LE(3,4); bytes.writeBigUInt64LE(1n,8);
+        bytes.writeBigUInt64LE(7n,24); bytes.write('fixture',32);
+        bytes.writeUInt32LE(1,39); bytes.writeBigUInt64LE(131056n,43);
+        res.writeHead(200, {'Content-Length':524288});
+        if (fs.existsSync('partial-sent')) { res.end(bytes); return; }
+        fs.writeFileSync('partial-sent', 'yes');
+        res.write(bytes.subarray(0,262144));
+        res.on('close', () => fs.writeFileSync('closed', 'yes'));
+        return;
+    }
+    return send(200, basename === 'corrupt.gguf' ? 'xyz' : 'abc');
+}
+(async () => {
+    for (const host of hosts) {
+        const server = http.createServer((req,res) => serve(host, req, res));
+        server.listen(0,'127.0.0.1'); await once(server,'listening');
+        ports[host] = server.address().port;
+    }
+    fs.writeFileSync('ports', JSON.stringify(ports));
+    process.stdout.write('ready\n');
+})().catch(() => { process.exitCode=1; });
+"#
+}
+
+priv fn hf_fixture_transport(move cmd: std.sys.Command, node: str, folder: str) -> std.sys.Command {
+    let args = [std.path.join(folder, "bridge.cjs"), cmd.program.clone()].to_vec()
+    for arg in cmd.args { args.push(arg.clone()) }
+    cmd.args = move args
+    cmd.program = node.clone()
+    cmd
+}
+
+test "HF protocol loopback catalog artifact redirects checksums authorization and cancellation" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-hf-protocol")?
+        defer tmp.close_quiet()
+        let folder = tmp.path().clone()
+        let stage = std.path.join(folder, "staging")
+        std.sys.Fs.make_dir_all(stage)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "server.cjs"), hf_fixture_server())?
+        std.sys.Fs.write_atomic(std.path.join(folder, "bridge.cjs"), hf_fixture_bridge())?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let curl = pulse_system_tool("curl")
+        let hasher = pulse_system_tool(if pulse_windows() { "certutil" } else { "sha256sum" })
+        assert !curl.is_empty() && !hasher.is_empty()
+        let cmd = std.sys.command(node)
+        cmd.cwd = folder.clone()
+        cmd.env = .Some(hf_system_env())
+        cmd.args = ["server.cjs"]
+        cmd.timeout_ns = 60000000000
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+        let server = std.sys.spawn_io(cmd, options)?
+        defer server.abort()
+        let ready = std.bytes.Bytes.new()
+        assert server.read_stdout_within(mut ready, 5000000000)? > 0
+        let public = hf_fixture_transport(hf_catalog_request(curl, "public & query", ""), node, folder)
+        let guest = hf_catalog_fetch(public, "", "")
+        assert guest.items.len() == 1 && guest.items[0].repo == "org/public"
+        let token = "hf_fixture_only"
+        let restricted = hf_fixture_transport(hf_catalog_request(curl, "restricted", ""), node, folder)
+        let denied = hf_catalog_fetch(restricted, "", "")
+        assert denied.items.is_empty() && denied.note.contains("access") && !denied.note.contains("diagnostic")
+        let private_catalog = hf_catalog_fetch(restricted, token, "")
+        assert private_catalog.items.len() == 1 && private_catalog.items[0].repo == "org/restricted"
+        let metadata = hf_fixture_transport(hf_catalog_request(curl, "", "org/restricted"), node, folder)
+        assert hf_catalog_fetch(metadata, "", "org/restricted").items.is_empty()
+        let result = hf_catalog_fetch(metadata, token, "org/restricted")
+        assert result.items.len() == 1 && result.items[0].license == "mit"
+        let item = result.items[0].clone()
+        let stops = std.sync.Channel.unbounded<u64>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move stops)
+        defer std.sync.Channel.release(move replies)
+        let transfer = hf_fixture_transport(hf_transfer_command(curl, stage, item.size), node, folder)
+        let public_metadata = hf_fixture_transport(hf_catalog_request(curl, "", "org/public"), node, folder)
+        let public_files = hf_catalog_fetch(public_metadata, "", "org/public")
+        assert public_files.items.len() == 1
+        let public_item = public_files.items[0].clone()
+        let inventory = ollama_store_command(node, "")
+        inventory.cwd = folder.clone()
+        std.sys.Fs.write_atomic(std.path.join(folder, "list"), "process.stdout.write('NAME  ID  SIZE  MODIFIED\\n');")?
+        std.sys.Fs.write_atomic(std.path.join(stage, "create"), r#"
+const fs = require('node:fs');
+const [tag, flag, file] = process.argv.slice(2);
+const bytes = fs.readFileSync('model.gguf');
+if (flag !== '-f' || file !== 'Modelfile' || fs.readFileSync(file,'utf8') !== 'FROM ./model.gguf\n') process.exit(1);
+if (!bytes.equals(Buffer.from('abc')) && !(bytes.length === 524288 && bytes.toString('ascii',0,4) === 'GGUF' &&
+    bytes.readUInt32LE(4) === 3 && bytes.readBigUInt64LE(8) === 1n && bytes.readBigUInt64LE(43)*4n+64n === BigInt(bytes.length))) process.exit(1);
+fs.appendFileSync('imports', tag + '\n');
+"#)?
+        let public_tag = hf_local_tag(public_item)
+        let public_create = hf_import_command(node, stage, public_tag)
+        assert hf_install_commands(stage, public_item, transfer, "", hasher, inventory, public_create, 7, stops, replies) == "Installed $public_tag in local Ollama."
+        assert hf_download(transfer, item, "", 1, stops, replies) == "denied"
+        let tag = hf_local_tag(item)
+        let create = hf_import_command(node, stage, tag)
+        assert hf_install_commands(stage, item, transfer, token, hasher, inventory, create, 2, stops, replies) == "Installed $tag in local Ollama."
+        assert hf_verify(stage, item, hasher, 2, stops, replies).is_empty()
+        assert std.sys.Fs.read_text(std.path.join(stage, "model.gguf"))? == "abc"
+        item.file = "corrupt.gguf"
+        assert hf_install_commands(stage, item, transfer, token, hasher, inventory, create, 3, stops, replies).contains("SHA-256 mismatch")
+        assert std.sys.Fs.read_text(std.path.join(stage, "imports"))? == "${public_tag}\n${tag}\n"
+        item.file = "blocked.gguf"
+        assert hf_download(transfer, item, token, 4, stops, replies) == "failed"
+        assert !std.sys.Fs.exists(std.path.join(folder, "rejected"))?
+        item.file = "limited.gguf"
+        assert hf_download(transfer, item, token, 5, stops, replies) == "limited"
+        item.file = "slow.gguf"
+        item.size = 524288
+        item.sha256 = "e27fa400e27c3166eacce8a460c53f5b308f7a5d7cc338027447464e528618bc"
+        // Start this attempt with an empty destination. The server sends exactly
+        // half the file and waits; curl may buffer part of that prefix on disk.
+        std.sys.Fs.write_atomic(std.path.join(stage, "model.gguf"), "")?
+        let slow = hf_fixture_transport(hf_transfer_command(curl, stage, item.size), node, folder)
+        scope {
+            let observer = fork {
+                let measured = false
+                loop {
+                    let .Ok(event) = replies.recv_timeout(5000000000) else { break }
+                    if event.run_id != 6 || !event.progress { continue }
+                    let .Ok(prefix) = try std.text.strip_suffix(event.entry.text, " / 524288 bytes") else { continue }
+                    let .Ok(count) = try std.text.strip_prefix(prefix, "Downloading GGUF · ") else { continue }
+                    let received = std.num.parse_u64(count) ?? 0
+                    if received > 0 && received <= 262144 { measured = true; break }
+                }
+                let sent = stops.try_send(6).is_ok()
+                measured && sent
+            }
+            let interrupted = hf_download(slow, item, token, 6, stops, replies)
+            assert std.tasks.Task.join_ok(move observer) && interrupted == "cancelled"
+        }
+        let retried_tag = hf_local_tag(item)
+        let retried_create = hf_import_command(node, stage, retried_tag)
+        let retried = hf_install_commands(stage, item, slow, token, hasher, inventory, retried_create, 8, stops, replies)
+        assert retried == "Installed $retried_tag in local Ollama."
+        let imported = std.sys.Fs.read_text(std.path.join(stage, "imports"))?
+        assert imported == "${public_tag}\n${tag}\n${retried_tag}\n"
+        // A tag can appear after review and before the CLI import. Preserve it.
+        std.sys.Fs.write_atomic(std.path.join(folder, "list"), "process.stdout.write('NAME ID SIZE MODIFIED\\n${retried_tag} abc123 512KB now\\n');")?
+        let duplicate = hf_install_commands(stage, item, slow, token, hasher, inventory, retried_create, 9, stops, replies)
+        assert duplicate.contains("already exists") && std.sys.Fs.read_text(std.path.join(stage, "imports"))? == imported
+        let trace = std.sys.Fs.read_text(std.path.join(folder, "trace"))?
+        assert trace.contains("cdn-lfs.hf.co /objects/model.gguf anonymous")
+        assert trace.contains("cas-bridge.xethub.hf.co /objects/model.gguf anonymous")
+        assert !trace.contains("unexpected")
+        for line in trace.lines() {
+            if !line.starts_with("huggingface.co ") { assert line.ends_with("anonymous") }
+        }
+    }
+}

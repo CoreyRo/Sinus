@@ -1,0 +1,54 @@
+namespace pulse
+
+test "side files exclude recovery backups and journals from project search" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/.sinus-resource-42-7")?
+        std.sys.Fs.write_atomic("/app/.sinus-resource-42-7/0", "private original")?
+        std.sys.Fs.write_atomic("/app/.sinus-resource-42-7/operations.json", "private paths")?
+        std.sys.Fs.make_dir_all("/app/.docs")?
+        std.sys.Fs.write_atomic("/app/.docs/notes", "public notes")?
+        let files = side_file_index("/app")
+        assert files.paths == [".docs/notes"]
+    }
+}
+
+test "side files search relative paths and skip links and generated folders" {
+    provide { std.sys.MemFs } {
+        for folder in ["/app/src", "/app/.git", "/app/node_modules", "/elsewhere"] {
+            std.sys.Fs.make_dir_all(folder)?
+            std.sys.Fs.write_atomic("$folder/main.blood", "source")?
+        }
+        std.sys.Fs.write_atomic("/app/Readme.md", "notes")?
+        std.sys.Fs.symlink("/elsewhere", "/app/link")?
+        let files = side_file_index("/app")
+        assert files.paths.len() == 2
+        assert !files.limited
+        assert side_file_matches(files.paths, "SRC\\Main", 5) == ["src/main.blood"]
+        assert side_file_matches(files.paths, "readme", 5) == ["Readme.md"]
+        assert side_file_matches(files.paths, "", 1).len() == 1
+        assert side_file_matches(files.paths, "elsewhere", 5).is_empty()
+    }
+}
+
+test "side files recheck relative paths and reject replaced files at open time" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/src")?
+        std.sys.Fs.write_atomic("/app/src/a", "original")?
+        std.sys.Fs.write_atomic("/outside", "other")?
+        assert side_file_target("/app", "src/a") == "/app/src/a"
+        for path in ["/app/src/a", "../outside", "src/../src/a", "src\\a", "C:/app/src/a", "src//a", "src/./a", ""] {
+            assert side_file_target("/app", path).is_empty()
+        }
+        std.sys.Fs.remove("/app/src/a")?
+        std.sys.Fs.symlink("/outside", "/app/src/a")?
+        assert side_file_target("/app", "src/a").is_empty()
+    }
+}
+
+test "side browser accepts explicit web addresses only" {
+    assert side_web_url("http://localhost:8080/")
+    assert side_web_url("https://example.org/docs?q=abc%20def#page")
+    for url in ["", "https://", "http:///file", "file:///tmp/test", "javascript:alert(1)", "//host", "https://host\nnext", "http://host/quote\"", "https://host\\path"] {
+        assert !side_web_url(url)
+    }
+}

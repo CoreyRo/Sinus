@@ -1,0 +1,60 @@
+namespace pulse
+
+test "side chat selection survives disk restart without leaking state between projects or into tab metadata" {
+    provide { std.sys.Host } {
+        let profile = std.r#test.TempDir.with_prefix("sinus-side-projects")?
+        defer std.r#test.TempDir.close_quiet(move profile)
+        let path = profile.join("pulse-history.json")?
+        let s = load(path)
+        let cmds = ui.Cmds.new<Event>()
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move requests)
+        s.history.rooms[0].draft = "Primary draft"
+        for id in [7u64, 9u64] {
+            let root = profile.join("project-$id")?
+            std.sys.Fs.make_dir_all(root)?
+            std.sys.Fs.write_atomic(std.path.join(root, "$id.md"), "Fixture pin $id")?
+            s.history.rooms.push(Room { id, title: "Side project $id", workspace: root.clone(), draft: "Draft $id",
+                context: RoomContext { instructions: "Instructions for $id", pins: ["$id.md"], pin_root: root.clone() },
+                log: [Entry { author: "You", target: "Codex", demo: true, text: "Private message $id" }] })
+        }
+        s.history.next = 10
+        side_update(mut s, .Launch("Side chat"), mut cmds, requests)
+        side_chat_update(mut s, .Open(7), jobs)
+        side_chat_update(mut s, .Draft(7, "First revision"), jobs)
+        side_chat_update(mut s, .Open(9), jobs)
+        side_chat_update(mut s, .Draft(9, "Second revision"), jobs)
+        side_chat_update(mut s, .Draft(7, "late event"), jobs)
+        side_update(mut s, .New, mut cmds, requests)
+        side_update(mut s, .Select(1), mut cmds, requests)
+        save(mut s)
+        let layout = std.sys.Fs.read_text(side_layout_path(s))?
+        for secret in ["First revision", "Second revision", "Instructions", "Private message", "project-", ".md"] {
+            assert !layout.contains(secret)
+        }
+        let restored = load(path)
+        side_layout_load(mut restored)
+        assert restored.side.active == 1 && restored.side.tabs[1].title == "Side chat"
+        assert restored.current == 0 && restored.history.rooms[0].draft == "Primary draft"
+        assert restored.side_chat.id == 9 && side_room(restored) == .Some(2)
+        assert restored.history.rooms[1].draft == "First revision" && restored.history.rooms[2].draft == "Second revision"
+        for i in 1..3 {
+            let room = restored.history.rooms[i]
+            assert room.log.len() == 1 && room.log[0].text == "Private message ${room.id}"
+            assert room.context.instructions == "Instructions for ${room.id}" && room.context.pins == ["${room.id}.md"]
+            assert room.workspace == profile.join("project-${room.id}")? && room.context.pin_root == room.workspace
+        }
+        assert jobs.try_recv().is_err() && restored.pending.is_empty()
+        restored.current = 2
+        side_layout_load(mut restored)
+        assert side_room(restored).is_none() && restored.side_chat.id == 0
+        restored.current = 0
+        let _ = (try restored.history.rooms.remove(2)).ok()
+        side_layout_load(mut restored)
+        assert side_room(restored).is_none() && restored.side_chat.id == 0
+        side_chat_update(mut restored, .Draft(9, "after removal"), jobs)
+        assert restored.history.rooms[1].draft == "First revision"
+    }
+}

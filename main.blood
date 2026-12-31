@@ -1,0 +1,1602 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct TokenUsage { reported: bool = false, input: u64 = 0, output: u64 = 0, cached: u64 = 0, reasoning: u64 = 0, cost_usd: str = "" }
+
+@derive(std.Json)
+pub struct Entry {
+    cancelled_run: u64 = 0
+    usage: TokenUsage = TokenUsage {}, requested_model: str = "", author: str, target: str, audience: Vec<str> = [], session: str = "", demo: bool, text: str, failed: bool = false
+}
+
+@derive(std.Json)
+pub struct Room {
+    local_skill: ThreadSkill = ThreadSkill {}
+    archived: bool = false
+    parent_id: u64 = 0
+    artery_tab: bool = false
+    pinned: bool = false
+    needs_reply: bool = false
+    context: RoomContext = RoomContext {}
+    id: u64
+    title: str = "New thread"
+    target: str = "Codex"
+    log: Vec<Entry> = []
+    workspace: str = ""
+    draft: str = ""
+    waiting: Vec<str> = []
+    unread: bool = false
+    skill: str = ""
+    blood_enabled: bool = false
+    enabled: Vec<str> = ["Codex", "Claude", "Grok"]
+    tree: str = ""
+    tree_base: str = ""
+    model: str = ""
+    choices: Vec<Choice> = []
+}
+
+@derive(std.Json)
+pub struct History {
+    legacy_aorta: Option<HarnessBinding> = .None
+    children: Vec<ChildTask> = []
+    schedule: ScheduledState = ScheduledState {}
+    views: SavedViews = SavedViews {}
+    spaces: SpaceLibrary = SpaceLibrary {}
+    rooms: Vec<Room> = [Room { id: 1 }]
+    next: u64 = 2
+    selected: u64 = 0
+    preferences: Preferences = Preferences {}
+    appearance: Appearance = Appearance {}
+    compiler: str = ""
+}
+
+pub struct State {
+    recovery_saved: bool = false
+    recovery_due: bool = false
+    tree_review: TreeReviewState = TreeReviewState {},
+    review_image: ReviewImage = ReviewImage {}, child_editor: ChildEditor = ChildEditor {},
+    held_jobs: Vec<Job> = [], worker_handoffs: Vec<RunPermit> = [], next_job_ticket: u64 = 1, next_permit: u64 = 1, arriving_permits: Vec<RunPermit> = [],
+    awaiting_workers: u64 = 0, permits: Vec<RunPermit> = [], running_jobs: Vec<RunPermit> = [], live: Vec<LivePreview> = [],
+    library: ModelBrowser = ModelBrowser {},
+    codex_limits: AccountQuota = AccountQuota {},
+    claude_limits: AccountQuota = AccountQuota {},
+    voice: VoiceState = VoiceState {},
+    now: u64 = 0
+    rail: ProjectRail = ProjectRail {}
+    activity: AgentActivity = AgentActivity {}
+    board: ThreadBoard = ThreadBoard {}
+    side: SidePanel = SidePanel {}
+    side_chat: SideChat = SideChat {}
+    side_files: SideFiles = SideFiles {}
+    context_browser: ContextBrowser = ContextBrowser {}
+    schedule_editor: ScheduleEditor = ScheduleEditor {}
+    view_editor: ViewEditor = ViewEditor {}
+    space: SpaceState = SpaceState {}
+    space_doc: SpaceDocState = SpaceDocState {}
+    review: ReviewState = ReviewState {}
+    space_image: SpaceImageState = SpaceImageState {}
+    intel_due: bool = false
+    intel: IntelState = IntelState {}
+    merge: MergeState = MergeState {}
+    source: GitState = GitState {}
+    market: MarketState = MarketState {}
+    refactor: RefactorState = RefactorState {}
+    artery: ArterySession = ArterySession {}
+    shell: ShellState = ShellState {}
+    dap: DapUpdate = DapUpdate { session: 0, phase: "idle" }
+    history: History
+    rescan: bool = false
+    import_folder: str = ""
+    import_data: ImportPreview = ImportPreview {}
+    import_commands: Vec<CompatCommand> = []
+    import_confirm: str = ""
+    browser: BrowserReview = BrowserReview {}
+    import_review: CommandReview = CommandReview {}
+    import_status: str = ""
+    compat_host: str = ""
+    panel: str = ""
+    nav: NavHistory = NavHistory {}
+    menu: str = ""
+    menu_index: u64 = 0
+    help_query: str = ""
+    close_error: str = ""
+    license_mode: bool = false
+    license_body: str = ""
+    agent_mode: bool = false
+    update_notice: str = ""
+    agent_guide: AgentGuide = AgentGuide {}
+    diagnostics: AgentLog = AgentLog {}
+    fullscreen: bool = false
+    resize: bool = false
+    raise_window: bool = true
+    project_window_request: str = ""
+    project_window_name: str = ""
+    github_write: GitHubWriteState = GitHubWriteState {}
+    repo: GitHubResult = GitHubResult {}
+    repo_root: str = ""
+    repo_category: str = "Overview"
+    repo_detail: u64 = 0
+    git: str = ""
+    gh: str = ""
+    tool_paths: Vec<str> = []
+    art: PlasmaArt = PlasmaArt {}
+    studio: Studio = Studio {}
+    tip_window: PulseWindow = .Main
+    tip: Hint = Hint {}
+    replacement_hover: Option<HoverAnchor> = .None
+    explorer: str = ""
+    gallery: Gallery = Gallery {}
+    setup_paths: SetupPaths = SetupPaths {}
+    setup_status: str = ""
+    setup_thread: u64 = 0
+    font_path: str = ""
+    lib: Library = Library {}
+    current: u64 = 0
+    pending: Vec<u64> = []
+    confirm: bool = false
+    custom_warning: str = "", custom: Vec<Harness> = []
+    skills_open: bool = false
+    settings: bool = false
+    available: Vec<str> = []
+    warning: str = ""
+    picker: str = ""
+    search: str = ""
+    models: Vec<Choice> = []
+    stale_catalogs: Vec<str> = []
+    tools: Tools = Tools {}
+    scanning: Vec<str> = []
+    path: str
+}
+
+priv enum Event { Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
+pub struct SetupPaths { compiler: str = "", curl: str = "", tar: str = "" }
+priv struct Job { browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
+pub struct ResultMessage { browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
+
+priv fn agents() -> Vec<str> { ["Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "OpenCode", "Pi"] }
+
+pub struct Turn { tree_base: str = "", pins: RoomContext = RoomContext {}, image: str = "", review_png: Vec<u8> = [], messages: Vec<OllamaMessage> = [], agent: str, workspace: str, prompt: str, session: str, model: str = "", effort: str = "low", configured: bool = false, tools: Tools = Tools {}, tree: str = "", custom: Option<Harness> = .None }
+
+pub fn request(room: Room, agent: str) -> Turn {
+    let id = ""
+    for item in room.log {
+        if !item.failed && !item.demo && item.author == agent && !item.session.is_empty() { id = item.session.clone() }
+    }
+    let prompt = room.log[room.log.len() - 1].text.clone()
+    if agent == "Ollama" { return local_skill_turn(room, prompt) }
+    if id.is_empty() || agent == "Devin" || !agents().contains(agent) { prompt = replay_prompt(room, agent, prompt) }
+    let guidance = thread_skill_prompt(room, agent)
+    if !guidance.is_empty() { prompt = "$guidance\n\n$prompt" }
+    let c = choice(room, agent)
+    Turn { agent: agent.clone(), workspace: room.workspace.trim(), tree: room.tree.clone(), tree_base: room.tree_base.clone(),
+        prompt: move prompt, session: move id, model: c.model.clone(), effort: c.effort.clone(), configured: true }
+}
+
+pub fn command(turn: Turn, session: str) -> std.sys.Command {
+    if turn.custom is .Some(adapter) { return custom_command(adapter, turn) }
+    if turn.agent == "Pi" { return pi_command(turn, session) }
+    if turn.agent == "Cursor" { return cursor_command(turn) }
+    if turn.agent == "Copilot" { return copilot_command(turn, session) }
+    if turn.agent == "Devin" { return devin_command(turn) }
+    if turn.agent == "OpenCode" { return opencode_command(turn) }
+    let program = pulse_program(match turn.agent { "Codex" => "codex", "Claude" => "claude", _ => "grok" })
+    let cmd = std.sys.command(program)
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    if turn.agent == "Codex" {
+        cmd.args = ["exec", "--json", "--sandbox", "read-only"]
+        let model = if !turn.configured && turn.model.is_empty() { "gpt-6.2-sol" } else { turn.model.clone() }
+        if !model.is_empty() { cmd.args.push("--model"); cmd.args.push(move model) }
+        if !turn.effort.is_empty() { cmd.args.push("-c"); cmd.args.push("model_reasoning_effort=\"${turn.effort}\"") }
+        if !session.is_empty() {
+            cmd.args.push("resume")
+            if !turn.image.is_empty() { cmd.args.push("--image"); cmd.args.push(turn.image.clone()) }
+            cmd.args.push("--")
+            cmd.args.push(session.clone())
+        }
+        if !turn.image.is_empty() && session.is_empty() { cmd.args.push("--image"); cmd.args.push(turn.image.clone()) }
+        if session.is_empty() { cmd.args.push("--") }
+        cmd.args.push(turn.prompt.clone())
+    } else {
+        let flag = if turn.session.is_empty() { "--session-id" } else { "--resume" }
+        let claude = turn.agent == "Claude"
+        if claude {
+            cmd.args.push("--print"); cmd.args.push("--output-format"); cmd.args.push("stream-json"); cmd.args.push("--verbose"); cmd.args.push("--include-partial-messages")
+        } else { cmd.args.push("--output-format"); cmd.args.push("json") }
+        cmd.args.push("--permission-mode")
+        cmd.args.push("plan")
+        if !turn.model.is_empty() { cmd.args.push("--model"); cmd.args.push(turn.model.clone()) }
+        if !turn.effort.is_empty() {
+            cmd.args.push(if claude { "--effort" } else { "--reasoning-effort" })
+            cmd.args.push(turn.effort.clone())
+        }
+        if !claude { cmd.args.push("--no-subagents") }
+        cmd.args.push(flag)
+        cmd.args.push(session.clone())
+        if claude { cmd.args.push("--"); cmd.args.push(turn.prompt.clone()) } else {
+            cmd.args.push("--single=${turn.prompt}")
+        }
+    }
+    cmd
+}
+
+pub fn codex_event(line: str, mut reply: Entry) fails { std.json.Bad } {
+    let json = std.json.Cursor.new(line)
+    let kind = json.field("type")?.as_str()?
+    if kind == "turn.failed" {
+        reply.failed = true
+        reply.text.push(json.field("error")?.field("message")?.as_str()?)
+    } else if kind == "thread.started" {
+        reply.session = json.field("thread_id")?.as_str()?
+    } else if kind == "item.completed" {
+        let item = json.field("item")?
+        if item.field("type")?.as_str()? == "agent_message" {
+            if !reply.text.is_empty() { reply.text.push("\n\n") }
+            reply.text.push(item.field("text")?.as_str()?)
+        }
+    }
+}
+
+priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> Entry needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    if turn.agent == "Ollama" && turn.custom.is_none() { return ollama_chat(turn) }
+    let reply = Entry { author: turn.agent.clone(), session: turn.session.clone(), target: "", text: "", demo: turn.workspace.is_empty() }
+    if reply.demo {
+        reply.text = match turn.agent {
+            "Codex" => "This is a preview. Set a project folder to start a local Codex session."
+            "Claude" => "Select my name to send a private follow-up to Claude Code."
+            _ => "Each CLI keeps its own session. Switch chats to work on another task."
+        }
+        return reply
+    }
+    if !agents().contains(turn.agent) && turn.custom.is_none() {
+        reply.failed = true
+        reply.text = "Missing custom adapter. Check harnesses.json."
+        return reply
+    }
+    if turn.custom is .Some(adapter) {
+        let issue = custom_turn_issue(adapter, turn)
+        if !issue.is_empty() { reply.failed = true; reply.text = move issue; return reply }
+    }
+    let local = turn.clone()
+    if turn.custom.is_none() && turn.agent == "OpenCode" && turn.configured && !turn.effort.is_empty() {
+        let help = opencode_effort_help(turn)
+        let issue = opencode_apply_effort(mut local, help)
+        if !issue.is_empty() { reply.failed = true; reply.text = move issue; return reply }
+    }
+    let notice = ""
+    if !turn.tree.is_empty() {
+        local.workspace = worktree(turn.workspace, turn.tree, turn.agent, turn.tree_base)
+        if local.workspace.is_empty() {
+            reply.failed = true
+            reply.text = "Git could not create or verify this worktree. Check the repository, branch and folder."
+            return reply
+        }
+    }
+    if !turn.tree.is_empty() {
+        let pins = context_worktree_prompt(turn.pins, turn.workspace, local.workspace, turn.tree, turn.agent)
+        if !pins.prompt.is_empty() { local.prompt = "${pins.prompt}${local.prompt}" }
+        notice = pins.notice.clone()
+    }
+    let session = turn.session.clone()
+    if (turn.agent == "Claude" || turn.agent == "Grok" || turn.agent == "Copilot" || turn.agent == "Pi") && session.is_empty() {
+        let .Ok(uuid) = try std.Uuid.v4() else {
+            reply.failed = true
+            reply.text = "Could not generate a session ID."
+            return reply
+        }
+        session = uuid.text()
+    }
+    if !turn.review_png.is_empty() {
+        let .Some(path) = review_stage_png(turn.review_png) else {
+            reply.failed = true
+            reply.text = "Could not stage the approved PNG."
+            return reply
+        }
+        local.image = move path
+    }
+    let cmd = command(local, session)
+    if turn.custom.is_some() && !harness_command_fits(cmd.program, cmd.args, pulse_windows()) {
+        reply.failed = true
+        reply.text = "The expanded custom command is too large. Shorten the prompt, remove attached context or start a conversation with less history."
+        return reply
+    }
+    let sidecar = if turn.agent == "Copilot" && turn.custom.is_none() { copilot_usage_path() } else { "" }
+    if !sidecar.is_empty() { cmd.args.push("--usage-output-file=$sidecar") }
+    let adapter = if turn.custom.is_some() { "" } else { turn.agent.clone() }
+    let staged = if turn.review_png.is_empty() { "" } else { local.image.clone() }
+    let .Some(out) = review_agent_stream(cmd, adapter, staged, id, run, stops, replies) else {
+        reply.failed = true
+        reply.text = "Could not remove the temporary review PNG."
+        return reply
+    }
+    if out.cancelled || out.timed_out || out.failed {
+        if !sidecar.is_empty() { let _ = copilot_read_usage(sidecar) }
+        reply.failed = true
+        if out.cancelled {
+            reply.cancelled_run = run
+            reply.text = cancelled_text(out.partial)
+            return reply
+        }
+        reply.text = if out.timed_out { "The CLI exceeded its five-minute timeout." } else if turn.custom.is_some() { "Could not run the custom CLI. Check executable permissions, its argument template and the project folder." } else { "Could not complete the turn. Check the CLI, sign-in and project folder." }
+        if !out.partial.is_empty() { reply.text.push("\n\nPartial response\n${out.partial}") }
+        return reply
+    }
+    adapter_result(turn, move session, out, mut limits, sidecar, notice)
+}
+
+priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<ResultMessage>, worker_id: u64, stops: std.sync.Channel<StopRun>, model_stops: std.sync.Channel<u64>) needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    loop {
+        let .Ok(job) = try jobs.recv() else { return }
+        if job.browser_render is .Some(request) {
+            let result = browser_execute(request, job.ticket)
+            let entry = Entry { author: "Extension panel", target: "", text: "", demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, browser_render: .Some(move result) })
+            continue
+        }
+        if job.tree_request is .Some(request) {
+            let result = tree_review_execute(request)
+            let entry = Entry { author: "Worktree review", target: "", text: "", demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, tree_result: .Some(move result) })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Model library" {
+            let result = model_job(job.turn.session, job.turn.prompt, job.model_item, job.run_id, model_stops, replies)
+            let _ = replies.try_send(move result)
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Codex limits" {
+            let limits = codex_quota()
+            limits.checked = pulse_seconds()
+            let entry = Entry { author: "Codex limits", target: "", demo: false, text: "" }
+            let _ = replies.try_send(ResultMessage { id: 0, limits: move limits, entry: move entry })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Dictation" {
+            let entry = voice_transcript(job.turn.session, job.run_id, stops)
+            let _ = replies.try_send(ResultMessage { id: 0, run_id: job.run_id, entry: move entry })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Update check" {
+            let entry = Entry { author: "Update check", target: "", text: check_sinus_release(job.turn.session), demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "GitHub write" {
+            let result = github_write_run(job.turn.session, job.turn.workspace, job.github_write, environment)
+            let entry = Entry { author: "GitHub write", target: job.turn.workspace.clone(), text: result, demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Repository" {
+            let t = job.turn
+            let result = if t.prompt == "Local changes" || t.prompt == "Commits" { git_local(t.session, t.workspace, t.prompt) } else { github_read_fetch(t.session, t.workspace, t.prompt, job.github_read, environment) }
+            let entry = Entry { author: "Repository", target: t.workspace.clone(), text: "", demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, repo: move result })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Source Control" {
+            let t = job.turn
+            let report = git_operation(t.session, t.workspace, GitRequest { action: t.prompt.clone(), path: t.tree.clone(), message: t.model.clone(), review: job.git_review.clone() })
+            let entry = Entry { author: "Source Control", target: t.workspace.clone(), text: "", demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, source: move report })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Marketplace" {
+            let _ = replies.try_send(market_job(job))
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Project" {
+            let _ = replies.try_send(project_job(job))
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Blood site" {
+            let _ = nerd_run(job.turn.prompt, [if side_web_url(job.turn.session) { job.turn.session.clone() } else { "https://blood-lang.org/" }], job.turn.workspace)
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Blood setup" {
+            let result = setup_blood(job.turn.workspace, job.paths)
+            let entry = Entry { author: "Blood setup", target: result.compiler.clone(), text: result.status.clone(), demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry })
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Appearance" {
+            let _ = replies.try_send(appearance_job(job.task, job.turn.workspace))
+            continue
+        }
+        if job.id == 0 && job.turn.agent == "Extensions" {
+            let entry = Entry { author: "Extensions", text: "", target: "", demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, catalog: refresh_extensions() })
+            continue
+        }
+        if job.id != 0 {
+            let _ = replies.try_send(ResultMessage { id: job.id, worker_id, run_id: job.run_id, started: true, ticket: job.ticket, worker_project: job.worker_project.clone(), entry: Entry { author: job.turn.agent.clone(), target: "", text: "", demo: false } })
+        }
+        if job.id != 0 && !await_assignment(stops, job.id, job.run_id) { continue }
+        let start = std.sys.Clock.now()
+        let limits = AccountQuota {}
+        let entry = if job.id == 0 { discover(job.turn) } else { respond(job.turn, mut limits, job.id, job.run_id, stops, replies) }
+        let elapsed_ms = (std.sys.Clock.now() - start) / 1000000
+        let _ = replies.try_send(ResultMessage { id: job.id, worker_id, run_id: job.run_id, limits: move limits, elapsed_ms, entry: move entry })
+    }
+}
+
+pub fn load(path: str) -> State needs { std.sys.Fs } {
+    let s = State { history: History {}, path: path.clone() }
+    if !(std.sys.Fs.exists(path) ?? true) { return s }
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    if (try std.json.decode<History>(raw)) is .Ok(data) {
+        if !data.rooms.is_empty() {
+            s.current = std.num.min(data.selected, data.rooms.len() - 1)
+            s.history = move data
+            custom_snapshot_migrate(mut s.history)
+            let version = s.history.appearance.font_version
+            if (version == 0 && s.history.appearance.font == "EnvyCodeR")
+                || (version < 2 && s.history.appearance.font == "Google:Kripa") {
+                let defaults = Appearance {}
+                s.history.appearance.font = move defaults.font
+            }
+            for i in 0..s.history.rooms.len() {
+                let interrupted = s.history.rooms[i].waiting.clone()
+                for name in interrupted {
+                    s.history.rooms[i].log.push(Entry { author: name.clone(), target: "", demo: false,
+                        text: "Sinus closed before a result arrived. Check the session before retrying.", failed: true })
+                }
+                s.history.rooms[i].waiting.clear()
+            }
+            child_recover(mut s)
+            return s
+        }
+    }
+    s.warning = "Could not read history. Saving disabled to protect the file."
+    s.path = ""
+    s
+}
+
+pub fn save(mut s: State) needs { std.sys.Fs } {
+    s.history.appearance.font_version = 2
+    s.history.selected = s.current
+    if s.path.is_empty() { return }
+    if (try std.sys.Fs.write_atomic(s.path, std.json.encode(s.history))).is_err() {
+        s.warning = "Cannot save history. Check the folder permissions."
+    } else { s.warning = "" }
+}
+
+priv fn submit_context(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.tree_review.busy && s.tree_review.room == s.history.rooms[s.current].id {
+        s.warning = "Wait for the worktree operation to finish."
+        return
+    }
+    let project = blood_project(s.history.rooms[s.current].workspace.trim())
+    let .Some(review_png) = review_attachment(s, s.history.rooms[s.current].target) else {
+        s.warning = "The image, target or draft changed. Remove the attachment or approve it again in Space."
+        return
+    }
+    if s.history.rooms[s.current].enabled == ["Ollama"] { submit(mut s, jobs, "", project); return }
+    let prefix = context_submission(mut s)
+    if !review_png.is_empty() {
+        for adapter in s.custom { if adapter.name == "Codex" { s.warning = "Image attachments require built in Codex."; return } }
+    }
+    submit(mut s, jobs, prefix, project, review_png)
+}
+
+priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = "", project_is_blood: bool = false, review_png: Vec<u8> = []) {
+    let i = s.current
+    let id = s.history.rooms[i].id
+    if child_index(s.history, id).is_some() && s.child_editor.dispatch_room != id {
+        s.warning = "Use Subagents to run or retry this assignment."
+        return
+    }
+    if s.pending.contains(id) || s.history.rooms[i].draft.trim().is_empty() { return }
+    let draft = composer_intent(s.history.rooms[i])
+    if !draft.issue.is_empty() { s.warning = draft.issue.clone(); return }
+    let text = draft.text.clone()
+    let target = draft.target.clone()
+    let capacity = agent_queue_notice(s, s.history.rooms[i], target)
+    if !capacity.is_empty() { s.warning = move capacity; return }
+    let local_only = s.history.rooms[i].enabled == ["Ollama"]
+    let demo = !local_only && s.history.rooms[i].workspace.trim().is_empty()
+    if !demo && !local_only {
+        if !std.path.OsPath.from_str(s.history.rooms[i].workspace.trim()).is_absolute() {
+            s.warning = "Choose an absolute project folder."
+            return
+        }
+        for name in s.history.rooms[i].enabled {
+            if (target == name || target == "All agents") && !s.available.contains(name) {
+                s.warning = "$name CLI missing. Open Agents to change the selection."
+                return
+            }
+        }
+    }
+    if s.history.rooms[i].log.is_empty() && s.history.rooms[i].title == "New thread" {
+        let end = text.floor_char_boundary(std.num.min(text.len(), 22))
+        let title = text[0..end].clone()
+        if end < text.len() { title.push("…") }
+        s.history.rooms[i].title = move title
+    }
+    s.history.rooms[i].target = target.clone()
+    let audience = s.history.rooms[i].enabled.clone()
+    s.history.rooms[i].log.push(Entry { author: "You", audience: move audience, target: target.clone(), demo, text: text.clone() })
+    s.history.rooms[i].needs_reply = false
+    s.history.rooms[i].draft = ""
+    let selected = s.history.rooms[i].enabled.clone()
+    for agent in selected {
+        if target == "All agents" || target == agent {
+            let turn = request(s.history.rooms[i], agent)
+            if agent != "Ollama" && !turn.tree.is_empty() && !prefix_context.is_empty() { turn.pins = context_authorized(s) }
+            if agent != "Ollama" && !prefix_context.is_empty() { turn.prompt = "$prefix_context${turn.prompt}" }
+            turn.tools = s.tools.clone()
+            if s.history.rooms[i].blood_enabled || project_is_blood {
+                if agent == "Ollama" {
+                    turn.prompt = "For Blood work, prioritize Aorta's local host commands when explaining checks the user can run, including doctor, context, reuse, verify and finish. This chat has no terminal.\n\n${turn.prompt}"
+                    if !turn.messages.is_empty() { turn.messages[turn.messages.len() - 1].content = turn.prompt.clone() }
+                } else { turn.prompt = blood_context(s.history.compiler, turn.prompt) }
+            }
+            for adapter in s.custom {
+                if adapter.name == agent { turn.custom = .Some(adapter.clone()) }
+            }
+            if agent == "Codex" { turn.review_png = review_png.clone() }
+            if enqueue_agent(mut s, Job { id, worker_project: worker_project(s.history.rooms[i].workspace), run_id: child_run_id(s.history, id), turn: move turn }, jobs) {
+                if agent == "Codex" && !review_png.is_empty() { s.review_image = ReviewImage {} }
+                s.pending.push(id)
+                s.history.rooms[i].waiting.push(agent.clone())
+            } else {
+                s.warning = "Could not queue $agent. Your message is still in this thread."
+                s.history.rooms[i].log.push(Entry { author: agent.clone(), target: "", text: "Queue unavailable. Retry this agent.", demo: false, failed: true })
+                if !s.pending.contains(id) { s.history.rooms[i].draft = text.clone() }
+            }
+        }
+    }
+}
+
+pub fn accept(mut s: State, move reply: ResultMessage) {
+    if reply.id == 0 {
+        receive_models(mut s, reply.entry)
+        return
+    }
+    if reply.entry.cancelled_run != 0 {
+        reconcile_cancelled(mut s, reply)
+        return
+    }
+    if !child_accept(mut s, reply.id, reply.run_id, reply.entry) { return }
+    live_clear(mut s, reply.id, reply.entry.author)
+    for i in 0..s.pending.len() {
+        if s.pending[i] == reply.id {
+            let _ = s.pending.remove(i) ?? 0
+            break
+        }
+    }
+    for i in 0..s.history.rooms.len() {
+        if s.history.rooms[i].id == reply.id {
+            for n in 0..s.history.rooms[i].waiting.len() {
+                if s.history.rooms[i].waiting[n] == reply.entry.author {
+                    let _ = s.history.rooms[i].waiting.remove(n) ?? ""
+                    break
+                }
+            }
+            if i != s.current { s.history.rooms[i].unread = true }
+            schedule_result(mut s, reply.id, reply.entry)
+            s.history.rooms[i].log.push(move reply.entry)
+            return
+        }
+    }
+}
+
+priv fn update(mut s: State, move incoming: Event, mut cmds: ui.Cmds<Event>,
+    jobs: std.sync.Channel<Job>, chat_jobs: std.sync.Channel<Job>, voice_jobs: std.sync.Channel<Job>, replies: std.sync.Channel<ResultMessage>, dap_requests: std.sync.Channel<DapCommand>, dap_updates: std.sync.Channel<DapUpdate>,
+    shell_requests: std.sync.Channel<ShellRequest>, shell_updates: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let .Some(raw) = hint_event(mut s, move incoming) else { return }
+    let event = match move raw {
+        .PaneEdit(right, edit) => { activate_split_side(mut s.studio, right); Event.Edit(move edit) }
+        .PaneSuggest(right) => { activate_split_side(mut s.studio, right); Event.Suggest }
+        .PaneBreakpoint(right, line) => { activate_split_side(mut s.studio, right); Event.Breakpoint(line) }
+        other => move other
+    }
+    match event {
+        .IoTick => {
+            shell_resize_layout(mut s, shell_requests)
+            let phase = s.dap.phase.clone()
+            let running = s.shell.active
+            dap_poll(mut s, dap_updates)
+            shell_poll(mut s, shell_updates)
+            if phase != s.dap.phase {
+                let result = if s.dap.phase == "error" { "failed" } else if dap_active(s.dap.phase) { "started" } else { "closed" }
+                agent_log_event(mut s.diagnostics, "debugger", "session", result, s.dap.session)
+            }
+            if running && !s.shell.active { agent_log_event(mut s.diagnostics, "terminal", "session", "closed", s.shell.id) }
+            return
+        }
+        .Menu(name) => {
+            s.menu = if name == s.menu { "" } else { name.clone() }
+            s.menu_index = 0
+            focus_menu(s, mut cmds)
+            s.tip = Hint { serial: s.tip.serial + 1 }
+            return
+        }
+        .MenuIndex(i) => { s.menu_index = i; focus_menu(s, mut cmds); return }
+        .Navigate(forward) => {
+            s.menu = ""
+            s.tip = Hint { serial: s.tip.serial + 1 }
+            s.market.confirm = false
+            s.source.confirm = false
+            nav_go(mut s, forward)
+            context_revoke_stale(mut s)
+            save(mut s)
+            return
+        }
+        .Hover(_) | .LeaveHint | .ShowHint(_) | .HideHint(_) | .Poll => {
+            dispatch(mut s, move event, mut cmds, jobs, chat_jobs, voice_jobs, replies, dap_requests, dap_updates, shell_requests, shell_updates)
+            return
+        }
+        _ => ()
+    }
+    nav_record(mut s)
+    match event {
+        .Edit(.Close) | .MenuAction("Discard unsaved changes?") => ()
+        _ => s.studio.discard = false
+    }
+    s.menu = ""
+    match move event {
+        .MenuAction(name) => {
+            let action = menu_action(mut s, name)
+            dispatch(mut s, move action, mut cmds, jobs, chat_jobs, voice_jobs, replies, dap_requests, dap_updates, shell_requests, shell_updates)
+        }
+        other => dispatch(mut s, move other, mut cmds, jobs, chat_jobs, voice_jobs, replies, dap_requests, dap_updates, shell_requests, shell_updates)
+    }
+    context_revoke_stale(mut s)
+    if !s.merge.path.is_empty() && s.merge.root != s.studio.root { s.merge = MergeState {} }
+    if s.panel != "Marketplace" { s.market.confirm = false }
+    if s.panel != "Source Control" { s.source.confirm = false }
+    if s.shell.active && s.shell.folder != repository_root(s) {
+        let _ = shell_requests.try_send(ShellRequest { id: s.shell.id, action: "close" })
+        s.shell = ShellState { id: s.shell.id + 1 }
+    }
+    nav_record(mut s)
+}
+
+priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
+    jobs: std.sync.Channel<Job>, chat_jobs: std.sync.Channel<Job>, voice_jobs: std.sync.Channel<Job>, replies: std.sync.Channel<ResultMessage>, dap_requests: std.sync.Channel<DapCommand>, dap_updates: std.sync.Channel<DapUpdate>,
+    shell_requests: std.sync.Channel<ShellRequest>, shell_updates: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    match event {
+        .Hover(hint) => {
+            schedule_hint(mut s, hint, mut cmds)
+            return
+        }
+        .LeaveHint => {
+            s.tip.serial += 1
+            if s.tip.visible && s.tip.link {
+                s.tip.leaving = true
+                cmds.after(std.time.millis(400), .HideHint(s.tip.serial))
+            } else { s.tip = Hint { serial: s.tip.serial } }
+            return
+        }
+        .ShowHint(n) => { if n == s.tip.serial && !s.tip.text.is_empty() { s.tip.visible = true }; return }
+        .HideHint(n) => { if n == s.tip.serial { s.tip = Hint { serial: n } }; return }
+        .Poll => ()
+        .Child(_) => ()
+        _ => { s.tip = Hint { serial: s.tip.serial + 1 }; s.replacement_hover = .None }
+    }
+    let changed = true
+    let index = s.current
+    let frozen = locked(s.history.rooms[index]) || s.pending.contains(s.history.rooms[index].id)
+    match move event {
+        .Quit | .KeepOpen | .DiscardExit => return
+        .WindowHover(_, _) | .WindowLeave(_) | .IoTick | .Menu(_) | .MenuIndex(_) | .MenuAction(_) | .Navigate(_) => return
+        .Shell(action) => { shell_action(mut s, action, shell_requests); return }
+        .Dap(action) => { dap_action(mut s, action, dap_requests, mut cmds); return }
+        .Breakpoint(line) => { dap_breakpoint(mut s, line, dap_requests); return }
+        .Artery(_) | .RecoveryTick | .ActivityTick | .PaneEdit(_, _) | .PaneSuggest(_) | .PaneBreakpoint(_, _) | .StopChild(_, _) => return
+        .ExtensionManage(action) => extension_update(mut s, move action)
+        .TreeReview(action) => { tree_review_update(mut s, move action, jobs); return }
+        .Child(action) => { child_update(mut s, move action, chat_jobs); return }
+        .RemoveImage => { s.review_image = ReviewImage {}; return }
+        .Rail(action) => { rail_update(mut s, move action); return }
+        .Board(action) => { board_update(mut s, move action) }
+        .Side(action) => { cmds.send(.Side(move action)); return }
+        .SideFile(action) => { side_file_update(mut s, move action, mut cmds); return }
+        .SideChat(action) => { side_chat_update(mut s, move action, chat_jobs); return }
+        .Context(action) => context_update(mut s, move action)
+        .CustomView(action) => view_update(mut s, move action)
+        .Schedule(action) => { schedule_update(mut s, move action, chat_jobs); return }
+        .Space(action) => { space_update(mut s, move action); return }
+        .SpaceDoc(action) => { space_doc_update(mut s, move action, mut cmds); return }
+        .SpaceImage(action) => { space_image_update(mut s, move action); return }
+        .Review(action) => { review_update(mut s, move action); return }
+        .IntelTick => return
+        .Intel(action, argument) => { intel_event(mut s, action, argument); return }
+        .Refactor(action) => {
+            let edits = action is .Apply || action is .Accept || action is .Undo
+            refactor_dispatch(mut s, move action)
+            if edits {
+                let applied = !s.refactor.message.is_empty() && s.studio.status == s.refactor.message
+                agent_log_event(mut s.diagnostics, "editor", "edit", if applied { "accepted" } else { "rejected" })
+                intel_changed(mut s, false, false)
+            }
+            return
+        }
+        .Merge(action) => {
+            if action is .OpenGit(root, path) { merge_git(mut s, root, path, mut cmds); return }
+            let edits = action is .Accept || action is .Inline(_, _, _, _) || action is .BufferUndo(_) || action is .BufferRedo(_)
+            merge_action(mut s, move action)
+            if edits { intel_changed(mut s, true, false) }
+            return
+        }
+        .Git(action) => { git_action(mut s, action, jobs); changed = false }
+        .Market(action) => { market_update(mut s, action, jobs); changed = false }
+        .Hover(_) | .LeaveHint | .ShowHint(_) | .HideHint(_) => return
+        .RescanTools => { s.rescan = true; return }
+        .ClearOutput => { s.studio.output = ""; s.studio.status = ""; return }
+        .Suggest => {
+            s.studio.suggestions = completions(s.studio)
+            intel_request(mut s, "completion", "")
+            s.studio.status = if s.studio.suggestions.is_empty() { "Type the start of a name, then use Ctrl+Space." } else { "" }
+            return
+        }
+        .Complete(word) => {
+            if !s.studio.tabs.is_empty() && s.studio.suggestions.contains(word) {
+                let hints = false
+                if s.intel.completion.is_empty() || !intel_complete_with_hint(mut s.studio.tabs[s.studio.active], word, s.intel.completion, s.intel.original, s.intel.offset, mut hints) {
+                    apply_completion(mut s.studio.tabs[s.studio.active], word)
+                }
+                intel_changed(mut s, false, false)
+                if hints { intel_request(mut s, "signature", "completion") }
+                s.studio.preview = false
+                s.studio.changes = false
+                intel_snippet_focus(s.studio, mut cmds)
+            }
+            s.studio.suggestions.clear()
+            return
+        }
+        .Browser(action) => { browser_update(mut s, action, jobs); return }
+        .ImportFolder(path) => {
+            browser_reset(mut s)
+            s.import_folder = move path
+            s.import_data = ImportPreview {}
+            s.import_commands.clear()
+            s.import_confirm = ""
+            s.import_status = ""
+            return
+        }
+        .ImportPreview => {
+            browser_reset(mut s)
+            s.import_confirm = ""
+            s.import_status = ""
+            s.import_folder = s.import_folder.trim()
+            s.import_data = vscode_import(s.import_folder)
+            s.import_commands = compat_commands(s.import_folder.trim())
+            return
+        }
+        .ImportInstall => { market_import(mut s); return }
+        .ImportPeerInput(path) => { command_peer_input(mut s, path); return }
+        .ImportPeerReview(revision) => { command_peer_review(mut s, revision); return }
+        .ImportPrivilege(revision, privilege) => { command_privilege(mut s, revision, privilege); return }
+        .ImportFollowup(revision, id) => { command_followup(mut s, revision, id); return }
+        .ImportChoose(id) => { command_review(mut s, id); return }
+        .ImportRun(revision) => { command_confirm(mut s, revision, jobs); return }
+        .Debug(file) => {
+            if dap_active(s.dap.phase) { s.panel = "Debug"; return }
+            let path = if file.is_empty() && !s.studio.tabs.is_empty() { s.studio.tabs[s.studio.active].path.clone() } else { file.clone() }
+            if path != s.studio.debug_file {
+                s.studio.debug_exe = ""
+                s.studio.output = ""
+                s.dap = DapUpdate { session: s.dap.session, phase: "idle" }
+            }
+            s.studio.debug_file = move path
+            s.panel = "Debug"
+            return
+        }
+        .LaunchDebug => {
+            if s.panel != "Debug" || s.scanning.contains("Project") { return }
+            for b in s.studio.tabs { if b.dirty { s.studio.output = "Save all edits before debugging."; return } }
+            s.studio.debug_start = true
+            return
+        }
+        .Models(action) => { if s.panel == "Models" { models_update(mut s, move action, jobs) }; return }
+        .RefreshQuota => {
+            if !s.scanning.contains("Codex limits") {
+                let probe = Turn { agent: "Codex limits", session: "", prompt: "", workspace: "" }
+                if jobs.try_send(Job { id: 0, turn: move probe }).is_ok() { s.scanning.push("Codex limits") }
+                else { s.codex_limits.note = "Could not queue the limits check." }
+            }
+            return
+        }
+        .Voice(action) => { voice_update(mut s, action, voice_jobs); return }
+        .Panel(name) => {
+            s.voice.prompt = 0
+            if s.panel == "Import" && name != "Import" { browser_reset(mut s) }
+            if name == "ThreadSearch" {
+                name = "Threads"
+                cmds.focus(ui.key("workspace").child("screen").child("panel").child("thread-board").child("search-threads"))
+            }
+            if s.panel == "Refactor" && name != "Refactor" {
+                if s.refactor.pending { intel_interrupt(mut s.intel) }
+                rename_clear(mut s.refactor)
+            }
+            s.import_confirm = ""
+            s.panel = move name
+            if s.panel == "Models" && !s.library.busy { models_update(mut s, .Run("local"), jobs) } else { s.library.confirm = false }
+            s.license_mode = s.panel == "License"
+            if s.license_mode {
+                s.license_body = license_text(s.gallery.bundled)
+                s.panel = "Help"
+            }
+            if s.panel == "Updates" {
+                s.panel = "Help"
+                if !s.scanning.contains("Update check") {
+                    let probe = Turn { agent: "Update check", workspace: "", prompt: "", session: s.setup_paths.curl.clone() }
+                    if jobs.try_send(Job { id: 0, turn: move probe }).is_ok() {
+                        s.scanning.push("Update check")
+                        s.update_notice = "Checking GitHub for releases…"
+                    } else { s.update_notice = "Workers busy. Try again in a moment." }
+                }
+            }
+            if s.panel == "AgentHelp" || s.panel == "Help" {
+                s.agent_mode = s.panel == "AgentHelp"
+                s.help_query = ""
+                s.panel = "Help"
+            }
+            if s.panel == "MarketplaceInstalled" {
+                s.panel = "Marketplace"
+                market_update(mut s, .Installed, jobs)
+            }
+            if s.panel == "Context" { context_update(mut s, .Refresh) }
+            if s.panel == "Space" && !s.space_doc.editing { space_home(mut s) }
+            if s.panel == "GitHub" && s.repo_root != repository_root(s) { s.repo = GitHubResult {}; s.repo_detail = 0 }
+            if s.panel == "Source Control" { git_action(mut s, .Refresh, jobs) }
+            changed = false
+        }
+        .AgentMode => { s.agent_mode = !s.agent_mode; s.help_query = ""; return }
+        .HelpQuery(q) => { s.help_query = move q; return }
+        .Preference(action) => {
+            let old = s.history.preferences
+            let p = old.clone()
+            set_preference(mut p, action)
+            if p.autosave_root != old.autosave_root {
+                for tab in mut s.studio.tabs { tab.autosave_pending = false }
+            }
+            if p.width != old.width || p.height != old.height { s.resize = true }
+            if p.always_on_top != old.always_on_top { s.raise_window = true }
+            if p.chat != old.chat || p.chat_popout != old.chat_popout || action is .ResetLayout { s.studio.chat = p.chat }
+            if p.terminal_popout && !old.terminal_popout && s.studio.open {
+                if s.shell.active { s.shell.open = true }
+                else {
+                    let folder = s.studio.root.clone()
+                    shell_action(mut s, .Open(folder, p.shell.clone()), shell_requests)
+                }
+            }
+            let tokens_changed = old.semantic_root != p.semantic_root || old.language_services != p.language_services
+            if tokens_changed { intel_clear_tokens(mut s.studio) }
+            let restart = tokens_changed || old.auto_suggest != p.auto_suggest
+            s.history.preferences = move p
+            if restart { intel_changed(mut s, false, false) }
+        }
+        .Sidebar => s.history.preferences.sidebar = !s.history.preferences.sidebar
+        .Fullscreen => { cmds.fullscreen(); s.fullscreen = !s.fullscreen; return }
+        .AlwaysOnTop => { s.history.preferences.always_on_top = !s.history.preferences.always_on_top; s.raise_window = true }
+        .WindowSize(w, h) => { set_preference(mut s.history.preferences, .Window(w, h)); s.resize = true }
+        .GitHubWrite(action) => {
+            let sending = s.scanning.contains("GitHub write")
+            github_write_event(mut s, action, jobs)
+            if !sending && s.scanning.contains("GitHub write") { agent_log_event(mut s.diagnostics, "github", "write", "queued") }
+            return
+        }
+        .RepositoryDetail(i) => { s.repo_detail = i; return }
+        .WebLink(url) => {
+            if side_web_url(url) {
+                let turn = Turn { agent: "Blood site", workspace: s.gallery.folder.clone(), prompt: s.explorer.clone(), session: url.clone() }
+                let _ = jobs.try_send(Job { id: 0, turn: move turn })
+            }
+            return
+        }
+        .Repository(name) => {
+            if s.scanning.contains("Repository") { return }
+            let root = repository_root(s)
+            s.repo_root = root.clone()
+            s.repo_category = name.clone()
+            s.repo_detail = 0
+            s.repo = GitHubResult {}
+            if !std.path.OsPath.from_str(root).is_absolute() { s.repo.status = "Set a local project folder first."; return }
+            let local = name == "Local changes" || name == "Commits"
+            let program = if local { s.git.clone() } else { s.gh.clone() }
+            if program.is_empty() { s.repo.status = if local { "Install Git and restart Sinus." } else { "Install GitHub CLI, run gh auth login and restart Sinus." }; return }
+            let turn = Turn { agent: "Repository", workspace: root, prompt: name.clone(), session: program }
+            if jobs.try_send(Job { id: 0, turn: move turn }).is_ok() { s.scanning.push("Repository") }
+            else { s.repo.status = "Workers busy. Please retry." }
+            changed = false
+        }
+        .ReloadPlasma => { plasma_reload(mut s); return }
+        .PlasmaTheme(theme) => { apply_serum_theme(mut s, theme); s.studio.status = "Applied ${theme.name}" }
+        .Edit(action) => {
+            if action is .PickTab(pick) {
+                let before = s.studio.active
+                editor_tab_action(mut s.studio, pick.clone(), mut cmds)
+                if s.studio.active != before { intel_changed(mut s, false, false) }
+                return
+            }
+            if action is .Terminal {
+                let folder = s.studio.root.clone()
+                let preference = s.history.preferences.shell.clone()
+                shell_action(mut s, .Open(folder, preference), shell_requests)
+                return
+            }
+            if action is .Toggle && !s.studio.open && dap_active(s.dap.phase) && project_path(s.history.rooms[index].workspace.trim()) != s.studio.root {
+                s.studio.status = "Stop the active debugger before switching projects."
+                return
+            }
+            let typing = action is .Change(_, _, _)
+            let saving = action is .Save
+            let arm = autosave_enabled(s.history.preferences, s.studio) && s.studio.active < s.studio.tabs.len()
+                && !s.studio.tabs[s.studio.active].dirty && (typing || action is .Indent(_, _, _) || action is .Newline(_, _, _) || action is .Join(_, _) || action is .Split(_, _))
+            studio_action(mut s.studio, s.history.rooms[index].workspace, move action, mut cmds)
+            if arm && s.studio.tabs[s.studio.active].dirty { s.studio.tabs[s.studio.active].autosave_pending = true }
+            if saving { agent_log_event(mut s.diagnostics, "editor", "save", if s.studio.status == "Saved" { "ok" } else { "failed" }) }
+            intel_changed(mut s, typing, saving)
+            return
+        }
+        .Project(verb) => {
+            if verb == "new-window" { s.project_window_request = repository_root(s); return }
+            if verb == "compat" { return }
+            if verb == "lsp-format" || verb == "lsp-format-selection" {
+                intel_request(mut s, if verb == "lsp-format" { "formatting" } else { "rangeFormatting" }, "")
+                return
+            }
+            if verb == "lsp-complete" || verb == "lsp-hover" {
+                intel_request(mut s, if verb == "lsp-hover" { "hover" } else { "completion" }, "")
+                return
+            }
+            if s.scanning.contains("Project") { return }
+            let compiler = if s.history.compiler.is_empty() { s.setup_paths.compiler.clone() } else { s.history.compiler.clone() }
+            let file = if s.studio.tabs.is_empty() { "" } else { s.studio.tabs[s.studio.active].path.clone() }
+            let language = if file.is_empty() { "" } else { check_file_language(file, language_for(file).name) }
+            if (language == "Blood" || verb == "debug-build") && compiler.is_empty() {
+                s.studio.output = "Use Set up Blood in the sidebar first."
+                return
+            }
+            let source = ""
+            let format_start: u64 = 0
+            let format_end: u64 = 0
+            if verb == "format" || verb == "format-selection" || verb == "symbols" {
+                if file.is_empty() { return }
+                let b = s.studio.tabs[s.studio.active]
+
+                if verb == "format-selection" {
+                    let (a, z) = formatter_selection(b)
+                    if a == z { s.studio.output = "Select code before formatting a selection."; return }
+                    format_start = a
+                    format_end = z
+                    verb = "format"
+                }
+                source = if verb == "symbols" { symbol_prefix(b) } else { buffer_text(b) }
+            } else {
+                for b in s.studio.tabs { if b.dirty { s.studio.output = "Save all edits before running project tools."; return } }
+            }
+            if verb == "debug-build" { s.studio.debug_exe = "" }
+            let turn = Turn { agent: "Project", session: compiler, workspace: s.studio.root.clone(), prompt: verb.clone() }
+            if jobs.try_send(Job { id: 0, turn: move turn, format_start, format_end, file, language: language.clone(), source, tool_paths: s.tool_paths.clone() }).is_ok() {
+                s.scanning.push("Project")
+                s.studio.output = if language.is_empty() { "Running project $verb…" } else { "Running $language $verb…" }
+            } else { s.studio.status = "All workers busy. Try again shortly." }
+            changed = false
+        }
+        .BloodSite => {
+            let turn = Turn { agent: "Blood site", workspace: s.gallery.folder.clone(), prompt: s.explorer.clone(), session: "" }
+            if jobs.try_send(Job { id: 0, turn: move turn }).is_err() { s.setup_status = "Visit https://blood-lang.org/" }
+            return
+        }
+        .FontSource(source) => { font_browser_action(mut s, source); return }
+        .SetupBlood => {
+            if s.scanning.contains("Blood setup") { return }
+            if !s.history.compiler.is_empty() && (std.sys.Fs.exists(s.history.compiler) ?? false) {
+                s.history.rooms[index].blood_enabled = !s.history.rooms[index].blood_enabled
+                s.setup_status = ""
+            } else {
+                let turn = Turn { agent: "Blood setup", workspace: s.gallery.folder.clone(), prompt: "", session: "" }
+                if jobs.try_send(Job { id: 0, turn: move turn, paths: s.setup_paths.clone() }).is_ok() {
+                    s.scanning.push("Blood setup")
+                    s.setup_thread = s.history.rooms[index].id
+                    s.setup_status = "Checking Blood. Installing locally if missing…"
+                }
+                changed = false
+            }
+        }
+        .Look(task) => {
+            if s.scanning.contains("Appearance") { return }
+            let fetch = true
+            if task is .Font(family) {
+                let path = if family.is_empty() { "" } else { font_file(s.gallery.folder, family, s.gallery.bundled) }
+                if family.is_empty() || !path.is_empty() {
+                    s.font_path = move path
+                    s.history.appearance.font = family.clone()
+                    s.gallery.status = "Font updated"
+                    fetch = false
+                }
+            }
+            if task is .Install(theme) && !s.lib.browse {
+                s.gallery.status = "Applied ${theme.name}"
+                apply_serum_theme(mut s, theme)
+                fetch = false
+            }
+            if fetch {
+                let turn = Turn { agent: "Appearance", workspace: s.gallery.folder.clone(), prompt: "", session: "" }
+                if jobs.try_send(Job { id: 0, turn: move turn, task: move task }).is_ok() {
+                    s.scanning.push("Appearance")
+                    s.gallery.status = "Loading…"
+                }
+                changed = false
+            }
+        }
+        .Browse(value) => { s.lib.browse = value; s.lib.page = 0; s.lib.detail = ""; return }
+        .Category(kind) => { s.lib.query = ""; s.gallery.status = ""; s.lib.kind = move kind; s.lib.page = 0; s.lib.detail = ""; return }
+        .Find(text) => { s.lib.query = move text; s.lib.page = 0; s.lib.detail = ""; return }
+        .Page(n) => { s.lib.page = n; s.lib.detail = ""; return }
+        .Detail(key) => { s.lib.detail = move key; return }
+        .Skills => { s.picker = ""; s.skills_open = !s.skills_open; s.settings = false }
+        .Skill(name) => { s.history.rooms[index].local_skill = ThreadSkill {}; s.history.rooms[index].skill = move name; s.skills_open = false }
+        .Settings => {
+            if s.history.rooms[index].enabled == ["Ollama"] {
+                s.panel = "Models"
+                models_update(mut s, .Run("local"), jobs)
+                return
+            }
+            s.picker = ""; s.settings = !s.settings; s.skills_open = false
+        }
+        .Picker(name) => {
+            s.picker = move name
+            s.search = ""
+            s.warning = ""
+            for source in ["Pi", "OpenCode", "Grok"] {
+                if !catalog_can_refresh(s, source) { continue }
+                let known = for m in s.models { if m.agent == source { break true } } else { false }
+                if known && !s.stale_catalogs.contains(source) { continue }
+                let probe = Turn { agent: source.clone(), workspace: "", prompt: "", session: "", tools: s.tools.clone() }
+                if jobs.try_send(Job { id: 0, turn: move probe }).is_ok() { s.scanning.push(source.clone()) }
+            }
+            changed = false
+        }
+        .Search(text) => { s.search = move text; return }
+        .Refresh(agent) => {
+            if agent == "Installed" { index_local(mut s.lib); return }
+            if !catalog_can_refresh(s, agent) { return }
+            let probe = Turn { agent: agent.clone(), workspace: "", prompt: "", session: "", tools: s.tools.clone() }
+            if jobs.try_send(Job { id: 0, turn: move probe }).is_ok() { s.scanning.push(move agent) }
+            changed = false
+        }
+        .Pick(c) => {
+            if s.pending.contains(s.history.rooms[index].id) { s.warning = "Wait for this turn to finish."; return }
+            if !choose(mut s.history.rooms[index], move c) { s.warning = "Remove an agent before adding another."; return }
+            s.picker = ""
+            s.search = ""
+        }
+        .Toggle(name) => {
+            if name == "Aorta" {
+                s.history.rooms[index].artery_tab = !s.history.rooms[index].artery_tab
+                s.artery.selected = false
+                save(mut s)
+                return
+            }
+            if s.pending.contains(s.history.rooms[index].id) { return }
+            let enabled = s.history.rooms[index].enabled.clone()
+            if enabled.contains(name) {
+                if enabled.len() == 1 { return }
+                for n in 0..enabled.len() {
+                    if enabled[n] == name { let _ = enabled.remove(n) ?? ""; break }
+                }
+                if s.history.rooms[index].target == name { s.history.rooms[index].target = enabled[0].clone() }
+            } else if enabled.len() < 7 { enabled.push(name.clone()) }
+            s.history.rooms[index].enabled = move enabled
+        }
+        .Mode => {
+            if frozen { return }
+            if s.history.rooms[index].tree.is_empty() {
+                let .Ok(uuid) = try std.Uuid.v4() else { s.warning = "Could not allocate a worktree ID."; return }
+                s.history.rooms[index].tree = uuid.text()
+            } else { s.history.rooms[index].tree = "" }
+        }
+        .New => {
+            s.picker = ""
+            s.skills_open = false
+            s.settings = false
+            s.history.rooms.push(Room { id: s.history.next })
+            s.history.next += 1
+            s.current = s.history.rooms.len() - 1
+        }
+        .Open(i) => { if i >= s.history.rooms.len() { return }
+            s.panel = ""
+            if s.studio.open { s.studio.open = false }
+            s.side.expanded = false
+            s.current = i; s.history.rooms[i].unread = false; s.settings = false; s.skills_open = false; s.picker = "" }
+        .Delete => {
+            if child_linked(s.history, s.history.rooms[index].id) { s.warning = "Archive linked task threads to preserve their reports."; return }
+            s.picker = ""
+            if s.pending.contains(s.history.rooms[index].id) { s.warning = "Wait for the running agents before deleting this thread."; return }
+            if !s.confirm && s.history.preferences.confirm_delete { s.confirm = true; return }
+            let _ = s.history.rooms.remove(s.current) ?? Room { id: 0 }
+            if s.history.rooms.is_empty() {
+                s.history.rooms.push(Room { id: s.history.next })
+                s.history.next += 1
+            }
+            s.current = s.history.rooms.len() - 1
+        }
+        .Cancel => s.confirm = false
+        .Target(name) => { s.artery.selected = false; s.history.rooms[s.current].target = move name; s.settings = false; s.skills_open = false; s.picker = "" }
+        .Folder(text) => context_set_workspace(mut s.history.rooms[s.current], move text)
+        .Draft(text) => { s.history.rooms[s.current].draft = move text; return }
+        .Send => {
+            if s.path.is_empty() { return }
+            s.warning = ""
+            submit_context(mut s, chat_jobs)
+            agent_log_event(mut s.diagnostics, "chat", "turn", if s.pending.contains(s.history.rooms[index].id) && s.warning.is_empty() { "queued" } else { "rejected" }, s.history.rooms[index].id)
+            if !s.warning.is_empty() { return }
+        }
+        .Poll => {
+            changed = false
+            loop {
+                let .Ok(reply) = replies.try_recv() else { break }
+                log_reply(mut s, reply)
+                if reply.browser_render is .Some(result) { browser_receive(mut s, result); continue }
+                if reply.tree_result is .Some(result) { tree_review_accept(mut s, result); continue }
+                if reply.id == 0 && reply.entry.author == "Model library" {
+                    models_accept(mut s, move reply)
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Codex limits" {
+                    for i in 0..s.scanning.len() {
+                        if s.scanning[i] == "Codex limits" { let _ = s.scanning.remove(i) ?? ""; break }
+                    }
+                    s.codex_limits = move reply.limits
+                    continue
+                }
+                if !reply.limits.windows.is_empty() && reply.entry.author == "Claude" {
+                    s.claude_limits = reply.limits.clone()
+                    s.claude_limits.checked = s.now
+                }
+                if reply.id == 0 && reply.entry.author == "Dictation" {
+                    if voice_accept(mut s, reply.run_id, reply.entry) { save(mut s) }
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Update check" {
+                    for i in 0..s.scanning.len() {
+                        if s.scanning[i] == "Update check" { let _ = s.scanning.remove(i) ?? ""; break }
+                    }
+                    s.update_notice = reply.entry.text.clone()
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Source Control" {
+                    git_received(mut s, reply.entry.target, reply.source)
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Marketplace" {
+                    market_accept(mut s, move reply)
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "GitHub write" {
+                    github_write_accept(mut s, reply.entry)
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Repository" {
+                    for n in 0..s.scanning.len() {
+                        if s.scanning[n] == "Repository" { let _ = s.scanning.remove(n) ?? ""; break }
+                    }
+                    if reply.entry.target == repository_root(s) { github_read_accept(mut s, reply.repo) }
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Project" {
+                    if s.studio.root == reply.entry.target {
+                        s.studio.output = reply.entry.text.clone()
+                        if !reply.entry.session.is_empty() { s.studio.debug_exe = reply.entry.session.clone() }
+                        if reply.edit is .Some(edit) {
+                            browser_offer(mut s, reply, edit)
+                            provider_receive(mut s, reply, edit)
+                            intel_changed(mut s, false, false)
+                            if reply.extras.is_empty() { accept_edit(mut s.studio, reply.edit_path, edit) }
+                            else { review_compat_workspace(mut s, reply.edit_path, edit, reply.extras) }
+                            if reply.open_terminal && s.studio.open { s.studio.terminal = true }
+                            if !reply.outline.is_empty() && reply.extras.is_empty() {
+                                if semantic_tab(s.studio, reply.edit_path) is .Some(i) && buffer_text(s.studio.tabs[i]) == edit.content {
+                                    s.studio.tabs[i].extension_symbols = reply.outline.clone()
+                                    s.studio.tabs[i].symbols_snapshot = edit.content.clone()
+                                }
+                            }
+                        }
+                    }
+                    for n in 0..s.scanning.len() {
+                        if s.scanning[n] == "Project" { let _ = s.scanning.remove(n) ?? ""; break }
+                    }
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Blood setup" {
+                    finish_setup(mut s, reply.entry)
+                    changed = true
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Appearance" {
+                    finish_look(mut s, reply)
+                    for n in 0..s.scanning.len() {
+                        if s.scanning[n] == "Appearance" { let _ = s.scanning.remove(n) ?? ""; break }
+                    }
+                    changed = true
+                    continue
+                }
+                if reply.id == 0 && reply.entry.author == "Extensions" {
+                    cache_extensions(mut s.lib, reply.catalog)
+                    for n in 0..s.scanning.len() {
+                        if s.scanning[n] == "Extensions" { let _ = s.scanning.remove(n) ?? ""; break }
+                    }
+                    continue
+                }
+                if reply.progress { live_progress(mut s, reply); continue }
+                if reply.started {
+                    receive_permit(mut s, RunPermit { ticket: reply.ticket, worker: reply.worker_id, project: reply.worker_project.clone(), id: reply.id, run: reply.run_id, agent: reply.entry.author.clone() })
+                    continue
+                }
+                if reply.worker_id != 0 { release_worker(mut s, reply.worker_id) }
+                accept(mut s, move reply)
+                activity_update(mut s)
+                changed = true
+            }
+        }
+    }
+    if changed { s.confirm = false; save(mut s) }
+}
+
+pub fn main() -> u8 {
+    provide { ui.WindowHost, ui.FileDropHost, std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+        if agent_cli(std.os.args()) is .Some(exit_code) { return exit_code }
+        let dap_requests = std.sync.Channel.new<DapCommand>(32)
+        defer std.sync.Channel.release(move dap_requests)
+        let dap_updates = std.sync.Channel.new<DapUpdate>(0)
+        defer std.sync.Channel.release(move dap_updates)
+        let intel_commands = std.sync.Channel.new<LspCommand>(160)
+        defer std.sync.Channel.release(move intel_commands)
+        let intel_updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move intel_updates)
+        let artery_requests = std.sync.Channel.new<ShellRequest>(0)
+        defer std.sync.Channel.release(move artery_requests)
+        let artery_updates = std.sync.Channel.new<ShellUpdate>(128)
+        defer std.sync.Channel.release(move artery_updates)
+        let shell_requests = std.sync.Channel.new<ShellRequest>(0)
+        let side_requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move side_requests)
+        let side_updates = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move side_updates)
+        defer std.sync.Channel.release(move shell_requests)
+        let shell_updates = std.sync.Channel.new<ShellUpdate>(128)
+        defer std.sync.Channel.release(move shell_updates)
+        // Agent workers may be waiting for a permit. Keep workspace operations independent.
+        let chat_jobs = std.sync.Channel.new<Job>(AGENT_JOB_CAPACITY)
+        defer std.sync.Channel.release(move chat_jobs)
+        let jobs = std.sync.Channel.new<Job>(0)
+        let model_stops = std.sync.Channel.unbounded<u64>()
+        defer std.sync.Channel.release(move model_stops)
+        let voice_stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move voice_stops)
+        let stop_a = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stop_a)
+        let stop_b = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stop_b)
+        let stop_c = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stop_c)
+        // A recording must never wait behind a long agent turn.
+        let voice_jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move voice_jobs)
+        let replies = std.sync.Channel.new<ResultMessage>(0)
+        defer std.sync.Channel.release(move replies)
+        let home = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? "."
+        let folder = pulse_data(home)
+        if !std.path.OsPath.from_str(folder).is_absolute() { return 3 }
+        if !prompt_agreement(folder, pulse_bundle()) { return 0 }
+        let args = std.os.args()
+        let project = ""
+        if !args.is_empty() && args[0] == "--project-window" {
+            if args.len() != 2 { return 2 }
+            project = project_path(args[1])
+            folder = project_window_folder(folder, project)
+            if folder.is_empty() || (try std.sys.Fs.make_dir_all(folder)).is_err() { return 3 }
+        }
+        let history_path = std.path.join(folder, "pulse-history.json")
+        let .Ok(lease) = try std.sys.Fs.try_lock_path(history_path) else { profile_unavailable(pulse_bundle()); return 3 }
+        let .Some(profile_lock) = lease else { profile_unavailable(pulse_bundle()); return 3 }
+        defer std.sys.Fs.Lock.release(move profile_lock)
+        let state = load(history_path)
+        export_serum_themes(mut state)
+        if !review_recover(folder) { state.warning.push(" Check the private Space attachment folder for leftover PNGs.") }
+        state.voice.openai = std.sys.Env.var_non_empty("OPENAI_API_KEY") is .Some(_)
+        state.voice.grok = std.sys.Env.var_non_empty("XAI_API_KEY") is .Some(_)
+        state.voice.opencode = std.sys.Env.var_non_empty("OPENCODE_API_KEY") is .Some(_)
+        state.diagnostics = agent_log_configured(folder)
+        agent_log_event(mut state.diagnostics, "app", "startup", "started")
+        state.agent_guide = load_agent_guide(std.path.join(pulse_bundle(), "docs/agent-help.json"))
+        agent_log_event(mut state.diagnostics, "help", "load", if state.agent_guide.error.is_empty() { "ok" } else { "missing" })
+        if !state.history.compiler.is_empty() && !(std.sys.Fs.exists(state.history.compiler) ?? false) { state.history.compiler = "" }
+        state.setup_paths = SetupPaths {
+            compiler: std.sys.which(pulse_program("blood"), .BinaryOnly) ?? (if pulse_windows() { "" } else { std.sys.which(std.path.join(home, ".blood/bin/blood"), .BinaryOnly) ?? "" }),
+            curl: pulse_system_tool("curl"),
+            tar: pulse_system_tool("tar")
+        }
+        let base = std.path.join(folder, "editor-drafts.json")
+        let recovery = ""
+        let .Some(recovery_lock) = open_draft_session(mut state.studio, base, mut recovery) else { agent_log_event(mut state.diagnostics, "editor", "recovery", "failed"); return 3 }
+        defer std.sys.Fs.Lock.release(move recovery_lock)
+        side_layout_load(mut state)
+        if !project.is_empty() { initialize_project_window(mut state, project) }
+        let checkpoint = capture_edits(state.studio)
+        state.recovery_saved = !checkpoint.files.is_empty()
+        state.now = pulse_seconds()
+        schedule_tick(mut state, chat_jobs)
+        state.explorer = if pulse_windows() { std.path.join(std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows", "explorer.exe") } else { std.sys.which("xdg-open", .BinaryOnly) ?? "" }
+        state.tools = local_tools(folder)
+        sanitize_preferences(mut state.history.preferences)
+        state.studio.chat = state.history.preferences.chat
+        scan_project_tools(mut state)
+        state.compat_host = std.path.join(pulse_bundle(), "assets/compat/host.cjs")
+        state.gallery.folder = folder.clone()
+        state.gallery.bundled = pulse_bundle()
+        let plugins = std.path.join(folder, "extensions")
+        std.sys.Fs.make_dir_all(plugins) ?? ()
+        plasma_reload(mut state)
+        discover_fonts(mut state)
+        state.lib.home = home.clone()
+        state.lib.path = std.path.join(folder, "extensions.json")
+        state.lib.remote = std.json.decode<Vec<Extension>>(std.sys.Fs.read_text(state.lib.path) ?? "") ?? []
+        index_local(mut state.lib)
+        let codex = std.sys.Env.var_non_empty("CODEX_HOME") ?? std.path.join(home, ".codex")
+        let cache = std.sys.Fs.read_text(std.path.join(codex, "models_cache.json")) ?? ""
+        for model in read_models("Codex", cache) { state.models.push(Choice { agent: "Codex", model: model.clone() }) }
+        state.artery.installed = !artery_program().is_empty()
+        for name in agents() {
+            let sample = Turn { tools: state.tools.clone(), agent: name.clone(), workspace: "", prompt: "", session: "" }
+            let executable = command(sample, "").program
+            if (name == "Pi" && !state.tools.node.is_empty()) || (name == "OpenCode" && !state.tools.opencode.is_empty()) || std.sys.which(executable, .BinaryOnly).is_some() { state.available.push(name.clone()) }
+        }
+        state.custom = load_harnesses(std.path.join(folder, "harnesses.json"), mut state.custom_warning, mut state.history)
+        for adapter in state.custom {
+            if std.sys.which(adapter.executable, .BinaryOnly).is_some() { state.available.push(adapter.name.clone()) }
+        }
+        let environment = github_env()
+        let code: u8 = 0
+        scope {
+            let debug_task = fork { provide { std.sys.Env.Snapshot } { dap_worker(dap_requests, dap_updates) } }
+            let intel_task = fork { provide { std.sys.Env.Snapshot } { lsp_worker(intel_commands, intel_updates) } }
+            let artery_task = fork { provide { std.sys.Env.Snapshot } { shell_worker(artery_requests, artery_updates) } }
+            let shell_task = fork { provide { std.sys.Env.Snapshot } { shell_worker(shell_requests, shell_updates) } }
+            let side_task = fork { provide { std.sys.Env.Snapshot } { side_shell_worker(side_requests, side_updates) } }
+            let workspace_worker = fork { provide { std.sys.Env.Snapshot } { worker(environment, jobs, replies, 0, stop_a, model_stops) } }
+            let microphone = fork { provide { std.sys.Env.Snapshot } { worker(environment, voice_jobs, replies, 0, voice_stops, model_stops) } }
+            let a = fork { provide { std.sys.Env.Snapshot } { worker(environment, chat_jobs, replies, 1, stop_a, model_stops) } }
+            let b = fork { provide { std.sys.Env.Snapshot } { worker(environment, chat_jobs, replies, 2, stop_b, model_stops) } }
+            let c = fork { provide { std.sys.Env.Snapshot } { worker(environment, chat_jobs, replies, 3, stop_c, model_stops) } }
+            let runner = ui.app.Runner.open<PulseWindow, Event>()
+            defer runner.close()
+            runner.font(16, if pulse_windows() { "Bahnschrift" } else { "DejaVu Sans" }, 2)
+            runner.font(17, if pulse_windows() { "Segoe MDL2 Assets" } else { "DejaVu Sans" })
+            let ligatures = state.history.preferences.ligatures
+            let donor_dir = font_directory(state.gallery.bundled, "google", "FiraCode", false)
+            if !donor_dir.is_empty() {
+                let donor = std.path.join(donor_dir, "Regular.ttf")
+                if (try std.sys.Fs.lstat(donor)) is .Ok(info) && info.kind == .File && info.len > 0 {
+                    runner.font(23, donor)
+                }
+            }
+            runner.font(18, editor_face(state.gallery.bundled, ligatures))
+            let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"
+            let windows_faces = ["consolab.ttf", "consolai.ttf", "consolaz.ttf"]
+            let linux_faces = ["Bold", "Oblique", "BoldOblique"]
+            for i in 0..3 {
+                let path = if pulse_windows() { std.path.join(system, "Fonts/${windows_faces[i]}") }
+                    else { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-${linux_faces[i]}.ttf" }
+                if (try std.sys.Fs.lstat(path)) is .Ok(info) && info.kind == .File {
+                    runner.font(20 + i.to_u8(), path)
+                } else { runner.font(20 + i.to_u8(), editor_face(state.gallery.bundled, ligatures)) }
+            }
+            let registered = state.font_path.clone()
+            if !registered.is_empty() { runner.font(19, registered) }
+            agent_log_event(mut state.diagnostics, "app", "startup", "ok")
+            let drawn_theme = state.gallery.theme_revision
+            let last_editor_window = PulseWindow.Main
+            let main_work_area: Option<ui.DisplayMetrics> = .None
+            let drop_scope = ContextDropScope {}
+            let group_displays: Vec<Option<ui.DisplayMetrics>> = [.None, .None, .None, .None]
+            while runner.next(mut state,
+                pulse_windows_shell,
+                draw_window,
+                { mut s, move event, mut cmds =>
+                    s.now = pulse_seconds()
+                    if event is .IoTick { side_shell_poll(mut s, side_requests, side_updates) }
+                    if event is .Quit {
+                        s.close_error = ""
+                        save(mut s)
+                        if s.path.is_empty() || !s.warning.is_empty() {
+                            s.close_error = "Sinus could not save your conversations. Check your profile folder and available disk space."
+                        } else if !save_session_edits(s.studio, recovery, base) {
+                            s.close_error = "Serum could not save recovery files. Return to the editor to save your work."
+                        } else { cmds.quit() }
+                    }
+                    else if event is .KeepOpen { s.close_error = "" }
+                    else if event is .Side(action) { side_update(mut s, action, mut cmds, side_requests) }
+                    else if event is .DiscardExit { if !s.close_error.is_empty() { cmds.quit() } }
+                    else if event is .Artery(action) {
+                        let running = s.artery.terminal.active
+                        let ready = s.artery.ready
+                        artery_action(mut s, action, artery_requests, artery_updates)
+                        if running != s.artery.terminal.active {
+                            agent_log_event(mut s.diagnostics, "aorta", "session", if running { "closed" } else { "started" }, s.artery.terminal.id)
+                        } else if ready && !s.artery.ready && action is .Decide(_, apply) {
+                            agent_log_event(mut s.diagnostics, "aorta", "edit", if apply { "accepted" } else { "declined" }, s.artery.terminal.id)
+                        }
+                    }
+                    else if event is .Models(.Stop(serial)) { model_stop(mut s, serial, model_stops) }
+                    else if event is .StopChild(id, run) {
+                        if stop_assignment(mut s, id, run) {
+                            signal_stop(s, id, run, stop_a, stop_b, stop_c)
+                        }
+                    }
+                    else if event is .RecoveryTick { s.recovery_due = true }
+                    else if event is .IntelTick { s.intel_due = true }
+                    else if event is .ActivityTick {
+                        schedule_tick(mut s, chat_jobs)
+                        activity_update(mut s)
+                        activity_tick(mut s)
+                    }
+                    else {
+                        if event is .Voice(.Stop(room, run)) && voice_can_stop(s, room, run) {
+                            let _ = voice_stops.try_send(StopRun { id: 0, run })
+                        }
+                        update(mut s, move event, mut cmds, jobs, chat_jobs, voice_jobs, replies, dap_requests, dap_updates, shell_requests, shell_updates)
+                        permit_jobs(mut s, stop_a, stop_b, stop_c)
+                        dispatch_held_agents(mut s, chat_jobs)
+                        artery_reconcile(mut s, artery_requests)
+                        activity_update(mut s)
+                        if s.intel.save { log_intel_tick(mut s, intel_commands, intel_updates) }
+                    }
+                    voice_reconcile(mut s)
+                }
+            ) {
+                if context_poll_drop(mut state, mut drop_scope, runner.window_handle(.Main)) { runner.invalidate(.Main) }
+                sync_terminal_copy(mut state, mut runner)
+                sync_detached_places(mut runner, mut state.history.preferences.detached_places, mut group_displays)
+                if state.recovery_due {
+                    state.recovery_due = false
+                    let previous_status = state.studio.status.clone()
+                    if editor_checkpoint(mut state.studio, recovery, mut checkpoint, state.history.preferences) is .Failed {
+                        state.studio.status = "Could not checkpoint editor drafts. Save your files before closing."
+                    }
+                    if state.studio.status != previous_status {
+                        runner.invalidate(.Main)
+                    }
+                    state.recovery_saved = !checkpoint.files.is_empty()
+                }
+                if drawn_theme != state.gallery.theme_revision {
+                    drawn_theme = state.gallery.theme_revision
+                    runner.invalidate_all()
+                }
+                reconcile_window_hint(mut state, mut runner)
+                let host = editor_window(state.history.preferences.editor_popout)
+                if state.studio.open && host != last_editor_window && runner.is_open(host) {
+                    focus_editor_group(mut runner, mut state)
+                    last_editor_window = host
+                }
+                if sync_source_caret(mut state.studio, mut runner, state.history.preferences.editor_popout) { runner.invalidate(host) }
+                if state.intel_due {
+                    state.intel_due = false
+                    log_intel_tick(mut state, intel_commands, intel_updates)
+                    runner.invalidate(.Main)
+                }
+                if sync_space_doc_caret(mut state, mut runner) { runner.invalidate(.Main) }
+                if sync_space_image(mut state, mut runner) { runner.invalidate(.Main) }
+                if sync_minimap(mut state.studio, state.history.preferences, mut runner) { runner.invalidate(host) }
+                if state.rescan {
+                    scan_project_tools(mut state)
+                    state.rescan = false
+                    runner.invalidate(.Main)
+                }
+                if state.studio.debug_start {
+                    state.studio.debug_start = false
+                    let native = std.text.ascii_lower_str(state.studio.debug_file).ends_with(".blood")
+                    let file = if native { state.studio.debug_exe.clone() } else { state.studio.debug_file.clone() }
+                    state.studio.output = debug_launch(state.studio.root, file, native)
+                    runner.invalidate(.Main)
+                }
+                if fit_main_display(mut runner, state.history.preferences, mut main_work_area, state.resize) {
+                    state.resize = false
+                }
+                if !state.project_window_request.is_empty() {
+                    let issue = open_project_window(state.project_window_request)
+                    if state.studio.open { state.studio.status = issue.clone() } else if !issue.is_empty() { state.warning = issue.clone() }
+                    state.project_window_request = ""
+                    runner.invalidate(.Main)
+                }
+                if state.raise_window && runner.with_window(.Main, { mut w =>
+                    let _ = w.set_window_level(if state.history.preferences.always_on_top { .Floating } else { .Normal })
+                }) { state.raise_window = false }
+                if state.studio.terminal || state.studio.open_folder {
+                    state.studio.status = if state.studio.terminal { open_terminal(state.studio.root, state.history.preferences.shell) } else { open_extensions_folder(plugins) }
+                    state.studio.terminal = false
+                    state.studio.open_folder = false
+                    runner.invalidate(.Main)
+                }
+                let accent = palette(active_theme(state.history.appearance), !state.font_path.is_empty()).accent
+                if !state.art.loaded || state.art.color != accent {
+                    if runner.with_window(.Main, { mut window => plasma_upload(mut state.art, mut window, accent) }) { runner.invalidate(.Main) }
+                }
+                if !runner.is_open(.Sidebar) {
+                    state.art.sidebar_logo = ui.ImageId.none()
+                } else if state.art.sidebar_logo.is_none() || state.art.sidebar_color != accent {
+                    let pixels = wordmark_pixels(false, accent, 145, 40)
+                    if !pixels.is_empty() && runner.with_window(.Sidebar, { mut window =>
+                        state.art.sidebar_logo = window.replace_image(state.art.sidebar_logo, pixels.view_of(), 145, 40)
+                    }) {
+                        state.art.sidebar_color = accent
+                        runner.invalidate(.Sidebar)
+                    }
+                }
+                if ligatures != state.history.preferences.ligatures {
+                    ligatures = state.history.preferences.ligatures
+                    runner.font(18, editor_face(state.gallery.bundled, ligatures))
+                    runner.invalidate(.Main)
+                }
+                if registered != state.font_path {
+                    registered = state.font_path.clone()
+                    if !registered.is_empty() { runner.font(19, registered) }
+                }
+                if runner.has_open_error(.Main) { code = 2; break }
+                if runner.open_error_count() > 0 {
+                    if runner.has_open_error(.Editor) { state.history.preferences.editor_popout = false }
+                    if runner.has_open_error(.Chat) { state.history.preferences.chat_popout = false }
+                    if runner.has_open_error(.Sidebar) { state.history.preferences.sidebar_popout = false }
+                    if runner.has_open_error(.Terminal) { state.history.preferences.terminal_popout = false }
+                    state.studio.status = "Could not open a panel window. The panel has been docked."
+                    save(mut state)
+                    runner.invalidate(.Main)
+                }
+            }
+            if code != 0 {
+                let _ = save_session_edits(state.studio, recovery, base)
+                save(mut state)
+            }
+            if !state.close_error.is_empty() { code = 3 }
+            agent_log_event(mut state.diagnostics, "app", "shutdown", if code == 0 && state.warning.is_empty() { "ok" } else { "failed" })
+            intel_commands.close()
+            intel_updates.close()
+            std.tasks.Task.join_ok(move intel_task)
+            dap_requests.close()
+            artery_requests.close()
+            artery_updates.close()
+            shell_requests.close()
+            shell_updates.close()
+            side_requests.close()
+            side_updates.close()
+            model_stops.close()
+            voice_stops.close()
+            stop_a.close()
+            stop_b.close()
+            stop_c.close()
+            chat_jobs.close()
+            jobs.close()
+            std.tasks.Task.cancel(move workspace_worker)
+            voice_jobs.close()
+            std.tasks.Task.join_ok(move microphone)
+            std.tasks.Task.join_ok(move debug_task)
+            std.tasks.Task.join_ok(move artery_task)
+            std.tasks.Task.join_ok(move shell_task)
+            std.tasks.Task.join_ok(move side_task)
+            std.tasks.Task.cancel(move a)
+            std.tasks.Task.cancel(move b)
+            std.tasks.Task.cancel(move c)
+        }
+        code
+    }
+}
+
+// Keep the newest question and its replies together at the top of the scroll view.
+pub fn display_order(room: Room) -> Vec<u64> {
+    let order: Vec<u64> = []
+    let end = room.log.len()
+    for offset in 0..room.log.len() {
+        let i = room.log.len() - offset - 1
+        if room.log[i].author == "You" {
+            for j in i..end { order.push(j) }
+            end = i
+        }
+    }
+    order
+}

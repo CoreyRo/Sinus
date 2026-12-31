@@ -1,0 +1,76 @@
+name: Verify Sinus on Linux
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  BLOOD_CPU: x86-64
+  AORTA_NO_UPDATE_CHECK: '1'
+
+jobs:
+  linux:
+    if: github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'
+    runs-on: [self-hosted, Linux, X64, pulse]
+    timeout-minutes: 60
+    env:
+      BLOOD_CC: clang-19
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Test the Linux scanner gate and scan Blood sources locally
+        run: bash scripts/scan-blood.sh --test-gate
+      - name: Verify and build
+        run: |
+          blood --version | grep -E '^blood 0\.0\.28([[:space:]]|$)'
+          blood pkg fetch
+          node vendor/blood-host/build.cjs verify
+          node --test tests/*.test.cjs
+          bash Build-Linux.sh
+          bash scripts/package-linux.sh
+          bash scripts/package-deb.sh
+          dpkg-deb --info dist/sinus_0.2.0_amd64.deb
+          test "$(dpkg-deb -f dist/sinus_0.2.0_amd64.deb Package)" = sinus
+      - name: Smoke-test the portable installer
+        run: |
+          (cd dist && sha256sum Sinus-linux-x86_64.tar.gz > SHA256SUMS.txt)
+          export HOME="$(mktemp -d "$RUNNER_TEMP/sinus-home.XXXXXXXX")" XDG_RUNTIME_DIR="$RUNNER_TEMP/sinus-runtime"
+          export XDG_DATA_HOME="$HOME/.local/share"
+          mkdir -p "$HOME"
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          sh install.sh --local dist
+          node scripts/tests/webview-package.cjs "$HOME/.local/opt/sinus/sinus-webview"
+          test -x "$HOME/.local/bin/sinus"
+          "$HOME/.local/bin/sinus" --agent-help worktree | node -e 'const g=JSON.parse(require("fs").readFileSync(0,"utf8")); if(g.schema!=="pulse.help.v1" || !g.topics.length) process.exit(1)'
+          app="$HOME/.local/opt/sinus"
+          desktop="$HOME/.local/share/applications/sinus.desktop"
+          grep -Fx 'Name=Sinus' "$desktop"
+          grep -Fx "Icon=$app/assets/Orbit.svg" "$desktop"
+          test -s "$app/assets/Serum.svg"
+          test -s "$app/assets/Serum-icon.svg"
+          ldd "$app/sinus" | tee "$RUNNER_TEMP/sinus-ldd.txt"
+          grep -F "libwgpu_native.so => $app/lib/libwgpu_native.so " "$RUNNER_TEMP/sinus-ldd.txt"
+          xvfb-run -a bash -euc '
+            "$HOME/.local/bin/sinus" &
+            app_pid=$!
+            trap "kill $app_pid 2>/dev/null || true" EXIT
+            notice=$(timeout 60 xdotool search --sync --onlyvisible --name "License agreement" | head -1)
+            xdotool mousemove --window "$notice" 560 635 click 1
+            timeout 60 xdotool search --sync --onlyvisible --name "^Sinus$"
+            test "$(cat "$XDG_DATA_HOME/pulse/agreement.txt")" = sinus-agpl-3.0-v1
+            kill -0 "$app_pid"
+          '
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sinus-linux
+          path: |
+            dist/Sinus-linux-x86_64.tar.gz
+            dist/sinus_0.2.0_amd64.deb
+          if-no-files-found: error

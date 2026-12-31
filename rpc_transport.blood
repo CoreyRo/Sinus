@@ -1,0 +1,102 @@
+namespace pulse
+
+priv const RPC_BODY_LIMIT: u64 = 8388608
+priv const RPC_HEADER_LIMIT: u64 = 8192
+
+priv fn rpc_invalid() -> std.sys.IoError {
+    std.sys.IoError { kind: .Invalid, path: "RPC frame" }
+}
+
+priv fn rpc_start(cmd: std.sys.Command) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    // Callers resolve the tool before supplying its protocol-specific argv.
+    // Raw console command lines and PATH resolution do not belong on this pipe.
+    let invalid = std.sys.IoError { kind: .Invalid, path: "RPC command" }
+    if !std.path.OsPath.from_str(cmd.program).is_absolute() || cmd.raw_win_args.is_some() ||
+        cmd.program.len() > 32767 || cmd.cwd.len() > 32767 || cmd.program.contains("\n") || cmd.program.contains("\r") ||
+        cmd.args.len() > 128 || cmd.timeout_ns > 14400000000000 ||
+        (!cmd.cwd.is_empty() && !std.path.OsPath.from_str(cmd.cwd).is_absolute()) { fail invalid }
+    let argv_bytes = cmd.program.len()
+    for arg in cmd.args {
+        argv_bytes += arg.len()+1
+        if argv_bytes > 131072 { fail invalid }
+    }
+    let launch = cmd.clone()
+    if launch.timeout_ns == 0 { launch.timeout_ns = 30000000000 }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    std.sys.spawn_io(launch, options)?
+}
+
+priv fn rpc_frame(body: str) -> str fails { std.sys.IoError } {
+    if body.is_empty() || body.len() > RPC_BODY_LIMIT { fail rpc_invalid() }
+    "Content-Length: ${body.len()}\r\n\r\n${body}"
+}
+
+priv fn rpc_send(mut child: std.sys.IoChild, body: str) fails { std.sys.IoError } {
+    let frame = rpc_frame(body)?
+    child.write_all(frame)?
+}
+
+priv fn rpc_content_length(header: str) -> u64 fails { std.sys.IoError } {
+    let length: u64 = 0
+    for line in header.split("\r\n") {
+        let .Ok(colon) = try line.find(":") else { fail rpc_invalid() }
+        if colon == 0 { fail rpc_invalid() }
+        for i in 0..line.len() {
+            let b = line.byte(i)
+            if (b < 32 && b != 9) || b > 126 { fail rpc_invalid() }
+        }
+        if std.text.ascii_lower_str(line[0..colon].clone()) != "content-length" { continue }
+        if length > 0 { fail rpc_invalid() }
+        let value = line[colon+1..line.len()].clone().trim()
+        for i in 0..value.len() {
+            let b = value.byte(i)
+            if b < 48 || b > 57 { fail rpc_invalid() }
+            length = length * 10 + (b - 48).to_u64()
+            if length > RPC_BODY_LIMIT { fail rpc_invalid() }
+        }
+        if length == 0 { fail rpc_invalid() }
+    }
+    if length == 0 { fail rpc_invalid() }
+    length
+}
+
+priv fn rpc_take(mut pending: std.bytes.Bytes) -> Option<str> fails { std.sys.IoError } {
+    let size = pending.len()
+    let i: u64 = 0
+    while i + 4 <= size && i + 4 <= RPC_HEADER_LIMIT {
+        if pending.byte(i) == 13 && pending.byte(i+1) == 10 && pending.byte(i+2) == 13 && pending.byte(i+3) == 10 {
+            let .Ok(header) = try pending.to_str_range(0, i) else { fail rpc_invalid() }
+            let length = rpc_content_length(header)?
+            let end = i + 4 + length
+            if size < end { return .None }
+            let .Ok(body) = try pending.to_str_range(i+4, end) else { fail rpc_invalid() }
+            pending.consume(end)
+            return .Some(move body)
+        }
+        i += 1
+    }
+    if size >= RPC_HEADER_LIMIT { fail rpc_invalid() }
+    .None
+}
+
+priv fn rpc_read(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, deadline: u64) -> str needs { std.sys.Clock } fails { std.sys.IoError } {
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.IoError { kind: .TimedOut, path: "RPC response" } }
+        if (rpc_take(mut pending)?) is .Some(body) { return move body }
+        let n = child.read_stdout_within(mut pending, deadline - now)?
+        if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "RPC response" } }
+    }
+}
+
+priv fn rpc_poll(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes) -> Option<str> fails { std.sys.IoError } {
+    if (rpc_take(mut pending)?) is .Some(body) { return .Some(move body) }
+    match try child.read_stdout_within(mut pending, 0) {
+        .Err(error) => {
+            if error.kind == .TimedOut { return .None }
+            fail error
+        }
+        .Ok(n) => { if n == 0 { fail std.sys.IoError { kind: .UnexpectedEof, path: "RPC response" } } }
+    }
+    rpc_take(mut pending)?
+}

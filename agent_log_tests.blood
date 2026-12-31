@@ -1,0 +1,154 @@
+namespace pulse
+
+test "agent log missing Ollama model retains the failed attempt without the tag" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-model")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let entry = ollama_response(Turn { agent: "Ollama", workspace: "/private", prompt: "private prompt",
+            model: "private-model:latest", session: "" }, "private provider details\n404")
+        log_reply(mut s, ResultMessage { id: 91, run_id: 2, entry: move entry })
+        let rows = agent_log_tail(temp.path(), "ollama")
+        assert !rows.contains("private")
+        let result = agent_log_tail(temp.path(), "ollama", AgentLogQuery { event: "model", result: "missing" })
+        let record = std.json.decode<AgentLogRecord>(result.trim())?
+        assert record.run_id == 2 && record.correlation_id == 91 && record.sequence == 2
+    }
+}
+
+test "agent log Aorta search includes historical session codes after rotation" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-legacy")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let old = r#"{"timestamp_unix_s":1,"session":2,"sequence":3,"component":"artery","event":"session","result":"started","correlation_id":8,"duration_ms":0}"#
+        std.sys.Fs.write_atomic(temp.join("events.jsonl.1")?, "$old\n")?
+        let log = agent_log_open(temp.path())
+        agent_log_event(mut log, "aorta", "session", "closed", 8)
+        let output = agent_log_tail(temp.path(), "aorta")
+        assert output.trim().split("\n").len() == 2
+        assert !output.contains("artery") && output.contains("\"started\"") && output.contains("\"closed\"")
+    }
+}
+
+test "agent log competing writers retain child outcomes across rotation and account for every miss" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-concurrent")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let first = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let attempt = ResultMessage { id: 81, run_id: 4, started: true,
+            entry: Entry { author: "Claude", target: "", text: "", demo: false } }
+        log_reply(mut first, attempt)
+        let path = first.diagnostics.path.clone()
+        let start = std.sys.Fs.read_text(path)?
+        let filler = " ".repeat(AGENT_LOG_LIMIT - start.len() - 1)
+        std.sys.Fs.write_atomic(path, "$filler\n$start")?
+        let session = first.diagnostics.session
+        let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+        let other = scope {
+            let worker = fork {
+                let writer = AgentLog { path: path.clone(), session: session + 1 }
+                for _ in 0..3 { agent_log_event(mut writer, "claude", "turn", "started", 81, 0, 4) }
+                move writer
+            }
+            std.tasks.Task.join_ok(move worker)
+        }
+        std.sys.Fs.Lock.release(move lock)
+        assert other.dropped == 3 && other.sequence == 0
+        assert !std.sys.Fs.exists("$path.1")?
+        agent_log_event(mut other, "claude", "turn", "failed", 81, 15, 4)
+        assert std.sys.Fs.stat("$path.1")?.len == AGENT_LOG_LIMIT
+        attempt.started = false
+        attempt.entry.failed = true
+        attempt.entry.text = "The CLI exceeded its five-minute timeout."
+        attempt.elapsed_ms = 300001
+        log_reply(mut first, attempt)
+        attempt.run_id = 5
+        attempt.started = true
+        attempt.entry.failed = false
+        attempt.entry.text = ""
+        attempt.elapsed_ms = 0
+        log_reply(mut first, attempt)
+        attempt.started = false
+        attempt.elapsed_ms = 71
+        attempt.entry.usage.reported = true
+        log_reply(mut first, attempt)
+        let trace = agent_log_tail(temp.path(), "claude", AgentLogQuery { room: .Some(81), session: .Some(session), event: "turn" })
+        let rows = trace.trim().split("\n")
+        assert rows.len() == 4
+        let expected = ["started", "timeout", "started", "ok"]
+        for i in 0..4 {
+            let record = std.json.decode<AgentLogRecord>(rows[i])?
+            assert record.sequence == i + 1 && record.session == session && record.correlation_id == 81
+            assert record.run_id == 4 + i / 2 && record.result == expected[i] && record.dropped_before == 0
+        }
+        let failure = agent_log_tail(temp.path(), "claude", AgentLogQuery { result: "failed", run: .Some(4) })
+        let row = std.json.decode<AgentLogRecord>(failure.trim())?
+        assert row.session == other.session && row.dropped_before == 3 && row.duration_ms == 15
+        let usage = agent_log_tail(temp.path(), "claude", AgentLogQuery { event: "usage", run: .Some(5) })
+        let report = std.json.decode<AgentLogRecord>(usage.trim())?
+        assert report.session == session && report.correlation_id == 81 && report.sequence == 5 && report.result == "ok"
+    }
+}
+
+test "agent log records ordered milestones and rejects free text" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-agent-log")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let log = agent_log_open(temp.path())
+        agent_log_event(mut log, "claude", "turn", "started", 42)
+        agent_log_event(mut log, "C:/Users/private", "turn", "started")
+        agent_log_event(mut log, "claude", "some prompt", "started")
+        agent_log_event(mut log, "claude", "turn", "secret\ntext")
+        agent_log_event(mut log, "claude", "turn", "ok", 42, 126)
+        let raw = std.sys.Fs.read_text(temp.join("events.jsonl")?)?
+        let lines = raw.trim().split("\n")
+        assert lines.len() == 2
+        let first = std.json.decode<AgentLogRecord>(lines[0])?
+        let last = std.json.decode<AgentLogRecord>(lines[1])?
+        assert first.timestamp_unix_s > 0 && first.sequence == 1 && first.correlation_id == 42
+        assert first.session == last.session && last.sequence == 2 && last.duration_ms == 126
+        assert last.component == "claude" && last.event == "turn" && last.result == "ok"
+        assert !raw.contains("private") && !raw.contains("prompt") && !raw.contains("secret")
+        let blocked = agent_log_open(temp.join("missing/dir")?)
+        agent_log_event(mut blocked, "app", "startup", "ok")
+        assert blocked.sequence == 0
+    }
+}
+
+test "agent log rotates and filters the latest thirty validated records across both files" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-agent-log-tail")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let log = agent_log_open(temp.path())
+        let file = temp.join("events.jsonl")?
+        let backup = temp.join("events.jsonl.1")?
+        for i in 0..34 { agent_log_event(mut log, "lsp", "sync", "ok", i) }
+        let original = std.sys.Fs.read_text(file)?
+        let padded = " ".repeat(AGENT_LOG_LIMIT - original.len() - 1)
+        std.sys.Fs.write_atomic(file, "$padded\n$original")?
+        std.sys.Fs.write_atomic(backup, "replaced")?
+        agent_log_event(mut log, "editor", "edit", "accepted")
+        assert std.sys.Fs.stat(backup)?.len == AGENT_LOG_LIMIT
+        assert std.sys.Fs.stat(file)?.len < 512
+        let recent = agent_log_tail(temp.path(), "lsp")
+        let lines = recent.trim().split("\n")
+        assert lines.len() == 30
+        assert std.json.decode<AgentLogRecord>(lines[0])?.correlation_id == 4
+        assert std.json.decode<AgentLogRecord>(lines[29])?.correlation_id == 33
+        assert agent_log_tail(temp.path(), "").contains("\"accepted\"")
+        assert agent_log_tail(temp.path(), "../").is_empty()
+    }
+}
+
+test "agent log tail never exports additional fields or unrecognized on-disk codes" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pulse")?
+        let good = r#"{"timestamp_unix_s":1,"session":2,"sequence":3,"component":"app","event":"startup","result":"ok","correlation_id":0,"duration_ms":0,"extras":"secret prompt"}"#
+        let bad = good.replace("\"app\"", "\"private path\"")
+        std.sys.Fs.write_atomic("/pulse/events.jsonl", "$good\n$bad\n{broken\n")?
+        let tail = agent_log_tail("/pulse", "app")
+        assert tail.trim().split("\n").len() == 1
+        assert std.json.decode<AgentLogRecord>(tail)?.sequence == 3
+        assert !tail.contains("extras") && !tail.contains("secret") && !tail.contains("private")
+    }
+}

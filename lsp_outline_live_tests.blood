@@ -1,0 +1,101 @@
+namespace pulse
+
+// The server computes the two-file refactoring. The client declines its write
+// request and presents the captured edit for a separate local decision.
+test "installed clangd previews a two file outline action and undoes only reviewed drafts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("PULSE_LIVE_CLANGD") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("sinus-outline")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let header = project_path(temp.join("calc.hpp")?)
+        let file = project_path(temp.join("calc.cpp")?)
+        let disk = "#pragma once\r\nstruct Calc { int value() { return 42; } };\r\n"
+        let draft = disk.replace("42", "43")
+        let unit = "#include \"calc.hpp\"\r\n"
+        std.sys.Fs.write_atomic(header, disk)?
+        std.sys.Fs.write_atomic(file, unit)?
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let at = draft.find("value")? + 1
+        let sync = LspCommand { session: 1, request: 0, version: 1, action: "sync", root: root.clone(), file: file.clone(), text: unit.clone() }
+        assert commands.try_send(move sync).is_ok()
+        let cmd = LspCommand { session: 1, request: 10, version: 2, action: "codeAction", root: root.clone(), file: header.clone(), text: draft.clone(), offset: at, anchor: at }
+        assert commands.try_send(cmd.clone()).is_ok()
+        let raw = ""
+        let offered = false
+        let reopened_snippet = false
+        scope {
+            let task = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now()+20000000000
+            while std.sys.Clock.now()<deadline {
+                let .Ok(update) = updates.recv_timeout(100000000) else { continue }
+                if update.action == "codeAction" {
+                    for item in intel_actions(update.raw, false, header, intel_selection(draft, at, at)) {
+                        if item.outline { offered = true }
+                    }
+                    if !offered { break }
+                    cmd.action = "outlinePreview"
+                    cmd.request = 11
+                    assert commands.try_send(cmd.clone()).is_ok()
+                } else if update.action == "outlinePreview" {
+                    raw = update.raw.clone()
+                    let text = "int unique_fixture(int arg);\r\nint main() { return unique_fi; }\r\n"
+                    let at_prefix = (text.find("unique_fi;") ?? 0) + 9
+                    assert commands.try_send(LspCommand { action: "reset" }).is_ok()
+                    cmd = LspCommand { session: 2, request: 0, version: 1,
+                        root: root.clone(), file: file.clone(), text, offset: at_prefix, anchor: at_prefix, action: "sync" }
+                    assert commands.try_send(cmd.clone()).is_ok()
+                } else if update.action == "diagnostics" && update.session == 2 && cmd.action == "sync" && update.raw.contains("unique_fi") {
+                    cmd.action = "completion"
+                    cmd.request = 12
+                    assert commands.try_send(cmd.clone()).is_ok()
+                } else if update.action == "completion" && update.session == 2 && update.request == 12 {
+                    let .Ok(result) = try std.json.Cursor.new(update.raw).field("result") else { break }
+                    let entries = result.field("items") ?? result
+                    for _ in 0..128 {
+                        let .Some(item) = entries.next_elem() ?? .None else { break }
+                        if vscode_field(item, "label").contains("unique_fixture") &&
+                            (item.u64_or("insertTextFormat", 1) ?? 1) == 2 { reopened_snippet = true; break }
+                    }
+                    break
+                }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        assert offered && !raw.is_empty() && reopened_snippet
+        let result = std.json.Cursor.new(raw).field("result")?
+        let edits = std.text.from_utf8_slice(result.raw()?)?
+        let s = layout_fixture()
+        s.studio = Studio { root, tabs: [source_buffer(header, draft)] }
+        s.studio.tabs[0].original = disk.clone()
+        s.studio.tabs[0].dirty = true
+        let opened: Vec<CompatDocument> = [CompatDocument { file: header.clone(), version: 2, text: draft.clone() }]
+        semantic_workspace(mut s, edits, opened, "Move function body out of line")
+        assert s.refactor.plan.len() == 2
+        let panel = ui.key("workspace").child("screen").child("panel")
+        for page in 0..2 {
+            refactor_dispatch(mut s, .ReviewFile(page))
+            let scene = layout_scene(s, 1200.0)
+            assert inside_frame(scene, panel.child("files").child("path"), 1200.0)
+            assert scene.control(panel.child("actions").child("apply")).is_some()
+            assert scene.control(panel.child("files").child(if page == 0 { "next" } else { "prev" })).is_some()
+        }
+        assert std.sys.Fs.read_text(header)? == disk && std.sys.Fs.read_text(file)? == unit
+        std.sys.Fs.write_atomic(file, "// changed")?
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.undo.is_empty() && s.refactor.plan.is_empty() && buffer_text(s.studio.tabs[0]) == draft
+        std.sys.Fs.write_atomic(file, unit)?
+        semantic_workspace(mut s, edits, opened, "Move function body out of line")
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.undo.len() == 2 && buffer_text(s.studio.tabs[1]).contains("return 43;")
+        for tab in s.studio.tabs { assert !buffer_text(tab).replace("\r\n", "").contains("\n") }
+        refactor_dispatch(mut s, .Undo)
+        assert buffer_text(s.studio.tabs[0]) == draft && s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[1]) == unit && !s.studio.tabs[1].dirty
+        assert std.sys.Fs.read_text(header)? == disk && std.sys.Fs.read_text(file)? == unit
+    }
+}

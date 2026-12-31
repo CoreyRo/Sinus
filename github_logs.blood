@@ -1,0 +1,48 @@
+namespace pulse
+
+// Render workflow output as plain text. Drop whole credential-bearing lines, including
+// the Actions timestamp prefix, so quoting and field delimiters cannot expose a suffix.
+priv fn github_display_log(raw: str, env: Vec<str>) -> str {
+    let masks: Vec<str> = []
+    for setting in env {
+        for prefix in ["GH_TOKEN=", "GITHUB_TOKEN=", "GH_ENTERPRISE_TOKEN=", "GITHUB_ENTERPRISE_TOKEN="] {
+            if setting.starts_with(prefix) && setting.len() > prefix.len() { masks.push(setting[prefix.len()..setting.len()].clone()) }
+        }
+    }
+    let breaks: u64 = 0
+    for i in 0..raw.len() {
+        if raw.byte(i) == 10 { breaks += 1 }
+        if breaks > 20000 { return "Log exceeds the 20,000-line display limit. Open the run on GitHub." }
+    }
+    let lines = raw.split("\n")
+    for line in lines {
+        let .Ok(index) = try std.text.ascii_lower_str(line).find("::add-mask::") else { continue }
+        let value = line[index + 12..line.len()].trim()
+        let escaped = std.text.ascii_lower_str(value)
+        if escaped.contains("%0a") || escaped.contains("%0d") { return "Log hidden because it declares a multiline mask." }
+        // Actions unescapes %25 once in workflow-command data.
+        let decoded = value.replace("%25", "%")
+        for mask in [value.clone(), decoded.clone()] {
+            if mask.is_empty() || masks.contains(mask) { continue }
+            if masks.len() >= 64 { return "Log hidden because it declares too many masked values." }
+            masks.push(mask.clone())
+        }
+    }
+    let visible: Vec<str> = []
+    let private_key = false
+    for line in lines {
+        let lower = std.text.ascii_lower_str(line)
+        if lower.contains("-----begin ") && lower.contains("private key-----") { private_key = true }
+        let hidden = private_key || line.contains("\u{1b}") || lower.contains("bearer ") || lower.contains("bearer\t")
+        if private_key && lower.contains("-----end ") && lower.contains("private key-----") { private_key = false }
+        if !hidden {
+            let compact = lower.replace(" ", "").replace("\t", "")
+            for marker in ["authorization:", "authorization=", "github_pat_", "ghp_", "gho_", "ghu_", "ghs_", "ghr_", "token=", "token:", "password=", "password:", "secret=", "secret:", "api_key=", "api-key:", "::add-mask::", "api_key:", "access_key_id=", "secret_access_key="] {
+                if compact.contains(marker) { hidden = true; break }
+            }
+        }
+        if !hidden { for value in masks { if line.contains(value) { hidden = true; break } } }
+        visible.push(if hidden { "[redacted]" } else { line.clone() })
+    }
+    std.text.join(visible, "\n")
+}

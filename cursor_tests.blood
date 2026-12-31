@@ -1,0 +1,27 @@
+namespace pulse
+
+test "Cursor keeps option-like prompts literal in ask mode on new and resumed chats" {
+    let turn = Turn { agent: "Cursor", workspace: "D:/team project", prompt: "--force & more", session: "" }
+    let cmd = cursor_command(turn)
+    assert cmd.program == (if pulse_windows() { "cursor-agent.exe" } else { "cursor-agent" })
+    assert cmd.cwd == turn.workspace
+    assert cmd.timeout_ns == 300000000000
+    assert cmd.args.len() == 7
+    assert cmd.args[0] == "--mode" && cmd.args[1] == "ask"
+    assert cmd.args[2] == "--print" && cmd.args[3] == "--output-format" && cmd.args[4] == "json"
+    assert cmd.args[5] == "--" && cmd.args[6] == turn.prompt
+    turn.session = "chat"
+    let resumed = cursor_command(turn)
+    assert resumed.args.len() == 9
+    assert resumed.args[5] == "--resume" && resumed.args[6] == "chat"
+    assert resumed.args[7] == "--" && resumed.args[8] == turn.prompt
+}
+
+test "Cursor saves only a successful result and session" {
+    let reply = Entry { author: "Cursor", target: "", demo: false, text: "" }
+    cursor_result("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"Hi!\",\"session_id\":\"abc\",\"duration_ms\":42}", mut reply)?
+    assert reply.text == "Hi!" && reply.session == "abc" && !reply.failed
+    cursor_result("{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"Failed\",\"session_id\":\"bad\"}", mut reply)?
+    assert reply.failed && reply.session == "abc"
+    assert (try cursor_result("{}", mut reply)).is_err()
+}

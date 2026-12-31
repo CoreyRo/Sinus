@@ -1,0 +1,52 @@
+namespace pulse
+
+test "project Git and GitHub commands require an absolute native executable path" {
+    let binary = if pulse_windows() { "C:/Tools/gh.EXE" } else { "/opt/bin/gh" }
+    assert git_tool_path(binary)
+    assert !git_tool_path("gh") && !git_tool_path("./git")
+    assert !git_tool_path("$binary\u{0}extra") && !git_tool_path("$binary\n")
+    if pulse_windows() {
+        for script in ["C:/Tools/git.cmd", "C:/Tools/gh.BAT", "D:/Programs/git.exe.cmd", "D:/Programs/gh.exe\""] {
+            assert !git_tool_path(script)
+        }
+    }
+}
+
+test "local git changes preserve the branch, index and working tree columns" {
+    let data = "## feature...origin/feature [ahead 2]\r\n M src/雪 file.txt\r\nAM added.txt\r\nR  old -> new\r\n?? extra/\r\nUU conflict\r\n"
+    let result = git_changes(data)
+    assert result.status == "feature...origin/feature [ahead 2]"
+    assert result.rows.len() == 5
+    assert result.rows[0].title == "src/雪 file.txt"
+    assert result.rows[0].detail == "Unstaged: modified"
+    assert result.rows[1].detail == "Staged: added  ·  Unstaged: modified"
+    assert result.rows[2].title == "old -> new" && result.rows[2].detail == "Staged: renamed"
+    assert result.rows[3].detail == "Untracked" && result.rows[3].url.is_empty()
+    assert result.rows[4].detail.contains("conflict")
+}
+
+test "local git changes distinguish a clean checkout from truncated results" {
+    let data = "## No commits yet on main\n"
+    assert git_changes(data).status.contains("Working tree clean")
+    for i in 0..101 { data.push("?? file-$i\n") }
+    let result = git_changes(data)
+    assert result.rows.len() == 100 && result.rows[99].title == "file-99"
+    assert result.status.contains("first 100")
+}
+
+test "local git commits show the subject and keep metadata with each entry" {
+    let result = git_commits("abc  2026-01-02  Lee\tFix 雪\tand spaces\nxyz  2026-01-01  Jo\t\n")
+    assert result.rows.len() == 2
+    assert result.rows[0].title == "Fix 雪\tand spaces"
+    assert result.rows[0].detail == "abc  2026-01-02  Lee"
+    assert result.rows[1].title == "(No subject)"
+}
+
+test "local git rejects relative paths before launching a command" {
+    let root = if pulse_windows() { "C:/src" } else { "/src" }
+    let git = if pulse_windows() { "C:/tools/git.exe" } else { "/usr/bin/git" }
+    provide { std.sys.Host } {
+        assert git_local("git", root, "Commits").status.contains("unavailable")
+        assert git_local(git, ".", "Local changes").status.contains("absolute")
+    }
+}

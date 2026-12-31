@@ -1,0 +1,57 @@
+namespace pulse
+
+test "Cloud dictation diagnoses access and limits without echoing responses" {
+    for provider in ["OpenAI", "Grok", "OpenCode"] {
+        for status in ["401", "402", "403", "408", "413", "415", "429", "500", "504"] {
+            let result = voice_response("private body\n$status", provider)
+            assert result.failed && result.text.contains(provider) && !result.text.contains("private body")
+        }
+        assert voice_response("\n401", provider).text.contains("API key")
+        assert voice_auth_error(voice_setup(provider))
+        assert voice_auth_error(voice_response("\n401", provider).text)
+        assert voice_auth_error(voice_response("\n403", provider).text)
+        assert !voice_auth_error(voice_response("\n429", provider).text)
+        assert voice_response("\n429", provider).text.contains("quota")
+        assert voice_response("\n504", provider).text.contains("timed out")
+    }
+}
+
+test "Cloud dictation binds each provider to a single HTTPS upload and reads authorization from stdin" {
+    for provider in ["OpenAI", "Grok", "OpenCode"] {
+        let cmd = voice_request("curl", provider, "private")
+        assert cmd.cwd == "private" && cmd.args[0] == "--disable"
+        assert cmd.timeout_ns == 65000000000
+        let args = std.text.join(cmd.args, " ")
+        assert args.contains("--header @-") && !args.contains("Authorization")
+        // Grok requires the audio to be the final multipart field.
+        assert args.contains("--form file=@voice.wav;type=audio/wav --write-out")
+        assert args.contains("--max-redirs 0") && !args.contains("--location")
+        assert args.contains("--max-time 60") && args.contains("--max-filesize 262144")
+        if provider == "OpenAI" {
+            assert args.ends_with("https://api.openai.com/v1/audio/transcriptions")
+            assert args.contains("--form-string model=gpt-transcribe --form file=")
+        } else if provider == "OpenCode" {
+            assert args.ends_with("https://opencode.ai/inference/openai/v1/audio/transcriptions")
+            assert args.contains("--form-string model=gpt-transcribe --form file=")
+        } else {
+            assert args.ends_with("https://api.grok.com/v1/stt")
+            assert args.contains("--form-string model=grok-voice-transcribe-2.0 --form file=")
+        }
+    }
+    assert voice_request("curl", "unknown", "private").args.is_empty()
+    assert voice_header("sk-proj_test-1") == "Authorization: Bearer sk-proj_test-1\n"
+    for key in ["", "a\rInjected: true", "a\nb", "a b"] {
+        assert voice_header(key).is_empty()
+    }
+}
+
+test "Cloud dictation accepts only successful JSON transcripts and hides provider errors" {
+    let result = voice_response(std.text.join([r#"{"text":"  Open the file. ","words":[],"language":"en"}"#, "200"], "\n"))
+    assert !result.failed && result.text == "Open the file."
+    assert result.author == "Dictation" && result.target.is_empty() && !result.demo
+    for raw in ["secret\n401", "secret\n403", "secret\n429", "secret\n500", "secret\n302", "secret\n200",
+        std.text.join([r#"{"text":"secret"}"#, "404"], "\n"), std.text.join([r#"{"text":" "}"#, "200"], "\n"), std.text.join([r#"{"error":"secret"}"#, "200"], "\n")] {
+        let error = voice_response(raw)
+        assert error.failed && !error.text.is_empty() && !error.text.contains("secret")
+    }
+}

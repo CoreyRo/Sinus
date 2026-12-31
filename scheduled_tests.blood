@@ -1,0 +1,424 @@
+namespace pulse
+
+priv fn scheduled_test_state() -> State {
+    let project = if pulse_windows() { "C:/Project" } else { "/project" }
+    State { path: "history.json", now: 1800000000, available: ["Codex"],
+        history: History { rooms: [Room { id: 1, workspace: move project, draft: "unsent draft" }, Room { id: 2 }] },
+        schedule_editor: ScheduleEditor { prompt: "Inspect changes", minutes: "1" } }
+}
+
+test "scheduled prompt dispatches once to the reviewed room without disturbing an active draft" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Review, jobs)
+        assert s.history.schedule.entries.is_empty()
+        schedule_update(mut s, .Confirm, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        assert s.history.schedule.entries.len() == 1
+        s.current = 1
+        s.now += 59
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv().is_err()
+        s.now += 1
+        schedule_tick(mut s, jobs)
+        schedule_tick(mut s, jobs)
+        let job = jobs.try_recv()?
+        assert job.id == 1 && job.turn.agent == "Codex" && job.turn.prompt == "Inspect changes"
+        assert jobs.try_recv().is_err() && s.current == 1
+        assert s.history.rooms[0].draft == "unsent draft"
+        assert s.history.schedule.entries[0].status == "Sent"
+        let restored = load(s.path)
+        assert restored.history.schedule.entries[0].status == "Sent"
+    }
+}
+
+test "scheduled restored agent mentions cannot override the approved recipient" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let s = scheduled_test_state()
+        s.available = ["Codex", "Claude"]
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        for prompt in ["@Claude inspect", "  @cLaUdE inspect", "@Codex inspect", "@unknown inspect"] {
+            s.history.schedule.entries[0].prompt = prompt.clone()
+            save(mut s)
+            let restored = load(s.path)
+            restored.available = ["Codex", "Claude"]
+            restored.now = s.now + 61
+            schedule_tick(mut restored, jobs)
+            assert schedule_target(restored, restored.history.schedule.entries[0]).is_none()
+            schedule_update(mut restored, .SendNow(1), jobs)
+            assert jobs.try_recv().is_err() && restored.pending.is_empty()
+            restored.history.schedule.entries[0].status = "Scheduled"
+            schedule_tick(mut restored, jobs)
+            assert jobs.try_recv().is_err() && restored.pending.is_empty()
+            assert restored.history.rooms[0].target == "Codex" && restored.history.rooms[0].draft == "unsent draft"
+            assert restored.history.rooms[0].log.is_empty() && restored.history.schedule.entries[0].sent == 0
+        }
+    }
+}
+
+test "overdue restored prompts require approval and changed targets cannot dispatch" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        let restored = load(s.path)
+        restored.now = s.now + 61
+        restored.available = ["Codex"]
+        schedule_tick(mut restored, jobs)
+        assert restored.history.schedule.entries[0].status.contains("overdue")
+        assert jobs.try_recv().is_err()
+        restored.history.rooms[0].target = "Claude"
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert jobs.try_recv().is_err()
+        restored.history.rooms[0].target = "Codex"
+        restored.history.rooms[0].choices = [Choice { agent: "Codex", model: "other", effort: "low" }]
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert jobs.try_recv().is_err()
+        restored.history.rooms[0].choices.clear()
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert jobs.try_recv()?.turn.prompt == "Inspect changes"
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "editing review, changing project and canceling preserve user control" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Prompt("@Claude redirected"), jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        schedule_update(mut s, .Review, jobs)
+        assert s.schedule_editor.preview.is_none()
+        schedule_update(mut s, .Prompt("First"), jobs)
+        schedule_update(mut s, .Review, jobs)
+        let project = s.history.rooms[0].workspace.clone()
+        s.history.rooms[0].workspace = "changed"
+        schedule_update(mut s, .Confirm, jobs)
+        assert s.history.schedule.entries.is_empty()
+        s.history.rooms[0].workspace = move project
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        schedule_update(mut s, .Remove(1), jobs)
+        assert load(s.path).history.schedule.entries.is_empty()
+        s.now += 60
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "a second app session cannot automatically dispatch an existing future prompt" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        s.schedule_editor = ScheduleEditor {}
+        schedule_tick(mut s, jobs)
+        s.now += 61
+        schedule_tick(mut s, jobs)
+        assert s.history.schedule.entries[0].status.starts_with("Paused") && jobs.try_recv().is_err()
+    }
+}
+
+test "recurring schedule skips missed intervals, persists progress and stops at the reviewed limit" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Interval("5"), jobs)
+        schedule_update(mut s, .Runs("2"), jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        s.now += 3600
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv()?.id == 1
+        let saved = load(s.path).history.schedule.entries[0]
+        assert saved.sent == 1 && saved.runs == 2 && saved.interval == 5
+        assert saved.due == s.now + 300 && saved.status == "Scheduled"
+        schedule_test_reply(mut s, "Still working", false)
+        s.now += 299
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv().is_err()
+        s.now += 1
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv()?.id == 1
+        schedule_test_reply(mut s, "Completed", false)
+        s.now += 300
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv().is_err()
+        assert s.history.schedule.entries[0].status == "Sent" && s.history.schedule.entries[0].sent == 2
+    }
+}
+
+test "recurring schedule pauses on overlap and restart, and cancellation removes all future sends" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Interval("1"), jobs)
+        schedule_update(mut s, .Runs("4"), jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        s.now += 60
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv()?.id == 1
+        s.now += 60
+        schedule_tick(mut s, jobs)
+        assert jobs.try_recv().is_err() && s.history.schedule.entries[0].status.contains("busy")
+        assert s.history.schedule.entries[0].sent == 1
+        schedule_test_reply(mut s, "Still working", false)
+        schedule_update(mut s, .SendNow(1), jobs)
+        assert jobs.try_recv()?.id == 1
+        let restored = load(s.path)
+        restored.now = s.now + 3600
+        restored.available = ["Codex"]
+        schedule_tick(mut restored, jobs)
+        assert restored.history.schedule.entries[0].sent == 2 && jobs.try_recv().is_err()
+        assert restored.history.schedule.entries[0].outcomes == ["Completed", "Outcome unknown after restart"]
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert jobs.try_recv()?.id == 1 && restored.history.schedule.entries[0].due == restored.now + 60
+        schedule_update(mut restored, .Remove(1), jobs)
+        assert load(s.path).history.schedule.entries.is_empty()
+        schedule_test_reply(mut restored, "Completed after cancellation", false)
+        restored.now += 60
+        schedule_tick(mut restored, jobs)
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "recurring schedule rejects invalid limits and invalidates an edited preview" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_update(mut s, .Runs("2"), jobs)
+        for interval in ["", "0", "1.5", "525601", "18446744073709551616"] {
+            schedule_update(mut s, .Interval(interval.clone()), jobs)
+            schedule_update(mut s, .Review, jobs)
+            assert s.schedule_editor.preview.is_none()
+        }
+        schedule_update(mut s, .Interval("525600"), jobs)
+        for runs in ["0", "1", "101", "never"] {
+            schedule_update(mut s, .Runs(runs.clone()), jobs)
+            schedule_update(mut s, .Review, jobs)
+            assert s.schedule_editor.preview.is_none()
+        }
+        schedule_update(mut s, .Runs("100"), jobs)
+        schedule_update(mut s, .Review, jobs)
+        assert s.schedule_editor.preview.is_some()
+        schedule_update(mut s, .Runs("3"), jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        assert s.history.schedule.entries.is_empty()
+    }
+}
+
+test "legacy scheduled prompts default to a single send" {
+    let old = std.json.decode<ScheduledPrompt>(r#"{"due":1800000060,"room":1,"title":"Check","project":"/project","tree":"","agent":"Codex","model":"","effort":"","adapter":"","prompt":"Inspect changes"}"#)?
+    assert old.runs == 1 && old.interval == 0 && old.sent == 0
+}
+
+priv fn schedule_test_reply(mut s: State, text: str, failed: bool) {
+    accept(mut s, ResultMessage { id: 1, entry: Entry { author: "Codex", target: "You", demo: false, text: text.clone(), failed } })
+}
+
+test "scheduled actions stay visible after saving and reopening in a compact window" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        let scene = ui.Scene.open<Event>(256, 660.0, 510.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let pane = ui.key("scheduled")
+        let controls = pane.child("scheduled-1").child("actions")
+        for action in ["pause", "send"] {
+            if action == "send" {
+                s = load(s.path)
+                s.now = 1800000120
+                s.available = ["Codex"]
+                schedule_tick(mut s, jobs)
+            }
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+                schedule_view(palette(blood_theme(), false), state, mut v)
+            })
+            assert scene.rect_of(pane.child("editor").child("prompt")).is_none()
+            assert launch_visible(scene, controls.child(action), 660.0, 510.0)
+            assert launch_visible(scene, controls.child("remove"), 660.0, 510.0)
+            assert jobs.try_recv().is_err()
+        }
+        let original = "Verify each room.\nLook for unexpected replies. ".repeat(80)
+        s.history.schedule.entries[0].prompt = original.clone()
+        for expanded in [false, true, false] {
+            if expanded != (s.schedule_editor.expanded == .Some(1)) {
+                schedule_update(mut s, .TogglePrompt(1), jobs)
+            }
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+                schedule_view(palette(blood_theme(), false), state, mut v)
+            })
+            assert launch_visible(scene, controls.child("send"), 660.0, 510.0)
+            assert launch_visible(scene, controls.child("remove"), 660.0, 510.0)
+            assert launch_visible(scene, controls.child("details"), 660.0, 510.0)
+            assert scene.rect_of(pane.child("scheduled-1").child("full-prompt")).is_some() == expanded
+            assert s.history.schedule.entries[0].prompt == original && jobs.try_recv().is_err()
+        }
+        schedule_update(mut s, .EditPrompt(true), jobs)
+        schedule_update(mut s, .Prompt("Keep this draft"), jobs)
+        schedule_update(mut s, .EditPrompt(false), jobs)
+        schedule_update(mut s, .EditPrompt(true), jobs)
+        assert s.schedule_editor.prompt == "Keep this draft" && s.schedule_editor.editing
+    }
+}
+
+test "scheduled pause survives reload and concurrent replies cannot stop another room" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Interval("1"), jobs)
+        schedule_update(mut s, .Runs("3"), jobs)
+        schedule_update(mut s, .Check("PASS"), jobs)
+        schedule_update(mut s, .Review, jobs)
+        let .Some(preview) = s.schedule_editor.preview.clone() else { assert false; return }
+        let scene = ui.Scene.open<Event>(256, 660.0, 1000.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+            schedule_view(palette(blood_theme(), false), state, mut v)
+        })
+        let review = ui.key("scheduled").child("editor")
+        assert scene.rect_of(review.child("settings")).is_some()
+        assert scene.rect_of(review.child("check")).is_some()
+        assert scene.control(review.child("actions").child("confirm")).is_some()
+        schedule_update(mut s, .Confirm, jobs)
+        s.current = 1
+        s.history.rooms[1].workspace = preview.project.clone()
+        s.history.rooms[1].draft = "Unrelated work"
+        submit_context(mut s, jobs)
+        assert jobs.try_recv()?.id == 2
+        s.now += 60
+        schedule_tick(mut s, jobs)
+        let run = jobs.try_recv()?
+        assert run.id == 1 && run.turn.model == preview.model && run.turn.effort == preview.effort
+        schedule_update(mut s, .Pause(1), jobs)
+        accept(mut s, ResultMessage { id: 2, entry: Entry { author: "Codex", target: "You", demo: false, text: "PASS" } })
+        assert s.history.schedule.entries[0].outcomes == ["Waiting for reply"]
+        schedule_test_reply(mut s, "The check still fails. I will only reply PASS after it succeeds.", false)
+        save(mut s)
+        let restored = load(s.path)
+        restored.now = s.now + 600
+        restored.available = ["Codex"]
+        schedule_tick(mut restored, jobs)
+        schedule_tick(mut restored, jobs)
+        assert restored.history.schedule.entries[0].status == "Paused by you"
+        assert restored.history.schedule.entries[0].outcomes == ["Check pending"]
+        assert jobs.try_recv().is_err()
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert jobs.try_recv()?.id == 1
+        schedule_update(mut restored, .Remove(1), jobs)
+        schedule_test_reply(mut restored, "PASS", false)
+        restored.now += 600
+        schedule_tick(mut restored, jobs)
+        assert jobs.try_recv().is_err() && load(restored.path).history.schedule.entries.is_empty()
+    }
+}
+
+test "scheduled child rooms cannot bypass delegation during review confirmation or restored dispatch" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_update(mut s, .Review, jobs)
+        let child = ChildTask { room: 1, parent: 2, parent_turn: 1, owner: "Codex", scope: "Review", criteria: "Report",
+            workspace: s.history.rooms[0].workspace.clone(), tree: "", adapter: "", model: "gpt-6.2-sol", effort: "low" }
+        s.history.children.push(child.clone())
+        schedule_update(mut s, .Confirm, jobs)
+        assert s.history.schedule.entries.is_empty()
+        schedule_update(mut s, .Review, jobs)
+        assert s.schedule_editor.preview.is_none() && s.schedule_editor.notice.contains("Subagents")
+        s.history.children.clear()
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        s.history.children.push(move child)
+        save(mut s)
+        let restored = load(s.path)
+        restored.now = s.now + 60
+        restored.available = ["Codex"]
+        schedule_tick(mut restored, jobs)
+        schedule_update(mut restored, .SendNow(1), jobs)
+        assert restored.history.schedule.entries[0].status == "Paused · target changed"
+        assert jobs.try_recv().is_err() && restored.history.schedule.entries[0].sent == 0
+    }
+}
+
+test "scheduled interrupted dispatch stays terminal on restart and stale approval" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        s.history.schedule.entries[0].status = schedule_interrupted()
+        save(mut s)
+        let restored = load(s.path)
+        restored.now = s.now + 600
+        restored.available = ["Codex"]
+        schedule_tick(mut restored, jobs)
+        schedule_update(mut restored, .SendNow(1), jobs)
+        schedule_tick(mut restored, jobs)
+        assert jobs.try_recv().is_err() && restored.history.schedule.entries[0].sent == 0
+    }
+}
+
+test "scheduled reply check requires a successful exact reply and stops future runs" {
+    provide { std.sys.MemFs } {
+        let s = scheduled_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .Interval("1"), jobs)
+        schedule_update(mut s, .Runs("5"), jobs)
+        schedule_update(mut s, .Review, jobs)
+        schedule_update(mut s, .Check("PASS"), jobs)
+        schedule_update(mut s, .Confirm, jobs)
+        assert s.history.schedule.entries.is_empty()
+        schedule_update(mut s, .Review, jobs)
+        let .Some(review) = s.schedule_editor.preview.clone() else { assert false; return }
+        assert review.check == "PASS" && review.model == "gpt-6.2-sol" && review.effort == "low"
+        schedule_update(mut s, .Confirm, jobs)
+        for text in ["PASS", "Did not PASS", " PASS\n"] {
+            s.now += 60
+            schedule_tick(mut s, jobs)
+            assert jobs.try_recv()?.id == 1
+            schedule_test_reply(mut s, text, text == "PASS")
+            save(mut s)
+        }
+        let saved = load(s.path).history.schedule.entries[0]
+        assert saved.sent == 3 && saved.status == "Stopped · reply check passed"
+        assert saved.outcomes == ["Failed", "Check pending", "Check passed"]
+        s.now += 60
+        schedule_tick(mut s, jobs)
+        schedule_update(mut s, .SendNow(1), jobs)
+        assert jobs.try_recv().is_err()
+    }
+}

@@ -1,0 +1,156 @@
+namespace pulse
+
+priv fn ollama_tool() -> str needs { std.sys.Fs, std.sys.Env } {
+    if pulse_windows() {
+        let base = project_path(std.sys.Env.var_non_empty("LOCALAPPDATA") ?? "")
+        let exe = project_path(std.path.join(base, "Programs/Ollama/ollama.exe"))
+        if project_allowed(base, exe, false) { return exe }
+        return ""
+    }
+    terminal_program(["/usr/local/bin/ollama", "/usr/bin/ollama", "/opt/ollama/bin/ollama"])
+}
+// The client talks only to this machine. The daemon handles registry access.
+priv fn ollama_env() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let env: Vec<str> = ["OLLAMA_HOST=http://127.0.0.1:11434"]
+    if pulse_windows() {
+        let root = pulse_windows_root()
+        if !root.is_empty() { env.push("SystemRoot=$root") }
+    }
+    for key in ["USERPROFILE", "HOME"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    env
+}
+
+priv fn ollama_component(part: str) -> bool {
+    if part.is_empty() || part.len() > 128 { return false }
+    for i in 0..part.len() {
+        let c = part.byte(i)
+        if c >= 97 && c <= 122 || c >= 65 && c <= 90 || c >= 48 && c <= 57 { continue }
+        if i == 0 || !(c == 45 || c == 46 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn ollama_tag(tag: str) -> bool {
+    if tag.is_empty() || tag.len() > 200 || tag.contains("..") { return false }
+    let parts = tag.split(":")
+    if parts.len() != 2 { return false }
+    let name = parts[0].split("/")
+    if name.len() > 2 || (name.len() == 2 && (name[0].contains(".") || std.text.ascii_lower_str(name[0]) == "localhost")) { return false }
+    let suffix = std.text.ascii_lower_str(parts[1])
+    if suffix == "cloud" || suffix.ends_with("-cloud") || suffix.starts_with("cloud-") { return false }
+    for part in name { if !ollama_component(part) { return false } }
+    ollama_component(parts[1])
+}
+
+priv fn ollama_store_command(tool: str, tag: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(tool)
+    cmd.env = .Some(ollama_env())
+    cmd.cwd = std.path.parent(tool) ?? ""
+    if tag.is_empty() {
+        cmd.args = ["list"]
+        cmd.timeout_ns = 10000000000
+    } else {
+        cmd.args = ["pull", tag.clone()]
+        cmd.timeout_ns = 1800000000000
+        cmd.stdout = .Null
+        cmd.stderr = .Null
+    }
+    cmd
+}
+
+// Ollama prints rounded decimal sizes. Remote-only entries have a dash.
+priv fn ollama_rows(raw: str) -> Vec<ModelFile> {
+    let items: Vec<ModelFile> = []
+    for line in raw.lines() {
+        let fields = std.text.split_whitespace(line)
+        if fields.len() < 4 || !ollama_tag(fields[0]) { continue }
+        let scale: u64 = match fields[3] {
+            "B" => 1, "KB" => 1000, "MB" => 1000000, "GB" => 1000000000, "TB" => 1000000000000,
+            _ => 0,
+        }
+        let number = fields[2].split(".")
+        if scale == 0 || number.len() > 2 { continue }
+        let parsed: Option<u64> = try std.num.parse_u64(number[0])
+        let .Some(whole) = parsed else { continue }
+        if whole > 999999 { continue }
+        let size = whole * scale
+        if number.len() == 2 {
+            let fraction = number[1]
+            if fraction.len() != 1 || scale == 1 { continue }
+            let digit: Option<u64> = try std.num.parse_u64(fraction)
+            let .Some(tenths) = digit else { continue }
+            size += tenths * (scale / 10)
+        }
+        if size > 0 { items.push(ModelFile { repo: fields[0].clone(), revision: fields[1].clone(), size: size }) }
+    }
+    items
+}
+
+priv fn ollama_inventory(tool: str) -> Option<str> needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    if !std.path.OsPath.from_str(tool).is_absolute() { return .None }
+    ollama_read_inventory(ollama_store_command(tool, ""))
+}
+
+priv fn ollama_read_inventory(cmd: std.sys.Command) -> Option<str> needs { std.sys.Process } {
+    let .Ok(out) = try std.sys.run_bytes(cmd, 1048576) else { return .None }
+    if out.timed_out || out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    (try out.stdout.to_str()).ok()
+}
+priv fn ollama_list() -> ModelResults needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let tool = ollama_tool()
+    if tool.is_empty() { return ModelResults { note: "Install Ollama to list local models." } }
+    let .Some(listing) = ollama_inventory(tool) else {
+        return ModelResults { note: "Could not read the local Ollama model list. Check the server on 127.0.0.1:11434." }
+    }
+    let items = ollama_rows(listing)
+    if items.is_empty() { return ModelResults { note: "No local Ollama models found. Pull a model by name:tag." } }
+    ModelResults { items: move items }
+}
+
+priv fn ollama_short_tag(tag: str) -> str {
+    let name = std.text.strip_prefix(tag, "registry.ollama.ai/") ?? tag.clone()
+    std.text.strip_prefix(name, "library/") ?? name
+}
+
+priv fn ollama_pull_matches(listing: str, reviewed: ModelFile) -> bool {
+    let lines = listing.trim().lines()
+    if lines.is_empty() { return false }
+    let header = std.text.split_whitespace(lines[0])
+    if header.len() < 2 || header[0] != "NAME" || header[1] != "ID" { return false }
+    let found = false
+    let expected = ollama_short_tag(reviewed.repo)
+    for i in 1..lines.len() {
+        let row = std.text.split_whitespace(lines[i])
+        if row.len() < 2 { return false }
+        let name = ollama_short_tag(row[0])
+        if !harness_equal(name, expected) { continue }
+        if name != expected { return false }
+        if found || !(hf_valid_hex(reviewed.revision, 12) || hf_valid_hex(reviewed.revision, 64)) ||
+            row[1] != reviewed.revision { return false }
+        found = true
+    }
+    found || reviewed.revision.is_empty()
+}
+
+priv fn ollama_pull(reviewed: ModelFile, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    if !ollama_tag(reviewed.repo) { return "Enter a local Ollama model with an explicit tag, such as qwen3:8b." }
+    let tool = ollama_tool()
+    if tool.is_empty() { return "Install Ollama before pulling a model." }
+    let .Some(listing) = ollama_inventory(tool) else { return "Could not verify the installed models. Refresh Installed and review the tag again." }
+    if !ollama_pull_matches(listing, reviewed) { return "The installed tag changed. Refresh Installed and review the pull again." }
+    ollama_pull_verified(ollama_store_command(tool, reviewed.repo), ollama_store_command(tool, ""), reviewed.repo, id, stops, replies)
+}
+
+priv fn ollama_pull_verified(pull: std.sys.Command, inventory: std.sys.Command, tag: str, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let run = model_process(pull, "", "Ollama pull", 0, id, stops, replies)
+    if run.cancelled { return "Stopped the local pull request. Ollama manages any cached layers." }
+    if run.timed_out { return "Ollama pull timed out. Retry to resume cached layers." }
+    if !run.ok { return "Ollama could not finish pulling $tag. Check the tag, server and disk space. Retry to resume cached layers." }
+    let .Some(listing) = ollama_read_inventory(inventory) else { return "Pull finished. Refresh Installed to verify $tag." }
+    for item in ollama_rows(listing) {
+        if ollama_short_tag(item.repo) == ollama_short_tag(tag) && (hf_valid_hex(item.revision, 12) || hf_valid_hex(item.revision, 64)) { return "" }
+    }
+    "Ollama did not list $tag with a local size and model ID after the pull. Refresh Installed to check it."
+}

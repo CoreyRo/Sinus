@@ -1,0 +1,56 @@
+namespace pulse
+
+test "Serum keeps short tabs compact and gives the docked editor room for commands" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = true
+    s.studio.discard = true
+    let ide = ui.key("workspace").child("screen").child("ide")
+    let editor = ide.child("editor")
+    for width in [1040.0f32, 1360.0] {
+        let scene = layout_scene(s, width)
+        let .Some(area) = scene.rect_of(editor) else { assert false; return }
+        assert area.w >= 540.0
+        assert inside_frame(scene, ide.child("chat").child("composer").child("send"), width)
+        let actions = editor.child("actions")
+        let .Some(chat) = scene.rect_of(actions.child("chat")) else { assert false; return }
+        assert chat.w >= 50.0 && chat.x + chat.w <= area.x + area.w
+        let row = editor.child("tabs-0")
+        let tab = row.child("file-1").child("tab-1")
+        let key = if scene.rect_of(tab) is .Some(_) { tab } else { row.child("tab-1") }
+        let .Some(rect) = scene.rect_of(key) else { assert false; return }
+        assert rect.w >= 150.0 && rect.w <= 224.0
+    }
+}
+
+test "Serum labels keep the extension and respect Unicode boundaries" {
+    assert serum_label("main.blood", 160.0) == "main.blood"
+    assert serum_label("long-component-name.blood", 112.0) == "long-co….blood"
+    assert serum_label("abc🌱longfile.cpp", 80.0) == "abc….cpp"
+}
+
+test "Serum path accessibility keeps the full Unicode tab identity and selected text in compact and wide editors" {
+    let s = layout_fixture()
+    let name = "測試-カタカナ-🌱-very-long-component-translation-boundary-for-compact-tabs.blood"
+    let path = "C:/project/subdirectory/$name"
+    s.studio.open = true
+    s.studio.tabs[1] = source_buffer(path, "let café = 7")
+    s.studio.tabs[1].dirty = true
+    s.studio.tabs[1].lines[0].select(4, 9)
+    let editor = ui.key("workspace").child("screen").child("ide").child("editor")
+    for width in [960.0f32, 1440.0] {
+        let scene = layout_scene(s, width)
+        let row = editor.child("tabs-0")
+        let blood_tab = row.child("file-1").child("tab-1")
+        let tab = if scene.control(blood_tab).is_some() { blood_tab } else { row.child("tab-1") }
+        assert inside_frame(scene, tab, width)
+        let .Some(node) = scene.a11y.node(tab) else { assert false; return }
+        let start = node.label_at.to_u64()
+        let names = scene.a11y.curr.name_bytes()
+        let label = std.text.from_utf8_slice(names[start..start + node.label_len.to_u64()])?
+        assert label == "$path · Active · Unsaved changes"
+        let field = s.studio.tabs[1].lines[0]
+        assert field.value[field.selection.anchor..field.selection.caret] == "café"
+        assert scene.control(source_field_id(editor.child("source-area"), s.studio.tabs[1], 0)).is_some()
+    }
+}

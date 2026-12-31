@@ -1,0 +1,61 @@
+namespace pulse
+
+test "reviewed host closed-file edits reject a replaced file and undo a fresh proposal" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-reviewed-closed")?
+        defer temp.close_quiet()
+        let project = temp.join("project")?
+        let pack = temp.join("extension")?
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.Fs.make_dir_all(pack)?
+        let open = std.path.join(project, "open.txt")
+        let closed = std.path.join(project, "closed.txt")
+        std.sys.Fs.write_atomic(open, "open on disk")?
+        std.sys.Fs.write_atomic(closed, "closed on disk")?
+        std.sys.Fs.write_atomic("$pack/package.json", r#"{"main":"main.cjs","contributes":{"commands":[{"command":"edit","title":"Propose both edits"}]}}"#)?
+        std.sys.Fs.write_atomic("$pack/main.cjs", """
+const vscode = require('vscode')
+exports.activate = () => vscode.commands.registerCommand('edit', async () => {
+    const other = await vscode.workspace.openTextDocument('closed.txt')
+    const edits = new vscode.WorkspaceEdit()
+    const start = new vscode.Position(0, 0)
+    edits.insert(vscode.window.activeTextEditor.document.uri, start, '+')
+    edits.insert(other.uri, start, '+')
+    await vscode.workspace.applyEdit(edits)
+})
+""")?
+        let host = std.path.join(std.path.resolve(".") ?? "", "assets/compat/host.cjs")
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let request = CompatRequest { folder: pack.clone(), id: "edit", file: open.clone(), text: "draft", caret: 0, anchor: 0, language: "plaintext" }
+        let reviewed = command_package(pack)
+        let s = State { path: "", history: History {}, studio: Studio { root: project.clone(), open: true,
+            tabs: [source_buffer(open, "open on disk")] } }
+        s.studio.tabs[0].lines[0].value = "draft"
+        s.studio.tabs[0].dirty = true
+        for attempt in 0..2 {
+            let result = checked_command_run(node, host, project, request, reviewed)
+            assert result.ok && result.text == "+draft" && result.extras.len() == 1
+            assert result.extras[0].closed_snapshot && result.extras[0].disk_id == resource_disk_id(closed)
+            review_compat_workspace(mut s, open, FileEdit { original: request.text.clone(), content: result.text.clone() }, result.extras)
+            assert s.panel == "Refactor" && s.refactor.plan.len() == 2 && s.studio.tabs.len() == 1
+            refactor_dispatch(mut s, .ReviewFile(1))
+            assert s.refactor.review.before == ["closed on disk"] && s.refactor.review.after == ["+closed on disk"]
+            if attempt == 0 {
+                std.sys.Fs.write_atomic(closed, "closed on disk")?
+                assert resource_disk_id(closed) != result.extras[0].disk_id
+                semantic_accept(mut s)
+                assert s.refactor.plan.is_empty() && s.refactor.undo.is_empty()
+                assert s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == "draft"
+            } else {
+                semantic_accept(mut s)
+                assert s.refactor.undo.len() == 2 && s.studio.tabs.len() == 2
+                assert buffer_text(s.studio.tabs[0]) == "+draft" && buffer_text(s.studio.tabs[1]) == "+closed on disk"
+                assert std.sys.Fs.read_text(closed)? == "closed on disk"
+                semantic_undo(mut s)
+                assert s.refactor.undo.is_empty() && buffer_text(s.studio.tabs[0]) == "draft"
+                assert buffer_text(s.studio.tabs[1]) == "closed on disk" && s.studio.tabs[0].dirty
+            }
+            assert std.sys.Fs.read_text(open)? == "open on disk" && std.sys.Fs.read_text(closed)? == "closed on disk"
+        }
+    }
+}

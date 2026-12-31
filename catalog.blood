@@ -1,0 +1,153 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct Extension {
+    name: str
+    kind: str
+    agent: str
+    description: str = ""
+    url: str = ""
+    auth: str = "Check provider"
+    installed: bool = false
+}
+
+pub struct Catalog { items: Vec<Extension> = [], missing: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct PluginListing { name: str, description: str = "", category: str = "", homepage: str = "" }
+@derive(std.Json)
+priv struct Marketplace { plugins: Vec<PluginListing> }
+@derive(std.Json)
+priv struct SkillDirectory { name: str, r#type: str }
+@derive(std.Json)
+priv struct RegistryDelivery { r#type: str = "" }
+@derive(std.Json)
+priv struct RegistryServer { name: str, description: str = "", remotes: Vec<RegistryDelivery> = [], packages: Vec<RegistryDelivery> = [] }
+@derive(std.Json)
+priv struct RegistryEntry { server: RegistryServer }
+@derive(std.Json)
+priv struct Registry { servers: Vec<RegistryEntry> }
+
+priv fn catalog_read(move cmd: std.sys.Command) -> str needs { std.sys.Process } {
+    if cmd.timeout_ns == 0 { cmd.timeout_ns = 8000000000 }
+    let result: Option<std.sys.BytesOutput> = try std.sys.run_bytes(cmd, 4194304)
+    let .Some(out) = result else { return "" }
+    if out.timed_out || out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return "" }
+    std.text.from_utf8_slice(out.stdout.view_of()) ?? ""
+}
+
+priv fn github_catalog(repo: str, path: str, raw: bool) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let gh = std.sys.which(pulse_program("gh"), .BinaryOnly) ?? ""
+    if !std.path.OsPath.from_str(gh).is_absolute() { return "" }
+    let cmd = std.sys.command(gh)
+    cmd.args = ["api", "--hostname", "github.com"]
+    if raw {
+        cmd.args.push("-H")
+        cmd.args.push("Accept:application/vnd.github.raw+json")
+    }
+    cmd.args.push("repos/${repo}/contents/${path}")
+    catalog_read(move cmd)
+}
+
+priv fn catalog_plugins(mut catalog: Catalog, agent: str, raw: str, manifest: str) {
+    let .Ok(market) = try std.json.decode<Marketplace>(raw) else {
+        catalog.missing.push("${agent} Plugins")
+        return
+    }
+    for plugin in market.plugins {
+        if plugin.name.trim().is_empty() { continue }
+        let link = if plugin.homepage.starts_with("https://") { plugin.homepage.clone() } else { manifest.clone() }
+        let summary = if plugin.description.is_empty() { plugin.category.clone() } else { plugin.description.clone() }
+        catalog.items.push(Extension { name: plugin.name.clone(), kind: "Plugins", agent: agent.clone(), description: move summary, url: move link })
+    }
+}
+
+priv fn catalog_skills(mut catalog: Catalog, agent: str, raw: str, directory: str) {
+    let .Ok(entries) = try std.json.decode<Vec<SkillDirectory>>(raw) else {
+        catalog.missing.push("${agent} Skills")
+        return
+    }
+    for entry in entries {
+        if entry.r#type != "dir" || entry.name.trim().is_empty() { continue }
+        catalog.items.push(Extension { name: entry.name.clone(), kind: "Skills", agent: agent.clone(), url: "${directory}/${entry.name}/SKILL.md" })
+    }
+}
+
+priv fn catalog_connectors(mut catalog: Catalog, raw: str) {
+    let .Ok(registry) = try std.json.decode<Registry>(raw) else {
+        catalog.missing.push("MCP Connectors")
+        return
+    }
+    for entry in registry.servers {
+        let server = entry.server
+        if server.name.trim().is_empty() { continue }
+        let setup = if !server.remotes.is_empty() && !server.packages.is_empty() { "Choose a hosted endpoint or install a local server package in your MCP host." }
+            else if !server.remotes.is_empty() { "Register the hosted endpoint in your MCP host." }
+            else if !server.packages.is_empty() { "Review and install the server package in your MCP host." }
+            else { "Check the registry entry for the server's setup method." }
+        catalog.items.push(Extension {
+            auth: "$setup Use that host and the service for credentials, tool approval, invocation and removal.",
+            name: server.name.clone(), kind: "Connectors", agent: "MCP", description: server.description.clone(),
+            url: "https://registry.modelcontextprotocol.io/?q=${server.name}"
+        })
+    }
+}
+
+priv fn registry_request(curl: str, cursor: str) -> std.sys.Command {
+    let cmd = std.sys.command(curl)
+    cmd.args = ["--disable", "--fail", "--silent", "--globoff", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "4", "--max-time", "7", "--max-filesize", "4194304", "--", registry_page_url(cursor)]
+    cmd
+}
+
+priv fn refresh_extensions() -> Catalog needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let catalog = Catalog {}
+    for source in [
+        ["Codex", "openai/plugins", ".agents/plugins/marketplace.json"],
+        ["Claude", "anthropics/claude-plugins-official", ".claude-plugin/marketplace.json"],
+        ["Cursor", "cursor/plugins", ".cursor-plugin/marketplace.json"],
+        ["Grok", "xai-org/plugin-marketplace", ".grok-plugin/marketplace.json"]
+    ] {
+        let raw = github_catalog(source[1], source[2], true)
+        catalog_plugins(mut catalog, source[0], raw, "https://github.com/${source[1]}/blob/main/${source[2]}")
+    }
+    for source in [["Codex", "openai/skills", "skills/.curated"], ["Claude", "anthropics/skills", "skills"]] {
+        let raw = github_catalog(source[1], source[2], false)
+        catalog_skills(mut catalog, source[0], raw, "https://github.com/${source[1]}/blob/main/${source[2]}")
+    }
+    let registry = Catalog {}
+    let cursors: Vec<str> = []
+    let cursor = ""
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { catalog.missing.push("MCP Connectors"); return catalog }
+    loop {
+        let raw = catalog_read(registry_request(curl, cursor))
+        catalog_connectors(mut registry, raw)
+        if !registry.missing.is_empty() { break }
+        cursor = registry_next_cursor(raw)
+        if cursor.is_empty() { break }
+        if cursor.len() > 1024 || cursors.contains(cursor) || cursors.len() >= 49 {
+            registry.missing.push("MCP Connectors")
+            break
+        }
+        cursors.push(cursor.clone())
+    }
+    if registry.missing.is_empty() {
+        for item in registry.items { catalog.items.push(item.clone()) }
+    } else { catalog.missing.push("MCP Connectors") }
+    catalog
+}
+
+priv fn registry_next_cursor(raw: str) -> str {
+    let .Ok(meta) = try std.json.Cursor.new(raw).field("metadata") else { return "" }
+    vscode_field(meta, "nextCursor")
+}
+
+priv fn registry_page_url(cursor: str) -> str {
+    let url = "https://registry.modelcontextprotocol.io/v0.1/servers?limit=100&version=latest"
+    if !cursor.is_empty() {
+        url.push("&cursor=")
+        std.url.encode_component(mut url, cursor)
+    }
+    url
+}

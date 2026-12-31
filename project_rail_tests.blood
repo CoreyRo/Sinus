@@ -1,0 +1,32 @@
+namespace pulse
+
+test "rail shows pinned threads once and preserves newest first within projects" {
+    let s = State { history: History { rooms: [
+        Room { id: 1, workspace: "/src/app", unread: true },
+        Room { id: 2, workspace: "/src/app", pinned: true, needs_reply: true },
+        Room { id: 3, workspace: "/other/app" },
+        Room { id: 4, workspace: " /src/app " }
+    ] }, current: 3, path: "" }
+    let groups = rail_groups(s)
+    assert groups.len() == 3
+    assert groups[0].pinned && groups[0].unread && groups[0].rooms.len() == 1
+    assert groups[0].rooms[0] == 1
+    assert groups[1].active && groups[1].unread && groups[1].rooms.len() == 2
+    assert groups[1].rooms[0] == 3 && groups[1].rooms[1] == 0
+    assert groups[2].path == "/other/app" && !groups[2].active
+    rail_update(mut s, .ToggleProject("/src/app"))
+    rail_update(mut s, .TogglePinned)
+    let folded = rail_groups(s)
+    assert folded[0].collapsed && folded[1].collapsed && !folded[2].collapsed
+    assert folded[1].active && folded[1].unread
+    rail_update(mut s, .ToggleProject("/src/app"))
+    assert s.rail.closed.is_empty() && s.rail.pinned_closed
+}
+
+test "demo threads have a collapsible Playground without an empty pinned section" {
+    let s = State { history: History {}, path: "" }
+    rail_update(mut s, .ToggleProject(""))
+    let groups = rail_groups(s)
+    assert groups.len() == 1
+    assert groups[0].label == "Playground" && groups[0].collapsed
+}

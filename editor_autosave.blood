@@ -1,0 +1,42 @@
+namespace pulse
+
+priv fn autosave_enabled(p: Preferences, ed: Studio) -> bool {
+    ed.open && !ed.root.is_empty() && p.autosave_root == ed.root
+}
+
+priv fn save_editor_buffer(mut ed: Studio, index: u64) needs { std.sys.Fs } {
+    ed.tabs[index].autosave_pending = false
+    let b = ed.tabs[index]
+    if b.lines.len() > 30000 { ed.status = "Save supports up to 30,000 lines."; return }
+    let text = buffer_text(b)
+    if !b.reviewed_disk_id.is_empty() && resource_disk_id(b.path) != b.reviewed_disk_id {
+        ed.status = "The reviewed file was replaced. Reopen it before saving."
+        return
+    }
+    ed.status = project_save(ed.root, b.path, FileEdit { original: b.original.clone(), content: text.clone() })
+    if ed.status.is_empty() {
+        if !b.reviewed_disk_id.is_empty() {
+            let id = resource_disk_id(b.path)
+            ed.tabs[index].reviewed_disk_id = if id.is_empty() { "unavailable" } else { move id }
+        }
+        ed.tabs[index].original = move text
+        ed.tabs[index].dirty = false
+        ed.status = "Saved"
+    }
+}
+
+// A changed draft must reach recovery first. A later unchanged tick confirms
+// inactivity; only interactive edits armed in this session can reach disk.
+priv fn editor_checkpoint(mut ed: Studio, path: str, mut saved: DraftSet, p: Preferences) -> CheckpointResult needs { std.sys.Fs } {
+    let result = checkpoint_edits(ed, path, mut saved)
+    if !(result is .Unchanged) || !autosave_enabled(p, ed) { return result }
+    let wrote = false
+    for i in 0..ed.tabs.len() {
+        if !ed.tabs[i].dirty || !ed.tabs[i].autosave_pending { continue }
+        save_editor_buffer(mut ed, i)
+        if ed.tabs[i].dirty { break }
+        ed.status = "Autosaved"
+        wrote = true
+    }
+    if wrote { checkpoint_edits(ed, path, mut saved) } else { .Unchanged }
+}

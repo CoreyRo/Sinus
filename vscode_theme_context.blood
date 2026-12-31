@@ -1,0 +1,110 @@
+namespace pulse
+
+priv fn vscode_scope_atom(atom: str) -> bool {
+    if atom.is_empty() || atom.starts_with(".") || atom.ends_with(".") || atom.contains("..") { return false }
+    for i in 0..atom.len() {
+        let c = atom.byte(i)
+        if !(c >= 97 && c <= 122 || c >= 65 && c <= 90 || syntax_digit(c) || c == 45 || c == 46 || c == 95) { return false }
+    }
+    true
+}
+
+// A qualified scope also matches its dot-delimited ancestors. The optional
+// terminal language suffix names the grammar, not another token category.
+priv fn vscode_scope_matches(selector: str, actual: str, lang: str) -> bool {
+    let plain = selector
+    let terms = selector.split(".")
+    if terms.len() > 1 {
+        let suffix = terms[terms.len()-1]
+        if vscode_language_id(suffix) == lang { plain = selector[0..selector.len()-suffix.len()-1] }
+    }
+    actual == plain || actual.starts_with("$plain.")
+}
+
+priv fn vscode_previous_word(line: str, offset: u64) -> str {
+    let end = offset
+    while end > 0 && (line.byte(end-1) == 32 || line.byte(end-1) == 9) { end -= 1 }
+    let start = end
+    while start > 0 && end-start < 12 && syntax_letter(line.byte(start-1)) { start -= 1 }
+    line[start..end].clone()
+}
+
+// Emit only scopes established by the lexer and local syntax. Unknown grammar
+// ancestors remain in the imported rule and cannot accidentally style a whole role.
+priv fn vscode_scope_stack(lang: str, line: str, run: SyntaxRun) -> Vec<str> {
+    if run.start >= run.end || run.end > line.len() { return [] }
+    if run.kind == .Function {
+        let word = vscode_previous_word(line, run.start)
+        let declaration = match lang {
+            "rust" | "blood" | "zig" => word == "fn"
+            "python" | "ruby" => word == "def"
+            "go" | "swift" => word == "func"
+            "javascript" | "typescript" | "php" | "lua" | "powershell" => word == "function"
+            _ => false
+        }
+        if declaration { return ["meta.function", "entity.name.function"] }
+        if syntax_at(line, syntax_space_end(line, run.end), "(") { return ["meta.function-call", "variable.function"] }
+    }
+    if lang == "json" {
+        if run.kind == .Property && line.byte(run.start) == 34 && syntax_at(line, syntax_space_end(line, run.end), ":") {
+            return ["meta.structure.dictionary", "support.type.property-name"]
+        }
+        let pos = run.start
+        while pos > 0 && (line.byte(pos-1) == 32 || line.byte(pos-1) == 9) { pos -= 1 }
+        if pos > 0 && line.byte(pos-1) == 58 {
+            let leaf = match run.kind {
+                .String => "string.quoted.double", .Number => "constant.numeric", .Keyword => "constant.language", _ => ""
+            }
+            if !leaf.is_empty() { return ["meta.structure.dictionary", "meta.structure.dictionary.value", leaf] }
+        }
+    }
+    if (lang == "html" || lang == "xml") && run.kind == .TypeName && run.start > 0 &&
+        (line.byte(run.start-1) == 60 || run.start >= 2 && syntax_at(line, run.start-2, "</")) {
+        return ["meta.tag", "entity.name.tag"]
+    }
+    []
+}
+
+priv fn vscode_context_score(context: str, stack: [str], language: str) -> u64 {
+    let parts = std.text.split_whitespace(context)
+    if parts.len() < 2 || parts.len() > stack.len() { return 0 }
+    let leaf = parts.len()-1
+    if !vscode_scope_matches(parts[leaf], stack[stack.len()-1], language) { return 0 }
+    let at: u64 = 0
+    let depth: u64 = 0
+    for i in 0..leaf {
+        while at < stack.len()-1 && !vscode_scope_matches(parts[i], stack[at], language) { at += 1 }
+        if at == stack.len()-1 { return 0 }
+        depth += parts[i].split(".").len()
+        at += 1
+    }
+    // Prioritize the leaf, then the closest/more qualified ancestor chain.
+    parts[leaf].split(".").len()*65536 + at*1024 + leaf*64 + depth
+}
+
+priv fn vscode_lexical_visual(pa: Palette, path: str, line: str, run: SyntaxRun, ink: u32, face: u8) -> (u32, u8) {
+    if !pa.contextual { return (ink, face) }
+    let lang = vscode_language_id(language_for(path).name)
+    let stack = vscode_scope_stack(lang, line, run)
+    if stack.is_empty() { return (ink, face) }
+    let foreground = ink
+    let font = face
+    let color_score: u64 = 0
+    let font_score: u64 = 0
+    for rule in pa.rules {
+        if rule.context.is_empty() || rule.slot != syntax_slot(run.kind) ||
+            (!rule.language.is_empty() && rule.language != lang) { continue }
+        let rank = vscode_context_score(rule.context, stack, lang)
+        if rank == 0 { continue }
+        let score = rank*2 + (if rule.language.is_empty() { 0 } else { 1 })
+        if score >= color_score && !rule.foreground.is_empty() {
+            foreground = readable(pa.bg, rgb_value(rule.foreground, ink), ink)
+            color_score = score
+        }
+        if score >= font_score && !rule.font.is_empty() {
+            font = match rule.font { "bold" => 20, "italic" => 21, "bold italic" => 22, _ => 18 }
+            font_score = score
+        }
+    }
+    (foreground, font)
+}

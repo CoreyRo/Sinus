@@ -1,0 +1,46 @@
+namespace pulse
+
+// Opt in with host-installed Pyright, typescript-language-server (and TypeScript)
+// and yaml-language-server. The schema is a local file in the disposable project.
+priv fn live_script_server(extension: str, disk: str, draft: str, label: str, snippet: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } fails { std.sys.IoError } {
+    if std.sys.Env.var("SINUS_LIVE_SCRIPT_LSP") != .Some("1") { return }
+    let temp = std.r#test.TempDir.with_prefix("sinus-script-lsp")?
+    defer temp.close_quiet()
+    let root = project_path(temp.path())
+    let file = project_path(temp.join("sample.$extension")?)
+    if extension == "yaml" {
+        std.sys.Fs.write_atomic(temp.join("local.schema.json")?,
+            r#"{"type":"object","properties":{"deployment":{"type":"object","required":["name"],"properties":{"name":{"type":"string"}}}}}"#)?
+    }
+    live_language_server(root, file, disk, draft, draft.len(), label, snippet)?
+}
+
+test "installed Python server changes and reopens a draft with a local function" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        live_script_server("py", "def broken(\n", "def format_amount(value: int) -> str:\n    return str(value)\n\nformat_am", "format_amount", false)?
+    }
+}
+
+test "installed JavaScript server changes and reopens regular and JSX drafts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for extension in ["js", "jsx"] {
+            live_script_server(extension, "const bad = ;", "function formatAmount(value) { return String(value); }\nformatAm", "formatAmount", false)?
+        }
+    }
+}
+
+test "installed TypeScript server changes and reopens regular and TSX drafts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        for extension in ["ts", "tsx"] {
+            live_script_server(extension, "const bad = ;", "function formatAmount(value: number) { return String(value); }\nformatAm", "formatAmount", false)?
+        }
+    }
+}
+
+test "installed YAML server reopens a local schema draft with snippet completion" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let schema = "# yaml-language-server: $$schema=./local.schema.json\n"
+        live_script_server("yaml", "${schema}broken: [", "${schema}dep", "deployment", true)?
+    }
+}

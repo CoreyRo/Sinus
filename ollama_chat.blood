@@ -1,0 +1,83 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct OllamaMessage { role: str, content: str }
+
+@derive(std.Json)
+priv struct OllamaRequest { model: str, messages: Vec<OllamaMessage>, stream: bool }
+
+priv fn ollama_body(turn: Turn) -> str {
+    if !ollama_tag(turn.model) { return "" }
+    let messages = turn.messages.clone()
+    if messages.is_empty() { messages.push(OllamaMessage { role: "user", content: turn.prompt.clone() }) }
+    std.json.encode(OllamaRequest { model: turn.model.clone(), messages: move messages, stream: false })
+}
+
+priv fn ollama_chat_command(curl: str) -> std.sys.Command {
+    let cmd = std.sys.command(curl)
+    cmd.timeout_ns = 305000000000
+    cmd.args = ["--disable", "--silent", "--noproxy", "*", "--proto", "=http", "--max-redirs", "0",
+        "--connect-timeout", "5", "--max-time", "300", "--max-filesize", "4194304",
+        "--header", "Content-Type: application/json", "--data-binary", "@-", "--write-out", "\n%{http_code}",
+        "http://127.0.0.1:11434/api/chat"]
+    cmd
+}
+
+priv fn ollama_chat_failure(turn: Turn, text: str) -> Entry {
+    Entry { author: turn.agent.clone(), requested_model: turn.model.clone(), target: "", demo: false, text: text.clone(), failed: true }
+}
+
+priv fn ollama_response(turn: Turn, raw: str) -> Entry {
+    if raw.ends_with("\n404") { return ollama_chat_failure(turn, "Check that the selected model is installed in Ollama.") }
+    let .Ok(body) = try std.text.strip_suffix(raw, "\n200") else { return ollama_chat_failure(turn, "Ollama could not complete this request.") }
+    let json = std.json.Cursor.new(body)
+    let invalid = ollama_chat_failure(turn, "Ollama returned an incomplete or invalid chat response.")
+    let .Ok(done) = try json.field("done") else { return invalid }
+    if !(done.as_bool() ?? false) || (try json.field("error")).is_ok() { return invalid }
+    let .Ok(message) = try json.field("message") else { return invalid }
+    if (message.str_or("role", "") ?? "") != "assistant" { return invalid }
+    let text = message.str_or("content", "") ?? ""
+    if text.trim().is_empty() { return ollama_chat_failure(turn, "Ollama returned no assistant text.") }
+    let reply = Entry { author: turn.agent.clone(), requested_model: turn.model.clone(), target: "", demo: false, text: move text }
+    if (try json.field("prompt_eval_count")) is .Ok(input) && (try json.field("eval_count")) is .Ok(output) {
+        if (try input.as_u64()) is .Ok(prompt) && (try output.as_u64()) is .Ok(completion) {
+            reply.usage = usage_counts(prompt, completion, 0, 0, 0)
+        }
+    }
+    reply
+}
+
+priv fn ollama_chat(turn: Turn) -> Entry needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let body = ollama_body(turn)
+    if body.is_empty() { return ollama_chat_failure(turn, "Choose an installed local Ollama model.") }
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return ollama_chat_failure(turn, "System curl is unavailable.") }
+    let cmd = ollama_chat_command(curl)
+    if body.len() > 1048576 { return ollama_chat_failure(turn, "Local chat request exceeds 1 MiB.") }
+    cmd.env = .Some(hf_system_env())
+    cmd.cwd = std.path.parent(curl) ?? ""
+    let failure = ollama_chat_failure(turn, "Check that Ollama is running locally on port 11434 and the selected model is installed.")
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return failure }
+    if (try child.write_all(body)).is_err() {
+        child.abort()
+        return failure
+    }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let .Ok(count) = try child.read_stdout_some(mut bytes) else {
+            child.abort()
+            return failure
+        }
+        if bytes.len() > 4194308 {
+            child.abort()
+            return ollama_chat_failure(turn, "Ollama response exceeds 4 MiB.")
+        }
+        if count == 0 { break }
+    }
+    let .Ok(exit) = try child.wait() else { return failure }
+    if exit != (std.sys.Exit.Code { code: 0 }) { return failure }
+    let .Ok(raw) = try bytes.to_str() else { return ollama_chat_failure(turn, "Invalid UTF-8 from Ollama.") }
+    ollama_response(turn, raw)
+}

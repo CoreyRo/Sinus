@@ -1,0 +1,44 @@
+namespace pulse
+
+test "outline finds declarations and ignores calls, comments and control flow" {
+    assert outline_symbol("Blood", "priv fn read(path: str) -> str {")
+    assert outline_symbol("Blood", "pub struct Document {")
+    assert outline_symbol("Blood", "test \"can read\" {")
+    assert outline_symbol("Python", "async def read(path):")
+    assert outline_symbol("Rust", "pub async fn read() {")
+    assert outline_symbol("Go", "func (s Store) Read() {")
+    assert outline_symbol("TypeScript", "export const read = () => true")
+    assert outline_symbol("JavaScript", "export default function read() {")
+    assert outline_symbol("C#", "public static async Task Read()")
+    assert outline_symbol("Java", "private void read() {")
+    assert outline_symbol("Markdown", "## Read me")
+    assert outline_symbol("SQL", "CREATE TABLE files (id int)")
+    assert !outline_symbol("Blood", "// fn read()")
+    assert !outline_symbol("Python", "# class Example")
+    assert !outline_symbol("C#", "if (ready) {")
+    assert !outline_symbol("C++", "return read();")
+    assert !outline_symbol("Java", "obj.read();")
+    assert !outline_symbol("Markdown", "####### Invalid")
+}
+
+test "outline searches current edits with zero based line targets" {
+    let b = source_buffer("a.blood", "// NOTE\r\n\r\n  pub fn save() {\r\n}")
+    let symbols = outline_matches(b, "")
+    assert symbols.len() == 1 && symbols[0] == 2
+    b.lines[2].value = "  let note = 1"
+    assert outline_matches(b, "").is_empty()
+    let hits = outline_matches(b, "Note")
+    assert hits.len() == 2 && hits[0] == 0 && hits[1] == 2
+    assert outline_matches(b, "save").is_empty()
+}
+
+test "outline bounds results and keeps long UTF-8 matches in view" {
+    let b = source_buffer("a.txt", "")
+    for i in 0..120 { b.lines.push(ui.TextField { value: "hit $i" }) }
+    let hits = outline_matches(b, "hit")
+    assert hits.len() == 101 && hits[100] == 101
+    let line = ""
+    for i in 0..50 { line.push("界") }
+    assert outline_preview("$line Needle", "needle").ends_with("Needle")
+    assert outline_preview(line, "").ends_with("…")
+}

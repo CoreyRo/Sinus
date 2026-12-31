@@ -1,0 +1,66 @@
+namespace pulse
+
+priv fn provider(name: str) -> str {
+    match name {
+        "Codex" => "ChatGPT Plus / Pro"
+        "Claude" => "Claude Pro / Max"
+        "Grok" => "xAI"
+        "Copilot" => "GitHub Copilot"
+        "Cursor" => "Cursor plan"
+        "Devin" => "Devin CLI"
+        "OpenCode" => "OpenRouter / API keys"
+        "Aorta" => "Blood · Interactive CLI"
+        "Pi" => "Configured providers"
+        _ => "Custom CLI"
+    }
+}
+
+priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
+    let compact = pulse_chat_width(s, v.width()) < 610.0
+    v.scroll("catalog", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        caption(pa, mut v, "headline", "Local agents", 27.0, pa.title)
+        caption(pa, mut v, "how", "Choose up to seven agents per thread. Sign in through each CLI.", 14.0, pa.muted)
+        if !s.custom_warning.is_empty() { caption(pa, mut v, "invalid-harnesses", s.custom_warning, 13.0, pa.warning) }
+        let names = agents()
+        if pulse_windows() { names.push("Aorta") }
+        for name in room.enabled { if !names.contains(name) { names.push(name.clone()) } }
+        for tool in s.custom { if !names.contains(tool.name) { names.push(tool.name.clone()) } }
+        for name in names {
+            let enabled = if name == "Aorta" { room.artery_tab } else { room.enabled.contains(name) }
+            let ready = if name == "Aorta" { s.artery.installed } else { s.available.contains(name) }
+            let status = if ready { "Detected" } else { "CLI missing" }
+            let limited = name != "Aorta" && !enabled && room.enabled.len() >= 7
+            let required = name != "Aorta" && enabled && room.enabled.len() == 1
+            let busy = name != "Aorta" && s.pending.contains(room.id)
+            let style = panel(pa, mut v, pa.surface, 10.0)
+            v.row(name, ui.Box { style, gap: 10.0, align: .Center, pad: ui.Insets.xy(12.0, 8.0) }) { mut v =>
+                agent_avatar(mut v, "avatar", name, if compact { 16.0 } else { 22.0 })
+                if compact {
+                    v.col("details", ui.Box { gap: 3.0 }) { mut v =>
+                        caption(pa, mut v, "name", name, 15.0, tint(pa, name))
+                        caption(pa, mut v, "status", "${provider(name)} · $status", 13.0, pa.muted)
+                    }
+                } else {
+                    caption(pa, mut v, "name", name, 15.0, tint(pa, name))
+                    caption(pa, mut v, "provider", provider(name), 13.0, pa.text)
+                    v.col("detection", ui.Box { w: .Fixed { pt: 92.0 } }) { mut v =>
+                        caption(pa, mut v, "status", status, 13.0, if ready { pa.green } else { pa.muted })
+                    }
+                }
+                v.col("toggle", ui.Box { w: .Fixed { pt: 100.0 } }) { mut v =>
+                    if limited || required || busy {
+                        let label = if limited { "At limit" } else if enabled { "Enabled" } else { "Inactive" }
+                        let reason = if busy { "Wait for the current turn to finish." } else if limited { "Remove an agent to add another." } else { "Keep at least one agent enabled." }
+                        let badge = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Center), color: .Some(ink(if enabled { pa.accent } else { pa.muted })), pad: ui.Insets.xy(0.0, 7.0) })
+                        v.text_box("choice", label, .Fill, .Fixed { pt: 32.0 }, badge)
+                        hover_help(mut v, reason, false)
+                    } else {
+                        button(pa, mut v, "choice", if enabled { "Enabled" } else { "+  Add" }, if enabled { pa.selected } else { pa.control }, if enabled { pa.accent } else { pa.text }, .Toggle(name.clone()))
+                    }
+                }
+            }
+        }
+
+        caption(pa, mut v, "setup", "Restart after installing a CLI. Manage API keys through OpenCode. Custom adapters load from harnesses.json.", 13.0, pa.muted)
+    }
+}

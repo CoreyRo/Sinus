@@ -1,0 +1,104 @@
+namespace pulse
+
+priv fn dap_target(ext: str) -> bool {
+    match ext {
+        "py" | "blood" | "c" | "cc" | "cpp" | "cxx" | "c++" | "ixx" => true
+        _ => false
+    }
+}
+
+priv fn dap_active(phase: str) -> bool {
+    phase == "starting" || phase == "running" || phase == "stopped"
+}
+
+priv fn dap_caret(ed: Studio) -> u64 {
+    if ed.active >= ed.tabs.len() { return 0 }
+    let b = ed.tabs[ed.active]
+    if !dap_target(std.text.ascii_lower_str(std.path.extension(b.path) ?? "")) || b.caret >= b.lines.len() { return 0 }
+    b.caret + 1
+}
+
+priv fn dap_breakpoint_label(ed: Studio) -> str {
+    let line = dap_caret(ed)
+    if line == 0 { return "" }
+    if dap_lines(ed.breakpoints, ed.tabs[ed.active].path).contains(line) { return "Remove breakpoint at line $line" }
+    "Add breakpoint at line $line"
+}
+
+priv fn dap_inspect(pa: Palette, d: DapUpdate, expression: str, mut v: ui.View<Event>) {
+    if !d.file.is_empty() && d.line > 0 {
+        caption(pa, mut v, "location", "${d.file} · line ${d.line}", 14.0, pa.accent)
+        button(pa, mut v, "dap-source", "Show in editor", pa.control, pa.text, .Dap("source"))
+    }
+    caption(pa, mut v, "stack", "Call stack", 15.0, pa.title)
+    for i in 0..d.frames.len() {
+        let selected = i == d.frame
+        button(pa, mut v, "dap-frame-$i", d.frames[i], if selected { pa.selected } else { pa.control },
+            if selected { pa.accent } else { pa.text }, .Dap("frame-$i"))
+    }
+    caption(pa, mut v, "locals", "Locals", 15.0, pa.title)
+    if d.variables.is_empty() { caption(pa, mut v, "empty-locals", "No locals available", 13.0, pa.muted) }
+    for i in 0..d.variables.len() {
+        let node = d.variables[i]
+        let indent = ""
+        for _ in 0..node.depth { indent.push("    ") }
+        if node.reference == 0 {
+            caption(pa, mut v, "local-$i", "$indent${node.label}", 14.0, pa.text)
+        } else {
+            let marker = if node.expanded { "▾" } else { "▸" }
+            button(pa, mut v, "local-$i", "$indent$marker ${node.label}", pa.control, pa.text, .Dap("expand-${node.key}"))
+        }
+    }
+    if !d.frames.is_empty() {
+        let style = button_style(pa, mut v, pa.control, pa.text)
+        v.field("watch", "Watch expression", expression, ui.FieldSpec { style, h: .Fixed { pt: 34.0 } },
+            { move value => Event.Dap("watch-input:$value") })
+        button(pa, mut v, "evaluate", "Evaluate watch", pa.control, pa.text, .Dap("evaluate"))
+        if !d.watch_result.is_empty() { caption(pa, mut v, "watch-result", d.watch_result, 14.0, pa.text) }
+    }
+}
+
+priv fn dap_view(pa: Palette, s: State, ext: str, mut v: ui.View<Event>) {
+    let ed = s.studio
+    let d = s.dap
+    let active = dap_active(d.phase)
+    caption(pa, mut v, "title", "Debug in Serum", 17.0, pa.title)
+    if !active {
+        caption(pa, mut v, "target", ed.debug_file, 15.0, pa.accent)
+        let setup = match ext {
+            "py" => "Requires Python 3 with debugpy installed."
+            "blood" => "Requires lldb-dap on PATH."
+            _ => "Requires lldb-dap on PATH. ${debug_binary_help(pulse_windows())}"
+        }
+        caption(pa, mut v, "setup", "$setup Save all edits first. Only run trusted projects.", 14.0, pa.warning)
+    }
+    if !d.phase.is_empty() && d.phase != "idle" {
+        caption(pa, mut v, "phase", "Session · ${d.phase}", 15.0, pa.accent)
+        if !d.detail.is_empty() { caption(pa, mut v, "detail", d.detail, 14.0, if d.phase == "error" { pa.warning } else { pa.text }) }
+    }
+    if active {
+        v.row("controls", ui.Box.row(8.0)) { mut v =>
+            if d.phase == "stopped" { button(pa, mut v, "dap-continue", "Continue", pa.selected, pa.accent, .Dap("continue")) }
+            if d.phase == "running" { button(pa, mut v, "dap-pause", "Pause", pa.control, pa.text, .Dap("pause")) }
+            button(pa, mut v, "dap-stop", "Stop", pa.control, pa.warning, .Dap("stop"))
+        }
+        if d.phase == "stopped" {
+            v.row("steps", ui.Box.row(8.0)) { mut v =>
+                button(pa, mut v, "dap-next", "Step over", pa.control, pa.text, .Dap("next"))
+                button(pa, mut v, "dap-in", "Step into", pa.control, pa.text, .Dap("stepIn"))
+                button(pa, mut v, "dap-out", "Step out", pa.control, pa.text, .Dap("stepOut"))
+            }
+            dap_inspect(pa, d, ed.watch_expression, mut v)
+        }
+    } else if !s.scanning.contains("Project") {
+        let toggle = dap_breakpoint_label(ed)
+        if !toggle.is_empty() { button(pa, mut v, "dap-breakpoint", toggle, pa.control, pa.text, .Dap("breakpoint")) }
+        for i in 0..ed.breakpoints.len() {
+            let group = ed.breakpoints[i]
+            let lines: Vec<str> = []
+            for line in group.lines { lines.push("$line") }
+            caption(pa, mut v, "breakpoints-$i", "${group.file} · ${std.text.join(lines, ", ")}", 14.0, pa.accent)
+        }
+        button(pa, mut v, "dap-start", "Start debugging", pa.selected, pa.accent, .Dap("start"))
+    }
+}

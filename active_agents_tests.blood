@@ -1,0 +1,106 @@
+namespace pulse
+
+test "agent activity follows each recipient across rooms and times from worker pickup" {
+    let s = State { path: "", now: 100, history: History { rooms: [
+        Room { id: 8, waiting: ["Claude", "Codex"] }, Room { id: 14, waiting: ["Claude"] }
+    ] } }
+    activity_update(mut s)
+    assert s.activity.active.len() == 3
+    assert !s.activity.active[0].working
+    s.now = 112
+    activity_tick(mut s)
+    assert s.activity.active[0].seconds == 12
+    activity_started(mut s, 8, "Claude")
+    assert s.activity.active[0].working && s.activity.active[0].seconds == 0
+    assert !s.activity.active[2].working
+    s.now = 176
+    activity_update(mut s)
+    activity_tick(mut s)
+    assert s.activity.active.len() == 3
+    assert activity_time(s.activity.active[0].seconds) == "1m 4s"
+    assert activity_time(s.activity.active[2].seconds) == "1m 16s"
+    let failure = Entry { author: "Claude", target: "", demo: false, text: "Unavailable", failed: true }
+    accept(mut s, ResultMessage { id: 8, entry: move failure })
+    activity_update(mut s)
+    assert s.activity.active.len() == 2
+    assert s.activity.recent.len() == 1
+    assert s.activity.recent[0].room == 8 && s.activity.recent[0].failed
+    assert s.activity.recent[0].seconds == 64
+    s.now = 178
+    activity_tick(mut s)
+    assert s.activity.recent[0].seconds == 64
+}
+
+test "agent activity keeps recent room links correct across deletion and ignores stale replies" {
+    let s = State { path: "", now: 10, history: History { rooms: [Room { id: 1 }, Room { id: 4, waiting: ["Codex"] }] } }
+    activity_update(mut s)
+    let reply = Entry { author: "Codex", target: "", demo: true, text: "Done" }
+    accept(mut s, ResultMessage { id: 4, entry: move reply })
+    activity_update(mut s)
+    assert s.activity.active.is_empty()
+    assert !s.activity.recent[0].failed
+    let _ = (try s.history.rooms.remove(0)).ok()
+    activity_update(mut s)
+    assert activity_room(s.history, s.activity.recent[0].room) == .Some(0)
+    s.history.rooms[0].waiting.push("Codex")
+    activity_update(mut s)
+    s.history.rooms[0].waiting.clear()
+    activity_update(mut s)
+    assert s.activity.recent.len() == 1
+    s.history.rooms[0] = Room { id: 9 }
+    activity_update(mut s)
+    assert s.activity.recent.is_empty()
+}
+
+test "agent panel fits active and recent conversation links in the side panel" {
+    let s = State { path: "", now: 100, history: History { rooms: [
+        Room { id: 8, title: "Review the release", waiting: ["Codex", "Claude"] }
+    ] } }
+    activity_update(mut s)
+    activity_started(mut s, 8, "Claude")
+    let reply = Entry { author: "Codex", target: "", demo: true, text: "Done" }
+    accept(mut s, ResultMessage { id: 8, entry: move reply })
+    activity_update(mut s)
+    let scene = ui.Scene.open<Event>(256, 328.0, 520.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+        active_agents(palette(blood_theme(), false), state, mut v)
+    })
+    for name in ["active-0", "recent-0"] {
+        let row = ui.key("activity").child(name)
+        assert scene.control(row) is .Some(_)
+        assert inside_frame(scene, row.child("avatar"), 328.0)
+        assert inside_frame(scene, row.child("progress").child("elapsed"), 328.0)
+        assert inside_frame(scene, row.child("progress").child("status"), 328.0)
+        let .Some(rect) = scene.rect_of(row) else { assert false; return }
+        assert rect.h <= 56.0
+    }
+}
+
+test "agent activity keeps cancelled child attempts distinct from a failed retry" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        activity_update(mut s)
+        activity_started(mut s, first.id, "Codex")
+        child_update(mut s, .AskStop(first.id, first.run_id), jobs)
+        assert stop_assignment(mut s, first.id, first.run_id)
+        assert s.activity.recent.len() == 1 && s.activity.recent[0].run_id == first.run_id
+        assert activity_run_label(s.activity.recent[0], true) == "Cancelled" && !s.activity.recent[0].failed
+        child_update(mut s, .Retry(first.id, first.run_id, "Cancelled"), jobs)
+        let retry = jobs.try_recv()?
+        activity_update(mut s)
+        let failed = message("Codex", "Cancelled.")
+        failed.failed = true
+        accept(mut s, ResultMessage { id: retry.id, run_id: retry.run_id, entry: move failed })
+        activity_update(mut s)
+        assert s.activity.recent.len() == 2 && s.activity.recent[1].run_id == retry.run_id
+        assert activity_run_label(s.activity.recent[1], true) == "Failed" && s.activity.recent[1].failed
+        assert activity_run_label(s.activity.recent[0], true) == "Cancelled"
+    }
+}

@@ -1,0 +1,85 @@
+namespace pulse
+
+priv fn rename_scene_input(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if event is .Refactor(action) { refactor_update(mut s, action.clone()) }
+    move cmds
+}
+
+priv fn rename_scene_click(mut s: State, key: str) -> bool {
+    let scene = layout_scene(s, 1150.0)
+    let button = ui.key("workspace").child("screen").child("panel").child("actions").child(key)
+    let .Some(rect) = scene.rect_of(button) else { return false }
+    let x = rect.x + rect.w / 2.0
+    let y = rect.y + rect.h / 2.0
+    scene.input_with(mut s, .Down { x, y }, draw, rename_scene_input)
+    scene.input_with(mut s, .Up { x, y }, draw, rename_scene_input)
+    true
+}
+
+test "Rename desktop spelling review across eight open languages rejects stale tabs and undoes only the reviewed drafts" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-rename-tabs")?
+        defer temp.close_quiet()
+        let s = layout_fixture()
+        s.studio = Studio { open: true, root: project_path(temp.path()) }
+        let names = ["draft.blood", "draft.c", "draft.cpp", "draft.go", "draft.js", "draft.py", "draft.rs", "draft.ts"]
+        let languages = ["Blood", "C", "C++", "Go", "JavaScript", "Python", "Rust", "TypeScript"]
+        let expected: Vec<str> = []
+        for i in 0..names.len() {
+            let file = project_path(temp.join(names[i])?)
+            let lang = language_for(file)
+            assert lang.name == languages[i] && rename_supported(lang.name)
+            let eol = if i%2 == 0 { "\r\n" } else { "\n" }
+            let code = "\torbit = orbit + orbit2; ${lang.comment} orbit$eol\"orbit\"$eol"
+            let after = "\tradius = radius + orbit2; ${lang.comment} orbit$eol\"orbit\"$eol"
+            std.sys.Fs.write_atomic(file, code)?
+            s.studio.tabs.push(source_buffer(file, code))
+            expected.push(after)
+        }
+        let closed = project_path(temp.join("closed.py")?)
+        std.sys.Fs.write_atomic(closed, "orbit = 4\n")?
+        s.studio.tabs.push(source_buffer("skip.js", "const orbit = 1;\n/orbit/.test(orbit)"))
+        s.studio.tabs.push(source_buffer("skip.txt", "orbit"))
+        s.studio.tabs[0].lines[0].select(2, 2)
+        let .Refactor(open) = menu_action(mut s, "Rename symbol") else { assert false; return }
+        refactor_dispatch(mut s, move open)
+        assert s.panel == "Refactor" && s.refactor.source == "orbit"
+        refactor_dispatch(mut s, .Target("radius"))
+        assert rename_scene_click(mut s, "preview")
+        assert s.refactor.count == 16 && s.refactor.changes.len() == 8 && s.refactor.message.contains("skip.js")
+        let root = s.studio.root.clone()
+        s.studio.root = project_path(temp.join("another")?)
+        assert rename_scene_click(mut s, "apply")
+        assert s.refactor.changes.is_empty() && !buffer_text(s.studio.tabs[0]).contains("radius")
+        s.studio.root = move root
+        assert rename_scene_click(mut s, "preview") && s.refactor.count == 16
+        s.studio.tabs[4].lines[0].value = "concurrent edit"
+        assert rename_scene_click(mut s, "apply")
+        assert s.refactor.changes.is_empty() && s.refactor.message.contains("Preview again")
+        for i in 0..8 { assert !buffer_text(s.studio.tabs[i]).contains("radius") }
+        s.studio.tabs[4].lines[0].value = source_buffer("draft.js", s.studio.tabs[4].original).lines[0].value.clone()
+        s.studio.tabs[7].lines[1].value = "\"unsaved orbit\""
+        s.studio.tabs[7].dirty = true
+        expected[7] = expected[7].replace("\"orbit\"", "\"unsaved orbit\"")
+        let before: Vec<str> = []
+        for b in s.studio.tabs { before.push(buffer_text(b)) }
+        assert rename_scene_click(mut s, "preview") && s.refactor.count == 16
+        assert rename_scene_click(mut s, "apply") && s.refactor.undo.len() == 8
+        for i in 0..8 {
+            assert buffer_text(s.studio.tabs[i]) == expected[i] && s.studio.tabs[i].dirty
+            assert std.sys.Fs.read_text(s.studio.tabs[i].path)? == s.studio.tabs[i].original
+        }
+        assert buffer_text(s.studio.tabs[8]) == before[8] && buffer_text(s.studio.tabs[9]) == before[9]
+        assert std.sys.Fs.read_text(closed)? == "orbit = 4\n"
+        s.studio.tabs[1].lines[0].value = "typing after apply"
+        refactor_dispatch(mut s, .Undo)
+        assert s.refactor.undo.len() == 8 && buffer_text(s.studio.tabs[0]) == expected[0]
+        s.studio.tabs[1].lines[0].value = source_buffer("draft.c", expected[1]).lines[0].value.clone()
+        refactor_dispatch(mut s, .Undo)
+        assert s.refactor.undo.is_empty()
+        for i in 0..8 {
+            assert buffer_text(s.studio.tabs[i]) == before[i]
+            assert s.studio.tabs[i].dirty == (i == 7)
+        }
+    }
+}

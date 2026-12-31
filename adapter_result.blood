@@ -1,0 +1,55 @@
+namespace pulse
+
+priv fn adapter_result(turn: Turn, move session: str, out: AgentOutput, mut limits: AccountQuota, sidecar: str = "", notice: str = "") -> Entry needs { std.sys.Fs } {
+    let reply = Entry { author: turn.agent.clone(), session: turn.session.clone(), target: "", text: "", demo: false }
+    reply.requested_model = turn.model.clone()
+    if !sidecar.is_empty() { reply.usage = copilot_read_usage(sidecar) }
+    if turn.custom.is_none() && (turn.agent == "OpenCode" || turn.agent == "Codex" || turn.agent == "Cursor") {
+        reply.usage = parse_usage(turn.agent, out.stdout)
+    }
+    if turn.agent == "Claude" && turn.custom.is_none() {
+        reply.session = session.clone()
+        let result = claude_result_json(out.stdout)
+        limits = claude_quota(out.stdout)
+        reply.usage = parse_usage("Claude", result)
+        if (try claude_reply(result, mut reply)).is_err() {
+            reply.failed = true
+            reply.text = "Claude Code returned an invalid JSON result. Check your CLI version and sign-in."
+        }
+    } else if turn.agent == "Pi" && turn.custom.is_none() {
+        reply.session = session.clone()
+        if (try pi_result(out.stdout, mut reply)).is_err() { reply.failed = true; reply.text = "Invalid Pi response." }
+    } else if turn.agent == "Grok" && turn.custom.is_none() {
+        reply.session = session.clone()
+        if (try grok_reply(out.stdout, mut reply)).is_err() { reply.failed = true; reply.text = "Invalid Grok response." }
+    } else if turn.agent == "Codex" || turn.agent == "OpenCode" {
+        // Validate the complete frame before any field can update a session or answer.
+        for line in out.stdout.lines() {
+            let stream = std.json.Cursor.new(line)
+            let .Some(_) = stream.next_doc() ?? .None else { continue }
+            if !stream.at_end() { continue }
+            if turn.agent == "Codex" { codex_event(line, mut reply) ?? () }
+            else { opencode_event(line, mut reply) ?? () }
+        }
+    } else if turn.agent == "Cursor" {
+        cursor_result(out.stdout, mut reply) ?? ()
+    } else {
+        reply.session = move session
+        reply.text = out.stdout.trim()
+    }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) {
+        reply.failed = true
+        if out.timed_out { reply.text = "The CLI exceeded its five-minute timeout." }
+        else if reply.text.is_empty() { reply.text = "CLI failed. Check the project and sign-in for ${turn.agent}." }
+    }
+    if reply.text.trim().is_empty() {
+        reply.failed = true
+        reply.text = "The CLI returned no assistant message."
+    }
+    if reply.failed { reply.session = turn.session.clone() }
+    if reply.failed && !out.partial.is_empty() && !reply.text.contains(out.partial) {
+        reply.text.push("\n\nPartial response\n${out.partial}")
+    }
+    if !notice.is_empty() { reply.text.push("\n\nContext · $notice") }
+    reply
+}

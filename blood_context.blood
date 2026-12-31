@@ -1,0 +1,40 @@
+namespace pulse
+
+priv fn blood_project(root: str) -> bool needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(root).is_absolute() { return false }
+    for marker in ["package.blood", "workspace.blood"] {
+        if (try std.sys.Fs.stat(std.path.join(root, marker))) is .Ok(info) && info.kind == .File { return true }
+    }
+    false
+}
+
+priv fn blood_context(compiler: str, prompt: str) -> str {
+    let compiler_hint = ""
+    if !compiler.is_empty() {
+        let bin = std.path.parent(compiler) ?? ""
+        let skill = if pulse_windows() {
+            std.path.join(std.path.parent(bin) ?? "", "share/blood/skill/SKILL.md")
+        } else {
+            "share/skill/SKILL.md beside the resolved compiler executable (follow symlinks)"
+        }
+        compiler_hint = "Compiler: $compiler\nRead $skill if available.\n"
+    }
+    let priority = "For Blood work, prioritize Aorta's local host commands. Follow the trusted project's instructions for its verified Aorta installation, including .agents/skills/aorta/aorta.exe when designated. Otherwise resolve the trusted user installation. Invoke the chosen executable by absolute path. Respect CLI permissions. Keep the selected provider and model. Never start a nested model session."
+    let discovery = "Run aorta doctor to check the compiler and project pin, then aorta context <symbol>, aorta reuse <keyword> and aorta ask <question> for local discovery."
+    let checks = "In trusted projects, verify changes with aorta verify <test> and aorta finish. If Aorta is unavailable, use blood guide, blood guide std, blood check, blood test and blood lint."
+    "$priority\n$discovery\n$checks\n$compiler_hint\n$prompt"
+}
+
+priv fn finish_setup(mut s: State, result: Entry) {
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == "Blood setup" { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    s.setup_status = result.text.clone()
+    if !result.target.is_empty() {
+        s.history.compiler = result.target.clone()
+        for i in 0..s.history.rooms.len() {
+            if s.history.rooms[i].id == s.setup_thread { s.history.rooms[i].blood_enabled = true; break }
+        }
+    }
+    s.setup_thread = 0
+}

@@ -1,0 +1,139 @@
+namespace pulse
+
+priv fn github_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let root = repository_root(s)
+    let busy = s.scanning.contains("Repository")
+    let category = if s.repo_category.is_empty() { "Overview" } else { s.repo_category.clone() }
+    let tabs: Vec<str> = ["Overview", "Pull requests", "Issues", "Actions", "Local changes", "Commits"]
+    let card = panel(pa, mut v, pa.surface, 12.0)
+    v.col("github", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("repository", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            caption(pa, mut v, "heading", "GitHub", 23.0, pa.title)
+            if busy {
+                caption(pa, mut v, "loading", "Loading…", 14.0, pa.accent)
+            } else if !root.is_empty() {
+                action_icon(pa, mut v, "refresh", "\u{e72c}", "Refresh $category", false, if s.repo_root == root && (category == "Issues" || category == "Pull requests" || category == "Actions") { .GitHubWrite(.Page(s.repo.page)) } else { .Repository(category.clone()) })
+            }
+        }
+        if root.is_empty() {
+            caption(pa, mut v, "folder", "Set a project folder in chat to browse a repository.", 15.0, pa.text)
+        } else {
+            caption(pa, mut v, "folder", root, 13.0, pa.muted)
+            for line in 0..2 {
+                v.row("sections-$line", ui.Box.row(6.0)) { mut v =>
+                    for i in (line * 3)..(line * 3 + 3) {
+                        let name = tabs[i]
+                        let selected = category == name
+                        button(pa, mut v, "repo-$i", name, if selected { pa.selected } else { pa.control },
+                            if selected { pa.accent } else { pa.text }, .Repository(name.clone()))
+                    }
+                }
+            }
+            v.scroll("repository-$category-$root", ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
+                let ticket = category == "Issues" || category == "Pull requests"
+                let editing = (ticket || category == "Actions") && s.github_write.root == root && s.github_write.category == category && !s.github_write.draft.action.is_empty()
+                if ticket && !editing && !s.scanning.contains("GitHub write") {
+                    let kind = if category == "Issues" { "issue" } else { "pull request" }
+                    v.row("new-ticket", ui.Box.row(6.0)) { mut v =>
+                        button(pa, mut v, "create", "New $kind", pa.control, pa.accent, .GitHubWrite(.Begin("Create", 0)))
+                        button(pa, mut v, "reopen", "Reopen by number", pa.control, pa.text, .GitHubWrite(.Begin("Reopen", 0)))
+                    }
+                }
+                if !editing {
+                    if s.github_write.root == root && s.github_write.category == category && !s.github_write.status.is_empty() {
+                        caption(pa, mut v, "write-result", s.github_write.status, 14.0, pa.text)
+                    }
+                }
+                if editing {
+                    github_write_form(pa, s, mut v)
+                } else if busy {
+                    caption(pa, mut v, "request", "Loading $category…", 15.0, pa.text)
+                } else if s.repo.status.is_empty() && s.repo.rows.is_empty() {
+                    v.col("intro", ui.Box { style: card, pad: ui.Insets.all(16.0), gap: 6.0 }) { mut v =>
+                        caption(pa, mut v, "start", "Choose a section to load", 19.0, pa.title)
+                        caption(pa, mut v, "cli", "For GitHub data, sign in to GitHub CLI with gh auth login. Local changes and commits use Git.", 14.0, pa.text)
+                    }
+                } else {
+                    if !s.repo.status.is_empty() { caption(pa, mut v, "status", s.repo.status, 14.0, pa.text) }
+                    if category == "Local changes" || category == "Commits" {
+                        button(pa, mut v, "source-control", if category == "Commits" { "Open Source Control for full history" } else { "Open all changes in Source Control" }, pa.control, pa.accent, .Panel("Source Control"))
+                    }
+                    if ticket || category == "Actions" {
+                        v.row("pagination", ui.Box.row(6.0)) { mut v =>
+                            if s.repo.page > 1 { button(pa, mut v, "previous", "Previous", pa.control, pa.text, .GitHubWrite(.Page(s.repo.page - 1))) }
+                            caption(pa, mut v, "current-page", "Page ${s.repo.page}", 13.0, pa.muted)
+                            if s.repo.more { button(pa, mut v, "next", "Next", pa.control, pa.text, .GitHubWrite(.Page(s.repo.page + 1))) }
+                        }
+                    }
+                    for i in 0..s.repo.rows.len() {
+                        let item = s.repo.rows[i]
+                        let expanded = s.repo_detail == i + 1
+                        let style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), radius: 9.0,
+                            pad: ui.Insets.xy(12.0, 6.0), hover_bg: .Some(ink(pa.hover)),
+                            bg: .Some(ink(if expanded { pa.selected } else { pa.surface })),
+                            color: .Some(ink(if expanded { pa.accent } else { pa.title })) })
+                        v.col("result-$i", ui.Box { style: card, gap: 6.0 }) { mut v =>
+                            let arrow = if expanded { "▾" } else { "▸" }
+                            v.button_box("title", "$arrow   ${item.title}", .Fill, .Fixed { pt: 36.0 }, style,
+                                .RepositoryDetail(if expanded { 0 } else { i + 1 }))
+                            hover_help(mut v, item.title, false)
+                            if expanded {
+                                v.col("body", ui.Box { pad: ui.Insets.xy(12.0, 9.0), gap: 9.0 }) { mut v =>
+                                    caption(pa, mut v, "full", item.title, 16.0, pa.title)
+                                    if !item.detail.is_empty() { caption(pa, mut v, "detail", item.detail, 14.0, pa.text) }
+                                    github_item_detail(pa, s, mut v, category, item, i + 1)
+                                    if !item.url.is_empty() {
+                                        action_icon(pa, mut v, "open", "\u{e8a7}", "Open on GitHub", false, .WebLink(item.url.clone()))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn github_patch_loaded(repo: GitHubResult, row: GitHubRow) -> bool {
+    repo.loaded && repo.read.kind == "Patch" && github_oid(row.head) && repo.read.head == row.head && repo.read.base == row.base && repo.read.repo == github_url_repo(row.url) && repo.read.number == row.number
+}
+
+priv fn github_item_detail(pa: Palette, s: State, mut v: ui.View<Event>, category: str, row: GitHubRow, index: u64) {
+    if category != "Issues" && category != "Pull requests" && category != "Actions" { return }
+    if category != "Actions" {
+        caption(pa, mut v, "ticket-body", if row.body.is_empty() { "No description." } else { row.body.clone() }, 14.0, pa.text)
+    }
+    if github_url_repo(row.url).is_empty() || s.scanning.contains("GitHub write") { return }
+    if category == "Pull requests" || category == "Actions" {
+        let kind = if category == "Actions" { "Logs" } else { "Patch" }
+        button(pa, mut v, "read", "Load ${std.text.ascii_lower_str(kind)}", pa.control, pa.accent, .GitHubWrite(.Content(kind.clone(), index)))
+        if s.repo.loaded && s.repo.read.kind == kind && s.repo.read.repo == github_url_repo(row.url) && s.repo.read.number == row.number {
+            if kind == "Patch" { caption(pa, mut v, "commit", "Head ${s.repo.read.head}", 13.0, pa.muted) }
+            let lines = s.repo.content.split("\n")
+            let start = s.repo.content_page * 40
+            let end = std.num.min(start + 40, lines.len())
+            if kind == "Patch" && github_patch_loaded(s.repo, row) {
+                let visible = github_patch_lines(lines, start, end)
+                for i in 0..visible.len() {
+                    let part = visible[i]
+                    caption(pa, mut v, "diff-$i", part.text, 14.0, if part.line > 0 { pa.green } else { pa.text })
+                    if part.line > 0 {
+                        button(pa, mut v, "inline-$i", "Comment on line ${part.line}", pa.control, pa.accent, .GitHubWrite(.Inline(index, start + i)))
+                    }
+                }
+            } else if start < end { caption(pa, mut v, "content", std.text.join(lines.slice(start, end), "\n"), 14.0, pa.text) }
+            v.row("content-pages", ui.Box.row(6.0)) { mut v =>
+                if start > 0 { button(pa, mut v, "previous-lines", "Previous lines", pa.control, pa.text, .GitHubWrite(.ContentPage(s.repo.content_page - 1))) }
+                if end < lines.len() { button(pa, mut v, "next-lines", "More lines", pa.control, pa.text, .GitHubWrite(.ContentPage(s.repo.content_page + 1))) }
+            }
+        }
+    }
+    let actions: Vec<str> = if category == "Actions" { github_run_actions(row.run_status) } else { ["Comment", "Close"] }
+    if category == "Pull requests" && github_patch_loaded(s.repo, row) {
+        for op in ["Inline comment", "Approve", "Request changes", "Review comment", "Merge"] { actions.push(op.clone()) }
+    }
+    for op in actions {
+        button(pa, mut v, "ticket-$op", op, pa.control, pa.text, .GitHubWrite(.Begin(op.clone(), index)))
+    }
+}

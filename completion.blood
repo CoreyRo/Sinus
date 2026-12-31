@@ -1,0 +1,105 @@
+namespace pulse
+
+priv fn completion_char(c: u8) -> bool { syntax_letter(c) || syntax_digit(c) }
+
+priv fn completion_span(row: ui.TextField) -> (u64, u64, u64) {
+    let start = std.num.min(row.selection.anchor, row.selection.caret)
+    let end = std.num.max(row.selection.anchor, row.selection.caret)
+    if start != end { return (start, end, end) }
+    let caret = start
+    while start > 0 && completion_char(row.value.byte(start - 1)) { start -= 1 }
+    while end < row.value.len() && completion_char(row.value.byte(end)) { end += 1 }
+    (start, caret, end)
+}
+
+priv fn completion_vocabulary(language: str) -> str {
+    match language {
+        "Blood" => "assert bool break continue else enum fail fails false fn for if in let match move mut namespace needs priv provide pub return str struct test true try u64 use while Vec Option Result std",
+        "Python" | "Cython" | "Starlark" => "and as assert break class continue def dict elif else enumerate except False finally float for from if import in int lambda len list None not or pass print raise range return set str True try tuple while with yield zip",
+        "JavaScript" | "JSX" => "async await break case catch class console const continue default document else export extends false fetch for from function if import instanceof let new null Promise return static switch this throw true try typeof undefined var while window yield",
+        "TypeScript" | "TSX" => "any async await boolean break case catch class console const continue declare default document else enum export extends false fetch for from function if implements import interface keyof let namespace never new null number Promise readonly return satisfies static string switch this throw true try type typeof undefined unknown void while",
+        "Rust" => "async await bool break const continue crate dyn else enum extern false fn for if impl let loop match mod move mut None Option pub Result return self Self Some String struct trait true type unsafe use Vec where while",
+        "C#" => "abstract async await base bool break case catch class Console const continue decimal default delegate double else enum event false float for foreach get if int interface internal is namespace new null object override private protected public readonly record return set static string struct switch Task this throw true try using var virtual void while",
+        "C++" | "CUDA" | "Objective-C++" => "alignas auto bool break case catch char class const constexpr continue default delete double else enum explicit extern false float for friend if inline int long namespace new noexcept nullptr operator override private protected public return short signed sizeof static std string struct switch template this throw true try typedef typename union unsigned using vector virtual void volatile while",
+        "C" | "Objective-C" => "auto break case char const continue default do double else enum extern float for if inline int long return short signed sizeof static struct switch typedef union unsigned void volatile while printf",
+        "Go" => "append bool break byte case chan const continue default defer else error false for func go if import interface len make map nil package range return select string struct switch true type var",
+        "Java" | "Groovy" => "abstract boolean break case catch class continue default double else enum extends false final float for if implements import int interface new null package private protected public return static String super switch System this throw throws true try void while",
+        "F#" => "abstract async default do else false for fun function if interface let match member module mutable namespace new open override private rec return seq static string then true type while with yield",
+        "Visual Basic" | "VBScript" => "As Boolean ByRef ByVal Case Class Const Dim Do Each Else End Exit False For Function If Imports Integer Loop Module New Next Nothing Private Public Return Select String Sub Then True While",
+        "PHP" => "abstract array as break case catch class const continue echo else elseif extends false final foreach function if implements include interface namespace new null private protected public require return static string switch throw trait true try use while yield",
+        "Dart" => "abstract async await bool break case catch class const continue dynamic else enum extends factory false final for Future if implements import int late List Map mixin new null override print required return static String super switch this throw true try var void while",
+        "GDScript" => "and await break class class_name const continue elif else enum extends false for func if in is match not null pass preload print return self signal static true var while yield",
+        "Zig" => "align anytype bool break catch comptime const continue defer else enum error export extern false fn for if inline null opaque packed pub return struct switch test true try union unreachable var void while",
+        "SQL" => "alter and as asc by case count create delete desc distinct drop end from group having inner insert into join left limit null on order outer right select set table union update values where",
+        "Ruby" => "begin break case class def do else elsif end ensure false for if module nil puts rescue return self then true unless until when while yield",
+        "Lua" => "and break do else elseif end false for function if in ipairs local nil not or pairs print repeat return table then true until while",
+        "Shell" => "case do done echo elif else esac exit export fi for function if in local printf read return then while",
+        "PowerShell" => "begin break catch class continue do else elseif end filter foreach function if param process return switch throw try while",
+        "Swift" => "async await case class enum extension false for func guard if import init let nil print private protocol public return self static struct switch true var while",
+        "Kotlin" => "class companion data else false for fun if import interface null object override package println private return suspend true val var when while",
+        "JSON" | "JSONC" | "JSON5" => "false null true",
+        "HTML" | "Vue" | "Svelte" | "Astro" => "article aside body button class div footer form head header html input label link main meta nav script section span style table title",
+        "CSS" | "SCSS" | "Less" | "Sass" => "align background border color cursor display flex font gap grid height margin overflow padding position width",
+        _ => "",
+    }
+}
+
+priv fn offer_completion(mut out: Vec<str>, candidate: str, prefix: str) {
+    if candidate == prefix { return }
+    for entry in out {
+        if entry == candidate { return }
+    }
+    out.push(candidate.clone())
+}
+
+// Use the native substring search to skip nonmatching tokens in large files.
+priv fn completion_line(mut out: Vec<str>, line: str, prefix: str, skip: u64, fold: bool) {
+    let folded = if fold { std.text.ascii_lower_str(line) } else { "" }
+    let pos: u64 = 0
+    while pos < line.len() && out.len() < 10 {
+        let at = if fold { folded.find_from(prefix, pos) ?? line.len() } else { line.find_from(prefix, pos) ?? line.len() }
+        if at == line.len() { break }
+        pos = at + prefix.len()
+        if at == skip || (at > 0 && completion_char(line.byte(at - 1))) { continue }
+        while pos < line.len() && completion_char(line.byte(pos)) { pos += 1 }
+        if pos - at > prefix.len() { offer_completion(mut out, line[at..pos].clone(), prefix) }
+    }
+}
+
+priv fn completions(ed: Studio) -> Vec<str> {
+    let out: Vec<str> = []
+    if ed.active >= ed.tabs.len() { return out }
+    let b = ed.tabs[ed.active]
+    if b.caret >= b.lines.len() { return out }
+    let row = b.lines[b.caret]
+    let (start, caret, _) = completion_span(row)
+    if start == caret || !syntax_letter(row.value.byte(start)) { return out }
+    for i in start..caret { if !completion_char(row.value.byte(i)) { return out } }
+    let language = language_for(b.path).name
+    let fold = language == "SQL" || language == "PowerShell" || language == "Visual Basic" || language == "VBScript"
+    let typed = row.value[start..caret].clone()
+    let prefix = if fold { std.text.ascii_lower_str(typed) } else { typed.clone() }
+    completion_line(mut out, row.value, prefix, start, fold)
+    for distance in 1..b.lines.len() {
+        if out.len() >= 10 { return out }
+        if distance <= b.caret { completion_line(mut out, b.lines[b.caret - distance].value, prefix, std.u64.MAX, fold) }
+        if b.caret + distance < b.lines.len() { completion_line(mut out, b.lines[b.caret + distance].value, prefix, std.u64.MAX, fold) }
+    }
+    for i in 0..ed.tabs.len() {
+        if i == ed.active { continue }
+        for other in ed.tabs[i].lines {
+            if out.len() >= 10 { return out }
+            completion_line(mut out, other.value, prefix, std.u64.MAX, fold)
+        }
+    }
+    completion_line(mut out, completion_vocabulary(language), prefix, std.u64.MAX, fold)
+    out
+}
+
+priv fn apply_completion(mut b: Buffer, text: str) {
+    if b.caret >= b.lines.len() || text.is_empty() { return }
+    let i = b.caret
+    let (start, _, end) = completion_span(b.lines[i])
+    b.lines[i].select(start, end)
+    b.caret = edit_lines(mut b, i, text)
+}

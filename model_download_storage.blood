@@ -1,0 +1,91 @@
+namespace pulse
+
+priv fn model_free_space(folder: str) -> Option<u64> needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if !terminal_directory(folder) { return .None }
+    let tool = pulse_system_tool(if pulse_windows() { "powershell" } else { "df" })
+    if tool.is_empty() { return .None }
+    let cmd = std.sys.command(tool)
+    cmd.cwd = folder.clone()
+    cmd.timeout_ns = 10000000000
+    if pulse_windows() {
+        let root = pulse_windows_root()
+        if root.is_empty() { return .None }
+        let system = std.path.join(root, "System32")
+        cmd.cwd = system.clone()
+        cmd.env = .Some(["SystemRoot=$root", "WINDIR=$root", "PATH=$system", "PSModulePath=$system/WindowsPowerShell/v1.0/Modules",
+            "TMP=$folder", "TEMP=$folder", "SINUS_MODEL_VOLUME=$folder"])
+
+        // DriveInfo needs no compiler scratch files. Use the directory API when
+        // a nested mount or link could put staging on a different volume.
+        let path = project_path(folder)
+        let script = if project_allowed(path, path, true) {
+            r#"$ErrorActionPreference='Stop'; $root=[IO.Path]::GetPathRoot($env:SINUS_MODEL_VOLUME); [Console]::WriteLine([IO.DriveInfo]::new($root).AvailableFreeSpace)"#
+        } else {
+            r#"$ErrorActionPreference='Stop'; $ProgressPreference='SilentlyContinue'; Add-Type -Name Volume -Namespace Sinus -MemberDefinition '[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet=System.Runtime.InteropServices.CharSet.Unicode, SetLastError=true)] public static extern bool GetDiskFreeSpaceEx(string dir, out ulong available, out ulong total, out ulong free);'; [UInt64]$a=0; [UInt64]$t=0; [UInt64]$f=0; if (![Sinus.Volume]::GetDiskFreeSpaceEx($env:SINUS_MODEL_VOLUME,[ref]$a,[ref]$t,[ref]$f)) {exit 1}; [Console]::WriteLine($a)"#
+        }
+        cmd.args = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
+    } else {
+        cmd.args = ["--block-size=1", "--output=avail", "--", "."]
+        cmd.env = .Some(["LC_ALL=C"])
+    }
+    let .Ok(out) = try std.sys.run_bytes(cmd, 4096) else { return .None }
+    if out.timed_out || out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    let .Ok(stdout) = try out.stdout.to_str() else { return .None }
+    let lines = stdout.trim().lines()
+    if lines.is_empty() { return .None }
+    (try std.num.parse_u64(lines[lines.len() - 1].trim())).ok()
+}
+
+priv fn model_storage_issue(required: u64, available: Option<u64>) -> str {
+    let .Some(free) = available else { return "Could not measure free space in GGUF staging. Download stopped." }
+    if free < required { return "GGUF staging requires $required bytes and has $free bytes free. Download stopped." }
+    ""
+}
+
+priv fn hf_local_tag(item: ModelFile) -> str {
+    let name = std.text.ascii_lower_str(std.path.file_name(item.repo) ?? "model")
+    "sinus-hf-${name}:${std.text.ascii_lower_str(item.sha256)}"
+}
+
+priv fn model_removal_matches(items: Vec<ModelFile>, reviewed: ModelFile) -> bool {
+    if !ollama_tag(reviewed.repo) || !(hf_valid_hex(reviewed.revision, 12) || hf_valid_hex(reviewed.revision, 64)) { return false }
+    for item in items {
+        if item.repo == reviewed.repo && item.revision == reviewed.revision { return true }
+    }
+    false
+}
+
+priv fn model_uninstall(item: ModelFile) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let tool = ollama_tool()
+    if tool.is_empty() { return "Could not find the local Ollama CLI." }
+    if !model_removal_matches(ollama_list().items, item) { return "The reviewed tag is unavailable or changed. Refresh Installed before removing it." }
+    let cmd = std.sys.command(tool)
+    cmd.env = .Some(ollama_env())
+    cmd.args = ["rm", item.repo.clone()]
+    cmd.cwd = std.path.parent(tool) ?? ""
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 30000000000
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else { return "Could not start Ollama removal." }
+    if out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) { return "Ollama could not confirm removal. Refresh Installed to check the tag." }
+    "Removed ${item.repo} from local Ollama."
+}
+
+priv fn hf_tag_conflict(listing: str, tag: str) -> str {
+    let lines = listing.trim().lines()
+    if lines.is_empty() { return "Could not verify local model tags. Import stopped." }
+    let header = std.text.split_whitespace(lines[0])
+    if header.len() < 2 || header[0] != "NAME" || header[1] != "ID" { return "Could not verify local model tags. Import stopped." }
+    for n in 1..lines.len() {
+        let fields = std.text.split_whitespace(lines[n])
+        if !fields.is_empty() && harness_equal(fields[0], tag) {
+            return "$tag already exists. Remove the existing tag explicitly before importing it again."
+        }
+    }
+    ""
+}
+
+priv fn hf_check_tag(cli: str, item: ModelFile) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(listing) = ollama_inventory(cli) else { return "Could not check installed models. Import stopped." }
+    hf_tag_conflict(listing, hf_local_tag(item))
+}

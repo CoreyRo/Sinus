@@ -1,0 +1,45 @@
+namespace pulse
+
+test "usage links distinguish plan credits from API billing" {
+    let codex = usage_links("Codex", "")
+    assert codex.len() == 2
+    assert codex[0].url == "https://chatgpt.com/codex/settings/usage"
+    assert codex[1].url == "https://platform.openai.com/settings/organization/billing/overview"
+    assert usage_links("Claude", "sonnet")[0].url == "https://claude.ai/settings/usage"
+    assert usage_links("Grok", "")[1].url == "https://grok.com/dashboard/billing"
+    assert usage_links("Cursor", "")[0].url == "https://cursor.com/dashboard/usage"
+    assert usage_links("Copilot", "")[0].url == "https://github.com/settings/billing"
+    assert usage_links("Devin", "")[0].url == "https://app.devin.ai/settings/plans"
+}
+
+test "usage links follow the selected host even for routed model names" {
+    let router = usage_links("OpenCode", " openrouter/anthropic/claude ")
+    assert router.len() == 2
+    assert router[1].url == "https://openrouter.ai/settings/credits"
+    assert usage_links("OpenCode", "opencode/model")[0].url == "https://opencode.ai/console"
+    assert usage_links("OpenCode", "opencode-go/model")[0].url == "https://opencode.ai/console"
+    let api = usage_links("Pi", "anthropic/model")
+    assert api.len() == 1
+    assert api[0].url == "https://platform.claude.com/spending/billing"
+    for agent in ["OpenCode", "Pi"] {
+        for model in ["", "local/openrouter/model", "openrouter/", "openrouter.example/model", "gpt-5"] {
+            assert usage_links(agent, model).is_empty()
+        }
+    }
+    assert usage_links("Custom", "openrouter/model").is_empty()
+}
+
+test "usage links accept only exact account destinations" {
+    for agent in ["Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "OpenCode", "Pi"] {
+        for link in usage_links(agent, "openrouter/vendor/model") {
+            assert usage_url(link.url)
+            assert !link.label.is_empty()
+        }
+    }
+    assert usage_url("https://opencode.ai/console")
+    assert !usage_url("https://claude.ai/settings/usage?redirect=external")
+    assert !usage_url("https://claude.ai.example/settings/usage")
+    assert !usage_url("http://claude.ai/settings/usage")
+    assert !usage_url("file:///settings/usage")
+    assert !usage_url("")
+}

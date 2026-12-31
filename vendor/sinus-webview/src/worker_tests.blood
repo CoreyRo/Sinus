@@ -1,0 +1,112 @@
+namespace cyclops.html
+
+fn browser_example(source: str, command: str = "sample.open", events: Vec<str> = []) -> Reply {
+    let request = Request { version: 1, kind: "browser", entry: "dist/extension.js", source: source.clone(), command: command.clone(), events: events.clone() }
+    std.json.decode<Reply>(render(std.json.encode(request))) ?? Reply {}
+}
+
+test "Cyclops browser-only CommonJS activates a reviewed command and evaluates captured scalars" {
+    let code = r#"
+        'use strict';
+        const vscode = require('vscode');
+        const group = 'sample.';
+        exports.activate = function(context) {
+            const label = 'Review';
+            context.subscriptions.push(vscode.commands.registerCommand(group + 'open', () => {
+                const count = 17 + 25;
+                return vscode.window.showInformationMessage(label + ': ' + count + ' α界');
+            }));
+        };
+    "#
+    let result = browser_example(code)
+    assert result.ok && result.nodes.len() == 1 && result.nodes[0].text == "Review: 42 α界"
+    assert result.nodes[0].tag == "text" && result.nodes[0].action.is_empty() && result.nodes[0].id.is_empty()
+    assert !browser_example(code, "sample.OPEN").ok && !browser_example(code, "sample.other").ok
+    assert !browser_example(code, "sample.open", ["open"]).ok
+}
+
+test "Cyclops web extension ESM callback can return a local panel with a disclosure" {
+    let code = r#"
+        import * as vscode from 'vscode';
+        export function activate(ctx) {
+            vscode.commands.registerCommand('sample.open', function() {
+                const body = '<p id="answer" hidden>Two is ' + (2) + '</p>';
+                const panel = vscode.window.createWebviewPanel('sample', 'Demo', vscode.ViewColumn.One, {enableScripts:false});
+                panel.webview.html = '<button id="open" aria-controls="answer">Show</button>' + body;
+            });
+        }
+    "#
+    // Parentheses are intentionally outside this small expression grammar.
+    assert !browser_example(code).ok
+    let valid = code.replace("(2)", "2")
+    let initial = browser_example(valid)
+    assert initial.ok && initial.nodes.len() == 1 && initial.nodes[0].text == "Show [off]"
+    let answer = browser_example(valid, "sample.open", ["open"])
+    assert answer.ok && answer.nodes.len() == 2 && answer.nodes[0].text == "Show [on]" && answer.nodes[1].text == "Two is 2"
+    assert !browser_example(valid.replace("enableScripts:false", "enableScripts:true")).ok
+    assert !browser_example(valid.replace("<p id=", "<p onclick='invoke' id=")).ok
+    assert !browser_example(valid.replace("vscode.ViewColumn.One", "process.env.HOME")).ok
+}
+
+test "Cyclops browser-only parser rejects all active JavaScript outside the approved restricted subset" {
+    let prefix = "const vscode = require('vscode'); module.exports.activate = (context) => {"
+    let register = "vscode.commands.registerCommand('sample.open', () => vscode.window.showInformationMessage('Ready'));"
+    let ok = "$prefix$register};"
+    assert browser_example(ok).ok
+    for line_end in ["\r", "\n", "\u{2028}", "\u{2029}"] {
+        assert !browser_example("$ok // comment${line_end}process.exit(0);").ok
+    }
+    assert !browser_example("${ok}界").ok && !browser_example("α$ok").ok
+    assert browser_example("// text 界\r$ok").ok
+    assert !browser_example(ok.replace("() =>", "() /*\n*/ =>")).ok
+    assert !browser_example(ok.replace("() => vscode.window.showInformationMessage('Ready')", "() => { return\nvscode.window.showInformationMessage('Ready'); }")).ok
+    for unsafe in ["while(true){}", "eval('1')", "require('fs')", "await fetch('https://fixture.invalid')",
+        "const s = vscode.commands.executeCommand('shell');", "vscode.workspace.fs.readFile('data');",
+        "new Function('bad')();", "globalThis.alert(1);", "this.constructor.constructor('return process')();",
+        "import('node:child_process');", "process.exit(1);", "context.secrets.get('x');", "for (;;) {}"] {
+        assert !browser_example("$unsafe$ok").ok && !browser_example("$ok$unsafe").ok
+        assert !browser_example("$prefix$unsafe$register};").ok
+    }
+    assert !browser_example(ok.replace("require('vscode')", "require('node:fs')")).ok
+    assert !browser_example(ok.replace("'Ready'", "unknown")).ok
+    assert !browser_example(ok.replace("'Ready'", "'A' + process.env")).ok
+    assert !browser_example(ok.replace("'Ready'", "'unterminated")).ok
+    assert !browser_example("$ok /* incomplete").ok
+    assert !browser_example("$prefix$register$register};").ok
+    assert !browser_example(ok.replace("'Ready'", "'bad\\u0000'")).ok
+    assert !browser_example(ok.replace("'Ready'", "(()=>1)()")).ok
+    assert !browser_example(ok.replace("'Ready'", "0 + 2")).ok
+}
+
+test "Cyclops browser-only interpreter enforces memory and syntax ceilings independently of the host" {
+    let code = "const vscode=require('vscode'); exports.activate=function(ctx){vscode.commands.registerCommand('sample.open',()=>{const a='hello'; vscode.window.showInformationMessage(a);});};"
+    assert browser_example(code).ok
+    assert !browser_example(code, "").ok && !browser_example(code, "sample.open;sh").ok
+    assert !browser_example(code.replace("const a='hello';", "const a='a'; const a='b';")).ok
+    assert !browser_example(code.replace("const a='hello';", "const a=a;")).ok
+    assert !browser_example(code.replace("const a='hello';", "const a=0000;")).ok
+    assert !browser_example(code.replace("const a='hello';", "const a=${"'z'+".repeat(32)}'z';")).ok
+    assert !browser_example(code.replace("const a='hello';", "const x='abc';const y=x+x+x+x+x+x+x+x+x+x;const z=y+y+y+y+y+y+y+y+y+y;const j=z+z+z+z+z+z+z+z+z+z;const a=j+j+j;")).ok
+    assert !browser_example("${code}${" ".repeat(8192)}").ok
+    let item = Request { version: 1, kind: "browser", entry: "main.html", command: "sample.open", source: code.clone(), events: [] }
+    assert render(std.json.encode(item)).contains("\"ok\":false")
+    item.kind = "panel"
+    assert render(std.json.encode(item)).contains("\"ok\":false")
+}
+
+test "Cyclops browser-only named activate must actually be exported and can only deliver inert messages" {
+    let code = r#"
+        /* no service is loaded by this statement */
+        const vscode = require('vscode');
+        function activate() {
+            vscode.commands.registerCommand('sample.open', () => vscode.window.showInformationMessage('<button>inert text</button>'));
+        }
+        module.exports = { activate };
+    "#
+    let ok = browser_example(code)
+    assert ok.ok && ok.nodes[0].tag == "text" && ok.nodes[0].text == "<button>inert text</button>"
+    assert !browser_example(code.replace("module.exports = { activate };", "")).ok
+    assert !browser_example(code.replace("module.exports = { activate };", "module.exports = { another }")).ok
+    assert !browser_example(code.replace("activate()", "activate(class)")).ok
+    assert !browser_example(code.replace("activate()", "activate(,)")).ok
+}

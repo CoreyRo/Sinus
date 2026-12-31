@@ -1,0 +1,58 @@
+namespace pulse
+
+priv fn jsonc_clean(raw: str) -> str {
+    let start: u64 = 0
+    if raw.len() >= 3 && raw.byte(0) == 239 && raw.byte(1) == 187 && raw.byte(2) == 191 {
+        start = 3
+    }
+    // Blank comments in place so adjacent tokens stay separate and line numbers survive.
+    let data = std.bytes.of_str(raw[start..raw.len()])
+    let i: u64 = 0
+    let comma = data.len()
+    let value_end = false
+    while i < data.len() {
+        let c = data[i]
+        if c == 32 || c == 9 || c == 10 || c == 13 {
+            i = i + 1
+            continue
+        }
+        if c == 47 && i + 1 < data.len() && (data[i+1] == 47 || data[i+1] == 42) {
+            let block = data[i+1] == 42
+            let closed = !block
+            data[i] = 32
+            data[i+1] = 32
+            i = i + 2
+            while i < data.len() {
+                if block && data[i] == 42 && i + 1 < data.len() && data[i+1] == 47 {
+                    data[i] = 32
+                    data[i+1] = 32
+                    i = i + 2
+                    closed = true
+                    break
+                }
+                if data[i] == 10 || data[i] == 13 {
+                    if !block { break }
+                } else {
+                    data[i] = 32
+                }
+                i = i + 1
+            }
+            if !closed { return "" }
+            continue
+        }
+        if (c == 93 || c == 125) && comma < data.len() { data[comma] = 32 }
+        comma = if c == 44 && value_end { i } else { data.len() }
+        value_end = c != 44 && c != 91 && c != 123 && c != 58
+        i = i + 1
+        if c == 34 {
+            while i < data.len() {
+                let ch = data[i]
+                i = i + 1
+                if ch == 34 { break }
+                if ch == 92 && i < data.len() { i = i + 1 }
+            }
+        }
+    }
+    let .Ok(clean) = try data.to_str() else { return "" }
+    clean
+}

@@ -1,0 +1,40 @@
+namespace pulse
+
+test "shared controls center labels and glyphs across button geometries" {
+    let theme = blood_theme()
+    let scene = ui.Scene.open<Event>(128, 320.0, 200.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(theme, mut window, ui.OutlineText {}, { t, mut v =>
+        let pa = palette(t, false)
+        v.col("controls", ui.Box {}) { mut v =>
+            button(pa, mut v, "text", "Review", pa.control, pa.text, .Cancel)
+            icon_button(pa, mut v, "send", "\u{e74a}", pa.accent, pa.on_accent, .Cancel)
+            action_icon(pa, mut v, "action", "\u{e710}", "Add", false, .Cancel)
+            disabled_icon(pa, mut v, "disabled", "\u{e710}", "Add")
+        }
+    })
+    for name in ["text", "send", "action", "disabled"] {
+        let id = ui.key("controls").child(name)
+        let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
+        let style = scene.slab.v.decl.style_of(i.to_u64())
+        assert style.font.align is .Center
+        assert style.text_trim is .Cap
+        assert style.pad.left == style.pad.right && style.pad.top == style.pad.bottom
+        let .Some(bounds) = scene.rect_of(id) else { assert false; return }
+        assert bounds.h == (if name == "text" { 32.0 } else if name == "send" { 42.0 } else { 30.0 })
+    }
+}
+
+test "shared controls keep dividers visible across dark and light panels" {
+    let light = ThemeItem { name: "Paper", author: "Test", background: "#fafafa", foreground: "#242424", accent: "#135ac1", sidebar: "#fafafa", panel: "#ffffff" }
+    for theme in [blood_theme(), one_dark(), light] {
+        let pa = palette(theme, false)
+        assert pa.rail != pa.bg
+        for surface in [pa.bg, pa.rail, pa.surface, pa.control] {
+            let edge = luma(pa.line) + 0.05
+            let panel = luma(surface) + 0.05
+            assert edge >= 1.5 * panel || panel >= 1.5 * edge
+        }
+    }
+}

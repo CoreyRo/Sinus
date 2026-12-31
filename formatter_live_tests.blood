@@ -1,0 +1,154 @@
+namespace pulse
+
+// PULSE_FORMATTER_ARGV_ECHO is an absolute path to a local test executable.
+// Its protocol is one line per literal argument, then "--stdin--" and the
+// unchanged UTF-8 input. It never needs the name of an actual formatter.
+test "formatter CLI plans and optional doubles preserve literal arguments and unsaved input for all native tools" {
+    provide { std.sys.Host } {
+        let echo = std.sys.Env.var("PULSE_FORMATTER_ARGV_ECHO") ?? ""
+        let temp = std.r#test.TempDir.with_prefix("pulse-formatter argv")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let draft = "# unsaved 🚀\nvalue=1\n"
+        let both: Vec<str> = ["black=/tools/black", "ruff=/tools/ruff"]
+        assert formatter_plan(root, "draft.py", both).names == ["ruff"]
+        for (name, suffix) in [("ruff", "py"), ("black", "py"), ("gofmt", "go"), ("rustfmt", "rs"), ("clang-format", "cpp"), ("shfmt", "sh")] {
+            let file = project_path(temp.join("draft & spaces.$suffix")?)
+            std.sys.Fs.write_atomic(file, "saved")?
+            let args: Vec<str> = match name {
+                "ruff" => ["format", "--stdin-filename", file.clone(), "-"]
+                "black" => ["--quiet", "--stdin-filename", file.clone(), "-"]
+                "gofmt" => []
+                "rustfmt" => ["--emit", "stdout"]
+                "clang-format" => ["--assume-filename=$file"]
+                "shfmt" => ["--filename", file.clone()]
+                _ => { assert false; return }
+            }
+            let plan = formatter_plan(root, file, ["$name=fixture"])
+            assert plan.issue.is_empty() && plan.names == [name.clone()] && plan.args == args
+            if echo.is_empty() { continue }
+            assert std.path.OsPath.from_str(echo).is_absolute()
+            args.push("--stdin--")
+            args.push(draft.clone())
+            let tools: Vec<str> = ["$name=$echo"]
+            let result = format_source(root, file, draft, tools)
+            if !result.ok { std.sys.Stdio.eprintln(result.status) }
+            assert result.ok && result.text == std.text.join(args, "\n")
+            if name != "clang-format" {
+                let ranged = format_source(root, file, draft, tools, 0, 1)
+                assert !ranged.ok && ranged.status.contains("full documents")
+            }
+            assert std.sys.Fs.read_text(file)? == "saved"
+        }
+    }
+}
+
+// Exercise each installed tool separately. Require at least one so a
+// misconfigured opt-in run cannot pass without launching a formatter.
+test "formatter native installations format unsaved source through standard input" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("PULSE_LIVE_NATIVE_FORMATTERS") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-native-format")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let tools = formatter_tools(root)
+        let count: u64 = 0
+        for (name, suffix, draft, expected) in [
+            ("ruff", "py", "x=1\n", "x = 1\n"),
+            ("black", "py", "x=1\n", "x = 1\n"),
+            ("gofmt", "go", "package main\nvar x=1\n", "package main\n\nvar x = 1\n"),
+            ("rustfmt", "rs", "fn main(){}\n", "fn main() {}\n"),
+            ("clang-format", "cpp", "int x=1;\n", "int x = 1;\n"),
+            ("shfmt", "sh", "echo   ok\n", "echo ok\n")
+        ] {
+            let exe = check_setting(tools, name)
+            if exe.is_empty() { continue }
+            let file = project_path(temp.join("unsaved draft.$suffix")?)
+            std.sys.Fs.write_atomic(file, "saved")?
+            let result = format_source(root, file, draft, ["$name=$exe"])
+            if !result.ok { std.sys.Stdio.eprintln(result.status) }
+            assert result.ok && result.text == expected
+            assert std.sys.Fs.read_text(file)? == "saved"
+            count += 1
+            std.sys.Stdio.eprintln("Live standard input formatting passed for $name.")
+        }
+        assert count > 0
+    }
+}
+
+// Opt in with PULSE_LIVE_FORMATTERS=1 and PULSE_LIVE_PRETTIER pointing to
+// an already-installed prettier.cjs. The temporary project owns all test files.
+test "formatter installed Prettier and clang-format consume draft ranges without saving" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("PULSE_LIVE_FORMATTERS") != .Some("1") { return }
+        let entry = std.sys.Env.var("PULSE_LIVE_PRETTIER") ?? ""
+        assert std.path.OsPath.from_str(entry).is_absolute()
+        let temp = std.r#test.TempDir.with_prefix("pulse-live-format")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let tools = formatter_tools(root)
+        let bin = temp.join("node_modules/prettier/bin")?
+        std.sys.Fs.make_dir_all(bin)?
+        std.sys.Fs.write_atomic(std.path.join(bin, "prettier.cjs"), "require(${std.json.encode(entry)})")?
+        for (name, declaration, formatted) in [("draft.js", "const x=1;", "const x = 1;"), ("draft.cpp", "int x=1;", "int x = 1;")] {
+            let file = project_path(temp.join(name)?)
+            std.sys.Fs.write_atomic(file, "// on disk\n")?
+            let prefix = "// 🚀\n"
+            let draft = "${prefix}${declaration}\nintact();\n"
+            let expected = "${prefix}${formatted}\nintact();\n"
+            let selected = format_source(root, file, draft, tools, prefix.len(), prefix.len() + declaration.len())
+            if !selected.ok { std.sys.Stdio.eprintln(selected.status) }
+            assert selected.ok && selected.text == expected
+            let full = format_source(root, file, draft, tools)
+            assert full.ok && full.text == expected
+            assert std.sys.Fs.read_text(file)? == "// on disk\n"
+            std.sys.Stdio.eprintln("Live formatter passed document and selection checks for $name.")
+        }
+    }
+}
+
+test "formatter installed clangd returns selection and document edits for an unsaved draft" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("PULSE_LIVE_FORMATTERS") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-live-format-server")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("draft.cpp")?)
+        std.sys.Fs.write_atomic(file, "// on disk\n")?
+        let prefix = "// 🚀\n"
+        let draft = "${prefix}int x=1;\nint y=2;\n"
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let cmd = LspCommand { session: 1, request: 11, version: 1, action: "rangeFormatting", root: root.clone(),
+            file: file.clone(), text: draft.clone(), anchor: prefix.len() + 8, offset: prefix.len() }
+        let _ = commands.try_send(cmd.clone())
+        let selection = ""
+        let document = ""
+        let failure = ""
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { lsp_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now() + 30000000000
+            while std.sys.Clock.now() < deadline && document.is_empty() {
+                let .Ok(reply) = updates.recv_timeout(100000000) else { continue }
+                if !reply.text.is_empty() { failure = reply.text.clone(); break }
+                if reply.request != cmd.request { continue }
+                if reply.action == "rangeFormatting" {
+                    selection = reply.raw.clone()
+                    cmd.request += 1
+                    cmd.action = "formatting"
+                    let _ = commands.try_send(cmd.clone())
+                } else if reply.action == "formatting" { document = reply.raw.clone() }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        if !failure.is_empty() { std.sys.Stdio.eprintln(failure) }
+        assert failure.is_empty()
+        assert formatter_lsp(draft, selection, cmd.offset, cmd.anchor).text == "${prefix}int x = 1;\nint y=2;\n"
+        assert formatter_lsp(draft, document, 0, 0).text == "${prefix}int x = 1;\nint y = 2;\n"
+        assert std.sys.Fs.read_text(file)? == "// on disk\n"
+        std.sys.Stdio.eprintln("Live clangd passed document and range formatting on an unsaved draft.")
+    }
+}

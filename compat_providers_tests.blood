@@ -1,0 +1,99 @@
+namespace pulse
+
+test "reviewed diagnostics and hover bind to the approved draft and caret across the native host" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-reviewed-providers")?
+        defer temp.close_quiet()
+        let project = temp.join("project")?
+        let pack = temp.join("fixture")?
+        std.sys.Fs.make_dir_all(project)?
+        std.sys.Fs.make_dir_all(pack)?
+        let file = std.path.join(project, "sample.js")
+        std.sys.Fs.write_atomic(file, "untouched")?
+        std.sys.Fs.write_atomic("$pack/package.json", r#"{"main":"entry.cjs","contributes":{"commands":[{"command":"inspect","title":"Inspect"}]}}"#)?
+        std.sys.Fs.write_atomic("$pack/entry.cjs", """
+const v = require('vscode')
+exports.activate = () => {
+    v.commands.registerCommand('inspect', () => {
+        const document = v.window.activeTextEditor.document
+        const collection = v.languages.createDiagnosticCollection('test')
+        collection.set(document.uri, [new v.Diagnostic(new v.Range(0, 0, 0, 1), 'Fixture warning', 1)])
+    })
+    v.languages.registerHoverProvider('javascript', {
+        provideHover(document, position) { return new v.Hover('Caret ' + position.character) }
+    })
+}
+""")?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let s = layout_fixture()
+        s.path = ""
+        s.studio = Studio { root: project.clone(), open: true, tabs: [source_buffer(file, "éx")] }
+        s.studio.tabs[0].lines[0].select(2, 2)
+        s.import_folder = pack.clone()
+        s.import_commands = compat_commands(pack)
+        s.compat_host = std.path.join(std.path.resolve(".") ?? "", "assets/compat/host.cjs")
+        s.tool_paths = ["node=$node"]
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        for mode in 0..4 {
+            s.panel = "Import"
+            s.scanning.clear()
+            command_review(mut s, "inspect")
+            let original = s.import_review.revision
+            if mode == 1 || mode == 3 { command_privilege(mut s, s.import_review.revision, .Diagnostics) }
+            if mode == 2 || mode == 3 { command_privilege(mut s, s.import_review.revision, .Hover) }
+            if mode > 0 {
+                command_confirm(mut s, original, jobs)
+                assert jobs.try_recv().is_err()
+            }
+            command_confirm(mut s, s.import_review.revision, jobs)
+            let assert .Ok(job) = jobs.try_recv()
+            let reply = project_job(job)
+            let assert .Some(edit) = reply.edit
+            if mode == 0 { assert reply.providers.is_none(); continue }
+            let assert .Some(report) = reply.providers
+            assert report.diagnostics.len() == (if mode == 2 { 0 } else { 1 })
+            assert report.hover == (if mode == 1 { "" } else { "Caret 1" })
+            if mode == 3 {
+                let earlier = s.studio.tabs[0].clone()
+                s.studio.tabs[0].lines[0].value = "other"
+                provider_receive(mut s, reply, edit)
+                assert s.studio.tabs[0].provider_report.diagnostics.is_empty()
+                s.studio.tabs[0] = source_buffer(file, "éx")
+                provider_receive(mut s, reply, edit)
+                assert s.studio.tabs[0].provider_report.diagnostics.is_empty()
+                s.studio.tabs[0] = move earlier
+                s.studio.tabs[0].lines[0].select(0, 0)
+            }
+            provider_receive(mut s, reply, edit)
+            assert s.studio.tabs[0].provider_report.diagnostics.len() == report.diagnostics.len()
+            assert s.studio.tabs[0].provider_report.hover == (if mode == 2 { "Caret 1" } else { "" })
+        }
+        assert std.sys.Fs.read_text(file)? == "untouched"
+    }
+}
+
+test "Intelligence shows only current scoped provider data and renders hover as plain text" {
+    let s = layout_fixture()
+    s.studio.tabs = [source_buffer("/project/sample.js", "draft")]
+    s.studio.active = 0
+    s.intel.action = "problems"
+    s.studio.diagnostics.clear()
+    s.studio.tabs[0].provider_snapshot = "draft"
+    s.studio.tabs[0].provider_report = ProviderReport { hover: "[label](command:unused)", diagnostics: [
+        ProviderDiagnostic { line: 0, severity: 0, message: "Fixture problem" }] }
+    let window = ui.Window.headless(.Dark)
+    for mode in 0..3 {
+        if mode == 1 { s.studio.tabs[0].lines[0].select(1, 1) }
+        if mode == 2 { s.studio.tabs[0].lines[0].value = "modified" }
+        let scene = ui.Scene.open<Event>(256, 900.0, 600.0)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+            intel_view(palette(blood_theme(), false), state, mut v)
+        })
+        let root = ui.key("results-problems")
+        assert scene.rect_of(root.child("extension-hover")).is_some() == (mode == 0)
+        assert scene.control(root.child("extension-hover")).is_none()
+        assert scene.rect_of(root.child("extension-diagnostic-0")).is_some() == (mode < 2)
+        assert scene.rect_of(root.child("empty")).is_some() == (mode == 2)
+    }
+}

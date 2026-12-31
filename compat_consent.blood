@@ -1,0 +1,252 @@
+namespace pulse
+
+priv enum CompatPrivilege { Outline, Terminal, Preview, BrowserPanel, Diagnostics, Hover }
+
+priv struct CommandReview {
+    request_browser_panel: bool = false
+    request_diagnostics: bool = false, request_hover: bool = false
+    peer_draft: str = ""
+    peer_folder: str = ""
+    peer_id: str = ""
+    peer_data: Option<CommandPackage> = .None
+    request_preview: bool = false
+    request_terminal: bool = false
+    request_outline: bool = false
+    followup: str = ""
+    followups: Vec<str> = []
+    revision: u64 = 0
+    root: str = ""
+    package_data: Option<CommandPackage> = .None
+    request: Option<CompatRequest> = .None
+}
+
+priv fn command_peer_input(mut s: State, path: str) {
+    if s.panel != "Import" || s.import_confirm.is_empty() { return }
+    s.import_review.peer_draft = path.clone()
+    s.import_review.peer_folder = ""
+    s.import_review.peer_id = ""
+    s.import_review.peer_data = .None
+    s.import_review.revision += 1
+    if s.import_review.request is .Some(old) {
+        let updated = old.clone()
+        updated.peer_folder = ""
+        s.import_review.request = .Some(move updated)
+    }
+}
+
+priv fn command_peer_review(mut s: State, revision: u64) needs { std.sys.Fs } {
+    if s.panel != "Import" || s.import_confirm.is_empty() || revision != s.import_review.revision { return }
+    if s.import_review.root != s.studio.root || extension_request(s) != s.import_review.request { return }
+    let folder = project_path(s.import_review.peer_draft)
+    if !std.path.OsPath.from_str(folder).is_absolute() || !project_allowed(folder, folder, true) { s.import_status = "Choose an absolute unlinked peer folder."; return }
+    let .Some(peer) = vscode_read(folder, "package.json", 262144) else { s.import_status = "Cannot read peer package.json."; return }
+    let pkg = std.json.Cursor.new(peer)
+    let publisher = vscode_field(pkg, "publisher")
+    let name = vscode_field(pkg, "name")
+    let id = "$publisher.$name"
+    let .Some(raw) = vscode_read(project_path(s.import_folder), "package.json", 262144) else { return }
+    let parent = std.json.Cursor.new(raw)
+    let declared = false
+    if (try parent.field("extensionDependencies")) is .Ok(items) {
+        for n in 0..64 {
+            let .Ok(item) = try items.index(n) else { break }
+            if (try item.as_str()) is .Ok(value) && harness_equal(value, id) { declared = true; break }
+        }
+    }
+    if !declared || !plasma_label(publisher) || !plasma_label(name) { s.import_status = "This package is not a declared extension dependency."; return }
+    let data = command_package(folder)
+    if data.is_none() { s.import_status = "Cannot review this peer package."; return }
+    s.import_review.peer_data = move data
+    s.import_review.peer_folder = folder.clone()
+    s.import_review.peer_id = move id
+    s.import_review.revision += 1
+    s.import_review.request = extension_request(s)
+}
+
+priv fn command_privilege(mut s: State, revision: u64, privilege: CompatPrivilege) {
+    if s.panel != "Import" || s.import_confirm.is_empty() || s.import_review.revision != revision { return }
+    if s.import_review.root != s.studio.root || extension_request(s) != s.import_review.request { return }
+    match privilege {
+        .Diagnostics => s.import_review.request_diagnostics = !s.import_review.request_diagnostics
+        .Hover => s.import_review.request_hover = !s.import_review.request_hover
+        .Terminal => s.import_review.request_terminal = !s.import_review.request_terminal
+        .Outline => s.import_review.request_outline = !s.import_review.request_outline
+        .BrowserPanel => {
+            s.import_review.request_browser_panel = !s.import_review.request_browser_panel
+            if s.import_review.request_browser_panel { s.import_review.request_preview = false }
+        }
+        .Preview => {
+            s.import_review.request_preview = !s.import_review.request_preview
+            if s.import_review.request_preview { s.import_review.request_browser_panel = false }
+        }
+    }
+    s.import_review.revision += 1
+    s.import_review.request = extension_request(s)
+}
+
+priv fn command_followup(mut s: State, revision: u64, id: str) {
+    if s.panel != "Import" || s.import_confirm.is_empty() || s.import_review.revision != revision { return }
+    if s.import_review.root != s.studio.root || extension_request(s) != s.import_review.request { return }
+    if id.is_empty() {
+        if s.import_review.followup.is_empty() { return }
+        if s.import_review.followups.is_empty() { s.import_review.followup = "" }
+        else { let _ = (try s.import_review.followups.pop()).ok() }
+    } else {
+        if !compat_declared(s.import_commands, id) { return }
+        if s.import_review.followup.is_empty() { s.import_review.followup = id.clone() }
+        else if s.import_review.followups.len() < COMPAT_COMMAND_LIMIT - 2 { s.import_review.followups.push(id.clone()) }
+        else { return }
+    }
+    s.import_review.revision += 1
+    s.import_review.request = extension_request(s)
+}
+
+priv fn command_review(mut s: State, id: str) needs { std.sys.Fs } {
+    if s.panel != "Import" || !s.studio.open { return }
+    s.import_review = CommandReview { revision: s.import_review.revision + 1 }
+    s.import_confirm = ""
+    if id.is_empty() || s.studio.tabs.is_empty() { return }
+    browser_reset(mut s)
+    for item in s.import_commands {
+        if item.id == id {
+            let package_data = command_package(s.import_folder)
+            if package_data.is_none() { s.import_status = "Cannot review this package. Check file permissions, links and VSIX size limits."; return }
+            s.import_review.package_data = move package_data
+            s.import_confirm = id.clone()
+            s.import_review.root = s.studio.root.clone()
+            s.import_review.request = extension_request(s)
+            return
+        }
+    }
+}
+
+priv fn command_confirm(mut s: State, revision: u64, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.panel != "Import" || !s.studio.open || s.import_confirm.is_empty() || revision != s.import_review.revision { return }
+    if s.scanning.contains("Project") { s.import_status = "Wait for the current command to finish."; return }
+    let current = extension_request(s)
+    if current.is_none() || s.studio.root != s.import_review.root || current != s.import_review.request {
+        command_review(mut s, "")
+        s.import_status = "The command or its open documents changed. Review it again."
+        return
+    }
+    if s.import_review.package_data.is_none() || command_package(s.import_folder) != s.import_review.package_data {
+        command_review(mut s, "")
+        s.import_status = "The extension package changed. Review it again."
+        return
+    }
+    if !s.import_review.peer_folder.is_empty() && (s.import_review.peer_data.is_none() || command_package(s.import_review.peer_folder) != s.import_review.peer_data) {
+        command_review(mut s, "")
+        s.import_status = "The reviewed peer package changed. Review both packages again."
+        return
+    }
+    let assert .Some(request) = move current
+    let turn = Turn { agent: "Project", session: "", workspace: s.studio.root.clone(), prompt: "compat" }
+    let job = Job { id: 0, turn: move turn, file: request.file.clone(), source: request.text.clone(),
+        reviewed_peer: s.import_review.peer_data.clone(),
+        reviewed_package: s.import_review.package_data.clone(), language: request.language.clone(), extension: .Some(move request), host: s.compat_host.clone(), tool_paths: s.tool_paths.clone() }
+    if jobs.try_send(move job).is_err() { s.import_status = "All workers busy. Try again shortly."; return }
+    browser_reset(mut s)
+    if s.import_review.request_browser_panel {
+        s.browser.ticket = revision
+        s.browser.workspace = s.studio.root.clone()
+        s.browser.folder = s.import_folder.clone()
+        s.browser.package_data = s.import_review.package_data.clone()
+    }
+    if s.import_review.request_diagnostics || s.import_review.request_hover {
+        s.studio.tabs[s.studio.active].provider_revision = revision
+        s.studio.tabs[s.studio.active].provider_report = ProviderReport {}
+    }
+    command_review(mut s, "")
+    s.panel = ""
+    s.scanning.push("Project")
+    s.studio.output = "Running the reviewed extension command…"
+}
+
+test "extension host command consent binds documents selection and command to a single use" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/packages/demo")?
+        std.sys.Fs.write_atomic("/packages/demo/package.json", "{}")?
+        let s = State { path: "", history: History {}, panel: "Import", import_folder: "/packages/demo",
+            import_commands: [CompatCommand { id: "demo.a", title: "Alpha" }, CompatCommand { id: "demo.b", title: "Beta" }],
+            studio: Studio { open: true, root: "/project", tabs: [source_buffer("/project/a", "one"), source_buffer("/project/b", "two")] } }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        command_review(mut s, "unknown")
+        assert s.import_review.request.is_none()
+        command_review(mut s, "demo.a")
+        let old = s.import_review.revision
+        command_followup(mut s, old, "missing")
+        assert s.import_review.revision == old && s.import_review.followup.is_empty()
+        command_followup(mut s, old, "demo.b")
+        assert s.import_review.revision != old && s.import_review.followup == "demo.b"
+    command_privilege(mut s, old, .Preview)
+    assert !s.import_review.request_preview
+    command_privilege(mut s, s.import_review.revision, .Preview)
+    command_privilege(mut s, s.import_review.revision, .Outline)
+    let assert .Some(granted) = s.import_review.request
+    assert granted.request_preview && granted.request_outline && !granted.request_terminal
+        command_confirm(mut s, old, jobs)
+        assert jobs.try_recv().is_err()
+        command_review(mut s, "demo.b")
+        assert s.import_review.followup.is_empty()
+    assert !s.import_review.request_preview && !s.import_review.request_outline
+        command_confirm(mut s, old, jobs)
+        assert jobs.try_recv().is_err() && s.import_confirm == "demo.b"
+        s.studio.tabs[1] = source_buffer("/project/b", "new unsaved content")
+        command_confirm(mut s, s.import_review.revision, jobs)
+        assert jobs.try_recv().is_err() && s.import_confirm.is_empty()
+        command_review(mut s, "demo.b")
+        s.panel = ""
+        command_confirm(mut s, s.import_review.revision, jobs)
+        assert jobs.try_recv().is_err()
+        s.panel = "Import"
+        let approved = s.import_review.revision
+        command_confirm(mut s, approved, jobs)
+        let assert .Ok(job) = jobs.try_recv()
+        let assert .Some(request) = job.extension
+        assert request.id == "demo.b" && request.text == "one" && request.documents[0].text == "new unsaved content"
+        command_confirm(mut s, approved, jobs)
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "extension command sequence binds every reviewed step and caps one activation at eight" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/packages/demo")?
+        std.sys.Fs.write_atomic("/packages/demo/package.json", "{}")?
+        let s = State { path: "", history: History {}, panel: "Import", import_folder: "/packages/demo",
+            import_commands: [CompatCommand { id: "a", title: "Alpha" }, CompatCommand { id: "b", title: "Beta" },
+                CompatCommand { id: "c", title: "Gamma" }],
+            studio: Studio { open: true, root: "/project", tabs: [source_buffer("/project/a", "draft")] } }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        command_review(mut s, "a")
+        for id in ["b", "c", "a", "c", "b", "b", "c"] {
+            let old = s.import_review.revision
+            command_followup(mut s, old, id)
+            command_confirm(mut s, old, jobs)
+            assert jobs.try_recv().is_err() && s.import_review.revision == old + 1
+        }
+        let full = s.import_review.revision
+        command_followup(mut s, full, "a")
+        assert s.import_review.revision == full
+        command_followup(mut s, full, "")
+        command_followup(mut s, full, "a")
+        assert s.import_review.followups.len() == 5
+        command_followup(mut s, s.import_review.revision, "b")
+        command_confirm(mut s, s.import_review.revision, jobs)
+        let assert .Ok(job) = jobs.try_recv()
+        let assert .Some(request) = job.extension
+        assert request.id == "a" && request.followup == "b" && request.followups == ["c", "a", "c", "b", "b", "b"]
+        assert compat_sequence_valid(s.import_commands, request)
+        assert s.import_review.followups.is_empty() && jobs.try_recv().is_err()
+        let invalid = request.clone()
+        invalid.followups.push("a")
+        assert !compat_sequence_valid(s.import_commands, invalid)
+        invalid.followups = ["undeclared"]
+        assert !compat_sequence_valid(s.import_commands, invalid)
+        invalid.followups = ["c"]
+        invalid.followup = ""
+        assert !compat_sequence_valid(s.import_commands, invalid)
+    }
+}

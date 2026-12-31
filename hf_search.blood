@@ -1,0 +1,158 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct HubRepo { id: str }
+@derive(std.Json)
+priv struct HubLfs { sha256: str = "" }
+@derive(std.Json)
+priv struct HubSibling { rfilename: str, size: u64 = 0, lfs: Option<HubLfs> = .None }
+@derive(std.Json)
+priv struct HubInfo { sha: str, siblings: Vec<HubSibling> }
+
+priv fn hf_license_label(value: str) -> bool {
+    if value.is_empty() || value.len() > 100 { return false }
+    for i in 0..value.len() {
+        let c = harness_fold(value.byte(i))
+        if !(c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 43 || c == 95) { return false }
+    }
+    true
+}
+
+priv fn hf_declared_license(raw: str) -> str {
+    let .Ok(card) = try std.json.Cursor.new(raw).field("cardData") else { return "" }
+    let .Ok(field) = try card.field("license") else { return "" }
+    if (try field.as_str()) is .Ok(label) { return if hf_license_label(label) { label.clone() } else { "" } }
+    let .Ok(labels) = try field.decode<Vec<str>>() else { return "" }
+    if labels.len() > 8 { return "" }
+    for label in labels { if !hf_license_label(label) { return "" } }
+    std.text.join(labels, ", ")
+}
+priv fn hf_valid_repo(repo: str) -> bool {
+    if repo.len() > 193 || repo.contains("..") || repo.contains("--") || repo.ends_with(".git") { return false }
+    let parts = repo.split("/")
+    parts.len() == 2 && market_token(parts[0], true) && market_token(parts[1], true)
+        && !repo.contains("+") && !parts[0].ends_with(".") && !parts[1].ends_with(".")
+        && !parts[0].ends_with("-") && !parts[1].ends_with("-")
+}
+
+priv fn hf_valid_hex(value: str, length: u64) -> bool {
+    if value.len() != length { return false }
+    for i in 0..length {
+        let c = value.byte(i)
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    }
+    true
+}
+
+priv fn hf_valid_file(item: ModelFile) -> bool {
+    if !hf_valid_repo(item.repo) || !hf_valid_hex(item.revision, 40) || !hf_valid_hex(item.sha256, 64)
+        || item.size == 0 || item.file.len() > 512 || !std.text.ascii_lower_str(item.file).ends_with(".gguf") { return false }
+    for part in item.file.split("/") {
+        if part.is_empty() || part.len() > 255 || part.starts_with(".") || part.ends_with(".") || part.trim() != part { return false }
+        for c in part.chars() {
+            if c < 32 || c > 126 || c == 34 || c == 37 || c == 42 || c == 58 || c == 60
+                || c == 62 || c == 63 || c == 92 || c == 124 || c == 35 { return false }
+        }
+    }
+    true
+}
+
+priv fn hf_catalog_request(curl: str, query: str, repo: str) -> std.sys.Command {
+    let cmd = std.sys.command(curl)
+    // The caller selects the system curl. Keep the workspace out of certificate
+    // and DLL discovery, and keep proxy, trust-store and tracing overrides out.
+    cmd.cwd = std.path.parent(curl) ?? ""
+    cmd.env = .Some([])
+    if pulse_windows() {
+        let root = std.path.parent(cmd.cwd) ?? ""
+        cmd.env = .Some(["SystemRoot=$root"])
+    }
+    let url = "https://huggingface.co/api/models"
+    if repo.is_empty() {
+        if query.len() > 512 { return cmd }
+        url.push("?filter=gguf&sort=downloads&direction=-1&limit=30&search=")
+        std.url.encode_component(mut url, query.trim())
+    } else {
+        if !hf_valid_repo(repo) { return cmd }
+        url.push("/${repo}?blobs=true")
+    }
+    cmd.timeout_ns = 18000000000
+    cmd.args = ["--disable", "--silent", "--globoff", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "5", "--max-time", "15", "--max-filesize", "4194304",
+        "--header", "@-", "--write-out", "\n%{http_code}", "--", move url]
+    cmd
+}
+
+priv fn hf_catalog_response(raw: str, repo: str) -> ModelResults {
+    if raw.ends_with("\n401") || raw.ends_with("\n403") { return ModelResults { note: "Check your Hugging Face token and model access." } }
+    if raw.ends_with("\n429") { return ModelResults { note: "Hugging Face request limit reached. Try again later." } }
+    let .Ok(body) = try std.text.strip_suffix(raw, "\n200") else { return ModelResults { note: "Hugging Face request failed." } }
+    let invalid = ModelResults { note: "Hugging Face returned an unreadable response." }
+    if body.len() > 4194304 { return invalid }
+    let items: Vec<ModelFile> = []
+    if repo.is_empty() {
+        let .Ok(models) = try std.json.decode<Vec<HubRepo>>(body) else { return invalid }
+        for i in 0..std.num.min(30, models.len()) {
+            if hf_valid_repo(models[i].id) { items.push(ModelFile { repo: models[i].id.clone() }) }
+        }
+        if items.is_empty() { return ModelResults { note: "No matching GGUF repositories." } }
+    } else {
+        let .Ok(info) = try std.json.decode<HubInfo>(body) else { return invalid }
+        if !hf_valid_hex(info.sha, 40) { return invalid }
+        let license = hf_declared_license(body)
+        for sibling in info.siblings {
+            let .Some(lfs) = sibling.lfs else { continue }
+            let item = ModelFile { repo: repo.clone(), license: license.clone(), file: sibling.rfilename.clone(), revision: info.sha.clone(),
+                sha256: lfs.sha256.clone(), size: sibling.size }
+            if hf_valid_file(item) { items.push(move item) }
+        }
+        if items.is_empty() { return ModelResults { note: "No GGUF files with a size and SHA-256 digest." } }
+    }
+    ModelResults { items: move items }
+}
+
+priv fn hf_catalog(query: str, repo: str) -> ModelResults needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return ModelResults { note: "System curl is unavailable." } }
+    let cmd = hf_catalog_request(curl, query, repo)
+    if cmd.args.is_empty() { return ModelResults { note: "Invalid repository or search too long." } }
+    hf_catalog_fetch(cmd, hf_token(), repo)
+}
+
+priv fn hf_catalog_fetch(cmd: std.sys.Command, token: str, repo: str) -> ModelResults needs { std.sys.Process } {
+    let header = voice_header(token)
+    if !token.is_empty() && header.is_empty() { return ModelResults { note: "Invalid Hugging Face token." } }
+    let failure = ModelResults { note: "Could not query Hugging Face. Check curl and your connection." }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return failure }
+    if !header.is_empty() && (try child.write_all(header)).is_err() {
+        child.abort()
+        return failure
+    }
+    child.close_stdin()
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        let .Ok(count) = try child.read_stdout_some(mut bytes) else {
+            child.abort()
+            return failure
+        }
+        if bytes.len() > 4194308 {
+            child.abort()
+            return ModelResults { note: "Hugging Face response too large." }
+        }
+        if count == 0 { break }
+    }
+    let .Ok(exit) = try child.wait() else { return failure }
+    if exit != (std.sys.Exit.Code { code: 0 }) { return failure }
+    let .Ok(raw) = try bytes.to_str() else { return failure }
+    hf_catalog_response(raw, repo)
+}
+
+priv fn hf_search(query: str) -> ModelResults needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    hf_catalog(query, "")
+}
+
+priv fn hf_files(repo: str) -> ModelResults needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !hf_valid_repo(repo) { return ModelResults { note: "Choose a Hugging Face repository." } }
+    hf_catalog("", repo)
+}

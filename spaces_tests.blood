@@ -1,0 +1,73 @@
+namespace pulse
+
+test "Space creates nested items, stars them and restores the library from history" {
+    provide { std.sys.MemFs } {
+        let s = load("history.json")
+        s.now = 100
+        space_update(mut s, .Create("Space"))
+        space_update(mut s, .Title("   "))
+        space_update(mut s, .Commit)
+        assert s.history.spaces.items.is_empty() && s.space.creating
+        space_update(mut s, .Title("  Launch  "))
+        space_update(mut s, .Commit)
+        let folder = s.space.selected
+        assert folder == 1 && !s.space.creating
+        s.now = 110
+        space_update(mut s, .Create("Page"))
+        space_update(mut s, .Title("Roadmap"))
+        space_update(mut s, .Commit)
+        let page = s.space.selected
+        space_update(mut s, .Star(page))
+        space_update(mut s, .Back)
+        assert s.space.selected == folder
+        space_update(mut s, .Back)
+        assert s.space.selected == 0
+        let saved = load("history.json")
+        assert saved.history.spaces.next == 3
+        assert saved.history.spaces.items[0].title == "Launch" && saved.history.spaces.items[0].updated == 110
+        assert saved.history.spaces.items[1].parent == folder && saved.history.spaces.items[1].starred
+        space_update(mut s, .Create("Site"))
+        space_update(mut s, .Cancel)
+        assert s.history.spaces.items.len() == 2 && !s.space.creating
+    }
+}
+
+test "Space library filters titles and kinds and toggles stable edit order" {
+    let lib = SpaceLibrary { next: 4, items: [
+        SpaceItem { id: 1, kind: "Page", title: "Review notes", updated: 100, starred: true },
+        SpaceItem { id: 2, kind: "Image", title: "Design review", updated: 200 },
+        SpaceItem { id: 3, kind: "Page", title: "Project plan", updated: 200 }
+    ] }
+    let state = SpaceState {}
+    let suggested = space_rows(lib, state)
+    assert suggested.len() == 3 && suggested[0].index == 0 && suggested[1].index == 2
+    state.tab = "All"
+    state.query = " ReViEw "
+    let results = space_rows(lib, state)
+    assert results.len() == 2 && results[0].index == 1
+    state.oldest = true
+    assert space_rows(lib, state)[0].index == 0
+    state.tab = "Pages"
+    let pages = space_rows(lib, state)
+    assert pages.len() == 1 && pages[0].index == 0
+    assert space_when(180, 60) == "2m ago" && space_when(90, 100) == "Just now"
+}
+
+test "Space library keeps meeting labels and dates clear of the title and star" {
+    let s = layout_fixture()
+    s.panel = "Space"
+    s.now = 1700000000
+    s.history.spaces.items = [SpaceItem { id: 7, kind: "Meeting", title: "Quarterly planning", updated: 1600000000 }]
+    let library = ui.key("workspace").child("screen").child("panel").child("space-library")
+    let row = library.child("results-Suggested").child("row-0").child("item-7").child("line")
+    let widths: Vec<f32> = [640.0, 960.0, 1360.0]
+    for width in widths {
+        let scene = layout_scene(s, width)
+        let .Some(kind) = scene.rect_of(row.child("kind")) else { assert false; return }
+        let .Some(date) = scene.rect_of(row.child("updated")) else { assert false; return }
+        let .Some(title) = scene.rect_of(row.child("open")) else { assert false; return }
+        assert kind.w >= 72.0 && date.w >= 96.0
+        assert title.w >= 180.0 && title.x + title.w <= kind.x && kind.x + kind.w <= date.x
+        assert inside_frame(scene, row.child("star"), width)
+    }
+}

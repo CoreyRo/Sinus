@@ -1,0 +1,56 @@
+namespace pulse
+
+test "Blood setup skips stale compilers without downgrading newer installations" {
+    assert !setup_version("blood 0.0.26 (#old)")
+    assert !setup_version("blood 0.0.27")
+    assert !setup_version("blood 0.0.bad")
+    assert setup_version("blood 0.0.28 (#905363dd, store vintage #b6a0044a)")
+    assert setup_version("blood 0.1.0")
+}
+
+test "Blood setup rejects missing and incomplete archives" {
+    provide { std.sys.MemFs, std.sys.SystemProcess, std.sys.Env.Snapshot } {
+        assert !setup_archive_matches("/missing.zip", setup_release(true))
+        std.sys.Fs.write_atomic("/truncated.zip", "PK")?
+        assert !setup_archive_matches("/truncated.zip", setup_release(true))
+        assert !setup_archive_matches("/truncated.zip", setup_release(false))
+    }
+}
+
+test "Blood setup checks the pinned digest with the system tool in a private directory" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus setup & verify")?
+        defer temp.close_quiet()
+        let release = BloodRelease { archive: "fixture.zip", executable: "blood", size: 3,
+            digest: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
+        let archive = std.path.join(temp.path(), release.archive)
+        std.sys.Fs.write_atomic(archive, "abc")?
+        assert setup_archive_matches(archive, release)
+        std.sys.Fs.write_atomic(archive, "abd")?
+        assert !setup_archive_matches(archive, release)
+        std.sys.Fs.write_atomic(archive, "abc")?
+        release.size = 4
+        assert !setup_archive_matches(archive, release)
+    }
+}
+
+test "Blood setup uses the release layout and pin for each platform" {
+    let linux = setup_release(false)
+    assert linux.archive == "blood-0.0.28-linux-x86_64.tar.gz"
+    assert linux.executable == "blood"
+    assert linux.size == 149681457
+    assert linux.digest == "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"
+    let windows = setup_release(true)
+    assert windows.archive == "blood-0.0.28-windows-x86_64.zip"
+    assert windows.executable == "bin/blood.exe"
+    assert windows.size == 129425723
+    assert windows.digest == "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b"
+}
+
+test "Blood setup requires an absolute application data folder" {
+    provide { std.sys.Host } {
+        let result = setup_blood("relative", SetupPaths {})
+        assert result.compiler.is_empty()
+        assert result.status.contains("application data")
+    }
+}

@@ -1,0 +1,35 @@
+namespace pulse
+
+priv fn cursor_command(turn: Turn) -> std.sys.Command {
+    let cmd = std.sys.command(pulse_program("cursor-agent"))
+    cmd.cwd = turn.workspace.clone()
+    cmd.timeout_ns = 300000000000
+    cmd.args = ["--mode", "ask", "--print", "--output-format", "json"]
+    if !turn.session.is_empty() {
+        cmd.args.push("--resume")
+        cmd.args.push(turn.session.clone())
+    }
+    cmd.args.push("--")
+    cmd.args.push(turn.prompt.clone())
+    cmd
+}
+
+@derive(std.Json)
+priv struct CursorResponse {
+    r#type: str
+    subtype: str
+    is_error: bool
+    result: str
+    session_id: str
+}
+
+priv fn cursor_result(raw: str, mut reply: Entry) fails { std.json.Bad } {
+    let response = std.json.decode<CursorResponse>(raw)?
+    if response.r#type != "result" || response.subtype != "success" || response.is_error ||
+        response.session_id.trim().is_empty() || response.result.trim().is_empty() {
+        reply.failed = true
+        return
+    }
+    reply.session = response.session_id.clone()
+    reply.text = response.result.clone()
+}

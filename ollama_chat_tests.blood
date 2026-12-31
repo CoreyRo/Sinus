@@ -1,0 +1,37 @@
+namespace pulse
+
+test "Ollama chat posts only local text history through stdin" {
+    let turn = Turn { agent: "Ollama", workspace: "/private", session: "secret", model: "qwen3:8b", prompt: "a\n\"b\"" }
+    let cmd = ollama_chat_command("curl")
+    assert cmd.args[0] == "--disable"
+    let args = std.text.join(cmd.args, " ")
+    assert args.contains("--noproxy *") && args.contains("--max-redirs 0") && !args.contains("--location")
+    assert args.contains("--data-binary @-") && args.ends_with("http://127.0.0.1:11434/api/chat")
+    let body = ollama_body(turn)
+    assert !body.contains("/private") && !body.contains("secret") && !body.contains("tools")
+    let request = std.json.decode<OllamaRequest>(body)?
+    assert request.model == turn.model && !request.stream && request.messages.len() == 1
+    assert request.messages[0].role == "user" && request.messages[0].content == turn.prompt
+    turn.messages = [OllamaMessage { role: "assistant", content: "prior" }, OllamaMessage { role: "user", content: turn.prompt.clone() }]
+    let history = std.json.decode<OllamaRequest>(ollama_body(turn))?
+    assert history.messages.len() == 2 && history.messages[0].content == "prior" && history.messages[1].content == turn.prompt
+    for tag in ["", "qwen3:cloud", "llama:8b-cloud"] {
+        turn.model = tag.clone()
+        assert ollama_body(turn).is_empty()
+    }
+}
+
+test "Ollama chat accepts completed assistant text and records local token counts" {
+    let turn = Turn { agent: "Ollama", workspace: "", session: "", model: "qwen3:8b", prompt: "Hello" }
+    let reply = ollama_response(turn, "{\"done\":true,\"message\":{\"role\":\"assistant\",\"content\":\"Hello!\",\"thinking\":\"private\"},\"prompt_eval_count\":41,\"eval_count\":7}\n200")
+    assert !reply.failed && reply.text == "Hello!" && reply.requested_model == turn.model
+    assert reply.usage.reported && reply.usage.input == 41 && reply.usage.output == 7
+    let unmetered = ollama_response(turn, "{\"done\":true,\"message\":{\"role\":\"assistant\",\"content\":\"Hello!\"}}\n200")
+    assert !unmetered.failed && !unmetered.usage.reported
+    for raw in ["bad\n200", "{}\n302", "{\"error\":\"model missing\"}\n404",
+        "{\"done\":true,\"message\":{\"role\":\"user\",\"content\":\"echo\"}}\n200",
+        "{\"done\":false,\"message\":{\"role\":\"assistant\",\"content\":\"partial\"}}\n200",
+        "{\"done\":true,\"message\":{\"role\":\"assistant\",\"content\":\" \"}}\n200"] {
+        assert ollama_response(turn, raw).failed
+    }
+}

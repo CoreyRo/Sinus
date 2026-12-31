@@ -1,0 +1,32 @@
+namespace pulse
+
+test "Ollama requires an explicit local model tag on the default registry" {
+    for name in ["qwen3:8b", "team/code-model:Q4_K_M", "llama3.2:latest"] {
+        assert ollama_tag(name)
+    }
+    for name in ["", "qwen3", "qwen3:", ":latest", "--help:x", "x:--help", "x:y:z", "x:y z",
+            "x:y\n", "x:y&calc", "a/../x:y", "example.org/model:1", "localhost/x:1", "x:cloud", "x:7b-CLOUD"] {
+        assert !ollama_tag(name)
+    }
+}
+
+test "Ollama reads local sizes and skips remote and malformed list rows" {
+    let models = ollama_rows("NAME    ID    SIZE    MODIFIED\r\nqwen3:8b    123456789abc    5.2 GB    3 days ago\r\nother:latest  123456789abc  -  yesterday\ninvalid:tag  id  12345678901234567890 TB\nteam/embed:v2  123456789abc  274 MB  today\n")
+    assert models.len() == 2
+    assert models[0].repo == "qwen3:8b" && models[0].size == 5200000000
+    assert models[1].repo == "team/embed:v2" && models[1].size == 274000000
+    assert ollama_rows("NAME    ID    SIZE    MODIFIED\n").is_empty()
+}
+
+test "Ollama pins the CLI to loopback with a bounded pull and literal arguments" {
+    provide { std.sys.Host } {
+        let cmd = ollama_store_command("ollama", "qwen3:8b")
+        let env = cmd.env ?? []
+        assert env.contains("OLLAMA_HOST=http://127.0.0.1:11434")
+        assert env.len() <= 4
+        assert cmd.args.len() == 2 && cmd.args[0] == "pull" && cmd.args[1] == "qwen3:8b"
+        assert cmd.timeout_ns == 1800000000000
+        let list = ollama_store_command("ollama", "")
+        assert list.args.len() == 1 && list.args[0] == "list" && list.timeout_ns == 10000000000
+    }
+}

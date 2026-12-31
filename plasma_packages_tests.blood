@@ -1,0 +1,80 @@
+namespace pulse
+
+test "plasma packages load local commands and themes in folder order" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/extensions/b")?
+        std.sys.Fs.make_dir_all("/extensions/A")?
+        std.sys.Fs.make_dir_all("/extensions/c")?
+        let commands = r#"{"name":"Tools","version":"1.0","commands":[{"title":"Todo","action":"insert","text":"// TODO\n"},{"title":"Build","action":"check"},{"title":"Tests","action":"test"},{"title":"Save","action":"save"},{"title":"Chat","action":"toggleChat"}]}"#
+        std.sys.Fs.write_atomic("/extensions/A/plasma.json", commands)?
+        std.sys.Fs.write_atomic("/extensions/c/plasma.json", commands.replace("Tools", "tools"))?
+        std.sys.Fs.write_atomic("/extensions/b/plasma.json", r##"{"name":"Colors","version":"1","themes":[{"name":"Dusk","author":"Corey","background":"#191919","foreground":"#FFFFFF","accent":"#dd6600"}]}"##)?
+        let items = plasma_packages("/extensions/")
+        assert items.len() == 2
+        assert items[0].name == "Tools" && items[0].commands.len() == 5 && items[0].themes.is_empty()
+        assert items[0].commands[0].text == "// TODO\n" && items[0].commands[1].text.is_empty()
+        assert items[1].commands.is_empty() && items[1].themes[0].accent == "#dd6600"
+    }
+}
+
+test "plasma packages reject invalid contributions as a unit" {
+    let raw = r##"{"name":"Tools","version":"1","commands":[{"title":"Add","action":"insert","text":"abc"},{"title":"Run","action":"test"}],"themes":[{"name":"Dusk","author":"Corey","background":"#191919","foreground":"#FFFFFF","accent":"#dd6600","sidebar":"#101010","panel":"#303030"}]}"##
+    assert plasma_manifest(raw).is_some()
+    assert plasma_manifest(raw.replace(r#""version""#, r#""extra":true,"version""#)).is_some()
+    assert plasma_manifest(r#"{"name":"Empty","version":"1"}"#).is_none()
+    assert plasma_manifest(raw.replace("Tools", " ")).is_none()
+    assert plasma_manifest(raw.replace("Run", "add")).is_none()
+    assert plasma_manifest(raw.replace("Run", "bad\\nname")).is_none()
+    assert plasma_manifest(raw.replace("test", "shell")).is_none()
+    assert plasma_manifest(raw.replace("insert", "save")).is_none()
+    assert plasma_manifest(raw.replace("abc", "")).is_none()
+    assert plasma_manifest(raw.replace("abc", "\\u0000")).is_none()
+    assert plasma_manifest(raw.replace("#FFFFFF", "#FFFFFG")).is_none()
+    assert plasma_manifest(raw.replace("#191919", "#123")).is_none()
+    assert plasma_manifest(raw.replace("#303030", "red")).is_none()
+    assert plasma_manifest(raw.replace("#101010", "#12345678")).is_none()
+    assert plasma_manifest(raw.replace(r#""author""#, r#""extension_slug":"remote","author""#)).is_none()
+}
+
+test "plasma packages ignore links oversized files and nested packages" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/ext/outer/inner")?
+        std.sys.Fs.make_dir_all("/ext/link")?
+        std.sys.Fs.make_dir_all("/ext/big")?
+        let raw = r#"{"name":"Tools","version":"1","commands":[{"title":"Run","action":"test"}]}"#
+        std.sys.Fs.write_atomic("/ext/outer/inner/plasma.json", raw)?
+        std.sys.Fs.write_atomic("/ext/plasma.json", raw)?
+        std.sys.Fs.symlink("/ext/outer/inner", "/ext/linked")?
+        std.sys.Fs.symlink("/ext/plasma.json", "/ext/link/plasma.json")?
+        std.sys.Fs.symlink("/ext/outer", "/alias")?
+        let padding = Vec.filled<u8>(65536 - raw.len(), 32).to_str()?
+        std.sys.Fs.write_atomic("/ext/big/plasma.json", "$raw$padding ")?
+        assert plasma_packages("/ext").is_empty()
+        assert plasma_packages("/alias").is_empty()
+        assert plasma_packages("ext").is_empty()
+        assert plasma_packages("/missing").is_empty()
+        std.sys.Fs.write_atomic("/ext/big/plasma.json", "$raw$padding")?
+        assert plasma_packages("/ext").len() == 1
+    }
+}
+
+test "plasma reload reports invalid duplicate and excess packages without loading them" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/app/extensions/a")?
+        std.sys.Fs.make_dir_all("/app/extensions/b")?
+        std.sys.Fs.make_dir_all("/app/extensions/c")?
+        let raw = r#"{"name":"Tool","version":"1","commands":[{"title":"Save","action":"save"}]}"#
+        std.sys.Fs.write_atomic("/app/extensions/a/plasma.json", raw)?
+        std.sys.Fs.write_atomic("/app/extensions/b/plasma.json", raw.replace("Tool", "tool"))?
+        std.sys.Fs.write_atomic("/app/extensions/c/plasma.json", "{")?
+        for i in 0..64 {
+            std.sys.Fs.make_dir_all("/app/extensions/x$i")?
+            std.sys.Fs.write_atomic("/app/extensions/x$i/plasma.json", raw.replace("Tool", "Tool $i"))?
+        }
+        let s = State { path: "", history: History {} }
+        s.gallery.folder = "/app"
+        plasma_reload(mut s)
+        assert s.studio.packages.len() == 64
+        assert s.studio.status.contains("1 invalid") && s.studio.status.contains("1 duplicate") && s.studio.status.contains("1 beyond")
+    }
+}

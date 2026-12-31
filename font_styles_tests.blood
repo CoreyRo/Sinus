@@ -1,0 +1,57 @@
+namespace pulse
+
+test "font styles choose matching static faces and reject unavailable weights" {
+    let manifest = GoogleManifest { files: [], fileRefs: [
+        GoogleFace { filename: "DemoCondensed-Bold.ttf", url: "https://fonts.gstatic.com/s/demo/narrow.ttf" },
+        GoogleFace { filename: "static/Demo-Bold.ttf", url: "https://fonts.gstatic.com/s/demo/bold.ttf" },
+        GoogleFace { filename: "Demo-Regular.ttf", url: "https://fonts.gstatic.com/s/demo/regular.ttf" }
+    ] }
+    assert google_face_url(manifest, "Demo", "Bold").ends_with("/bold.ttf")
+    assert google_face_url(manifest, "Demo", "Italic").is_empty()
+    let names: Vec<str> = ["DemoNerdFontMono-Italic.otf", "DemoNerdFont-BoldItalic.ttf", "DemoNerdFontMono-BoldItalic.ttf"]
+    assert nerd_choose(names, "Bold Italic") == "DemoNerdFontMono-BoldItalic.ttf"
+    assert nerd_choose(names, "Bold").is_empty()
+    assert face_style("Google:Roboto") == "Regular"
+    assert face_style("Google:Roboto|../Bold").is_empty()
+}
+
+test "font styles persist across startup and private removal preserves active bundled and unrelated files" {
+    provide { std.sys.MemFs } {
+        let bundle = "/bundle"
+        let folder = "/profile"
+        let regular = google_directory(bundle, "Montserrat", true)
+        let fallback = std.path.join(regular, "Regular.ttf")
+        std.sys.Fs.write_atomic(fallback, "bundled")?
+        let base = google_directory(folder, "Roboto", true)
+        let variant = face_directory(base, "Bold", true)
+        let path = std.path.join(variant, "Regular.ttf")
+        std.sys.Fs.write_atomic(path, "bold")?
+        std.sys.Fs.write_atomic(std.path.join(variant, "LICENSE.txt"), "license")?
+        std.sys.Fs.write_atomic(std.path.join(variant, "notes.txt"), "user")?
+        let id = "Google:Roboto|Bold"
+        let s = State { history: History { rooms: [Room { id: 1 }] }, path: "/profile/appearance.json" }
+        s.gallery = Gallery { folder, bundled: bundle }
+        s.history.appearance.font_version = 2
+        s.history.appearance.font = id.clone()
+        save(mut s)
+        let reopened = load(s.path)
+        reopened.gallery = s.gallery.clone()
+        discover_fonts(mut reopened)
+        assert reopened.history.appearance.font == id && reopened.font_path == path
+        assert reopened.gallery.font_style == "Bold" && reopened.gallery.cached_fonts.contains(id)
+        assert font_matches(reopened.gallery, false, "roboto").contains(id)
+        font_browser_action(mut reopened, "remove:$id")
+        assert std.sys.Fs.read_text(path)? == "bold"
+        reopened.history.appearance.font = "Google:Montserrat"
+        reopened.font_path = fallback.clone()
+        font_browser_action(mut reopened, "remove:$id")
+        assert !reopened.gallery.fonts.contains(id) && !(std.sys.Fs.exists(path) ?? true)
+        assert std.sys.Fs.read_text(std.path.join(variant, "notes.txt"))? == "user"
+        assert std.sys.Fs.read_text(std.path.join(variant, "LICENSE.txt"))? == "license"
+        font_browser_action(mut reopened, "remove:Google:Montserrat")
+        assert std.sys.Fs.read_text(fallback)? == "bundled"
+        reopened.history.appearance.font = id
+        discover_fonts(mut reopened)
+        assert reopened.font_path == fallback && reopened.history.appearance.font == "Google:Montserrat"
+    }
+}

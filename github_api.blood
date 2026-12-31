@@ -1,0 +1,90 @@
+namespace pulse
+
+pub struct GitHubRow { number: str = "", title: str, detail: str = "", url: str = "", body: str = "", head: str = "", base: str = "", run_status: str = "" }
+pub struct GitHubResult { status: str = "", rows: Vec<GitHubRow> = [], page: u64 = 1, more: bool = false, read: GitHubRead = GitHubRead {}, content: str = "", content_page: u64 = 0, loaded: bool = false }
+
+@derive(std.Json)
+priv struct GitHubBranch { name: str }
+@derive(std.Json)
+priv struct GitHubRepo { nameWithOwner: str, description: str, visibility: str, url: str, defaultBranchRef: Option<GitHubBranch> = .None }
+@derive(std.Json)
+priv struct GitHubTicket { number: u64, title: str, url: str, updatedAt: str, isDraft: bool = false, body: str = "", head: str = "", base: str = "" }
+@derive(std.Json)
+priv struct GitHubRun { databaseId: u64, number: u64, displayTitle: str, workflowName: str, status: str, conclusion: str, headBranch: str, url: str }
+
+priv fn github_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    let overrides: Vec<str> = ["gh_repo", "gh_host", "gh_prompt_disabled", "gh_force_tty", "gh_pager", "gh_debug",
+        "gh_no_update_notifier", "gh_no_extension_update_notifier", "gh_no_telemetry"]
+    append_inherited_env(mut env, overrides, true)
+    for setting in ["GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "GH_NO_EXTENSION_UPDATE_NOTIFIER=1", "GH_NO_TELEMETRY=1", "GIT_TERMINAL_PROMPT=0"] {
+        env.push(setting.clone())
+    }
+    env
+}
+
+priv fn github_text(value: str) -> str {
+    let end = value.floor_char_boundary(std.num.min(value.len(), 384))
+    let clean = value[0..end].clone().replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+    if end < value.len() { "${clean}…" } else { clean }
+}
+
+priv fn github_row(title: str, detail: str, url: str) -> GitHubRow {
+    let link = if url.starts_with("https://github.com/") && url.len() <= 2048 && url == url.trim() && !url.contains("\n") && !url.contains("\r") { url.clone() } else { "" }
+    GitHubRow { title: github_text(title), detail: github_text(detail), url: move link }
+}
+
+priv fn github_parse(category: str, raw: str) -> GitHubResult {
+    let invalid = GitHubResult { status: "GitHub CLI returned an unreadable response. Refresh to retry." }
+    if raw.len() > 3145728 { return invalid }
+    let rows: Vec<GitHubRow> = []
+    match category {
+        "Overview" => {
+            let .Ok(repo) = try std.json.decode<GitHubRepo>(raw) else { return invalid }
+            let detail = repo.visibility.clone()
+            if repo.defaultBranchRef is .Some(branch) { detail.push(" · ${branch.name}") }
+            rows.push(github_row(repo.nameWithOwner, detail, repo.url))
+            if !repo.description.trim().is_empty() { rows.push(github_row("Description", repo.description, "")) }
+            return GitHubResult { status: "Repository overview", rows: move rows }
+        }
+        "Pull requests" | "Issues" => {
+            let .Ok(items) = try std.json.decode<Vec<GitHubTicket>>(raw) else { return invalid }
+            for i in 0..std.num.min(30, items.len()) {
+                let item = items[i]
+                let state = if item.isDraft { "Draft" } else { "Open" }
+                let row = github_row("#${item.number} ${item.title}", "${state} · Updated ${item.updatedAt}", item.url)
+                row.number = "${item.number}"
+                row.body = item.body.clone()
+                row.head = item.head.clone()
+                row.base = item.base.clone()
+                rows.push(move row)
+            }
+        }
+        "Actions" => {
+            let .Ok(runs) = try std.json.decode<Vec<GitHubRun>>(raw) else { return invalid }
+            for i in 0..std.num.min(30, runs.len()) {
+                let run = runs[i]
+                let state = if run.conclusion.is_empty() { run.status.clone() } else { run.conclusion.clone() }
+                let detail = state.replace("_", " ")
+                for part in [run.workflowName.clone(), run.headBranch.clone()] { if !part.is_empty() { detail.push(" · ${part}") } }
+                let row = github_row("#${run.number} ${run.displayTitle}", detail, run.url)
+                row.number = "${run.databaseId}"
+                row.run_status = run.status.clone()
+                rows.push(move row)
+            }
+        }
+        _ => { return invalid }
+    }
+    let label = match category { "Pull requests" => "open pull requests", "Issues" => "open issues", _ => "workflow runs" }
+    let status = if rows.is_empty() { "No ${label} found." } else { "Showing ${rows.len()} of the most recent ${label}." }
+    GitHubResult { status: move status, rows: move rows }
+}
+
+priv fn github_response(category: str, out: std.sys.Output) -> GitHubResult {
+    if out.timed_out { return GitHubResult { status: "GitHub timed out. Refresh to retry." } }
+    if out.status == (std.sys.Exit.Code { code: 0 }) { return github_parse(category, out.stdout) }
+    if github_auth_error(out.status, out.stderr) {
+        return GitHubResult { status: "Sign in with gh auth login in a terminal, then refresh." }
+    }
+    GitHubResult { status: "Could not load this repository. Check its GitHub remote, your access and your connection, then refresh." }
+}

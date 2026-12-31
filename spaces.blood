@@ -1,0 +1,270 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct SpaceItem {
+    id: u64
+    kind: str
+    title: str
+    parent: u64 = 0
+    project: str = ""
+    body: str = ""
+    updated: u64 = 0
+    starred: bool = false
+    threads: Vec<ReviewThread> = []
+}
+
+@derive(std.Json)
+pub struct SpaceLibrary { next: u64 = 1, items: Vec<SpaceItem> = [] }
+
+pub struct SpaceState {
+    selected: u64 = 0
+    tab: str = "Suggested"
+    query: str = ""
+    grid: bool = false
+    oldest: bool = false
+    creating: bool = false
+    kind: str = "Space"
+    title: str = ""
+}
+
+priv enum SpaceAction { Tab(str), Search(str), Grid(bool), Sort, Create(str), Title(str), Cancel, Commit, Star(u64), Open(u64), Back }
+
+priv fn space_index(lib: SpaceLibrary, id: u64) -> Option<u64> {
+    for i in 0..lib.items.len() { if lib.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn space_kinds() -> Vec<str> { ["Space", "Page", "Slides", "Sheet", "Image", "Site", "Meeting"] }
+
+priv fn space_tab_kind(tab: str) -> str {
+    match tab {
+        "Spaces" => "Space", "Pages" => "Page", "Slides" => "Slides", "Sheets" => "Sheet",
+        "Images" => "Image", "Sites" => "Site", "Meetings" => "Meeting", _ => ""
+    }
+}
+
+@derive(Copy)
+priv struct SpaceRow { index: u64, updated: u64, id: u64, preferred: bool }
+
+priv fn space_order(a: SpaceRow, b: SpaceRow) -> Ordering {
+    if a.preferred != b.preferred { return if a.preferred { .Less } else { .Greater } }
+    if a.updated != b.updated { return if a.updated > b.updated { .Less } else { .Greater } }
+    if a.id == b.id { .Equal } else if a.id > b.id { .Less } else { .Greater }
+}
+
+priv fn space_rows(lib: SpaceLibrary, state: SpaceState) -> Vec<SpaceRow> {
+    let rows: Vec<SpaceRow> = []
+    let kind = space_tab_kind(state.tab)
+    let needle = std.text.ascii_lower_str(state.query.trim())
+    for i in 0..lib.items.len() {
+        let item = lib.items[i]
+        if !kind.is_empty() && item.kind != kind { continue }
+        if !needle.is_empty() && !std.text.ascii_lower_str(item.title).contains(needle) { continue }
+        rows.push(SpaceRow { index: i, id: if state.oldest { std.u64.MAX - item.id } else { item.id },
+            updated: if state.oldest { std.u64.MAX - item.updated } else { item.updated },
+            preferred: state.tab == "Suggested" && item.starred })
+    }
+    rows.sort_by(space_order)
+    rows
+}
+
+priv fn space_open(mut s: State, id: u64) {
+    s.space.creating = false
+    s.space.title = ""
+    s.space.selected = id
+    s.space_doc = SpaceDocState {}
+}
+
+priv fn space_home(mut s: State) { space_open(mut s, 0) }
+
+priv fn space_update(mut s: State, move action: SpaceAction) needs { std.sys.Fs } {
+    match action {
+        .Tab(tab) => { s.space.tab = tab.clone() }
+        .Search(query) => { s.space.query = query.clone() }
+        .Grid(enabled) => { s.space.grid = enabled }
+        .Sort => { s.space.oldest = !s.space.oldest }
+        .Create(kind) => {
+            if !s.space.creating { s.space.title = "" }
+            s.space.kind = if space_kinds().contains(kind) { kind.clone() } else { "Space" }
+            s.space.creating = true
+        }
+        .Title(title) => { s.space.title = title.clone() }
+        .Cancel => { s.space.creating = false }
+        .Commit => {
+            let title = s.space.title.trim()
+            if !s.space.creating || title.is_empty() { return }
+            let id = s.history.spaces.next
+            if id == 0 || id == std.u64.MAX || space_index(s.history.spaces, id).is_some() { return }
+            let parent = s.space.selected
+            let project = project_path(s.history.rooms[s.current].workspace.trim())
+            if parent != 0 {
+                let .Some(i) = space_index(s.history.spaces, parent) else { return }
+                if s.history.spaces.items[i].kind != "Space" { return }
+                if !s.history.spaces.items[i].project.is_empty() { project = s.history.spaces.items[i].project.clone() }
+                s.history.spaces.items[i].updated = s.now
+            }
+            s.history.spaces.items.push(SpaceItem { id, parent, project: move project, title: move title, kind: s.space.kind.clone(), updated: s.now })
+            s.history.spaces.next = id + 1
+            space_open(mut s, id)
+            save(mut s)
+        }
+        .Star(id) => {
+            let .Some(i) = space_index(s.history.spaces, id) else { return }
+            s.history.spaces.items[i].starred = !s.history.spaces.items[i].starred
+            save(mut s)
+        }
+        .Open(id) => { if space_index(s.history.spaces, id).is_some() { space_open(mut s, id) } }
+        .Back => {
+            let parent: u64 = 0
+            if space_index(s.history.spaces, s.space.selected) is .Some(i) { parent = s.history.spaces.items[i].parent }
+            if space_index(s.history.spaces, parent).is_none() { parent = 0 }
+            space_open(mut s, parent)
+        }
+    }
+}
+
+priv fn space_field_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font.sized(15.0, pa.face) })
+}
+
+priv fn space_create_view(pa: Palette, state: SpaceState, mut v: ui.View<Event>) {
+    let field = space_field_style(pa, mut v)
+    let choice = button_style(pa, mut v, pa.surface, pa.text)
+    let selected = button_style(pa, mut v, pa.selected, pa.accent)
+    let kinds = space_kinds()
+    v.col("create-item", ui.Box { h: .Fill, pad: ui.Insets.all(20.0), gap: 14.0 }) { mut v =>
+        caption(pa, mut v, "heading", "Create in Space", 24.0, pa.title)
+        for group in 0..2 {
+            v.row("choices-$group", ui.Box.row(6.0)) { mut v =>
+                for i in (group * 4)..std.num.min(group * 4 + 4, kinds.len()) {
+                    let kind = kinds[i]
+                    v.button_box(kind, kind, .Hug, .Fixed { pt: 32.0 }, if state.kind == kind { selected } else { choice }, .Space(.Create(kind.clone())))
+                }
+            }
+        }
+        v.field("title", "Title", state.title, ui.FieldSpec { style: field, h: .Fixed { pt: 42.0 } }, { move t => Event.Space(.Title(move t)) })
+        v.on_key(.Enter, ui.Mods {}, .Space(.Commit))
+        v.row("actions", ui.Box.row(8.0)) { mut v =>
+            v.button_box("cancel", "Cancel", .Hug, .Fixed { pt: 32.0 }, choice, .Space(.Cancel))
+            if !state.title.trim().is_empty() {
+                v.button_box("commit", "Create", .Hug, .Fixed { pt: 32.0 }, selected, .Space(.Commit))
+            }
+        }
+    }
+}
+
+priv fn space_kind_color(pa: Palette, kind: str) -> u32 {
+    match kind {
+        "Space" => pa.accent, "Page" => pa.blue, "Slides" => pa.orange, "Sheet" => pa.green,
+        "Image" => pa.violet, "Meeting" => pa.yellow, _ => pa.text
+    }
+}
+
+priv fn space_kind_mark(kind: str) -> str {
+    match kind {
+        "Space" => "▱", "Page" => "▤", "Slides" => "▣", "Sheet" => "⊞",
+        "Image" => "▧", "Site" => "◎", _ => "◷"
+    }
+}
+
+priv fn space_when(now: u64, updated: u64) -> str {
+    if updated == 0 { return "—" }
+    let age = std.num.max(now, updated) - updated
+    if age < 60 { return "Just now" }
+    if age < 3600 { return "${age / 60}m ago" }
+    if age < 86400 { return "${age / 3600}h ago" }
+    if age < 604800 { return "${age / 86400}d ago" }
+    if updated > 9223372036 { return "—" }
+    let date = std.time.format_rfc3339(std.time.Timestamp { ns: updated.to_i64() * 1000000000 })
+    date[0..10].clone()
+}
+
+priv fn space_entry(pa: Palette, item: SpaceItem, now: u64, grid: bool, mut v: ui.View<Event>) {
+    let style = panel(pa, mut v, pa.surface, 9.0)
+    let star = button_style(pa, mut v, pa.surface, if item.starred { pa.yellow } else { pa.muted })
+    let open = v.style(ui.Style { color: .Some(ink(pa.title)), hover_color: .Some(ink(pa.accent)),
+        font: ui.Font.sized(15.0, pa.face), pad: ui.Insets.xy(2.0, 4.0) })
+    let sub = v.style(ui.Style { color: .Some(ink(pa.text)), font: ui.Font.sized(13.0, pa.face) })
+    let kind = v.style(ui.Style { color: .Some(ink(space_kind_color(pa, item.kind))), font: ui.Font.sized(13.0, pa.face) })
+    let mark = if item.starred { "★" } else { "☆" }
+    v.col("item-${item.id}", ui.Box { w: .Fill, style, pad: ui.Insets.xy(12.0, 7.0), gap: 6.0 }) { mut v =>
+        if grid {
+            v.row("card-heading", ui.Box { align: .Center }) { mut v =>
+                v.text_box("kind", "${space_kind_mark(item.kind)}   ${item.kind}", .Fill, .Hug, kind)
+                v.button_box("star", mark, .Fixed { pt: 38.0 }, .Fixed { pt: 34.0 }, star, .Space(.Star(item.id)))
+                v.describe_label(if item.starred { "Unstar ${item.title}" } else { "Star ${item.title}" })
+            }
+            v.button_box("open", item.title, .Fill, .Fixed { pt: 44.0 }, open, .Space(.Open(item.id)))
+            hover_help(mut v, item.title, false)
+            v.text_box("updated", "You  ·  ${space_when(now, item.updated)}", .Fill, .Hug, sub)
+        } else {
+            v.row("line", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+                v.text_box("icon", space_kind_mark(item.kind), .Fixed { pt: 18.0 }, .Hug, kind)
+                v.button_box("open", item.title, .Fill, .Fixed { pt: 32.0 }, open, .Space(.Open(item.id)))
+                hover_help(mut v, item.title, false)
+                v.text_box("kind", item.kind, .Fixed { pt: 76.0 }, .Hug, kind)
+                v.text_box("updated", space_when(now, item.updated), .Fixed { pt: 100.0 }, .Hug, sub)
+                v.text_box("author", "You", .Fixed { pt: 40.0 }, .Hug, sub)
+                v.button_box("star", mark, .Fixed { pt: 38.0 }, .Fixed { pt: 34.0 }, star, .Space(.Star(item.id)))
+                v.describe_label(if item.starred { "Unstar ${item.title}" } else { "Star ${item.title}" })
+            }
+        }
+    }
+}
+
+priv fn space_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    if s.space.creating { space_create_view(pa, s.space, mut v); return }
+    if space_index(s.history.spaces, s.space.selected).is_some() { space_doc_view(pa, s, mut v); return }
+    let field = space_field_style(pa, mut v)
+    let chip = button_style(pa, mut v, pa.surface, pa.text)
+    let selected = button_style(pa, mut v, pa.selected, pa.accent)
+    let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+    let tabs = ["Suggested", "All", "Spaces", "Pages", "Slides", "Sheets", "Images", "Sites", "Meetings"]
+    let narrow = v.width() < 960.0
+    let per_line: u64 = if v.width() < 580.0 { 3 } else if narrow { 5 } else { 9 }
+    let cols: u64 = if !s.space.grid || v.width() < 680.0 { 1 } else if v.width() < 1100.0 { 2 } else { 3 }
+    let rows = space_rows(s.history.spaces, s.space)
+    v.col("space-library", ui.Box { h: .Fill, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "title", "Space", 30.0, pa.title)
+            v.col("search-box", ui.Box { w: .Fixed { pt: if narrow { 180.0 } else { 240.0 } } }) { mut v =>
+                v.field("space-search", "Search Space", s.space.query, ui.FieldSpec { style: field, h: .Fixed { pt: 36.0 } },
+                    { move t => Event.Space(.Search(move t)) })
+                v.describe_label("Search Space by title")
+            }
+            v.button_box("create", "+ Create", .Hug, .Fixed { pt: 34.0 }, primary, .Space(.Create(space_tab_kind(s.space.tab))))
+        }
+        for line in 0..((tabs.len() + per_line - 1) / per_line) {
+            v.row("tabs-$line", ui.Box.row(4.0)) { mut v =>
+                for i in (line * per_line)..std.num.min((line + 1) * per_line, tabs.len()) {
+                    let tab = tabs[i]
+                    v.button_box(tab, tab, .Hug, .Fixed { pt: 30.0 }, if tab == s.space.tab { selected } else { chip }, .Space(.Tab(tab.clone())))
+                }
+            }
+        }
+        v.row("controls", ui.Box { align: .Center, gap: 4.0 }) { mut v =>
+            caption(pa, mut v, "count", if rows.len() == 1 { "1 item" } else { "${rows.len()} items" }, 13.0, pa.muted)
+            v.button_box("sort", if s.space.oldest { "Updated ↑" } else { "Updated ↓" }, .Hug, .Fixed { pt: 30.0 }, chip, .Space(.Sort))
+            v.describe_label(if s.space.oldest { "Sort by newest update first" } else { "Sort by oldest update first" })
+            v.button_box("list", "List", .Hug, .Fixed { pt: 30.0 }, if s.space.grid { chip } else { selected }, .Space(.Grid(false)))
+            v.button_box("grid", "Grid", .Hug, .Fixed { pt: 30.0 }, if s.space.grid { selected } else { chip }, .Space(.Grid(true)))
+        }
+        if rows.is_empty() {
+            let label = if s.history.spaces.items.is_empty() { "Create your first item" } else { "No matching items" }
+            caption(pa, mut v, "empty", label, 16.0, pa.muted)
+        }
+        v.scroll("results-${s.space.tab}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+            for row in 0..((rows.len() + cols - 1) / cols) {
+                v.row("row-$row", ui.Box.row(6.0)) { mut v =>
+                    for col in 0..cols {
+                        let j = row * cols + col
+                        if j < rows.len() {
+                            space_entry(pa, s.history.spaces.items[rows[j].index], s.now, s.space.grid, mut v)
+                        } else { v.col("blank-$col", ui.Box { w: .Fill }) { mut _v => () } }
+                    }
+                }
+            }
+        }
+    }
+}

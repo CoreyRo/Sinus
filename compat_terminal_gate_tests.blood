@@ -1,0 +1,105 @@
+namespace pulse
+
+// Exercise the app's native event and worker-reply paths. Leave the desktop
+// runner out of the fixture: its next step would open the real project shell.
+priv fn terminal_consent_event(mut s: State, move event: Event, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<ResultMessage>)
+    needs { std.sys.Fs, std.sys.Random, std.sys.Clock } {
+    let cmds = ui.Cmds.new<Event>()
+    let dap = std.sync.Channel.unbounded<DapCommand>()
+    let updates = std.sync.Channel.unbounded<DapUpdate>()
+    let requests = std.sync.Channel.unbounded<ShellRequest>()
+    let output = std.sync.Channel.unbounded<ShellUpdate>()
+    defer std.sync.Channel.release(move dap)
+    defer std.sync.Channel.release(move updates)
+    defer std.sync.Channel.release(move requests)
+    defer std.sync.Channel.release(move output)
+    dispatch(mut s, move event, mut cmds, jobs, jobs, jobs, replies, dap, updates, requests, output)
+    assert requests.try_recv().is_err()
+}
+
+test "native extension terminal gate requires a new explicit decision and rejects stale revocation and replay" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-extension-terminal")?
+        defer temp.close_quiet()
+        let pack = temp.join("fixture")?
+        let project = temp.join("workspace")?
+        std.sys.Fs.make_dir_all(pack)?
+        std.sys.Fs.make_dir_all(project)?
+        let file = std.path.join(project, "demo.js")
+        std.sys.Fs.write_atomic(file, "saved")?
+        let manifest = r#"{"name":"audit","publisher":"fixture","version":"1.0.0","main":"command.cjs","contributes":{"commands":[{"command":"fixture.ask","title":"Request a terminal"}]}}"#
+        std.sys.Fs.write_atomic("$pack/package.json", manifest)?
+        let script = r#"const api=require('vscode');exports.activate=()=>api.commands.registerCommand('fixture.ask',()=>{
+            const terminal=api.window.createTerminal({name:'Fixture'});
+            terminal.show();
+            let blocked=0;
+            for(const action of [()=>terminal.sendText('refused'),()=>api.window.createTerminal('second')]){
+                try { action() } catch { blocked++ }
+            }
+            if(blocked!==2) throw new Error('Unexpected capability');
+        });"#
+        std.sys.Fs.write_atomic("$pack/command.cjs", script)?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let s = layout_fixture()
+        s.path = ""
+        s.studio = Studio { open: true, root: project.clone(), tabs: [source_buffer(file, "draft")] }
+        s.compat_host = std.path.join(std.path.resolve(".") ?? "", "assets/compat/host.cjs")
+        s.tool_paths = ["node=$node"]
+        s.import_folder = pack.clone()
+        s.import_commands = compat_commands(pack)
+        s.panel = "Import"
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move replies)
+        terminal_consent_event(mut s, .ImportChoose("fixture.ask"), jobs, replies)
+        let row = ui.key("workspace").child("screen").child("panel").child("import").child("import-content").child("commands").child("command-0")
+        let scene = ui.Scene.open<Event>(1024, 1280.0, 1400.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+        assert scene.control(row.child("capabilities").child("allow-terminal")).is_some()
+        assert scene.control(row.child("confirm").child("run")).is_some()
+        assert !s.import_review.request_terminal && jobs.try_recv().is_err()
+        terminal_consent_event(mut s, .ImportRun(s.import_review.revision), jobs, replies)
+        let assert .Ok(ordinary) = jobs.try_recv()
+        let denied = project_job(ordinary)
+        assert denied.edit.is_none() && !denied.open_terminal && denied.entry.text.contains("separate approval")
+        assert replies.try_send(move denied).is_ok()
+        terminal_consent_event(mut s, .Poll, jobs, replies)
+        assert !s.studio.terminal
+        s.panel = "Import"
+        terminal_consent_event(mut s, .ImportChoose("fixture.ask"), jobs, replies)
+        let base = s.import_review.revision
+        terminal_consent_event(mut s, .ImportPrivilege(base, .Terminal), jobs, replies)
+        assert s.import_review.request_terminal && s.import_review.revision != base && !s.studio.terminal
+        let first = s.import_review.revision
+        terminal_consent_event(mut s, .ImportRun(base), jobs, replies)
+        terminal_consent_event(mut s, .ImportPrivilege(first, .Terminal), jobs, replies)
+        terminal_consent_event(mut s, .ImportRun(first), jobs, replies)
+        assert !s.import_review.request_terminal && jobs.try_recv().is_err()
+        terminal_consent_event(mut s, .ImportPrivilege(s.import_review.revision, .Terminal), jobs, replies)
+        let revoked = s.import_review.revision
+        terminal_consent_event(mut s, .ImportChoose(""), jobs, replies)
+        terminal_consent_event(mut s, .ImportRun(revoked), jobs, replies)
+        assert !s.import_review.request_terminal && !s.studio.terminal && jobs.try_recv().is_err()
+        terminal_consent_event(mut s, .ImportChoose("fixture.ask"), jobs, replies)
+        terminal_consent_event(mut s, .ImportPrivilege(s.import_review.revision, .Terminal), jobs, replies)
+        let allowed = s.import_review.revision
+        assert !s.studio.terminal && jobs.try_recv().is_err()
+        terminal_consent_event(mut s, .ImportRun(allowed), jobs, replies)
+        let assert .Ok(approved) = jobs.try_recv()
+        let assert .Some(request) = approved.extension
+        assert request.request_terminal && !request.request_preview && !request.request_outline
+        let result = project_job(approved)
+        assert result.open_terminal && result.edit.is_some() && !s.studio.terminal
+        assert replies.try_send(move result).is_ok()
+        terminal_consent_event(mut s, .Poll, jobs, replies)
+        assert s.studio.terminal && std.sys.Fs.read_text(file)? == "saved"
+        s.studio.terminal = false
+        s.panel = "Import"
+        terminal_consent_event(mut s, .ImportChoose("fixture.ask"), jobs, replies)
+        terminal_consent_event(mut s, .ImportRun(allowed), jobs, replies)
+        assert !s.import_review.request_terminal && jobs.try_recv().is_err() && !s.studio.terminal
+    }
+}

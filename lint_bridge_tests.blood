@@ -1,0 +1,53 @@
+namespace pulse
+
+test "lint uses only project-local Node CLIs and literal file arguments" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        for (language, script) in [("TSX", "eslint/bin/eslint.js"), ("CSS", "stylelint/bin/stylelint.mjs")] {
+            let file = "/src/a & b (1)"
+            assert lint_plan("/src", file, language).issue.contains("node_modules")
+            let cli = "/src/node_modules/${script}"
+            std.sys.Fs.make_dir_all(std.path.parent(cli) ?? "")?
+            std.sys.Fs.write_atomic(cli, "")?
+            let plan = lint_plan("/src", file, language)
+            assert plan.names.len() == 1 && plan.names[0] == "node"
+            assert plan.args[0] == cli && plan.args[plan.args.len() - 1] == file
+            assert !plan.args.contains("--fix")
+            if language == "TSX" { assert plan.args.contains("--no-fix") }
+        }
+    }
+}
+
+test "lint plans select local tools and freeze Cargo dependencies" {
+    provide { std.sys.MemFs } {
+        for (language, tool) in [("Python", "ruff"), ("Shell", "shellcheck"), ("Blood", "blood"),
+            ("Dockerfile", "hadolint"), ("YAML", "yamllint"), ("Lua", "luacheck")] {
+            let plan = lint_plan("/src", "/src/file", language)
+            assert plan.names[0] == tool && plan.args[plan.args.len() - 1] == "/src/file"
+        }
+        assert lint_plan("/src", "/src/a.py", "Python").args.contains("--no-fix")
+        assert lint_plan("/src", "/src/a.blood", "Blood").args[0] == "lint"
+        assert lint_plan("/src", "/src/a.rs", "Rust").issue.contains("Cargo.toml")
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/Cargo.toml", "")?
+        let rust = lint_plan("/src", "/src/a.rs", "Rust")
+        assert rust.args[0] == "clippy" && rust.args.contains("--frozen")
+        assert lint_plan("/src", "/src/a.txt", "Text").issue.contains("No local linter")
+    }
+}
+
+test "lint rejects missing and outside files before looking up executables" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-lint")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for file in ["", "relative.py", temp.join("missing.py")?, std.path.join(temp.path(), "../outside.py"), temp.path()] {
+            assert lint_source(temp.path(), file, "", []).contains("saved file")
+        }
+        let source = temp.join("my script.py")?
+        std.sys.Fs.write_atomic(source, "")?
+        assert lint_source(temp.path(), source, "", ["ruff=relative.exe"]).contains("Install ruff")
+        assert lint_source(temp.path(), source, "", []).contains("Install ruff")
+        let local = temp.join(pulse_program("ruff"))?
+        assert lint_source(temp.path(), source, "", ["ruff=$local"]).contains("outside the workspace")
+    }
+}

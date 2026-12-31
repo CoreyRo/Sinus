@@ -1,0 +1,70 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct DetachedPlace {
+    x: f32 = 0.0
+    y: f32 = 0.0
+    w: f32 = 0.0
+    h: f32 = 0.0
+}
+
+priv fn known_place(p: DetachedPlace) -> bool {
+    std.f32.is_finite(p.x) && std.f32.is_finite(p.y) && std.f32.is_finite(p.w) && std.f32.is_finite(p.h) && p.w >= 80.0 && p.h >= 60.0
+}
+
+priv fn fit_detached(p: DetachedPlace, display: ui.Rect) -> DetachedPlace {
+    let w = std.num.min(p.w, display.w)
+    let h = std.num.min(p.h, display.h)
+    DetachedPlace { x: std.num.clamp(p.x, display.x, display.x + display.w - w),
+        y: std.num.clamp(p.y, display.y, display.y + display.h - h), w, h }
+}
+
+priv fn changed_display(previous: Option<ui.DisplayMetrics>, display: ui.DisplayMetrics) -> bool {
+    let .Some(last) = previous else { return true }
+    let a = last.visible_rect()
+    let b = display.visible_rect()
+    a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h || last.scale != display.scale
+}
+
+priv fn detached_target(current: DetachedPlace, saved: DetachedPlace, previous: Option<ui.DisplayMetrics>, display: ui.DisplayMetrics) -> Option<DetachedPlace> {
+    let work = display.visible_rect()
+    if !known_place(current) || !known_place(DetachedPlace { x: work.x, y: work.y, w: work.w, h: work.h }) { return .None }
+    if previous.is_none() && known_place(saved) { return .Some(fit_detached(saved, work)) }
+    let outside = current.x + current.w <= work.x || current.y + current.h <= work.y ||
+        current.x >= work.x + work.w || current.y >= work.y + work.h
+    if outside || changed_display(previous, display) { return .Some(fit_detached(current, work)) }
+    .Some(current.clone())
+}
+
+priv fn sync_detached_places(mut runner: ui.app.Runner<PulseWindow, Event>, mut saved: Vec<DetachedPlace>, mut displays: Vec<Option<ui.DisplayMetrics>>) needs { ui.WindowHost } {
+    let groups = [PulseWindow.Editor, .Sidebar, .Chat, .Terminal]
+    for i in 0..groups.len() {
+        let id = groups[i]
+        let .Some(info) = runner.window(id) else { displays[i] = .None; continue }
+        while saved.len() <= i { saved.push(DetachedPlace {}) }
+        let target: Option<DetachedPlace> = .None
+        let seen: Option<ui.DisplayMetrics> = .None
+        let _ = runner.with_window(id, { mut win =>
+            let .Some((x, y)) = win.panel_origin() else { return }
+            let current = DetachedPlace { x, y, w: info.w, h: info.h }
+            let restore = displays[i].is_none() && known_place(saved[i])
+            if restore && (x != saved[i].x || y != saved[i].y) {
+                // Resolve the saved origin before asking which display now owns the panel.
+                let _ = win.set_panel_origin(saved[i].x, saved[i].y)
+            }
+            let .Some(display) = win.window_display() else { return }
+            let .Some(next) = detached_target(current, saved[i], displays[i], display) else { return }
+            if restore || x != next.x || y != next.y {
+                if !win.set_panel_origin(next.x, next.y) { return }
+            }
+            target = .Some(next)
+            seen = .Some(display)
+        })
+        let .Some(next) = target else { continue }
+        if info.w != next.w || info.h != next.h {
+            if !resize_window_viewport(mut runner, id, next.w.to_u64(), next.h.to_u64()) { continue }
+        }
+        saved[i] = next
+        displays[i] = seen
+    }
+}

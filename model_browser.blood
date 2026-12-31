@@ -1,0 +1,174 @@
+namespace pulse
+
+pub struct ModelBrowser {
+    removing: bool = false, serial: u64 = 0, transfer: bool = false, stopping: bool = false,
+    query: str = "", source: str = "", note: str = "", mode: str = "local",
+    staging_free: Option<u64> = .None, items: Vec<ModelFile> = [], busy: bool = false, confirm: bool = false,
+    selected: ModelFile = ModelFile { repo: "" }
+}
+priv enum ModelAction { Stop(u64), Remove(u64, u64), Query(str), Run(str), Select(u64, u64), Review(u64, bool), Credential(u64, bool) }
+
+priv fn local_turn(room: Room, prompt: str) -> Turn {
+    let messages: Vec<OllamaMessage> = []
+    let bytes: u64 = 0
+    let first = room.log.len()
+    for offset in 0..room.log.len() {
+        let i = room.log.len() - 1 - offset
+        let item = room.log[i]
+        if item.demo || item.failed || !visible(item, "Ollama") { continue }
+        if bytes + item.text.len() > 48000 { break }
+        bytes += item.text.len()
+        first = i
+    }
+    for i in first..room.log.len() {
+        let item = room.log[i]
+        if !item.demo && !item.failed && visible(item, "Ollama") {
+            messages.push(OllamaMessage { role: if item.author == "You" { "user" } else { "assistant" }, content: item.text.clone() })
+        }
+    }
+    Turn { agent: "Ollama", workspace: "", prompt: prompt.clone(), session: "", model: choice(room, "Ollama").model, messages }
+}
+
+priv fn models_update(mut s: State, move action: ModelAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if s.panel != "Models" || s.library.busy { return }
+    if s.library.confirm && !(action is .Review(_, _)) { return }
+    let op = ""
+    let query = s.library.query.trim()
+    match action {
+        .Stop(_) => return
+        .Remove(serial, i) => {
+            if serial != s.library.serial { return }
+            if s.library.mode != "local" || s.library.confirm || i >= s.library.items.len() { return }
+            let item = s.library.items[i].clone()
+            if !model_removal_matches(s.library.items, item) { s.library.note = "Refresh Installed to confirm the local model version."; return }
+            s.library.selected = move item
+            s.library.serial += 1
+            s.library.confirm = true
+            s.library.removing = true
+            return
+        }
+        .Query(value) => { s.library.query = move value; s.library.confirm = false; return }
+        .Select(serial, i) => {
+            if serial != s.library.serial { return }
+            if i >= s.library.items.len() || s.library.confirm { return }
+            let item = s.library.items[i].clone()
+            if s.library.mode == "local" {
+                if !ollama_tag(item.repo) { return }
+                s.history.rooms.push(Room { id: s.history.next, enabled: ["Ollama"], target: "Ollama",
+                    choices: [Choice { agent: "Ollama", model: item.repo.clone() }] })
+                s.history.next += 1
+                s.current = s.history.rooms.len() - 1
+                s.settings = false
+                s.artery.selected = false
+                s.studio.open = false
+                s.side.expanded = false
+                s.skills_open = false
+                s.picker = ""
+                s.panel = ""
+                save(mut s)
+                return
+            }
+            if s.library.mode == "files" {
+                s.library.removing = false
+                s.library.selected = move item
+                s.library.serial += 1
+                s.library.confirm = true
+                return
+            }
+            op = "files"
+            query = item.repo.clone()
+        }
+        .Run(name) => {
+
+            if name == "pull" {
+                if !ollama_tag(query) { s.library.note = "Enter a local Ollama tag such as llama3.2:1b."; return }
+                s.library.removing = false
+                s.library.selected = ModelFile { repo: query.clone() }
+                if s.library.mode == "local" {
+                    for item in s.library.items {
+                        if ollama_short_tag(item.repo) == ollama_short_tag(query) { s.library.selected = item.clone(); break }
+                    }
+                }
+                s.library.serial += 1
+                s.library.confirm = true
+                return
+            }
+            if name == "local" || name == "search" { op = move name } else { return }
+        }
+        .Review(serial, approve) => {
+            if !s.library.confirm || serial != s.library.serial { return }
+            if !approve { s.library.removing = false; s.library.confirm = false; return }
+            op = if s.library.removing { "uninstall" } else if s.library.selected.file.is_empty() { "pull" } else { "install" }
+            query = s.library.selected.repo.clone()
+        }
+        .Credential(serial, paste) => {
+            if serial != s.library.serial { return }
+            if paste && s.library.source == "HF_TOKEN" || !paste && s.library.source != "Sinus" { return }
+            op = if paste { "paste" } else { "remove" }
+        }
+    }
+    s.library.confirm = false
+    s.library.removing = false
+    let turn = Turn { agent: "Model library", workspace: "", prompt: query, session: op.clone() }
+    let serial = s.library.serial + 1
+    if jobs.try_send(Job { id: 0, run_id: serial, turn: move turn, model_item: s.library.selected.clone() }).is_ok() {
+        s.library.serial = serial
+        s.library.transfer = op == "pull" || op == "install"
+        s.library.stopping = false
+        s.library.busy = true
+        s.library.note = if op == "install" || op == "pull" { "Downloading and installing in Ollama…" } else { "Working…" }
+        s.scanning.push("Model library")
+    } else { s.library.note = "Could not queue this request." }
+}
+
+priv fn model_job(op: str, query: str, item: ModelFile, id: u64, stops: std.sync.Channel<u64>, replies: std.sync.Channel<ResultMessage>) -> ResultMessage needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let models = match op {
+        "search" => hf_search(query)
+        "files" => {
+            let result = hf_files(query)
+            if !result.items.is_empty() { result.staging_free = model_free_space(hf_staging_root(true)) }
+            result
+        }
+        "local" => {
+            let result = ollama_list()
+            if !hf_recover_staging() { result.note.push(" Interrupted GGUF files could not be removed from profile staging.") }
+            result
+        }
+        _ => {
+            let note = match op {
+                "paste" => hf_paste()
+                "remove" => hf_save("")
+                "uninstall" => model_uninstall(item)
+                "pull" => ollama_pull(item, id, stops, replies)
+                "install" => hf_install(item, id, stops, replies)
+                _ => "Unknown model request."
+            }
+            let result = if op == "install" || op == "pull" || op == "uninstall" { ollama_list() } else { ModelResults {} }
+            result.note = if !note.is_empty() { note.clone() } else if op == "pull" { "Pulled $query." } else { "Credential updated." }
+            result
+        }
+    }
+    let mode = if op == "install" || op == "pull" || op == "uninstall" { "local" } else { op.clone() }
+    ResultMessage { id: 0, run_id: id, models, source_key: hf_key_source(), entry: Entry { author: "Model library", target: mode, demo: false, text: "" } }
+}
+
+priv fn models_accept(mut s: State, move reply: ResultMessage) {
+    if !s.library.busy || reply.run_id != s.library.serial { return }
+    if reply.progress {
+        if !s.library.stopping { s.library.note = move reply.entry.text }
+        return
+    }
+    s.library.stopping = false
+    s.library.transfer = false
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == "Model library" { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    s.library.busy = false
+    s.library.removing = false
+    s.library.source = move reply.source_key
+    s.library.note = reply.models.note.clone()
+    if reply.entry.target == "paste" || reply.entry.target == "remove" { return }
+    s.library.staging_free = reply.models.staging_free
+    s.library.mode = reply.entry.target.clone()
+    s.library.items = reply.models.items.clone()
+}

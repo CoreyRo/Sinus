@@ -1,0 +1,34 @@
+namespace pulse
+
+test "Agent help searches all fields together and returns complete topics in order" {
+    provide { std.sys.MemFs } {
+        let path = "/guide.json"
+        let local = r#"{"id":"local-mode","title":"Open a folder","tags":["project"],"steps":["Select Local."],"verify":["Check the path."],"errors":["Missing folder"]}"#
+        let setup = r#"{"id":"setup","title":"Install","tags":["project"],"steps":["Choose setup."],"verify":["Ready"],"errors":[]}"#
+        std.sys.Fs.write_atomic(path, "{\"schema\":\"pulse.help.v1\",\"topics\":[$local,$setup]}")?
+        let guide = load_agent_guide(path)
+        assert guide.error.is_empty()
+        assert guide.schema == "pulse.help.v1"
+        assert agent_topics(guide, "  ").topics.len() == 2
+        assert agent_topics(guide, "project").topics[1].id == "setup"
+        let matches = agent_topics(guide, "  LOCAL-mode  open PROJECT select PATH missing ")
+        assert matches.topics.len() == 1
+        assert matches.topics[0].steps[0] == "Select Local."
+        assert !std.json.encode(matches).contains("\"error\"")
+        assert agent_topics(guide, "setup missing").topics.is_empty()
+        assert guide.topics.len() == 2
+    }
+}
+
+test "Agent help reports unavailable or invalid guides even during a search" {
+    provide { std.sys.MemFs } {
+        let path = "/guide.json"
+        assert agent_topics(load_agent_guide(path), "search").error.contains(path)
+        for source in ["{", r#"{"schema":"future","topics":[]}"#, r#"{"schema":"pulse.help.v1","topics":[{}]}"#] {
+            std.sys.Fs.write_atomic(path, source)?
+            let guide = load_agent_guide(path)
+            assert !guide.error.is_empty()
+            assert guide.topics.is_empty()
+        }
+    }
+}

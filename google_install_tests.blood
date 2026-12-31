@@ -1,0 +1,47 @@
+namespace pulse
+
+test "Google manifest uses one encoded family parameter with bounded HTTPS" {
+    let cmd = google_manifest_request("curl", "A&B/--config")
+    assert cmd.args[0] == "--disable" && cmd.args[cmd.args.len()-2] == "--"
+    assert cmd.args[cmd.args.len()-1] == "https://fonts.google.com/download/list?family=A%26B%2F--config"
+    assert cmd.args.contains("--globoff") && cmd.args.contains("=https") && cmd.args.contains("4194304")
+    assert !cmd.args.contains("--location") && !cmd.args.contains("--user") && !cmd.args.contains("--config")
+}
+
+test "Google download reads guarded manifests and prefers standard width regular" {
+    let raw = ")]}'\n{\"manifest\":{\"files\":[{\"filename\":\"OFL.txt\",\"contents\":\"license\"}],\"fileRefs\":[{\"filename\":\"static/OpenSans_Condensed-Regular.ttf\",\"url\":\"https://fonts.gstatic.com/s/a/narrow.ttf\"},{\"filename\":\"static/OpenSans-Regular.ttf\",\"url\":\"https://fonts.gstatic.com/s/a/normal.ttf\"}]}}"
+    let .Some(manifest) = google_manifest(raw) else { assert false; return }
+    assert manifest.files[0].contents == "license"
+    assert google_face_url(manifest, "Open Sans") == "https://fonts.gstatic.com/s/a/normal.ttf"
+    assert google_manifest(")]}'\n{}").is_none()
+    assert google_manifest("<html>").is_none()
+}
+
+test "Google download rejects off-site faces and falls back to variable or single styles" {
+    let manifest = GoogleManifest { files: [], fileRefs: [
+        GoogleFace { filename: "Demo-Regular.ttf", url: "https://fonts.gstatic.com.example/s/a/other.ttf" },
+        GoogleFace { filename: "Demo-Regular.ttf", url: "https://fonts.gstatic.com/s/a/other.woff2" }
+    ] }
+    assert google_face_url(manifest, "Demo").is_empty()
+    manifest.fileRefs.push(GoogleFace { filename: "Demo-Bold.ttf", url: "https://fonts.gstatic.com/s/a/bold.ttf" })
+    assert google_face_url(manifest, "Demo") == "https://fonts.gstatic.com/s/a/bold.ttf"
+    manifest.fileRefs.push(GoogleFace { filename: "Demo-VariableFont[wght].ttf", url: "https://fonts.gstatic.com/s/a/variable.ttf" })
+    assert google_face_url(manifest, "Demo") == "https://fonts.gstatic.com/s/a/variable.ttf"
+}
+
+test "Google cache validates family and exposes only the published face" {
+    provide { std.sys.MemFs } {
+        assert google_directory("/app", "../Roboto", true).is_empty()
+        assert google_directory("/app", "Unknown Family", true).is_empty()
+        assert google_directory("relative", "Roboto", true).is_empty()
+        let dir = google_directory("/app", "Roboto", true)
+        assert dir == "/app/fonts/google/Roboto"
+        std.sys.Fs.write_atomic(std.path.join(dir, "partial.ttf"), "partial")?
+        assert google_path("/app", "Roboto").is_empty()
+        let path = std.path.join(dir, "Regular.ttf")
+        std.sys.Fs.write_atomic(path, "")?
+        assert google_path("/app", "Roboto").is_empty()
+        std.sys.Fs.write_atomic(path, "font")?
+        assert google_path("/app", "Roboto") == path
+    }
+}

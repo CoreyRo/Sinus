@@ -1,0 +1,109 @@
+namespace pulse
+
+priv fn minimap_line(y: f32, height: f32, count: u64) -> u64 {
+    if count == 0 || height <= 0.0 { return 0 }
+    let fraction = std.num.clamp(y / height, 0.0, 1.0)
+    std.num.min((fraction * count.to_f32()).to_u64(), count - 1)
+}
+
+// Sample the native scroll after layout, including keyboard focus scrolling and resizing.
+priv fn sync_minimap(mut ed: Studio, p: Preferences, mut runner: ui.app.Runner<PulseWindow, Event>) -> bool {
+    if !ed.open || ed.active >= ed.tabs.len() { return false }
+    let .Some(index) = runner.find_slot(editor_window(p.editor_popout)) else { return false }
+    let .Some(slot) = runner.take_slot(index) else { return false }
+    defer runner.restore_slot(index, move slot)
+    sync_map_scene(mut ed, p, slot.session.scene)
+}
+
+priv fn sync_map_scene(mut ed: Studio, p: Preferences, scene: ui.Scene<Event>) -> bool {
+    let editor = editor_group_scope(p.editor_popout)
+    let peer = split_peer_index(ed)
+    let changed = false
+    for inactive in [false, true] {
+        if inactive && peer.is_none() || !inactive && ed.changes { continue }
+        let b = ed.tabs[if inactive { peer ?? ed.active } else { ed.active }]
+        let (first, end) = split_code_range(ed, b, inactive && ed.active == (peer ?? ed.active))
+        let right = if inactive { !ed.split_right } else { ed.split_right }
+        let parent = if peer.is_some() { editor.child("split").child(split_pane_key(right)) } else { editor }
+        let prefix = if !inactive && ed.preview { "highlight" } else { "source" }
+        let id = parent.child("source-area").child("$prefix-${b.path}-$first")
+        let .Some(rect) = scene.rect_of(id) else { continue }
+        let (_, _, height, _) = code_metrics(p)
+        let offset = std.num.max(0.0, scene.scroll_of(id))
+        let top = std.num.min(end, first + (offset / height).to_u64())
+        let bottom = std.num.min(end, first + std.f32.ceil((offset + rect.h) / height).to_u64())
+        if prefix == "source" && scene.control(parent.child("merge-toolbar").child("open-merge")).is_some() {
+            // Conflict action rows add height without adding source line numbers.
+            top = end
+            bottom = end
+            for line in first..end {
+                let .Some(row) = scene.rect_of(id.child("row-$line")) else { continue }
+                if row.y + row.h <= rect.y { continue }
+                if top == end { top = line; bottom = line }
+                if row.y >= rect.y + rect.h { break }
+                bottom = line + 1
+            }
+        }
+        if inactive {
+            if ed.peer_map_first != top || ed.peer_map_end != bottom { changed = true }
+            ed.peer_map_first = top
+            ed.peer_map_end = bottom
+        } else {
+            if ed.map_first != top || ed.map_end != bottom { changed = true }
+            ed.map_first = top
+            ed.map_end = bottom
+        }
+    }
+    changed
+}
+
+priv fn minimap(pa: Palette, ed: Studio, b: Buffer, mut v: ui.View<Event>, side: Option<bool> = .None) {
+    let inactive = if side is .Some(right) { right != ed.split_right } else { false }
+    let top = if inactive { ed.peer_map_first } else { ed.map_first }
+    let bottom = if inactive { ed.peer_map_end } else { ed.map_end }
+    let count = b.lines.len()
+    if count == 0 { return }
+    let rows = std.num.min(count, 96)
+    let lang = language_for(b.path)
+    let rules = syntax_rules(lang.name, lang.comment)
+    let rail = v.style(ui.Style { bg: .Some(ink(pa.rail)), clip_children: true })
+    let viewport = v.style(ui.Style { bg: .Some(ink(pa.selected)) })
+    v.col("minimap", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fill, style: rail }) { mut v =>
+        for n in 0..rows {
+            let first = n * count / rows
+            let end = (n + 1) * count / rows
+            let line = b.lines[first].value
+            let limit = line.floor_char_boundary(std.num.min(60, line.len()))
+            let state = SyntaxState {}
+            let runs = syntax_scan(line[0..limit], rules, mut state, true)
+            let inside = first < bottom && end > top
+            let band = ui.Box { h: .Fill, justify: .Center, style: if inside { viewport } else { rail } }
+            v.col("band-$n", band) { mut v =>
+                v.canvas("ink", ui.Size { w: 48.0, h: 2.0 }) { mut ctx, _ =>
+                    let x: f32 = 2.0
+                    for run in runs {
+                        let style = ui.canvas.StrokeStyle.plain(ink(syntax_color(pa, run.kind)))
+                        let start = x
+                        for ch in line[run.start..run.end].chars() {
+                            if ch == ' ' || ch == '\t' {
+                                if x > start { ctx.line(ui.canvas.Pt.new(start, 1.0), ui.canvas.Pt.new(x, 1.0), style) }
+                                x += if ch == '\t' { 2.8 } else { 0.7 }
+                                start = x
+                            } else { x += 0.7 }
+                            if x >= 46.0 { break }
+                        }
+                        if x > start { ctx.line(ui.canvas.Pt.new(start, 1.0), ui.canvas.Pt.new(std.num.min(x, 46.0), 1.0), style) }
+                        if x >= 46.0 { break }
+                    }
+                }
+            }
+        }
+    }
+    v.on_input_masked(ui.InputMask.of(.Down), { move event =>
+        match event.kind {
+            .Down { button: .Left, .. } => .Send(split_edit_event(side, .Locate(minimap_line(event.y, event.rect.h, count))))
+            _ => .Pass
+        }
+    })
+    v.describe_click_label("Jump to line in file overview")
+}

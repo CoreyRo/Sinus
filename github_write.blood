@@ -1,0 +1,218 @@
+namespace pulse
+
+pub struct GitHubWriteRequest {
+    action: str = ""
+    kind: str = ""
+    repo: str = ""
+    number: str = ""
+    title: str = ""
+    body: str = ""
+    path: str = ""
+    line: str = ""
+    base: str = ""
+    head: str = ""
+}
+
+priv fn github_repo_name(value: str) -> bool {
+    let parts = value.split("/")
+    if parts.len() != 2 || value.len() > 145 { return false }
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.starts_with("-") { return false }
+        for i in 0..part.len() {
+            let c = part.byte(i)
+            if !(c >= 65 && c <= 90 || c >= 97 && c <= 122 || c >= 48 && c <= 57 || c == 45 || c == 46 || c == 95) { return false }
+        }
+    }
+    true
+}
+
+priv fn github_url_repo(url: str) -> str {
+    if !url.starts_with("https://github.com/") { return "" }
+    let parts = url.split("/")
+    if parts.len() < 5 { return "" }
+    let repo = "${parts[3]}/${parts[4]}"
+    if github_repo_name(repo) { repo } else { "" }
+}
+
+priv fn github_write_error(r: GitHubWriteRequest) -> str {
+    if !github_repo_name(r.repo) { return "Enter the GitHub repository as owner/name." }
+    if r.kind == "run" {
+        if !github_number(r.number) || (r.action != "Rerun" && r.action != "Cancel run") { return "Select a workflow run and action." }
+        return ""
+    }
+    if r.kind != "pr" && r.kind != "issue" { return "Choose an issue or pull request." }
+    if r.action != "Create" {
+        let n = std.num.parse_u64(r.number) ?? 0
+        if n == 0 || r.number != "${n}" { return "Enter a positive issue or pull request number." }
+    }
+    if r.body.len() > 65536 || r.body.contains("\u{0}") { return "Enter a body of up to 64 KiB." }
+    match r.action {
+        "Create" => {
+            if r.title.trim().is_empty() || r.title.len() > 256 || r.title.contains("\n") || r.title.contains("\r") || r.title.contains("\u{0}") { return "Enter a title of up to 256 bytes on one line." }
+            if r.kind == "pr" {
+                for branch in [r.head.clone(), r.base.clone()] {
+                    if branch.len() > 255 || !git_branch_name(branch) { return "Enter the published head branch and destination base branch." }
+                }
+                if r.head == r.base { return "Choose different head and base branches." }
+            }
+        }
+        "Comment" => { if r.body.trim().is_empty() { return "Enter the comment to publish." } }
+        "Merge" | "Inline comment" | "Approve" | "Request changes" | "Review comment" => {
+            if r.kind != "pr" { return "Reviews apply to pull requests." }
+            if !github_oid(r.head) { return "Load the current patch before reviewing or merging." }
+            if r.action == "Inline comment" && (r.path.trim().is_empty() || r.path.contains("\u{0}") || !github_number(r.line)) { return "Enter a changed file path and a positive right-side line number." }
+            if r.action != "Approve" && r.action != "Merge" && r.body.trim().is_empty() { return "Enter your review comments." }
+        }
+        "Close" | "Reopen" => {}
+        _ => { return "Choose a supported GitHub action." }
+    }
+    ""
+}
+
+priv fn github_write_body(action: str) -> bool { action != "Close" && action != "Reopen" && action != "Merge" && action != "Rerun" && action != "Cancel run" }
+
+priv fn github_write_args(r: GitHubWriteRequest) -> Vec<str> {
+    if !github_write_error(r).is_empty() { return [] }
+    if r.kind == "run" {
+        return ["run", if r.action == "Rerun" { "rerun" } else { "cancel" }, r.number.clone(), "--repo", "github.com/${r.repo}"]
+    }
+    if r.action == "Merge" {
+        return ["pr", "merge", r.number.clone(), "--repo", "github.com/${r.repo}", "--merge", "--match-head-commit", r.head.clone()]
+    }
+    if github_review_action(r.action) {
+        let endpoint = if r.action == "Inline comment" { "comments" } else { "reviews" }
+        return ["api", "--hostname", "github.com", "--method", "POST", "repos/${r.repo}/pulls/${r.number}/${endpoint}", "--input", "-"]
+    }
+    let command = match r.action {
+        "Create" => "create", "Close" => "close", "Reopen" => "reopen", "Comment" => "comment", _ => "review",
+    }
+    let args = [r.kind.clone(), command.clone()]
+    if command != "create" { args.push(r.number.clone()) }
+    args.push("--repo")
+    args.push("github.com/${r.repo}")
+    if command == "create" {
+        args.push("--title")
+        args.push(r.title.clone())
+        if r.kind == "pr" {
+            args.push("--head")
+            args.push(r.head.clone())
+            args.push("--base")
+            args.push(r.base.clone())
+        }
+    }
+
+    if github_write_body(r.action) { args.push("--body-file"); args.push("-") }
+    args
+}
+
+priv fn github_review_action(action: str) -> bool {
+    action == "Inline comment" || action == "Approve" || action == "Request changes" || action == "Review comment"
+}
+
+priv fn github_write_input(r: GitHubWriteRequest) -> str {
+    if !github_review_action(r.action) { return r.body.clone() }
+    if r.action == "Inline comment" {
+        return "{\"commit_id\":${std.json.encode(r.head)},\"body\":${std.json.encode(r.body)},\"path\":${std.json.encode(r.path)},\"line\":${r.line},\"side\":\"RIGHT\"}"
+    }
+    let event = match r.action { "Approve" => "APPROVE", "Request changes" => "REQUEST_CHANGES", _ => "COMMENT" }
+    "{\"commit_id\":${std.json.encode(r.head)},\"body\":${std.json.encode(r.body)},\"event\":${std.json.encode(event)}}"
+}
+
+priv fn github_write_target(r: GitHubWriteRequest) -> str {
+    let kind = match r.kind { "issue" => "issue", "run" => "workflow run", _ => "pull request" }
+    if r.action == "Create" { "Create ${kind} in github.com/${r.repo}" }
+    else { "${r.action} · github.com/${r.repo} · ${kind} #${r.number}" }
+}
+
+priv fn github_run_actions(status: str) -> Vec<str> {
+    match status {
+        "completed" => ["Rerun"]
+        "queued" | "in_progress" | "waiting" | "pending" | "requested" => ["Cancel run"]
+        _ => []
+    }
+}
+
+priv fn github_write_outcome(exit: std.sys.Exit, r: GitHubWriteRequest) -> str {
+    if exit == (std.sys.Exit.Code { code: 0 }) {
+        if r.kind == "run" { return "Requested: ${github_write_target(r)}. Refresh Actions to check the run status." }
+        if r.action == "Merge" { return "Requested: ${github_write_target(r)}. Refresh the pull request to check its merge or queue status." }
+        return "Completed: ${github_write_target(r)}. Refresh to see the update."
+    }
+    if exit == (std.sys.Exit.Code { code: 4 }) { return "GitHub authentication required. Run gh auth login in a terminal." }
+    if r.action == "Merge" || github_review_action(r.action) { return "GitHub did not confirm the change. Refresh the pull request and review its current patch and merge rules before trying again." }
+    if r.kind == "pr" && r.action == "Create" { return "GitHub did not confirm creation. Check that both branches are published, the head has new commits, and a pull request does not already exist." }
+    "GitHub CLI did not confirm the change. Check the destination, permissions and item state before retrying."
+}
+
+priv fn github_auth_error(exit: std.sys.Exit, detail: str) -> bool {
+    exit == (std.sys.Exit.Code { code: 4 }) || detail.contains("HTTP 401") || detail.contains("gh auth login") || detail.contains("Bad credentials")
+}
+
+priv fn github_preflight(cmd: std.sys.Command, r: GitHubWriteRequest) -> str needs { std.sys.Process } {
+    let review = github_review_action(r.action) || r.action == "Merge"
+    if r.kind != "run" && !review && (r.action != "Create" || r.kind != "pr") { return "" }
+    let probe = cmd.clone()
+    if r.kind == "run" {
+        probe.args = ["run", "view", r.number.clone(), "--repo", "github.com/${r.repo}", "--json", "status", "--jq", ".status"]
+    } else if review {
+        probe.args = ["pr", "view", r.number.clone(), "--repo", "github.com/${r.repo}", "--json", "headRefOid", "--jq", ".headRefOid"]
+    } else {
+        let refs = "${theme_path_segment(r.base)}...${theme_path_segment(r.head)}"
+        probe.args = ["api", "--hostname", "github.com", "repos/${r.repo}/compare/${refs}", "--jq", ".status"]
+    }
+    let .Ok(out) = try std.sys.run_bytes(probe, 8192) else { return "Could not verify the GitHub destination. Refresh before trying again." }
+    if out.timed_out { return "GitHub timed out while checking the destination. Refresh and try again." }
+    if out.status != (std.sys.Exit.Code { code: 0 }) {
+        let detail = std.text.from_utf8_slice(out.stderr.view_of()) ?? ""
+        if github_auth_error(out.status, detail) { return github_write_outcome(.Code { code: 4 }, r) }
+        if r.kind == "run" { return "Could not verify the workflow run. Refresh Actions and check your read access." }
+        if review { return "Could not verify the current pull request head. Refresh the pull request and check your access." }
+        return "Could not compare the published branches. Check the repository, head and base branch names, and your read access."
+    }
+    if out.truncated { return "GitHub returned an unreadable destination check. Refresh before trying again." }
+    let value = (std.text.from_utf8_slice(out.stdout.view_of()) ?? "").trim()
+    if r.kind == "run" {
+        if !github_run_actions(value).contains(r.action) { return "The workflow run no longer supports this action. Refresh Actions to see its current status." }
+    } else if review {
+        if value != r.head { return "The pull request head changed or could not be verified. Refresh and review the new patch before sending." }
+    } else if value != "ahead" && value != "diverged" {
+        return "GitHub found no verified commits to propose. Check the published head and base branches."
+    }
+    ""
+}
+
+priv fn github_write_run(gh: str, root: str, r: GitHubWriteRequest, env: Vec<str>) -> str needs { std.sys.Process, std.sys.Fs } {
+    let args = github_write_args(r)
+    if args.is_empty() { return github_write_error(r) }
+    if !git_tool_path(gh) || !terminal_directory(root) || terminal_program([gh.clone()]).is_empty() { return "Check the project folder and GitHub CLI installation." }
+    let cmd = std.sys.command(gh)
+    cmd.cwd = root.clone()
+    cmd.args = move args
+    cmd.env = .Some(env.clone())
+    cmd.timeout_ns = 30000000000
+    let check = github_preflight(cmd, r)
+    if !check.is_empty() { return check }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Null, stderr: .Capture, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return "Could not start GitHub CLI." }
+    let input = github_write_input(r)
+    if github_write_body(r.action) && !input.is_empty() {
+        if (try child.write_all(input)).is_err() {
+            child.abort()
+            return "GitHub CLI did not receive the complete body. Check GitHub before retrying."
+        }
+    }
+    child.close_stdin()
+    let diagnostics = std.bytes.Bytes.new()
+    loop {
+        let .Ok(count) = try child.read_stderr_within(mut diagnostics, cmd.timeout_ns) else { child.abort(); return "GitHub did not confirm the result. Check the item before retrying." }
+        if diagnostics.len() > 32768 { child.abort(); return "GitHub produced excessive diagnostics. Check the item before retrying." }
+        if count == 0 { break }
+    }
+    let .Ok(exit) = try child.wait() else { return "GitHub did not confirm the result in time. Check GitHub before retrying." }
+    if exit != (std.sys.Exit.Code { code: 0 }) {
+        let detail = diagnostics.to_str() ?? ""
+        if github_auth_error(exit, detail) { return github_write_outcome(.Code { code: 4 }, r) }
+        if r.kind == "run" && (detail.contains("HTTP 403") || detail.contains("Resource not accessible")) { return "GitHub denied the workflow request. Check your Actions write permission and repository policy." }
+    }
+    github_write_outcome(exit, r)
+}

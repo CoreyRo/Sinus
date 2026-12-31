@@ -1,0 +1,160 @@
+namespace pulse
+
+priv struct ResourceStep {
+    op: SemanticResource, backup: str, withdrawn: str
+    staged: bool = false, published: bool = false
+    item: Option<std.sys.Stat> = .None
+}
+
+priv fn resource_link(from: str, to: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.link_os(std.path.OsPath.from_str(from), std.path.OsPath.from_str(to))).is_ok()
+}
+
+// A hard link publishes a staged inode only into an absent name. Originals
+// stay in the private staging directory until the whole batch commits.
+priv fn resource_step(root: str, mut step: ResourceStep) -> str needs { std.sys.Fs } {
+    let op = step.op
+    if op.source.is_empty() {
+        let .Ok(fd) = try std.sys.Fs.open(step.backup, .CreateNew) else { return "Cannot stage a new file." }
+        let _ = try std.sys.Fs.close(move fd)
+    } else {
+        if !project_allowed(root, op.source, false) || !resource_identity(resource_parent(op.source), op.source_dir, false) ||
+            !resource_identity(op.source, op.original, true) { return "Source changed before staging: ${op.source}" }
+        if !(try std.sys.Fs.rename(op.source, step.backup)).is_ok() { return "Cannot stage ${op.source}." }
+    }
+    step.staged = true
+    let .Ok(item) = try std.sys.Fs.lstat(step.backup) else { return "Cannot identify staged entry." }
+    step.item = .Some(item)
+    if !op.source.is_empty() && !resource_identity(step.backup, op.original, true) { return "Source changed during staging." }
+    if op.destination.is_empty() { return "" }
+    if !project_allowed(root, resource_parent(op.destination), true) ||
+        !resource_identity(resource_parent(op.destination), op.destination_dir, false) ||
+        !resource_link(step.backup, op.destination) { return "Could not publish ${op.destination} without replacing an existing file." }
+    step.published = true
+    ""
+}
+
+priv fn resource_rollback(root: str, mut step: ResourceStep) -> bool needs { std.sys.Fs } {
+    if !step.staged { return true }
+    let op = step.op
+    if step.published {
+        if !project_allowed(root, op.destination, false) || !resource_identity(resource_parent(op.destination), op.destination_dir, false) ||
+            !resource_identity(op.destination, step.item, false) || !resource_absent(step.withdrawn) { return false }
+        if !(try std.sys.Fs.rename(op.destination, step.withdrawn)).is_ok() { return false }
+        if !resource_identity(step.withdrawn, step.item, false) {
+            if resource_link(step.withdrawn, op.destination) { let _ = try std.sys.Fs.remove(step.withdrawn) }
+            return false
+        }
+        step.published = false
+        if !(try std.sys.Fs.remove(step.withdrawn)).is_ok() { return false }
+    }
+    if !op.source.is_empty() {
+        if !project_allowed(root, resource_parent(op.source), true) ||
+            !resource_identity(resource_parent(op.source), op.source_dir, false) || !resource_link(step.backup, op.source) { return false }
+    }
+    if !(try std.sys.Fs.remove(step.backup)).is_ok() { return false }
+    step.staged = false
+    true
+}
+
+priv fn resource_apply(ed: Studio, ops: Vec<SemanticResource>, mut committed: bool) -> str needs { std.sys.Fs } {
+    committed = false
+    if ops.is_empty() || ops.len() > 64 { return "No approved file operation batch." }
+    for op in ops {
+        let issue = resource_check(ed, op)
+        if !issue.is_empty() { return issue }
+    }
+    let (pid, serial) = std.sys.Fs.temp_seed("sinus-resource")
+    let dir = std.path.join(ed.root, ".sinus-resource-$pid-$serial")
+    if !(try std.sys.Fs.create_dir_mode_os(std.path.OsPath.from_str(dir), 448u32)).is_ok() { return "Cannot reserve a private rollback directory." }
+    // Verify no-replace publication on this volume before taking any originals.
+    // Sandboxed Windows hosts and some filesystems deny hard links.
+    let probe = std.path.join(dir, "probe")
+    let linked = std.path.join(dir, "probe-link")
+    let .Ok(fd) = try std.sys.Fs.open(probe, .CreateNew) else {
+        let _ = try std.sys.Fs.remove(dir)
+        return "Cannot verify this filesystem for file operations."
+    }
+    let _ = try std.sys.Fs.close(move fd)
+    let enabled = resource_link(probe, linked)
+    if enabled { let _ = try std.sys.Fs.remove(linked) }
+    let _ = try std.sys.Fs.remove(probe)
+    if !enabled {
+        let _ = try std.sys.Fs.remove(dir)
+        return "The filesystem denied non-overwriting publication. No files were changed."
+    }
+    let ignore = std.path.join(dir, ".gitignore")
+    if !(try std.sys.Fs.write_atomic(ignore, "*\n")).is_ok() {
+        let _ = try std.sys.Fs.remove(dir)
+        return "Cannot protect the recovery directory from routine Git staging."
+    }
+    let journal = std.path.join(dir, "operations.json")
+    let marker = std.path.join(dir, "committed")
+    let records: Vec<ResourceRecord> = []
+    let steps: Vec<ResourceStep> = []
+    for i in 0..ops.len() {
+        let op = ops[i]
+        records.push(resource_record(op))
+        steps.push(ResourceStep { op: op.clone(), backup: std.path.join(dir, "$i"), withdrawn: std.path.join(dir, "$i.withdrawn") })
+    }
+    if !(try std.sys.Fs.write_atomic(journal, std.json.encode(records))).is_ok() {
+        let _ = try std.sys.Fs.remove(ignore)
+        let _ = try std.sys.Fs.remove(dir)
+        return "Cannot write the recovery record."
+    }
+    let issue = ""
+    for i in 0..steps.len() {
+        issue = resource_step(ed.root, mut steps[i])
+        if !issue.is_empty() { break }
+    }
+    if issue.is_empty() {
+        for step in steps {
+            if !resource_identity(step.backup, step.item, true) ||
+                (step.published && (!project_allowed(ed.root, step.op.destination, false) ||
+                    !resource_identity(resource_parent(step.op.destination), step.op.destination_dir, false) ||
+                    !resource_identity(step.op.destination, step.item, true))) {
+                issue = "A staged file changed before the batch committed."
+                break
+            }
+        }
+    }
+    if issue.is_empty() && !(try std.sys.Fs.write_atomic(marker, "committed\n")).is_ok() {
+        issue = "Could not record the commit. Rolling back."
+    }
+    committed = issue.is_empty()
+    let clean = true
+    if issue.is_empty() {
+        for step in steps {
+            if !(try std.sys.Fs.remove(step.backup)).is_ok() { clean = false }
+        }
+    } else {
+        for i in 0..steps.len() {
+            let index = steps.len() - 1 - i
+            if !resource_rollback(ed.root, mut steps[index]) { clean = false }
+        }
+    }
+    if clean {
+        if !(try std.sys.Fs.remove(journal)).is_ok() { clean = false }
+        if clean && issue.is_empty() && !(try std.sys.Fs.remove(marker)).is_ok() { clean = false }
+        if clean && (!(try std.sys.Fs.remove(ignore)).is_ok() || !(try std.sys.Fs.remove(dir)).is_ok()) { clean = false }
+    }
+    if !clean { return "$issue Recovery files retained at $dir." }
+    if issue.is_empty() { "" } else { "$issue File operations rolled back." }
+}
+
+priv fn resource_approve(mut s: State) needs { std.sys.Fs } {
+    if s.panel != "Refactor" || s.refactor.resources.is_empty() { return }
+    let staged = s.studio.clone()
+    let issue = if s.refactor.plan_root != s.studio.root { "The project changed. Request a new preview." }
+        else if !s.refactor.plan.is_empty() { semantic_apply(mut staged, s.refactor.plan) }
+        else { "" }
+    let committed = false
+    if issue.is_empty() { issue = resource_apply(s.studio, s.refactor.resources, mut committed) }
+    let mixed = !s.refactor.plan.is_empty()
+    if committed && mixed { s.studio = move staged }
+    rename_clear(mut s.refactor)
+    if committed { s.refactor.undo.clear() }
+    s.studio.files = project_list(s.studio.root, s.studio.folder)
+    s.refactor.message = if !issue.is_empty() { issue.clone() } else if mixed { "Applied file operations and staged approved text edits in editor tabs." } else { "Applied approved file operations." }
+}
+

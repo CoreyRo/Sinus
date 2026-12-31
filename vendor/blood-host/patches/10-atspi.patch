@@ -1,0 +1,514 @@
+--- a/linux/a11y_linux.c
++++ b/linux/a11y_linux.c
+@@ -1,268 +1,53 @@
+-// Optional AT-SPI D-Bus accessibility adapter for Linux (pkg/ui/linux/a11y_linux.c).
+-// Active only when Wayland/XCB shell headers and <dbus/dbus.h> are installed (UI_LINUX_HAS_ATSPI == 1);
+-// UI_CAP_A11Y stays gated off in shell_linux.c until full org.a11y.Bus object registration and
+-// siiva{sv} signal payloads are wired.
++/* Optional AT-SPI host companion. A headless installation needs no ATK libraries.
++ * Resolve from the executable's own bundle, never from the project directory. */
+ #define _POSIX_C_SOURCE 200809L
+ #include "ui_linux.h"
+-#include <errno.h>
++#include <dlfcn.h>
++#include <pthread.h>
++#include <stdlib.h>
+ 
+-#if UI_LINUX_HAS_ATSPI
+-UI_LINUX_DEP_LIB("dbus-1");
+-#include <dbus/dbus.h>
+-#include "../ui_ime.h"
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-
+-typedef struct UiLinuxA11yEntry {
+-    UiA11yNode node;
+-    char      *label;
+-    char      *value;
+-} UiLinuxA11yEntry;
+-
+-struct UiLinuxA11y {
+-    DBusConnection   *bus;
+-    UiLinuxA11yEntry *entries;
+-    uint32_t          len;
+-    uint32_t          cap;
+-    uint64_t          focus_id;
+-    char              title[256];
+-};
+-
+-static char *dup_utf8_slice(const uint8_t *bytes, uint64_t total, uint32_t at, uint32_t len) {
+-    if (!bytes || len == 0u) return NULL;
+-    uint64_t start = (uint64_t)at;
+-    uint64_t span = (uint64_t)len;
+-    if (start > total || span > total - start || span >= (uint64_t)SIZE_MAX) return NULL;
+-    const uint8_t *p = bytes + start;
+-    const uint8_t *nul = memchr(p, 0, (size_t)span);
+-    size_t raw = nul ? (size_t)(nul - p) : (size_t)span;
+-    size_t valid = ui_utf8_clamp(p, raw, raw);
+-    if (valid == 0u) return NULL;
+-    char *out = malloc(valid + 1u);
+-    if (!out) return NULL;
+-    memcpy(out, p, valid);
+-    out[valid] = '\0';
+-    return out;
++typedef bool (*Press)(void *, uint64_t);
++typedef struct {
++    UiLinuxA11y *(*open)(const char *, Press, void *);
++    bool (*update)(UiLinuxA11y *, const UiA11yNode *, uint64_t, const uint64_t *, uint64_t,
++                   const uint8_t *, uint64_t, uint64_t, bool);
++    bool (*announce)(UiLinuxA11y *, const uint8_t *, uint64_t, bool);
++    void (*close)(UiLinuxA11y *);
++    void (*pump)(void);
++} BridgeApi;
++static BridgeApi bridge;
++static pthread_once_t once = PTHREAD_ONCE_INIT;
++static void load_bridge(void) {
++    void *module = dlopen("$ORIGIN/lib/libsinus-atspi.so", RTLD_LOCAL | RTLD_NOW);
++    if (!module) return;
++    BridgeApi api = {
++        .open = dlsym(module, "sinus_atspi_open"),
++        .update = dlsym(module, "sinus_atspi_update"),
++        .announce = dlsym(module, "sinus_atspi_announce"),
++        .close = dlsym(module, "sinus_atspi_close"),
++        .pump = dlsym(module, "sinus_atspi_pump")
++    };
++    if (!api.open || !api.update || !api.announce || !api.close || !api.pump) {
++        dlclose(module);
++        return;
++    }
++    bridge = api;
+ }
+-
+-static const char *atspi_role_name(uint8_t role) {
+-    switch (role) {
+-        case UI_A11Y_ROLE_GROUP:       return "panel";
+-        case UI_A11Y_ROLE_GRID:        return "table";
+-        case UI_A11Y_ROLE_SCROLL_VIEW: return "scroll pane";
+-        case UI_A11Y_ROLE_LIST:        return "list";
+-        case UI_A11Y_ROLE_LIST_ITEM:   return "list item";
+-        case UI_A11Y_ROLE_HEADING:     return "heading";
+-        case UI_A11Y_ROLE_LABEL:       return "label";
+-        case UI_A11Y_ROLE_BUTTON:      return "push button";
+-        case UI_A11Y_ROLE_TEXT_FIELD:  return "entry";
+-        case UI_A11Y_ROLE_SWITCH:      return "check box";
+-        case UI_A11Y_ROLE_DIALOG:      return "dialog";
+-        case UI_A11Y_ROLE_EMBED:       return "embedded";
+-        default:                       return "panel";
+-    }
++bool ui_linux_a11y_available(void) {
++    if (!getenv("DBUS_SESSION_BUS_ADDRESS") && !getenv("AT_SPI_BUS_ADDRESS")) return false;
++    pthread_once(&once, load_bridge);
++    return bridge.open != NULL;
+ }
+-
+-static int32_t find_entry(const UiLinuxA11y *a, uint64_t id) {
+-    for (uint32_t i = 0; i < a->len; i++) {
+-        if (a->entries[i].node.id == id) return (int32_t)i;
+-    }
+-    return -1;
++UiLinuxA11y *ui_linux_a11y_create(const char *title, Press press, void *ctx) {
++    return ui_linux_a11y_available() ? bridge.open(title, press, ctx) : NULL;
+ }
+-
+-static bool emit_atspi_signal(DBusConnection *bus, const char *path, const char *member,
+-                              const char *detail, dbus_int32_t d1, dbus_int32_t d2) {
+-    if (!bus) return false;
+-    const char *det = detail ? detail : "";
+-    size_t dlen = strlen(det);
+-    // Belt-and-suspenders RFC-3629 guard so invalid UTF-8 can never trigger libdbus abort().
+-    if (ui_utf8_clamp((const uint8_t *)det, dlen, dlen) != dlen) return false;
+-    DBusMessage *msg = dbus_message_new_signal(path, "org.a11y.atspi.Event.Object", member);
+-    if (!msg) return false;
+-    bool ok = dbus_message_append_args(msg,
+-        DBUS_TYPE_STRING, &det,
+-        DBUS_TYPE_INT32, &d1,
+-        DBUS_TYPE_INT32, &d2,
+-        DBUS_TYPE_INVALID) != FALSE;
+-    if (ok) ok = dbus_connection_send(bus, msg, NULL) != FALSE;
+-    dbus_message_unref(msg);
+-    return ok;
++void ui_linux_a11y_pump(void) { if (bridge.pump) bridge.pump(); }
++bool ui_linux_a11y_update(UiLinuxA11y *a, const UiA11yNode *nodes, uint64_t count,
++        const uint64_t *removed, uint64_t removals, const uint8_t *text, uint64_t len,
++        uint64_t focus, bool changed) {
++    return a && bridge.update(a,nodes,count,removed,removals,text,len,focus,changed);
+ }
+-
+-static void format_node_path(char *buf, size_t cap, uint64_t id) {
+-    snprintf(buf, cap, "/org/a11y/atspi/accessible/%llu", (unsigned long long)id);
++bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t len, bool polite) {
++    return a && bridge.announce(a,text,len,polite);
+ }
+-
+-UiLinuxA11y *ui_linux_a11y_create(const char *title) {
+-    UiLinuxA11y *a = calloc(1, sizeof(UiLinuxA11y));
+-    if (!a) return NULL;
+-    if (title && title[0]) {
+-        snprintf(a->title, sizeof(a->title), "%s", title);
+-    } else {
+-        snprintf(a->title, sizeof(a->title), "blood-ui");
+-    }
+-    DBusError err;
+-    dbus_error_init(&err);
+-    DBusConnection *conn = dbus_bus_get(DBUS_BUS_SESSION, &err);
+-    if (dbus_error_is_set(&err)) {
+-        dbus_error_free(&err);
+-        if (conn) {
+-            dbus_connection_unref(conn);
+-            conn = NULL;
+-        }
+-    }
+-    if (!conn) {
+-        free(a);
+-        errno = ENOSYS;
+-        return NULL;
+-    }
+-    dbus_connection_set_exit_on_disconnect(conn, FALSE);
+-    a->bus = conn;
+-    return a;
+-}
+-
+-bool ui_linux_a11y_update(
+-    UiLinuxA11y *a,
+-    const UiA11yNode *nodes, uint64_t node_count,
+-    const uint64_t *removed, uint64_t removed_count,
+-    const uint8_t *text_bytes, uint64_t text_len,
+-    uint64_t focus_id, bool focus_changed
+-) {
+-    if (!a || !a->bus) { errno = ENOSYS; return false; }
+-    if (node_count > 0 && !nodes) return false;
+-    if (removed_count > 0 && !removed) return false;
+-    char path[96];
+-    for (uint64_t i = 0; i < removed_count; i++) {
+-        int32_t ix = find_entry(a, removed[i]);
+-        if (ix >= 0) {
+-            uint32_t u = (uint32_t)ix;
+-            format_node_path(path, sizeof(path), a->entries[u].node.parent);
+-            free(a->entries[u].label);
+-            free(a->entries[u].value);
+-            a->entries[u] = a->entries[a->len - 1u];
+-            a->len--;
+-            (void)emit_atspi_signal(a->bus, path, "ChildrenChanged", "remove", (dbus_int32_t)u, 0);
+-        }
+-        if (a->focus_id == removed[i]) a->focus_id = 0uLL;
+-    }
+-    for (uint64_t i = 0; i < node_count; i++) {
+-        const UiA11yNode *n = &nodes[i];
+-        if (n->id == 0uLL) continue;
+-        int32_t ix = find_entry(a, n->id);
+-        bool added = false;
+-        if (ix < 0) {
+-            if (a->len == a->cap) {
+-                if (a->cap > (uint32_t)INT32_MAX / 2u) return false;
+-                uint32_t next_cap = a->cap ? a->cap * 2u : 32u;
+-                UiLinuxA11yEntry *grown = realloc(a->entries, (size_t)next_cap * sizeof(UiLinuxA11yEntry));
+-                if (!grown) return false;
+-                a->entries = grown;
+-                a->cap = next_cap;
+-            }
+-            ix = (int32_t)a->len++;
+-            a->entries[ix] = (UiLinuxA11yEntry){ 0 };
+-            added = true;
+-        }
+-        UiLinuxA11yEntry *e = &a->entries[ix];
+-        // A switch reports AT-SPI's check box role; its checked state rides the existing
+-        // StateChanged signal (the same path as focus) because this adapter has no action path.
+-        bool was_checked = !added && (e->node.flags & UI_A11Y_FLAG_CHECKED) != 0u;
+-        bool was_mixed = !added && !was_checked && e->value && strcmp(e->value, "mixed") == 0;
+-        bool is_checked = (n->flags & UI_A11Y_FLAG_CHECKED) != 0u;
+-        free(e->label);
+-        free(e->value);
+-        e->node = *n;
+-        e->label = dup_utf8_slice(text_bytes, text_len, n->label_at, n->label_len);
+-        e->value = dup_utf8_slice(text_bytes, text_len, n->value_at, n->value_len);
+-        bool is_mixed = !is_checked && e->value && strcmp(e->value, "mixed") == 0;
+-        if (added) {
+-            format_node_path(path, sizeof(path), n->parent);
+-            (void)emit_atspi_signal(a->bus, path, "ChildrenChanged", "add", (dbus_int32_t)ix, 0);
+-        } else {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "PropertyChange", atspi_role_name(n->role), 0, 0);
+-        }
+-        if (n->role == UI_A11Y_ROLE_SWITCH && (added || was_checked != is_checked)) {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "checked", is_checked ? 1 : 0, 0);
+-        }
+-        if (n->role == UI_A11Y_ROLE_SWITCH && (added ? is_mixed : was_mixed != is_mixed)) {
+-            format_node_path(path, sizeof(path), n->id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "indeterminate", is_mixed ? 1 : 0, 0);
+-        }
+-    }
+-    if (focus_changed && a->focus_id != focus_id) {
+-        if (a->focus_id != 0uLL) {
+-            format_node_path(path, sizeof(path), a->focus_id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "focused", 0, 0);
+-        }
+-        a->focus_id = focus_id;
+-        if (focus_id != 0uLL) {
+-            format_node_path(path, sizeof(path), focus_id);
+-            (void)emit_atspi_signal(a->bus, path, "StateChanged", "focused", 1, 0);
+-        }
+-    }
+-    dbus_connection_flush(a->bus);
+-    return true;
+-}
+-
+-bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
+-    if (!a || !a->bus || !text || text_len == 0u) {
+-        if (!a || !a->bus) errno = ENOSYS;
+-        return false;
+-    }
+-    size_t max_len = text_len > 4096uLL ? 4096u : (size_t)text_len;
+-    const uint8_t *nul = memchr(text, 0, max_len);
+-    if (nul) max_len = (size_t)(nul - text);
+-    size_t clamped = ui_utf8_clamp(text, max_len, max_len);
+-    if (clamped == 0u) return false;
+-    char *msg = dup_utf8_slice(text, (uint64_t)clamped, 0u, (uint32_t)clamped);
+-    if (!msg) return false;
+-    bool sent = emit_atspi_signal(a->bus, "/org/a11y/atspi/accessible/root", "Announcement", msg, polite ? 1 : 2, 0);
+-    if (sent) dbus_connection_flush(a->bus);
+-    free(msg);
+-    return sent;
+-}
+-
+-void ui_linux_a11y_destroy(UiLinuxA11y *a) {
+-    if (!a) return;
+-    for (uint32_t i = 0; i < a->len; i++) {
+-        free(a->entries[i].label);
+-        free(a->entries[i].value);
+-    }
+-    free(a->entries);
+-    if (a->bus) dbus_connection_unref(a->bus);
+-    free(a);
+-}
+-
+-#else
+-UiLinuxA11y *ui_linux_a11y_create(const char *title) {
+-    (void)title;
+-    errno = ENOSYS;
+-    return NULL;
+-}
+-
+-bool ui_linux_a11y_update(
+-    UiLinuxA11y *a,
+-    const UiA11yNode *nodes, uint64_t node_count,
+-    const uint64_t *removed, uint64_t removed_count,
+-    const uint8_t *text_bytes, uint64_t text_len,
+-    uint64_t focus_id, bool focus_changed
+-) {
+-    (void)a; (void)nodes; (void)node_count; (void)removed; (void)removed_count;
+-    (void)text_bytes; (void)text_len; (void)focus_id; (void)focus_changed;
+-    errno = ENOSYS;
+-    return false;
+-}
+-
+-bool ui_linux_a11y_announce(UiLinuxA11y *a, const uint8_t *text, uint64_t text_len, bool polite) {
+-    (void)a; (void)text; (void)text_len; (void)polite;
+-    errno = ENOSYS;
+-    return false;
+-}
+-
+-void ui_linux_a11y_destroy(UiLinuxA11y *a) {
+-    (void)a;
+-}
+-#endif
++void ui_linux_a11y_destroy(UiLinuxA11y *a) { if (a) bridge.close(a); }
+--- a/linux/shell_linux.c
++++ b/linux/shell_linux.c
+@@ -16,7 +16,7 @@
+ UI_LINUX_DEP_LIB("xcb-randr");
+ #endif
+ #ifndef UI_LINUX_A11Y_ENABLED
+-#define UI_LINUX_A11Y_ENABLED 0
++#define UI_LINUX_A11Y_ENABLED 1
+ #endif
+ #include "../ui_clips.h"
+ #include "../ui_host_table.h"
+@@ -67,7 +67,7 @@
+ static uint64_t g_linux_slot_handle[UI_MAX_WINDOWS];
+ static LinuxShell *g_linux_shell_at[UI_MAX_WINDOWS];
+ static bool g_linux_resize_synthetic[UI_MAX_WINDOWS];
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+ static pthread_mutex_t g_linux_a11y_mu = PTHREAD_MUTEX_INITIALIZER;
+ #endif
+ 
+@@ -1447,6 +1447,16 @@
+ uint64_t blood_linux_poll(uint64_t host, uint64_t wait_ms, HostEvent *ev_buf, uint64_t ev_cap) {
+     BORROW_SHELL(s, host);
+     if (!s || !ev_buf || ev_cap == 0) return 0;
++#if UI_LINUX_A11Y_ENABLED
++    if (s->kind != UI_SURFACE_HEADLESS) {
++        pthread_mutex_lock(&g_linux_a11y_mu);
++        if (s->a11y) {
++            ui_linux_a11y_pump();
++            if (wait_ms > 50) wait_ms = 50;
++        }
++        pthread_mutex_unlock(&g_linux_a11y_mu);
++    }
++#endif
+     if (s->kind == UI_SURFACE_HEADLESS) {
+         pthread_mutex_lock(&s->mu);
+         bool custom = s->custom_headless;
+@@ -2126,7 +2136,7 @@
+         }
+     }
+     // The renderer goes first: its swapchain presents to the surface torn down below.
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     pthread_mutex_lock(&g_linux_a11y_mu);
+     ui_linux_a11y_destroy(s->a11y);
+     s->a11y = NULL;
+@@ -2206,10 +2216,8 @@
+     const char *wl = getenv("WAYLAND_DISPLAY");
+     const char *x = getenv("DISPLAY");
+     if (x && *x && !(wl && *wl)) caps |= UI_CAP_PANEL_ORIGIN;
+-    // UI_CAP_A11Y stays gated off until a real org.a11y.Bus AT-SPI2 adapter with object
+-    // registration and siiva{sv} signals is wired (UI_LINUX_A11Y_ENABLED == 0).
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
+-    caps |= UI_CAP_A11Y;
++#if UI_LINUX_A11Y_ENABLED
++    if (ui_linux_a11y_available()) caps |= UI_CAP_A11Y;
+ #endif
+ #if UI_LINUX_HAS_TEXT_INPUT
+     caps |= UI_CAP_IME;
+@@ -2246,7 +2254,7 @@
+         if (!s->xcb || !s->xwin) return 0uLL;
+         if (xcb_connection_has_error(s->xcb)) { shell_die(s); return 0uLL; }
+     }
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     UiLinuxA11y *old_a11y = NULL;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+ #endif
+@@ -2255,7 +2263,7 @@
+         ui_shell_core_is_closing(&s->core) ||
+         linux_live_is_active(host, s)) {
+         pthread_mutex_unlock(&s->mu);
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+         pthread_mutex_unlock(&g_linux_a11y_mu);
+ #endif
+         return 0uLL;
+@@ -2263,7 +2271,7 @@
+     bool focused = s->kind == UI_SURFACE_HEADLESS ? true : s->focused;
+     s->fd_next = 0;
+     s->fd_first = false;
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     old_a11y = s->a11y;
+     s->a11y = NULL;
+ #endif
+@@ -2318,9 +2326,12 @@
+         .t_ns = ts,
+     });
+     pthread_mutex_unlock(&s->mu);
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+-    if (old_a11y) ui_linux_a11y_destroy(old_a11y);
++    /* Disposal also touches the shared toolkit application tree. */
++    pthread_mutex_lock(&g_linux_a11y_mu);
++    ui_linux_a11y_destroy(old_a11y);
++    pthread_mutex_unlock(&g_linux_a11y_mu);
+ #endif
+ #if UI_LINUX_HAS_TEXT_INPUT
+     if (s->kind == UI_SURFACE_WAYLAND) (void)wayland_sync_ime_cursor(s, (UiImeCursor){ 0 });
+@@ -2622,6 +2633,19 @@
+ uint64_t blood_ui_shader_reload_status(uint64_t host, uint8_t *msg_out, uint64_t msg_cap) {
+     (void)host; (void)msg_out; (void)msg_cap; return 0u;
+ }
++#if UI_LINUX_A11Y_ENABLED
++static bool linux_accessible_press(void *ctx, uint64_t node) {
++    LinuxShell *s = ctx;
++    HostEvent event = { .kind = UI_EV_A11Y_ACTION, .mods = UI_A11Y_ACT_PRESS,
++        .a = (int32_t)(uint32_t)node, .b = (int32_t)(uint32_t)(node >> 32), .t_ns = mono_ns() };
++    pthread_mutex_lock(&s->mu);
++    bool ok = !s->dead && !ui_shell_core_is_closing(&s->core) && push_locked(s,event);
++    pthread_mutex_unlock(&s->mu);
++    if (ok) signal_wake(s);
++    return ok;
++}
++#endif
++
+ uint64_t blood_ui_a11y_update(
+     uint64_t host,
+     const UiA11yNode *nodes, uint64_t node_count,
+@@ -2629,11 +2653,11 @@
+     const uint8_t *text_bytes, uint64_t text_len,
+     uint64_t focus_id, uint64_t focus_changed
+ ) {
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     BORROW_SHELL(s, host);
+     if (!s || s->dead) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
++    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title, linux_accessible_press, s);
+     uint64_t ok = 0u;
+     if (s->a11y) {
+         ok = ui_linux_a11y_update(
+@@ -2644,7 +2668,7 @@
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+     return ok;
+ #endif
+-#if !(UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED)
++#if !(UI_LINUX_A11Y_ENABLED)
+     (void)host; (void)nodes; (void)node_count; (void)removed; (void)removed_count;
+     (void)text_bytes; (void)text_len; (void)focus_id; (void)focus_changed;
+     errno = ENOSYS;
+@@ -2652,17 +2676,17 @@
+ #endif
+ }
+ uint64_t blood_ui_a11y_announce(uint64_t host, const uint8_t *text, uint64_t text_len, uint64_t polite) {
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     BORROW_SHELL(s, host);
+     if (!s || s->dead || !text || text_len == 0u) return 0u;
+     pthread_mutex_lock(&g_linux_a11y_mu);
+-    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title);
++    if (!s->a11y) s->a11y = ui_linux_a11y_create(s->title, linux_accessible_press, s);
+     uint64_t ok = 0u;
+     if (s->a11y) ok = ui_linux_a11y_announce(s->a11y, text, text_len, polite != 0uLL) ? 1u : 0u;
+     pthread_mutex_unlock(&g_linux_a11y_mu);
+     return ok;
+ #endif
+-#if !(UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED)
++#if !(UI_LINUX_A11Y_ENABLED)
+     (void)host; (void)text; (void)text_len; (void)polite;
+     errno = ENOSYS;
+     return 0u;
+--- a/linux/shell_linux.h
++++ b/linux/shell_linux.h
+@@ -42,7 +42,7 @@
+ #include <xkbcommon/xkbcommon-keysyms.h>
+ 
+ #ifndef UI_LINUX_A11Y_ENABLED
+-#define UI_LINUX_A11Y_ENABLED 0
++#define UI_LINUX_A11Y_ENABLED 1
+ #endif
+ 
+ // When shell_linux.c unity-includes wayland_linux.c and x11_linux.c (default so package.blood
+@@ -264,7 +264,7 @@
+     bool      ev_hidden_pending;
+     uint64_t  ev_hidden_pending_ns;
+     LinuxPosts posts;
+-#if UI_LINUX_HAS_ATSPI && UI_LINUX_A11Y_ENABLED
++#if UI_LINUX_A11Y_ENABLED
+     UiLinuxA11y *a11y;
+ #endif
+ #if UI_LINUX_HAS_TEXT_INPUT
+--- a/linux/ui_linux.h
++++ b/linux/ui_linux.h
+@@ -157,7 +157,9 @@
+ 
+ // Optional AT-SPI D-Bus accessibility bridge (a11y_linux.c -> shell_linux.c).
+ typedef struct UiLinuxA11y UiLinuxA11y;
+-UiLinuxA11y *ui_linux_a11y_create(const char *title);
++bool ui_linux_a11y_available(void);
++void ui_linux_a11y_pump(void);
++UiLinuxA11y *ui_linux_a11y_create(const char *title, bool (*press)(void *, uint64_t), void *ctx);
+ bool         ui_linux_a11y_update(
+     UiLinuxA11y *a,
+     const UiA11yNode *nodes, uint64_t node_count,

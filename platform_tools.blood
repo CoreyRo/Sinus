@@ -1,0 +1,55 @@
+namespace pulse
+
+priv fn pulse_program(name: str) -> str {
+    if name.ends_with(".exe") {
+        if pulse_windows() { return name.clone() }
+        return name[0..name.len()-4].clone()
+    }
+    if pulse_windows() { "${name}.exe" } else { name.clone() }
+}
+
+priv fn pulse_data(home: str) -> str needs { std.sys.Env } {
+    if pulse_windows() { return std.path.join(std.sys.Env.var_non_empty("LOCALAPPDATA") ?? home.clone(), "Pulse") }
+    let root = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+    if std.path.OsPath.from_str(root).is_absolute() { return std.path.join(root, "pulse") }
+    std.path.join(home, ".local/share/pulse")
+}
+
+priv fn pulse_windows_root() -> str needs { std.sys.Env, std.sys.Fs } {
+    if !pulse_windows() { return "" }
+    // The NT object manager owns this alias, independently of PATH, cwd,
+    // SystemDrive, or the process's SystemRoot environment value.
+    let anchor = r"\\?\GLOBALROOT\SystemRoot\System32"
+    let .Ok(known) = try std.sys.Fs.stat(anchor) else { return "" }
+    let .Some(identity) = known.file_id() else { return "" }
+    let native = std.path.resolve(anchor) ?? ""
+    let configured = std.sys.Env.var_non_empty("SystemRoot") ?? ""
+    for directory in [native, std.path.join(configured, "System32"), "C:/Windows/System32"] {
+        let local = directory.replace("\\", "/")
+        if local.starts_with("//?/") { local = local[4..local.len()].clone() }
+        if local.len() < 4 || local.byte(1) != 58 || local.byte(2) != 47 { continue }
+        if !std.path.OsPath.from_str(local).is_absolute() || !project_allowed(local, local, true) { continue }
+        let .Ok(actual) = try std.sys.Fs.stat(local) else { continue }
+        if actual.kind == .Dir && actual.file_id() == .Some(identity) {
+            return std.path.parent(local) ?? ""
+        }
+    }
+    ""
+}
+
+priv fn pulse_system_tool(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    let relative = match name {
+        "curl" | "tar" => pulse_program(name)
+        "certutil" if pulse_windows() => "certutil.exe"
+        "powershell" if pulse_windows() => "WindowsPowerShell/v1.0/powershell.exe"
+        "df" | "sha256sum" | "secret-tool" | "wl-paste" | "xclip" | "xsel" if !pulse_windows() => name.clone()
+        _ => return ""
+    }
+    let directory = "/usr/bin"
+    if pulse_windows() {
+        let root = pulse_windows_root()
+        if root.is_empty() { return "" }
+        directory = std.path.join(root, "System32")
+    }
+    terminal_program([std.path.join(directory, relative)])
+}

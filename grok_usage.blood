@@ -1,0 +1,30 @@
+namespace pulse
+
+// Grok Build headless JSON reports uncached input separately from cache
+// reads and writes. Its prompt totals already include tool calls and subagents.
+priv fn grok_usage(result: std.json.Cursor) -> TokenUsage fails { std.json.Bad } {
+    if result.bool_or("usage_is_incomplete", false)? { return TokenUsage {} }
+    let usage = result.field("usage")?
+    let counts = usage_counts(usage.field("input_tokens")?.as_u64()?, usage.field("output_tokens")?.as_u64()?,
+        usage.u64_or("cache_read_input_tokens", 0)?, usage.u64_or("reasoning_tokens", 0)?,
+        usage.u64_or("cache_creation_input_tokens", 0)?)
+    if !counts.reported || usage.u64_or("total_tokens", counts.input + counts.output)? != counts.input + counts.output {
+        return TokenUsage {}
+    }
+    if !result.bool_or("cost_is_partial", false)? && (try result.field("total_cost_usd")) is .Ok(cost) {
+        counts.cost_usd = usage_cost(cost)
+    }
+    counts
+}
+
+priv fn grok_reply(raw: str, mut reply: Entry) fails { std.json.Bad } {
+    let stream = std.json.Cursor.new(raw)
+    let .Some(result) = stream.next_doc()? else { reply.failed = true; return }
+    if !stream.at_end() { reply.failed = true; return }
+    reply.failed = result.str_or("type", "")? == "error"
+    let key = if reply.failed { "message" } else { "text" }
+    reply.text = result.field(key)?.as_str()?
+    let session = result.str_or("sessionId", "") ?? ""
+    if !reply.failed && !session.trim().is_empty() { reply.session = move session }
+    reply.usage = grok_usage(result) ?? TokenUsage {}
+}

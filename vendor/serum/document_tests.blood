@@ -1,0 +1,69 @@
+namespace serum
+
+test "shared document edits UTF-8 selections across rows and preserves native endings" {
+    let doc = document("/src/demo", "a界\r\nmiddle\r\néz\r\n")
+    assert doc.lines == ["a界", "middle", "éz", ""] && doc.eol == "\r\n" && !doc.dirty
+    assert edit_document(mut doc, 0, 1, 2, 2, "hello\n🌱") == .Some((1, 4))
+    assert doc.dirty && document_text(doc) == "ahello\r\n🌱z\r\n"
+    assert doc.original == "a界\r\nmiddle\r\néz\r\n"
+    assert edit_document(mut doc, 1, 1, 1, 3, "bad").is_none()
+    assert edit_document(mut doc, 0, 0, 3, 0, "bad").is_none()
+    assert document_text(doc) == "ahello\r\n🌱z\r\n"
+}
+
+test "shared line edit accepts a reversed native selection and keeps trailing empty rows" {
+    let .Some(edit) = line_edit("acaféz", 6, 1, "\nβ\r\n") else { assert false; return }
+    assert edit.lines == ["a", "β", "z"] && edit.caret == 0
+    assert line_edit("🌱", 0, 2, "x").is_none()
+    let mixed = "a\r\nb\nc\r\n"
+    assert document_text(document("restore", mixed, true)) == mixed
+    assert line_issue(mixed).is_empty()
+    assert source_lines("") == [""]
+}
+
+test "shared document opens and saves regular project files with conflict detection" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/doc", "old\r\n")?
+        let .Some(doc) = open_document("/src", "/src/doc") else { assert false; return }
+        assert edit_document(mut doc, 0, 0, 0, 3, "new").is_some()
+        assert save_document("/src", mut doc).is_empty()
+        assert std.sys.Fs.read_text("/src/doc")? == "new\r\n" && !doc.dirty
+        assert doc.original == "new\r\n"
+        assert edit_document(mut doc, 0, 3, 0, 3, "!").is_some()
+        std.sys.Fs.write_atomic("/src/doc", "external")?
+        assert save_document("/src", mut doc).contains("changed on disk")
+        assert doc.dirty && document_text(doc) == "new!\r\n" && std.sys.Fs.read_text("/src/doc")? == "external"
+        std.sys.Fs.write_atomic("/src/mixed", "a\nb\r\n")?
+        let .Some(mixed) = open_document("/src", "/src/mixed") else { assert false; return }
+        assert mixed.lines == ["a", "b", ""] && document_text(mixed) == "a\nb\r\n"
+        assert edit_document(mut mixed, 1, 1, 1, 1, "\nλ").is_some()
+        assert save_document("/src", mut mixed).is_empty()
+        assert std.sys.Fs.read_text("/src/mixed")? == "a\nb\r\nλ\r\n"
+        assert edit_document(mut mixed, 0, 1, 2, 0, "").is_some()
+        assert document_text(mixed) == "aλ\r\n"
+        std.sys.Fs.write("/src/large", Vec.filled<u8>(1048577, 65))?
+        assert open_document("/src", "/src/large").is_none()
+    }
+}
+
+test "shared explorer sorts folders and rejects paths through links or git metadata" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src/dir")?
+        std.sys.Fs.make_dir_all("/src/.git")?
+        std.sys.Fs.make_dir_all("/other")?
+        std.sys.Fs.write_atomic("/other/file", "outside")?
+        std.sys.Fs.write_atomic("/src/.git/config", "metadata")?
+        std.sys.Fs.write_atomic("/src/b", "")?
+        std.sys.Fs.write_atomic("/src/A", "")?
+        std.sys.Fs.symlink("/other", "/src/link")?
+        let files = project_list("/src", "/src")
+        assert files.len() == 3 && files[0].dir && files[0].name == "dir"
+        assert files[1].name == "A" && files[2].name == "b"
+        for path in ["/src/link/file", "/other/file", "/src/../other/file", "/src/.git/config"] {
+            assert project_read("/src", path).is_none()
+            assert !project_save("/src", path, FileEdit { original: "outside", content: "replace" }).is_empty()
+        }
+        assert std.sys.Fs.read_text("/other/file")? == "outside"
+    }
+}

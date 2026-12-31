@@ -1,0 +1,65 @@
+namespace pulse
+
+// Intercept the outbound action before the desktop shell can start a browser.
+priv fn search_privacy_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match move event {
+        .Side(.Query(value)) => s.side.tabs[s.side.active].query = move value
+        .SideFile(.Url(value)) => s.side_files.url = move value
+        .WebLink(url) => s.warning.push(url)
+        .SideFile(.Visit) => s.warning.push(s.side_files.url)
+        _ => ()
+    }
+    move cmds
+}
+
+test "search privacy local project matches and offline misses keep Ollama and chat context private" {
+    let s = layout_fixture()
+    s.history.rooms[0].target = "Ollama"
+    s.history.rooms[0].enabled = ["Ollama"]
+    s.history.rooms[0].model = "offline-model"
+    s.history.rooms[0].draft = "private prompt"
+    s.history.rooms[0].context.instructions = "private instructions"
+    s.search = "model filter"
+    s.side_files = SideFiles { root: project_path(repository_root(s)), paths: ["private/notes.txt"] }
+    let panel = ui.key("workspace").child("screen").child("root").child("side-panel")
+    let launcher = panel.child("launcher")
+    let url = "https://example.invalid/help?q=public"
+    for tab in ["New tab", "Files"] {
+        side_show(mut s.side, tab)
+        let files = tab == "Files"
+        let field = if files { panel.child("web-address") } else { launcher.child("address") }
+        let open = if files { panel.child("open-browser") } else { launcher.child("open-url") }
+        let scene = ui.Scene.open<Event>(512, 1200.0, 800.0)
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        if !files {
+            s.side.tabs[s.side.active].query = "notes"
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert scene.control(launcher.child("open-private/notes.txt")).is_some()
+            s.side.tabs[s.side.active].query = "no match"
+            scene.invalidate()
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert scene.control(launcher.child("open-private/notes.txt")).is_none()
+            assert side_file_matches(s.side_files.paths, s.side.tabs[s.side.active].query, 5).is_empty()
+            assert scene.control(open).is_none()
+            s.side.tabs[s.side.active].query = ""
+            scene.invalidate()
+        }
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let .Some(rect) = scene.rect_of(field) else { assert false; return }
+        let x = rect.x + rect.w / 2.0
+        let y = rect.y + rect.h / 2.0
+        scene.input_with(mut s, .Down { x, y }, draw, search_privacy_event)
+        scene.input_with(mut s, .Up { x, y }, draw, search_privacy_event)
+        scene.input_with(mut s, .Commit { text: url.clone() }, draw, search_privacy_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, search_privacy_event)
+        assert s.warning.is_empty() && s.pending.is_empty()
+        scene.input_with(mut s, .Activate { id: open }, draw, search_privacy_event)
+        assert s.warning == url
+        s.warning = ""
+        assert s.search == "model filter"
+        assert s.history.rooms[0].draft == "private prompt" && s.history.rooms[0].context.instructions == "private instructions"
+        assert s.history.rooms[0].target == "Ollama" && s.history.rooms[0].enabled == ["Ollama"] && s.history.rooms[0].model == "offline-model"
+    }
+}

@@ -1,0 +1,178 @@
+namespace pulse
+
+test "marketplace reports corrupt installed package folders without importing commands" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "", history: History {}, panel: "Marketplace" }
+        s.gallery.folder = "/pulse"
+        let folder = "/pulse/open-vsx/vsix-example.one@1.0.0"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/package.json", "{")?
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        market_update(mut s, .Installed, jobs)
+        assert s.market.installed.is_empty() && s.market.status.contains("1 invalid")
+        assert s.import_commands.is_empty() && jobs.try_recv().is_err()
+    }
+}
+
+test "marketplace uses the submitted query for paging and starts edited searches at zero" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let s = State { path: "", history: History {}, panel: "Marketplace" }
+        s.market.query = "tool"
+        s.market.searched = "tool"
+        s.market.results.more = true
+        market_update(mut s, .Next, jobs)
+        let page = jobs.try_recv()?
+        assert page.market_offset == 30 && page.turn.prompt == "tool"
+        let entry = Entry { author: "Marketplace", target: "Search", text: "", demo: false }
+        market_accept(mut s, ResultMessage { id: 0, entry: move entry, market: MarketResult { offset: 30, more: true } })
+        market_update(mut s, .Query("new"), jobs)
+        market_update(mut s, .Next, jobs)
+        assert jobs.try_recv().is_err()
+        market_update(mut s, .Search, jobs)
+        let first = jobs.try_recv()?
+        assert first.market_offset == 0 && first.turn.prompt == "new"
+    }
+}
+
+test "marketplace checks an installed version and requires separate review before downloading its upgrade" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let s = State { path: "", history: History {}, panel: "Marketplace" }
+        s.gallery.folder = "/pulse"
+        let folder = "/pulse/open-vsx/vsix-pub.tool@1.0.0"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/package.json", r#"{"name":"tool","publisher":"pub","version":"1.0.0"}"#)?
+        market_update(mut s, .Installed, jobs)
+        market_update(mut s, .Update(0), jobs)
+        let lookup = jobs.try_recv()?
+        assert lookup.turn.session == "Update" && lookup.market_item.is_none()
+        let .Some(pkg) = lookup.market_package else { assert false; return }
+        assert pkg.folder == folder
+        let entry = Entry { author: "Marketplace", target: "Update", text: "", demo: false }
+        market_accept(mut s, ResultMessage { id: 0, entry: move entry, market: market_candidate(pkg, market_fixture()) })
+        market_update(mut s, .Install, jobs)
+        assert jobs.try_recv().is_err()
+        market_update(mut s, .Review, jobs)
+        market_update(mut s, .Install, jobs)
+        let install = jobs.try_recv()?
+        let .Some(row) = install.market_item else { assert false; return }
+        assert row.version == "1.2.3" && row.id == pkg.id
+        assert install.turn.session == "Install" && !install.market_package.is_none()
+        assert market_matches("/pulse", pkg)
+    }
+}
+
+test "marketplace uninstall rechecks the confirmed folder and manifest and preserves other versions" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let s = State { path: "", history: History {}, panel: "Marketplace" }
+        s.gallery.folder = "/pulse"
+        for version in ["1.0.0", "2.0.0"] {
+            let path = "/pulse/open-vsx/vsix-example.one@$version"
+            std.sys.Fs.make_dir_all(path)?
+            std.sys.Fs.write_atomic("$path/package.json", "{\"name\":\"one\",\"publisher\":\"example\",\"version\":\"$version\"}")?
+        }
+        market_update(mut s, .Installed, jobs)
+        let pkg = s.market.installed[0].clone()
+        let other = s.market.installed[1].clone()
+        market_update(mut s, .Remove(0), jobs)
+        market_update(mut s, .Uninstall(other.folder.clone()), jobs)
+        assert market_matches("/pulse", other)
+        market_update(mut s, .Cancel, jobs)
+        market_update(mut s, .Uninstall(pkg.folder.clone()), jobs)
+        assert market_matches("/pulse", pkg)
+        market_update(mut s, .Remove(0), jobs)
+        let manifest = "${pkg.folder}/package.json"
+        let raw = std.sys.Fs.read_text(manifest)?
+        std.sys.Fs.write_atomic(manifest, "{}")?
+        market_update(mut s, .Uninstall(pkg.folder.clone()), jobs)
+        assert std.sys.Fs.read_text(manifest)? == "{}"
+        std.sys.Fs.write_atomic(manifest, raw)?
+        market_update(mut s, .Installed, jobs)
+        let first = s.market.installed[0].clone()
+        market_update(mut s, .Remove(0), jobs)
+        market_update(mut s, .Uninstall(first.folder.clone()), jobs)
+        assert s.market.installed.len() == 1 && !market_matches("/pulse", first)
+        assert market_matches("/pulse", s.market.installed[0])
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "marketplace requires confirmation for the displayed version and never launches commands" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let s = State { path: "", history: History {}, panel: "Marketplace", scanning: ["GitHub"] }
+        let row = MarketItem { id: "example.one", version: "1.0.0", title: "Example", download_url: "https://open-vsx.org/example" }
+        s.market.results.rows.push(row.clone())
+        market_update(mut s, .Details(0), jobs)
+        let detail = jobs.try_recv()?
+        assert detail.turn.session == "Details"
+        assert !detail.market_item.is_none()
+        market_update(mut s, .Search, jobs)
+        assert jobs.try_recv().is_err()
+        let entry = Entry { author: "Marketplace", target: "Details", text: "", demo: false }
+        market_accept(mut s, ResultMessage { id: 0, entry: move entry, market: MarketResult { rows: [move row] } })
+        assert s.scanning.len() == 1
+        market_update(mut s, .Install, jobs)
+        market_update(mut s, .Review, jobs)
+        assert s.market.confirm
+        market_update(mut s, .Cancel, jobs)
+        market_update(mut s, .Install, jobs)
+        assert jobs.try_recv().is_err()
+        market_update(mut s, .Review, jobs)
+        market_update(mut s, .Install, jobs)
+        assert !s.market.confirm
+        let install = jobs.try_recv()?
+        assert install.turn.session == "Install"
+        let .Some(item) = install.market_item else { assert false; return }
+        assert item.id == "example.one" && item.version == "1.0.0"
+        let done = Entry { author: "Marketplace", target: "C:/example", text: "Installed", demo: false }
+        market_accept(mut s, ResultMessage { id: 0, entry: move done })
+        assert s.market.folder == "C:/example"
+        assert s.import_confirm.is_empty() && s.import_commands.is_empty()
+        market_update(mut s, .Review, jobs)
+        market_update(mut s, .Install, jobs)
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "marketplace reopens installed packages in Import and clears earlier command approval" {
+    provide { std.sys.MemFs } {
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let s = State { path: "", history: History {}, panel: "Marketplace", import_confirm: "old.command" }
+        s.gallery.folder = "/pulse"
+        let folder = "/pulse/open-vsx/vsix-example.one@1.0.0"
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.write_atomic("$folder/package.json", r#"{"name":"one","publisher":"example","version":"1.0.0"}"#)?
+        market_update(mut s, .Installed, jobs)
+        assert s.market.installed.len() == 1
+        market_update(mut s, .Open(0), jobs)
+        assert s.panel == "Import"
+        assert s.import_folder == folder
+        assert s.import_confirm.is_empty()
+        assert !s.import_data.report.is_empty()
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "marketplace shows search results and confirmation in the native panel" {
+    let s = layout_fixture()
+    s.panel = "Marketplace"
+    let item = MarketItem { id: "example.one", title: "Example", version: "1.0", download_url: "https://open-vsx.org/example" }
+    s.market.results.rows.push(item.clone())
+    let panel = ui.key("workspace").child("screen").child("panel").child("marketplace")
+    let list = layout_scene(s, 960.0)
+    assert inside_frame(list, panel.child("lookup").child("search"), 960.0)
+    assert inside_frame(list, panel.child("list").child("result-0").child("title").child("details"), 960.0)
+    s.market.detail = .Some(move item)
+    s.market.confirm = true
+    let review = layout_scene(s, 960.0)
+    assert inside_frame(review, panel.child("detail").child("confirm").child("install"), 960.0)
+}

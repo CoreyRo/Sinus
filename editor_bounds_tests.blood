@@ -1,0 +1,110 @@
+namespace pulse
+
+test "desktop bounds embedded file picker visits all 64 loaded documents" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        let ed = Studio { root: "/src" }
+        let cmds = ui.Cmds.new<Event>()
+        for i in 0..65 {
+            let path = "/src/row-$i.txt"
+            std.sys.Fs.write_atomic(path, "file-$i")?
+            studio_action(mut ed, "/src", .File(path.clone()), mut cmds)
+            if i == 0 {
+                ed.tabs[0].lines[0].set("unsaved")
+                ed.tabs[0].dirty = true
+            }
+        }
+        assert ed.tabs.len() == 64 && ed.active == 63 && ed.status.contains("Close a tab")
+        for i in 0..64 {
+            let name = "row-$i.txt"
+            editor_tab_action(mut ed, .Open(ui.key("editor")), mut cmds)
+            editor_tab_action(mut ed, .Filter(name.clone()), mut cmds)
+            assert editor_tab_matches(ed) == [i]
+            editor_tab_action(mut ed, .Choose("/src/$name"), mut cmds)
+            assert ed.active == i && !ed.tab_picker.open && ed.tabs[i].path == "/src/$name"
+        }
+        assert ed.tabs[0].dirty && buffer_text(ed.tabs[0]) == "unsaved" && std.sys.Fs.read_text("/src/row-0.txt")? == "file-0"
+    }
+}
+
+test "desktop bounds embedded typing and reopen preserve three pages of mixed endings" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        let state = layout_fixture()
+        state.studio = Studio { root: "/src", folder: "/src", open: true }
+        let source = ""
+        let expected = ""
+        for i in 0..306 {
+            let ending = if i % 3 == 0 { "\r\n" } else { "\n" }
+            let mark = if i == 100 || i == 200 || i == 300 { "X" } else { "" }
+            source.push("row界$i$ending")
+            expected.push("${mark}row界$i$ending")
+        }
+        std.sys.Fs.write_atomic("/src/file", source)?
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut state.studio, "/src", .File("/src/file"), mut cmds)
+        edit_source(mut state.studio.tabs[0], .Locate(99), mut cmds)
+        let window = ui.Window.headless(.Dark)
+        let scene = layout_scene(state, 1200.0)
+        let scope = ui.key("workspace").child("screen").child("ide").child("editor").child("source-area")
+        let field = source_field_id(scope, state.studio.tabs[0], 99)
+        let .Some(rect) = scene.rect_of(field) else { assert false; return }
+        let x = rect.x + 2.0
+        let y = rect.y + rect.h / 2.0
+        scene.input_with(mut state, .Down { x, y }, draw, apply_source_caret_event)
+        scene.input_with(mut state, .Up { x, y }, draw, apply_source_caret_event)
+        for row in [100u64, 200, 300] {
+            let key: ui.KeyIn = if row == 100 { .Down } else { .PageDown }
+            scene.input_with(mut state, .Key { key, mods: ui.Mods {} }, draw, apply_source_caret_event)
+            let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+            assert scene.focused() == source_field_id(scope, state.studio.tabs[0], row)
+            scene.input_with(mut state, .Commit { text: "X" }, draw, apply_source_caret_event)
+            assert state.studio.tabs[0].page == row/100 && state.studio.tabs[0].lines[row].value == "Xrow界$row"
+        }
+        studio_action(mut state.studio, "/src", .Save, mut cmds)
+        assert std.sys.Fs.read_text("/src/file")? == expected && !state.studio.tabs[0].dirty
+        studio_action(mut state.studio, "/src", .Close, mut cmds)
+        studio_action(mut state.studio, "/src", .File("/src/file"), mut cmds)
+        assert state.studio.tabs.len() == 1 && buffer_text(state.studio.tabs[0]) == expected
+    }
+}
+
+test "desktop bounds embedded excess line draft survives save rejection and restart" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/file", "unchanged")?
+        let value = std.text.from_utf8(Vec.filled<u8>(30000, 10))?
+        let ed = Studio { root: "/src", tabs: [source_buffer("/src/file", value)] }
+        ed.tabs[0].original = "unchanged"
+        ed.tabs[0].dirty = true
+        let cmds = ui.Cmds.new<Event>()
+        studio_action(mut ed, "/src", .Save, mut cmds)
+        assert ed.status.contains("30,000") && ed.tabs[0].dirty && save_edits(ed, "/drafts")
+        let next = Studio {}
+        restore_edits(mut next, "/drafts")
+        assert next.tabs[0].dirty && next.tabs[0].original == "unchanged" && buffer_text(next.tabs[0]) == value
+        assert std.sys.Fs.read_text("/src/file")? == "unchanged"
+    }
+}
+
+test "desktop bounds embedded mixed endings match editor byte offsets after split and join" {
+    let text = "first\r\nβ\nlast\r\n"
+    let b = source_buffer("/src/file", text)
+    let cmds = ui.Cmds.new<Event>()
+    b.lines[1].select(2, 2)
+    b.caret = 1
+    assert lsp_buffer_offset(b) == "first\r\nβ".len()
+    edit_source(mut b, .Split(1, ui.key("code")), mut cmds)
+    assert buffer_text(b) == "first\r\nβ\n\nlast\r\n"
+    edit_source(mut b, .Join(2, ui.key("code")), mut cmds)
+    assert buffer_text(b) == text && lsp_buffer_offset(b) == "first\r\nβ".len()
+    b.caret = 2
+    b.lines[2].select(0, 0)
+    assert lsp_buffer_offset(b) == "first\r\nβ\n".len()
+    assert replace_matches(mut b, "last", "λ") == "Replaced 1 match."
+    assert buffer_text(b) == "first\r\nβ\nλ\r\n"
+    let saved = DraftFile { path: b.path.clone(), original: text.clone(), text: buffer_text(b) }
+    assert draft_matches_buffer(saved, b)
+    buffer_set_text(mut b, "first\nβ\r\nλ\r\n")
+    assert !draft_matches_buffer(saved, b)
+}

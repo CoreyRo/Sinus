@@ -1,0 +1,84 @@
+namespace pulse
+
+priv fn serum_scene_style(scene: ui.Scene<Event>, id: ui.Id) -> ui.Style {
+    let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return ui.Style {} }
+    scene.slab.v.decl.style_of(i.to_u64())
+}
+
+test "embedded Serum redraws menus tabs and both editor panes with the live parent palette" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = false
+    s.history.preferences.highlight = true
+    split_same_file(mut s.studio)
+    let main = ui.Scene.open<Event>(512, 1200.0, 800.0)
+    let pop = ui.Scene.open<Event>(512, 960.0, 720.0)
+    main.prefer(.Instant)
+    pop.prefer(.Instant)
+    let shell = ui.FakeShell {}
+    let custom = ThemeItem { name: "Linen", author: "Local", background: "#f5eee5", foreground: "#211830",
+        accent: "#813a20", sidebar: "#ebe1d2", panel: "#dcccc0", syntax: ["#274369"] }
+    for theme in [one_dark(), custom, blood_theme()] {
+        use_theme(mut s.history.appearance, theme)
+        let pa = palette(theme, false)
+        for detached in [false, true] {
+            s.history.preferences.editor_popout = detached
+            main.invalidate()
+            let _ = main.step_with(s, mut shell, ui.OutlineText {}, draw)
+            let nav = ui.key("workspace").child("screen").child("navigation")
+            assert serum_scene_style(main, nav).bg == .Some(ink(pa.rail))
+            assert serum_scene_style(main, nav.child("File")).color == .Some(ink(pa.muted))
+            if detached {
+                pop.invalidate()
+                let _ = pop.step_with(s, mut shell, ui.OutlineText {}, draw_editor_test_window)
+                serum_assert_editor_palette(pop, s, pa, true)
+            } else { serum_assert_editor_palette(main, s, pa, false) }
+        }
+    }
+}
+
+priv fn serum_assert_editor_palette(scene: ui.Scene<Event>, s: State, pa: Palette, detached: bool) {
+    let editor = editor_group_scope(detached)
+    let tabs = editor.child("tabs-0")
+    for i in 0..s.studio.tabs.len() {
+        let tab = if pa.blood { tabs.child("file-$i").child("tab-$i") } else { tabs.child("tab-$i") }
+        let style = serum_scene_style(scene, tab)
+        let active = i == s.studio.active
+        let bg = if pa.blood { pa.bg } else if active { pa.selected } else { pa.surface }
+        assert style.bg == .Some(ink(bg))
+        assert style.color == .Some(ink(if pa.blood && !active { pa.muted } else { pa.title }))
+    }
+    assert serum_scene_style(scene, editor.child("split").child("split-edge")).bg == .Some(ink(pa.line))
+    let buffer = s.studio.tabs[s.studio.active]
+    for pane in ["pane-left", "pane-right"] {
+        let src = editor.child("split").child(pane).child("source-area")
+        let row = src.child("source-${buffer.path}-0").child("row-0")
+        assert serum_scene_style(scene, row).bg == .Some(ink(if pa.blood { pa.surface } else { pa.selected }))
+    }
+}
+
+test "shared Serum themes export only active and installed colors and refresh after an apply" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/profile")?
+        let s = layout_fixture()
+        s.path = "/profile/pulse-history.json"
+        s.history.rooms[0].draft = "sensitive-test-prompt"
+        s.history.appearance.font = "private-font"
+        export_serum_themes(mut s)
+        let file = "/profile/serum-themes.json"
+        let first = std.json.decode<SerumThemes>(std.sys.Fs.read_text(file)?)?
+        assert first.theme == "Blood" && first.saved.is_empty()
+        let custom = ThemeItem { name: "Imported", author: "Test", foreground: "#ededed", background: "#222222",
+            accent: "#469ecf", syntax: ["#aabbcc"], extension_slug: "nonvisual-metadata" }
+        apply_serum_theme(mut s, custom)
+        let raw = std.sys.Fs.read_text(file)?
+        assert !raw.contains("sensitive-test-prompt") && !raw.contains("private-font") && !raw.contains("nonvisual-metadata")
+        let current = std.json.decode<SerumThemes>(raw)?
+        assert current.author == "Test" && current.theme == "Imported" && current.saved.len() == 1
+        assert current.saved[0].syntax[0] == "#aabbcc"
+        s.path = ""
+        apply_serum_theme(mut s, one_dark())
+        assert std.sys.Fs.read_text(file)? == raw
+    }
+}

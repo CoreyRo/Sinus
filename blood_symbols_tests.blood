@@ -1,0 +1,35 @@
+namespace pulse
+
+test "Blood symbols use a fixed read-only map command and a literal prefix" {
+    let exe = if pulse_windows() { "C:/Program Files/Blood/blood.exe" } else { "/opt/Blood Tools/bin/blood" }
+    let root = if pulse_windows() { "D:/my project" } else { "/home/user/my project" }
+    let .Some(cmd) = blood_symbol_command(exe, root, "std.text.ascii") else { assert false; return }
+    assert cmd.program == exe && cmd.cwd == root && cmd.timeout_ns == 5000000000
+    assert cmd.args.len() == 8 && cmd.args[0] == "map" && cmd.args[1] == "--sig"
+    assert cmd.args[2] == "std.text.ascii*" && cmd.args[3] == "--frozen" && cmd.args[4] == "--read-only-store"
+    assert cmd.args[5] == "--no-color" && cmd.args[6] == "--limit" && cmd.args[7] == "32"
+    assert blood_symbol_command("blood.exe", root, "pulse") is .None
+    assert blood_symbol_command(exe, ".", "pulse") is .None
+    assert blood_symbol_command(std.path.join(root, pulse_program("blood")), root, "pulse") is .None
+    assert blood_symbol_command(std.path.join(root, std.path.join("tools/..", pulse_program("blood"))), root, "pulse") is .None
+    assert blood_symbol_query("pulse._item2.")
+    for bad in ["", "--all", "std.*", "a..b", ".x", "std.3", "a/b", "foo --docs", "a\nb"] {
+        assert blood_symbol_command(exe, root, bad) is .None
+    }
+}
+
+test "Blood symbols retain only matching declarations from map output" {
+    let output = "std/text.blood:\r\n  type std.text.Ascii = u8 where self < 128\r\n  fn std.text.ascii_lower(b: u8) -> u8\n  fn std.text.ascii_lower(b: u8) -> u8\n  impl std.Eq for std.text.Ascii\n  fn other(s: std.text.Ascii)\nerror: no match\n"
+    let rows = blood_signature_lines(output, "std.text.ascii")
+    assert rows.len() == 2
+    assert rows[0] == "type std.text.Ascii = u8 where self < 128"
+    assert rows[1] == "fn std.text.ascii_lower(b: u8) -> u8"
+    assert blood_signature_lines("main.blood:\n  pub fn pulse.main() -> u8", "pulse.ma")[0] == "fn pulse.main() -> u8"
+}
+
+test "Blood symbols cap suggestions even if map exceeds its limit" {
+    let output = ""
+    for i in 0..45 { output.push("  fn app.find${i}()\n") }
+    let rows = blood_signature_lines(output, "app.fi")
+    assert rows.len() == 32 && rows[31] == "fn app.find31()"
+}

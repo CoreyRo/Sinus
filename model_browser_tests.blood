@@ -1,0 +1,190 @@
+namespace pulse
+
+test "model browser opens a dedicated Ollama room without project or cloud context" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.panel = "Models"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        s.library.items = [ModelFile { repo: "tiny:latest" }]
+        models_update(mut s, .Select(s.library.serial, 0), jobs)
+        assert s.current == 1 && s.history.rooms[1].enabled == ["Ollama"]
+        s.history.rooms[1].draft = "hello"
+        submit_context(mut s, jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.agent == "Ollama" && job.turn.model == "tiny:latest"
+        assert job.turn.workspace.is_empty() && job.turn.messages.len() == 1
+        assert job.turn.messages[0].content == "hello" && !s.history.rooms[1].log[0].demo
+        assert jobs.try_recv().is_err()
+    }
+}
+
+test "model browser requires explicit confirmation for a pull" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.panel = "Models"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        models_update(mut s, .Query("tiny:latest"), jobs)
+        models_update(mut s, .Run("pull"), jobs)
+        assert s.library.confirm && jobs.try_recv().is_err()
+        models_update(mut s, .Review(s.library.serial, false), jobs)
+        models_update(mut s, .Review(s.library.serial, true), jobs)
+        assert jobs.try_recv().is_err()
+        models_update(mut s, .Run("pull"), jobs)
+        models_update(mut s, .Review(s.library.serial, true), jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.session == "pull" && job.turn.prompt == "tiny:latest"
+    }
+}
+
+test "model update reviews the installed ID and refuses changed or newly occupied tags" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.panel = "Models"
+        let header = "NAME ID SIZE MODIFIED"
+        let inventory = "$header\ntiny:latest 55c6ba703a2d 576 KB now"
+        let updated = inventory.replace("55c6ba703a2d", "641efbee2c1a")
+        s.library.items = ollama_rows(inventory)
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        models_update(mut s, .Query("library/tiny:latest"), jobs)
+        models_update(mut s, .Run("pull"), jobs)
+        assert s.library.confirm && s.library.selected.revision == "55c6ba703a2d"
+        models_update(mut s, .Review(s.library.serial, true), jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.session == "pull" && job.model_item.repo == "tiny:latest"
+        assert ollama_pull_matches(inventory, job.model_item) && !ollama_pull_matches(updated, job.model_item)
+        assert !ollama_pull_matches(header, job.model_item)
+        let fresh = ModelFile { repo: "tiny:latest" }
+        assert ollama_pull_matches(header, fresh) && !ollama_pull_matches(inventory, fresh)
+        assert !ollama_pull_matches(updated.replace("tiny:", "registry.ollama.ai/library/tiny:"), fresh)
+        assert !ollama_pull_matches(inventory.replace("tiny:", "TINY:"), fresh)
+        assert !ollama_pull_matches("invalid inventory", fresh)
+    }
+}
+
+test "model storage checks the real scratch volume and refuses an unknown or undersized volume" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-model-disk")?
+        defer tmp.close_quiet()
+        let assert .Some(space) = model_free_space(tmp.path())
+        assert space > 0
+        assert model_storage_issue(5, .Some(4)).contains("4 bytes")
+        assert model_storage_issue(5, .Some(5)).is_empty()
+        assert model_storage_issue(5, .None).contains("Could not measure")
+    }
+}
+
+test "model storage removal confirmation is tied to the observed tag and version" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.panel = "Models"
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        let item = ModelFile { repo: "tiny:latest", revision: "0123456789ab", size: 2048 }
+        s.library.items = [item.clone()]
+        models_update(mut s, .Remove(s.library.serial, 0), jobs)
+        assert s.library.confirm && s.library.removing && jobs.try_recv().is_err()
+        models_update(mut s, .Review(s.library.serial, false), jobs)
+        models_update(mut s, .Review(s.library.serial, true), jobs)
+        assert jobs.try_recv().is_err()
+        models_update(mut s, .Remove(s.library.serial, 0), jobs)
+        models_update(mut s, .Review(s.library.serial, true), jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.session == "uninstall" && job.model_item.revision == item.revision
+        assert model_removal_matches([item.clone()], job.model_item)
+        let other = item.clone()
+        other.revision = "fedcba987654"
+        assert !model_removal_matches([move other], job.model_item)
+        assert !model_removal_matches([], job.model_item)
+    }
+}
+
+test "model storage duplicate guards include cloud aliases and malformed daemon responses" {
+    let tag = "sinus-hf-tiny:abc"
+    let header = "NAME  ID  SIZE  MODIFIED"
+    assert hf_tag_conflict(header, tag).is_empty()
+    assert hf_tag_conflict("$header\nother:abc  0123  2 GB  now", tag).is_empty()
+    assert hf_tag_conflict("$header\nSINUS-HF-TINY:abc  0123  -  now", tag).contains("already exists")
+    assert hf_tag_conflict("daemon failed", tag).contains("stopped")
+}
+
+test "model event approvals cannot be retargeted by stale queries selections or old review buttons" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.panel = "Models"
+        s.library.query = "other:latest"
+        s.library.items = [ModelFile { repo: "tiny:latest", revision: "0123456789ab", size: 2048 }]
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        let listing = s.library.serial
+        models_update(mut s, .Remove(listing, 0), jobs)
+        let first = s.library.serial
+        models_update(mut s, .Run("pull"), jobs)
+        models_update(mut s, .Query("replaced:latest"), jobs)
+        models_update(mut s, .Run("local"), jobs)
+        models_update(mut s, .Select(first, 0), jobs)
+        models_update(mut s, .Credential(first, true), jobs)
+        assert s.library.confirm && s.library.removing && s.library.selected.repo == "tiny:latest"
+        assert s.library.query == "other:latest" && jobs.try_recv().is_err()
+        models_update(mut s, .Review(first, false), jobs)
+        models_update(mut s, .Select(listing, 0), jobs)
+        assert s.panel == "Models" && !s.library.confirm
+        models_update(mut s, .Run("pull"), jobs)
+        let second = s.library.serial
+        assert second != first
+        models_update(mut s, .Review(first, true), jobs)
+        models_update(mut s, .Review(first, false), jobs)
+        assert s.library.confirm && jobs.try_recv().is_err()
+        models_update(mut s, .Review(second, true), jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.session == "pull" && job.model_item.repo == "other:latest"
+    }
+}
+
+test "model event clipboard removal and stop require the visible current operation" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.library.source = "Sinus"
+        s.library.serial = 4
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let stops = std.sync.Channel.unbounded<u64>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move stops)
+        models_update(mut s, .Credential(4, true), jobs)
+        models_update(mut s, .Credential(4, false), jobs)
+        assert jobs.try_recv().is_err()
+        s.panel = "Models"
+        s.library.source = "HF_TOKEN"
+        models_update(mut s, .Credential(4, true), jobs)
+        models_update(mut s, .Credential(4, false), jobs)
+        s.library.source = "Sinus"
+        models_update(mut s, .Credential(3, false), jobs)
+        models_update(mut s, .Run("paste"), jobs)
+        assert jobs.try_recv().is_err()
+        models_update(mut s, .Credential(4, false), jobs)
+        assert jobs.try_recv()?.turn.session == "remove"
+        s.library.transfer = true
+        model_stop(mut s, 4, stops)
+        s.panel = "Help"
+        model_stop(mut s, 5, stops)
+        assert stops.try_recv().is_err()
+        s.panel = "Models"
+        model_stop(mut s, 5, stops)
+        assert stops.try_recv()? == 5
+    }
+}
+test "model storage measures a long Windows profile directory even when temp compilation cannot run there" {
+    if !pulse_windows() { return }
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-space")?
+        defer temp.close_quiet()
+        let path = temp.path()
+        while path.len() < 226 { path = std.path.join(path, "model stage & fixture") }
+        std.sys.Fs.make_dir_all(path)?
+        let assert .Some(free) = model_free_space(path)
+        assert free > 0
+        assert model_free_space(std.path.join(path, "absent")).is_none()
+    }
+}

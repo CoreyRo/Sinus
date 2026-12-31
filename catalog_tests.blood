@@ -1,0 +1,59 @@
+namespace pulse
+
+test "catalog registry keeps untrusted cursor data inside the public HTTPS query" {
+    let cmd = registry_request("curl", "--config ./work/creds&url=http://elsewhere/{a,b}")
+    assert cmd.args[0] == "--disable" && cmd.args[cmd.args.len()-2] == "--"
+    assert cmd.args[cmd.args.len()-1].starts_with("https://registry.modelcontextprotocol.io/v0.1/servers?")
+    assert cmd.args[cmd.args.len()-1].contains("%26url%3Dhttp%3A%2F%2F")
+    assert cmd.args.contains("--globoff") && cmd.args.contains("=https") && cmd.args.contains("4194304")
+    assert !cmd.args.contains("--config") && !cmd.args.contains("--location") && !cmd.args.contains("--user")
+}
+
+test "catalog reads optional marketplace fields and keeps remote plugins uninstalled" {
+    let catalog = Catalog {}
+    catalog_plugins(mut catalog, "Codex", "{\"plugins\":[{\"name\":\"linear\",\"category\":\"Productivity\",\"source\":{\"path\":\"./plugins/linear\"}}]}", "https://github.com/openai/plugins")
+    catalog_plugins(mut catalog, "Claude", "{\"plugins\":[{\"name\":\"example\",\"description\":\"Review\",\"homepage\":\"https://example.org/\"}]}", "")
+    assert catalog.items.len() == 2
+    assert catalog.items[0].kind == "Plugins" && catalog.items[0].description == "Productivity"
+    assert catalog.items[0].url == "https://github.com/openai/plugins" && !catalog.items[0].installed
+    assert catalog.items[1].url == "https://example.org/" && catalog.items[1].description == "Review"
+    assert catalog.missing.is_empty()
+}
+
+test "catalog reads skill directories and MCP server records independently" {
+    let catalog = Catalog {}
+    catalog_skills(mut catalog, "Claude", "[{\"type\":\"file\",\"name\":\"README.md\"},{\"type\":\"dir\",\"name\":\"pdf\"}]", "https://github.com/anthropics/skills/blob/main/skills")
+    catalog_connectors(mut catalog, "{\"servers\":[{\"server\":{\"name\":\"org.example/demo\",\"description\":\"Example\"}}]}")
+    assert catalog.items.len() == 2
+    assert catalog.items[0].kind == "Skills" && catalog.items[0].url.ends_with("/pdf/SKILL.md")
+    assert catalog.items[1].kind == "Connectors" && catalog.items[1].agent == "MCP"
+    assert catalog.items[1].name == "org.example/demo"
+    assert catalog.missing.is_empty()
+}
+
+test "catalog tracks missing providers and ignores executable links" {
+    let catalog = Catalog {}
+    catalog_plugins(mut catalog, "Cursor", "{\"plugins\":[{\"name\":\"review\",\"homepage\":\"file:///test.exe\"}]}", "https://github.com/cursor/plugins")
+    catalog_plugins(mut catalog, "Grok", "{}", "")
+    catalog_skills(mut catalog, "Codex", "bad JSON", "")
+    catalog_connectors(mut catalog, "")
+    assert catalog.items.len() == 1 && catalog.items[0].url == "https://github.com/cursor/plugins"
+    assert catalog.missing.len() == 3
+    assert catalog.missing.contains("Grok Plugins")
+    assert catalog.missing.contains("Codex Skills")
+    assert catalog.missing.contains("MCP Connectors")
+}
+
+test "catalog follows the registry cursor past one hundred entries on the registry origin" {
+    let items: Vec<RegistryEntry> = []
+    for i in 0..100 { items.push(RegistryEntry { server: RegistryServer { name: "example/$i" } }) }
+    let raw = "{\"servers\":${std.json.encode(items)},\"metadata\":{\"nextCursor\":\"more/&+=\"}}"
+    let catalog = Catalog {}
+    catalog_connectors(mut catalog, raw)
+    assert catalog.items.len() == 100
+    assert registry_page_url(registry_next_cursor(raw)).ends_with("&cursor=more%2F%26%2B%3D")
+    let last = r#"{"servers":[{"server":{"name":"example/100"}}],"metadata":{"count":1}}"#
+    catalog_connectors(mut catalog, last)
+    assert catalog.items.len() == 101 && catalog.items[100].name == "example/100"
+    assert registry_next_cursor(last).is_empty()
+}

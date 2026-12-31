@@ -1,0 +1,11 @@
+# Native Blood host
+
+Sinus builds and tests against Blood 0.0.28 with project-local native UI changes. The compiler stays in its installed location. The build reads pinned packages from the Blood cache and writes patched sources, objects and compiler state to a fresh private workspace.
+
+The source release also supports a fully offline build. Extract the Sinus and Blood source archives, set `SINUS_BLOOD_SOURCE` to the extracted Blood directory containing `pkg/`, then run the standard platform build. This mode verifies the same package bytes as the cache route. Set `BLOOD_BIN` to select an installed compiler. A prepared cache may instead be selected with `BLOOD_CACHE_DIR` or `SINUS_BLOOD_PACKAGES` (the directory containing the package hash directories).
+
+[sources.json](sources.json) pins the original lockfile, the complete exported package trees and the ordered patch series. Each package tree digest covers sorted UTF-8 relative paths, a zero byte, the lowercase SHA-256 of each file's original bytes and a newline. Nested packages are verified separately. Upstream Blood is distributed under [its MIT license](../../licenses/blood/LICENSE) with its accompanying component and Unicode notices.
+
+The native packages become workspace members in the temporary checkout because Blood 0.0.28 resolves local paths through workspace membership. The stage retains all Sinus and vendored Serum application tests. It omits the original native dependencies' separate test files and their test-only dependencies. New host-only regression tests can live alongside the patch that adds them. All compilation uses the private cache and the local workspace lock.
+
+Use `node vendor/blood-host/build.cjs test -k "test text"` for focused tests. For an inspectable checkout run `node vendor/blood-host/build.cjs prepare NEW_DIRECTORY` and follow its printed workspace and cache paths. Regular build and verification commands remove their temporary workspace on exit. On Linux the AT-SPI companion uses the system ATK bridge development packages. Release packaging requires the compiled companion.

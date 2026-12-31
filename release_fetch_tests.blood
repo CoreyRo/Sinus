@@ -1,0 +1,58 @@
+namespace pulse
+
+test "Sinus release checks distinguish restricted, unpublished, offline and corrupt responses privately" {
+    let out = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: [] }
+    for (code, hint) in [("000", "connection"), ("401", "access"), ("403", "access"), ("404", "published"),
+        ("429", "rate limit"), ("502", "unavailable"), ("503", "unavailable"), ("200", "Invalid")] {
+        out.stdout = std.text.into_bytes("private fixture details\n$code").into_vec()
+        let status = release_response(out)
+        assert status.contains(hint) && !status.contains("private fixture")
+    }
+    let limited = r#"{"message":"API rate limit exceeded for private address"}"#
+    out.stdout = std.text.into_bytes("$limited\n403").into_vec()
+    assert release_response(out).contains("rate limit") && !release_response(out).contains("private address")
+    out.stdout = [255, 10, 50, 48, 48]
+    assert release_response(out).contains("Invalid")
+    out.status = .Code { code: 63 }
+    assert release_response(out).contains("too large")
+    out.timed_out = true
+    assert release_response(out).contains("timed out")
+    out.timed_out = false
+    out.status = .Code { code: 7 }
+    assert release_response(out).contains("connection")
+    out.status = .Code { code: 60 }
+    assert release_response(out).contains("certificate")
+}
+
+test "Sinus release request uses only the public endpoint with bounded curl settings" {
+    let cmd = release_request("curl")
+    assert cmd.args[0] == "--disable" && cmd.timeout_ns == 8000000000
+    assert cmd.args[cmd.args.len() - 1] == "https://api.github.com/repos/CoreyRo/Sinus/releases/latest"
+    let args = std.text.join(cmd.args, " ")
+    assert args.contains("--max-redirs 0") && args.contains("--proto =https")
+    assert cmd.args.contains("--globoff") && cmd.args[cmd.args.len()-2] == "--"
+    assert args.contains("--max-time 7") && args.contains("--max-filesize 1048576")
+    assert !args.contains("--location") && !args.contains("--user") && !args.contains("Authorization")
+}
+
+test "Sinus release response checks process and HTTP status before parsing" {
+    let body = r#"{"tag_name":"v9.0.0","draft":false,"prerelease":false}"#
+    let out = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: std.text.into_bytes("$body\n200").into_vec() }
+    assert release_response(out) == release_status(body)
+    out.truncated = true
+    assert release_response(out).contains("too large")
+    out.truncated = false
+    out.status = .Code { code: 28 }
+    assert release_response(out).contains("timed out")
+    out.status = .Code { code: 6 }
+    assert release_response(out).contains("connection")
+    out.status = .Code { code: 0 }
+    out.stdout = std.text.into_bytes("sensitive\n404").into_vec()
+    assert release_response(out).contains("private") && !release_response(out).contains("sensitive")
+    for code in ["403", "429"] {
+        out.stdout = std.text.into_bytes("$body\n$code").into_vec()
+        assert release_response(out).contains("rate limit")
+    }
+    out.stdout = std.text.into_bytes("$body\n302").into_vec()
+    assert release_response(out).contains("Could not check")
+}

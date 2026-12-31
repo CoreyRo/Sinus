@@ -1,0 +1,37 @@
+namespace pulse
+
+test "preferences whitespace display migrates off, persists and resets" {
+    let p = std.json.decode<Preferences>(r#"{"tab_size":4,"numbers":false}"#)?
+    assert !p.show_whitespace
+    set_preference(mut p, .Whitespace)
+    let restored = std.json.decode<Preferences>(std.json.encode(p))?
+    assert restored.show_whitespace && !restored.numbers && restored.tab_size == 4
+    set_preference(mut restored, .ResetLayout)
+    assert restored.show_whitespace
+    set_preference(mut restored, .Reset)
+    assert !restored.show_whitespace
+}
+
+test "editor whitespace marks preserve text, selection and UTF8 find offsets" {
+    let b = source_buffer("sample.blood", "\tlet café = \"a b\"  \r\n")
+    b.lines[0].select(1, 4)
+    let original = buffer_text(b)
+    let runs = syntax_mark_find(b.lines[0].value, "a b", syntax_runs(b.lines[0].value, "Blood", "//"))
+    let shown = ""
+    let matches: u64 = 0
+    for run in runs {
+        let token = b.lines[0].value[run.start..run.end].clone()
+        if run.found { assert token == "a b"; matches += 1 }
+        shown.push(whitespace_marks(token))
+    }
+    assert shown == "→let·café·=·\"a·b\"··" && matches == 1
+    assert buffer_text(b) == original && !b.dirty
+    assert b.lines[0].selection.anchor == 1 && b.lines[0].selection.caret == 4
+    assert whitespace_marks("") == "" && whitespace_marks("·→界") == "·→界"
+}
+
+test "editor whitespace summary counts literal tabs and trailing blanks on the active line" {
+    assert whitespace_summary("\t  Café 界 \t") == "4 spaces · 2 tabs · 2 trailing"
+    assert whitespace_summary(" \t  ") == "3 spaces · 1 tab · 4 trailing"
+    assert whitespace_summary("") == "0 spaces · 0 tabs · 0 trailing"
+}

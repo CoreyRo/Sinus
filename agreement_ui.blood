@@ -1,0 +1,105 @@
+namespace pulse
+
+priv fn license_intro() -> str {
+    "Sinus and Serum IDE   ·   Copyright © 2026 Corey Rodems\n\nYou may run, modify and redistribute this software under the GNU Affero General Public License, version 3 only. It comes without warranty, including any implied warranty of merchantability or fitness for a particular purpose.\n\nSee Help → License and source to review these terms and find the matching source. TRADEMARKS.md covers the product names and logos. Third party components retain their own licenses."
+}
+
+priv fn license_text(bundle: str) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_text(std.path.join(bundle, "LICENSE")) ?? ""
+    if !raw.contains("GNU AFFERO GENERAL PUBLIC LICENSE") || !raw.contains("END OF TERMS AND CONDITIONS") {
+        return "The license file is missing or incomplete. Restore LICENSE from the installation package or visit https://www.gnu.org/licenses/agpl-3.0.html."
+    }
+    raw.replace("\r", "")
+}
+@derive(Copy, Eq)
+priv enum AgreementChoice { Accept, Decline }
+
+priv struct AgreementPrompt {
+    busy: bool = false
+    terms: str
+    folder: str
+    accepted: bool = false
+    failed: bool = false
+}
+
+priv fn agreement_shell(s: AgreementPrompt, mut shell: ui.app.Shell<PulseWindow, AgreementChoice>) {
+    if s.busy { shell.window(.Main, "Sinus  ·  Profile in use", 540.0, 250.0) }
+    else { shell.window(.Main, "Sinus  ·  License agreement", 760.0, 680.0) }
+    shell.on_close(.Decline)
+}
+
+priv fn agreement_view(id: PulseWindow, s: AgreementPrompt, mut v: ui.View<AgreementChoice>) {
+    if id != .Main { return }
+    let pa = palette(blood_theme(), false)
+    let bg = v.style(ui.Style { bg: .Some(ink(pa.bg)) })
+    let card = v.style(ui.Style { bg: .Some(ink(pa.surface)), radius: 10.0 })
+    let logo = v.style(ui.Style { font: ui.Font.sized(17.0, 19), color: .Some(ink(pa.accent)) })
+    let title = v.style(ui.Style { font: ui.Font.sized(25.0, 19), color: .Some(ink(pa.title)) })
+    let body = v.style(ui.Style { font: ui.Font.sized(14.0, 19), color: .Some(ink(pa.text)) })
+    let accept = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.accent)), hover_bg: .Some(ink(0xff7181)), color: .Some(ink(pa.on_accent)), radius: 8.0 })
+    let decline = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)), color: .Some(ink(pa.title)), radius: 8.0 })
+    v.col("agreement", ui.Box { w: .Fill, h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
+        v.text_box("brand", "Sinus   /   Serum IDE", .Fill, .Hug, logo)
+        if s.busy {
+            v.text_box("title", "Could not open this profile", .Fill, .Hug, title)
+            v.text_box("reason", "Close any other Sinus window and try again. If the problem continues, check write access to your app data folder.", .Fill, .Fill, body)
+            v.button_box("close", "Close", .Fill, .Fixed { pt: 42.0 }, decline, .Decline)
+            return
+        }
+        v.text_box("title", "Software license", .Fill, .Hug, title)
+        v.scroll("terms", ui.Box { h: .Fill, style: card, gap: 12.0, pad: ui.Insets.all(18.0) }) { mut v =>
+            v.text_box("intro", license_intro(), .Fill, .Hug, body)
+            let terms = s.terms.split("\n\n")
+            for i in 0..terms.len() {
+                v.text_box("term-$i", terms[i], .Fill, .Hug, body)
+            }
+            v.text_box("third-party", "Bundled third party components retain their own licenses. See THIRD_PARTY_NOTICES.md in your installation folder.", .Fill, .Hug, body)
+        }
+        if s.failed {
+            v.text_box("error", "Could not save the license preference. Check write access to your local app data folder and try again.", .Fill, .Hug, logo)
+        } else {
+            v.text_box("note", "Continue to remember this notice locally. Running Sinus requires no additional agreement.", .Fill, .Hug, body)
+        }
+        v.row("choices", ui.Box.row(12.0)) { mut v =>
+            v.button_box("decline", "Exit", .Fill, .Fixed { pt: 42.0 }, decline, .Decline)
+            v.button_box("accept", "Continue", .Fill, .Fixed { pt: 42.0 }, accept, .Accept)
+        }
+    }
+}
+
+priv fn profile_unavailable(bundle: str) needs { ui.WindowHost } {
+    let prompt = AgreementPrompt { terms: "", folder: "", busy: true }
+    let runner = ui.app.Runner.open<PulseWindow, AgreementChoice>()
+    defer runner.close()
+    runner.font(19, std.path.join(bundle, "fonts/google/Montserrat/Regular.ttf"))
+    while runner.next(mut prompt, agreement_shell, agreement_view, { mut s, move choice, mut cmds =>
+        if s.busy && choice == .Decline { cmds.quit() }
+    }) {
+        if runner.has_open_error(.Main) { break }
+    }
+}
+
+priv fn prompt_agreement(folder: str, bundle: str) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    if agreement_accepted(folder) { return true }
+    let prompt = AgreementPrompt { terms: license_text(bundle), folder: folder.clone() }
+    let runner = ui.app.Runner.open<PulseWindow, AgreementChoice>()
+    defer runner.close()
+    runner.font(19, std.path.join(bundle, "fonts/google/Montserrat/Regular.ttf"))
+    while runner.next(mut prompt, agreement_shell, agreement_view, { mut s, move choice, mut cmds =>
+        if choice == .Decline { cmds.quit() }
+        else if accept_agreement(s.folder) { s.accepted = true; cmds.quit() }
+        else { s.failed = true }
+    }) {
+        if runner.has_open_error(.Main) { return false }
+    }
+    prompt.accepted
+}
+
+test "agreement displays the complete project license" {
+    provide { std.sys.Host } {
+        let text = license_text(".")
+        assert text == std.sys.Fs.read_text("LICENSE")?.replace("\r", "")
+        assert text.contains("13. Remote Network Interaction")
+        assert license_intro().contains("Copyright © 2026 Corey Rodems")
+    }
+}

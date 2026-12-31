@@ -1,0 +1,20 @@
+namespace pulse
+
+test "agent blood drops keep built-in and custom identities stable across surfaces" {
+    assert agent_drop("Codex").light == 0x63f4d4
+    assert agent_drop("Claude").light == 0xffbf80
+    assert agent_drop("Grok").light == 0xa2ceff
+    let first = agent_drop("Review α")
+    let other = agent_drop("Review β")
+    assert first.lean == agent_drop("Review α").lean
+    assert first.glint == agent_drop("Review α").glint
+    assert first.light != other.light || first.lean != other.lean || first.glint != other.glint
+}
+
+test "agent blood drops paint filled silhouettes with highlights at native sizes" {
+    for size in [16.0f32, 18.0f32, 22.0f32] {
+        let ctx = ui.canvas.Ctx.new(ui.Rect { x: 0.0, y: 0.0, w: size, h: size }, 0)
+        paint_agent_drop(mut ctx, agent_drop("Codex"), size)
+        assert ctx.tri_len() >= 12 && ctx.len() > 0 && ctx.dropped() == 0
+    }
+}

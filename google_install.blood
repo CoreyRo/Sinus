@@ -1,0 +1,97 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct GoogleNotice { filename: str, contents: str }
+@derive(std.Json)
+priv struct GoogleFace { filename: str, url: str }
+@derive(std.Json)
+priv struct GoogleManifest { files: Vec<GoogleNotice>, fileRefs: Vec<GoogleFace> }
+@derive(std.Json)
+priv struct GoogleDownload { manifest: GoogleManifest }
+
+priv fn google_manifest(raw: str) -> Option<GoogleManifest> {
+    // Google's download endpoint prepends an anti-XSSI guard to its JSON.
+    if !raw.starts_with(")]}'") { return .None }
+    let .Ok(download) = try std.json.decode<GoogleDownload>(raw[4..raw.len()].trim()) else { return .None }
+    .Some(download.manifest)
+}
+
+priv fn google_face_url(manifest: GoogleManifest, family: str, style: str = "Regular") -> str {
+    let best = ""
+    let score: i64 = -1
+    let suffix = "-${style.replace(" ", "")}.ttf"
+    let standard = "${family.replace(" ", "")}$suffix"
+    for face in manifest.fileRefs {
+        if !face.url.starts_with("https://fonts.gstatic.com/s/") || !face.url.ends_with(".ttf") { continue }
+        let name = face.filename
+        if !name.ends_with(".ttf") { continue }
+        // Condensed and expanded styles may precede the normal width.
+        if name == standard || name == "static/$standard" { return face.url.clone() }
+        if style != "Regular" && !name.ends_with(suffix) { continue }
+        let rank: i64 = 0
+        if name.ends_with("-Regular.ttf") { rank = 3 }
+        else if name.contains("[") && !name.contains("Italic") { rank = 2 }
+        else if !name.contains("Italic") { rank = 1 }
+        if rank > score {
+            score = rank
+            best = face.url.clone()
+        }
+    }
+    best
+}
+
+priv fn google_directory(folder: str, name: str, create: bool) -> str needs { std.sys.Fs } {
+    if !google_families().contains(name) || !nerd_leaf(name) { return "" }
+    font_directory(folder, "google", name, create)
+}
+
+priv fn google_path(folder: str, name: str, style: str = "Regular") -> str needs { std.sys.Fs } {
+    let dir = face_directory(google_directory(folder, name, false), style, false)
+    if dir.is_empty() { return "" }
+    let path = std.path.join(dir, "Regular.ttf")
+    let .Ok(info) = try std.sys.Fs.lstat(path) else { return "" }
+    if info.kind == .File && info.len > 0 { path } else { "" }
+}
+
+priv fn google_manifest_request(curl: str, family: str) -> std.sys.Command {
+    let cmd = std.sys.command(curl)
+    let url = "https://fonts.google.com/download/list?family="
+    std.url.encode_component(mut url, family)
+    cmd.args = ["--disable", "--fail", "--silent", "--globoff", "--proto", "=https", "--max-redirs", "0",
+        "--connect-timeout", "8", "--max-time", "115", "--max-filesize", "4194304", "--", move url]
+    cmd.timeout_ns = 120000000000
+    cmd
+}
+
+priv fn install_google(folder: str, name: str, style: str = "Regular") -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let cached = google_path(folder, name, style)
+    if !cached.is_empty() { return cached }
+    if !face_styles().contains(style) { return "" }
+    let dir = face_directory(google_directory(folder, name, true), style, true)
+    if dir.is_empty() { return "" }
+    let .Ok(temp) = try std.r#test.TempDir.new_in(dir, "install") else { return "" }
+    let stage = temp.path()
+    defer temp.close_quiet()
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return "" }
+    let raw = catalog_read(google_manifest_request(curl, name))
+    let .Some(manifest) = google_manifest(raw) else { return "" }
+    let url = google_face_url(manifest, name, style)
+    if url.is_empty() { return "" }
+    if !font_download(curl, stage, url, false) { return "" }
+    let src = std.path.join(stage, "Regular.ttf")
+    let .Ok(info) = try std.sys.Fs.lstat(src) else { return "" }
+    if info.kind != .File || info.len < 12 || info.len > 67108864 { return "" }
+    let .Ok(data) = try std.sys.Fs.read(src) else { return "" }
+    if data.len() < 12 || data[0] != 0 || data[1] != 1 || data[2] != 0 || data[3] != 0 { return "" }
+    let notices = ""
+    for file in manifest.files {
+        if file.filename == "README.txt" || file.contents.trim().is_empty() { continue }
+        notices.push(file.contents)
+        notices.push("\n")
+    }
+    if notices.is_empty() || (try std.sys.Fs.write_atomic(std.path.join(dir, "LICENSE.txt"), notices)).is_err() { return "" }
+    let path = std.path.join(dir, "Regular.ttf")
+    if (try std.sys.Fs.rename(src, path)).is_err() { return "" }
+    google_path(folder, name, style)
+}

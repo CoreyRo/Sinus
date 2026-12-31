@@ -1,0 +1,55 @@
+namespace pulse
+
+test "Copilot sums model metrics and counts cache and reasoning only once" {
+    let first = "{\"requests\":{\"cost\":0.33},\"usage\":{\"inputTokens\":18029,\"outputTokens\":47,\"cacheReadTokens\":9530,\"cacheWriteTokens\":8489,\"reasoningTokens\":40}}"
+    let second = "{\"usage\":{\"inputTokens\":10,\"outputTokens\":2}}"
+    let counts = copilot_usage("{\"modelMetrics\":{\"one\":$first,\"two\":$second}}")?
+    assert counts.reported && counts.input == 18039 && counts.output == 49
+    assert counts.cached == 9530 && counts.reasoning == 40 && counts.cost_usd.is_empty()
+}
+
+test "Copilot ignores incomplete metrics and invalid cache or overflowing totals" {
+    for metric in ["{}", "{\"inputTokens\":1,\"outputTokens\":0,\"cacheReadTokens\":2}", "{\"inputTokens\":18446744073709551615,\"outputTokens\":0}"] {
+        let raw = "{\"modelMetrics\":{\"a\":{\"usage\":{\"inputTokens\":1,\"outputTokens\":2}},\"b\":{\"usage\":$metric}}}"
+        assert !(copilot_usage(raw) ?? TokenUsage {}).reported
+    }
+    assert !copilot_usage("{\"modelMetrics\":{}}")?.reported
+}
+
+test "Copilot consumes the per-invocation usage file once" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-copilot")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = std.path.join(temp.path(), "usage.json")
+        std.sys.Fs.write(path, std.bytes.of_str("{\"modelMetrics\":{\"a\":{\"usage\":{\"inputTokens\":10,\"outputTokens\":5}}}}"))?
+        assert copilot_read_usage(path).input == 10
+        assert !std.sys.Fs.exists(path)?
+        assert !copilot_read_usage(path).reported
+    }
+}
+
+test "Copilot restricts tools and keeps the prompt in one argument" {
+    let turn = Turn { agent: "Copilot", workspace: "D:/team project", prompt: "--allow-all & more", session: "" }
+    let cmd = copilot_command(turn, "new-id")
+    assert cmd.program == (if pulse_windows() { "copilot.exe" } else { "copilot" })
+    assert cmd.cwd == turn.workspace
+    assert cmd.timeout_ns == 300000000000
+    let expected = [
+        "--session-id", "new-id",
+        "--available-tools=view", "--allow-tool=read", "--deny-tool=write,shell,url,memory",
+        "--disable-builtin-mcps", "--disallow-temp-dir", "--no-custom-instructions",
+        "--no-ask-user", "--no-auto-update", "--sync-session=off",
+        "--silent", "--stream=off", "--no-color", "--prompt=--allow-all & more",
+    ]
+    assert cmd.args.len() == expected.len()
+    for i in 0..expected.len() { assert cmd.args[i] == expected[i] }
+}
+
+test "Copilot reuses the exact session ID and selected model on follow-up" {
+    let turn = Turn { agent: "Copilot", workspace: "D:/team project", prompt: "Why?", session: "existing-id", model: "auto" }
+    let cmd = copilot_command(turn, turn.session)
+    assert cmd.args[0] == "--session-id"
+    assert cmd.args[1] == turn.session
+    assert cmd.args[cmd.args.len() - 2] == "--model=auto"
+    assert cmd.args[cmd.args.len() - 1] == "--prompt=Why?"
+}

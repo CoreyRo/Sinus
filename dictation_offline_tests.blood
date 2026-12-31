@@ -1,0 +1,103 @@
+namespace pulse
+
+// 16 kHz signed mono PCM containing two nonzero samples, with no speech.
+priv fn dictation_test_wav() -> str {
+    "524946462800000057415645666d74201000000001000100803e0000007d00000200100064617461040000000100ffff"
+}
+
+// Exercise the real subprocess and cleanup path with stand-ins for both Linux tools.
+test "Offline dictation passes one private WAV to whisper and keeps only its transcript" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-dictation")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.join("audio with spaces")?
+        std.sys.Fs.make_dir_all(folder)?
+        let audio = std.path.join(folder, "audio.wav")
+        let model = temp.join("offline model;test.bin")?
+        std.sys.Fs.write_atomic(model, "fixture model")?
+        let recorder = temp.join("record.cjs")?
+        let transcriber = temp.join("transcribe.cjs")?
+        std.sys.Fs.write_atomic(recorder, std.text.join([
+            "const fs = require('node:fs'), assert = require('node:assert/strict');",
+            "const args = process.argv.slice(2), file = args.pop();",
+            "assert.deepEqual(args, ['-q','-d','6','-t','wav','-f','S16_LE','-r','16000','-c','1']);",
+            "fs.writeFileSync(file, Buffer.from('${dictation_test_wav()}','hex'), {flag:'wx'});"
+        ], "\n"))?
+        std.sys.Fs.write_atomic(transcriber, std.text.join([
+            "const fs = require('node:fs'), assert = require('node:assert/strict');",
+            "const [model, audio, ...args] = process.argv.slice(2);",
+            "assert.deepEqual(args, ['-m',model,'-f',audio,'-nt','-np']);",
+            "assert.equal(fs.readFileSync(model,'utf8'), 'fixture model');",
+            "assert.equal(fs.readFileSync(audio).toString('hex'), '${dictation_test_wav()}');",
+            "console.error('diagnostic'); console.log('  Open the file and run the tests.  ');"
+        ], "\n"))?
+        let record = linux_record(node, audio)
+        let recognize = linux_recognize(node, model, audio)
+        let record_args: Vec<str> = [recorder]
+        for arg in record.args { record_args.push(arg.clone()) }
+        record.args = move record_args
+        let recognize_args: Vec<str> = [transcriber, model.clone(), audio.clone()]
+        for arg in recognize.args { recognize_args.push(arg.clone()) }
+        recognize.args = move recognize_args
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let result = linux_transcribe(folder, record, recognize, 1, stops)?
+        assert !result.failed && result.text == "Open the file and run the tests."
+        assert !std.sys.Fs.exists(folder)?
+        assert std.sys.Fs.exists(model)?
+    }
+}
+
+test "Offline dictation rejects denied revoked truncated and silent recordings before invoking Whisper" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-dictation-device")?
+        defer temp.close_quiet()
+        let assert .Some(node) = std.sys.which(pulse_program("node"),.BinaryOnly)
+        let marker = temp.join("recognized")?
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        let s = layout_fixture()
+        s.history.rooms[0].target = "Claude"
+        s.history.rooms[0].draft = "Keep this"
+        s.voice.openai = true
+        let old_log = s.history.rooms[0].log.len()
+        for scenario in ["denied","revoked","missing","truncated","silence","valid"] {
+            voice_update(mut s,.Pick(1,s.voice.serial),jobs)
+            voice_update(mut s,.Choose(1,s.voice.serial,"local"),jobs)
+            let job = jobs.try_recv()?
+            assert job.turn.session == "local" && job.turn.agent == "Dictation" && voice_provider(s).is_empty()
+            let folder = temp.join(scenario)?
+            std.sys.Fs.make_dir_all(folder)?
+            let record = std.sys.command(node)
+            record.cwd = folder.clone()
+            record.timeout_ns = 5000000000
+            record.args = ["-e",std.text.join([
+                "const fs=require('node:fs'),mode=process.argv[1];",
+                "if(mode==='denied')process.exit(1);if(mode==='missing')process.exit(0);",
+                "const wav=Buffer.from(process.argv[2],'hex');",
+                "if(mode==='silence')wav.fill(0,44);",
+                "fs.writeFileSync('audio.wav',mode==='truncated'?wav.subarray(0,46):wav);",
+                "if(mode==='revoked')process.exit(1);"
+            ],"\n"),scenario.clone(),dictation_test_wav()]
+            let recognize = record.clone()
+            recognize.args = ["-e","require('fs').writeFileSync(process.argv[1],'yes');console.log('fixture transcript')",marker.clone()]
+            let result = linux_transcribe(folder,record,recognize,job.run_id,stops)?
+            assert !std.sys.Fs.exists(folder)?
+            if scenario == "valid" {
+                assert std.sys.Fs.exists(marker)? && !result.failed
+                assert voice_accept(mut s,job.run_id,result)
+                assert s.history.rooms[0].draft == "Keep this fixture transcript"
+            } else {
+                assert !std.sys.Fs.exists(marker)? && result.failed
+                if scenario == "silence" { assert result.text.contains("No speech") }
+                else { assert result.text.contains("microphone access") }
+                assert !voice_accept(mut s,job.run_id,result)
+                assert s.voice.running == 0 && s.history.rooms[0].draft == "Keep this"
+            }
+            assert jobs.try_recv().is_err() && s.history.rooms[0].log.len() == old_log
+        }
+    }
+}

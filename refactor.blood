@@ -1,0 +1,294 @@
+namespace pulse
+
+priv enum RefactorAction { Open, Source(str), Target(str), Preview, Apply, Page(u64), Semantic, Accept, ApproveResources, CancelResources, FindRecovery, RecoverResources, Undo, ReviewFile(u64), ReviewPage(u64) }
+
+priv struct RenameLine { tab: u64, row: u64, first: u64, before: str, after: str }
+priv struct RenameSnapshot { path: str, text: str }
+
+priv struct RefactorState {
+    recovery_dir: str = ""
+    recovery_text: str = ""
+    recovery_items: Vec<ResourceRecord> = []
+    resources: Vec<SemanticResource> = []
+    plan: Vec<WorkspaceChange> = []
+    undo: Vec<WorkspaceChange> = []
+    undo_root: str = ""
+    plan_root: str = ""
+    title: str = ""
+    file: u64 = 0
+    review: SemanticReview = SemanticReview {}
+    pending: bool = false
+    source: str = ""
+    target: str = ""
+    message: str = ""
+    snapshots: Vec<RenameSnapshot> = []
+    changes: Vec<RenameLine> = []
+    count: u64 = 0
+    page: u64 = 0
+}
+
+priv fn rename_supported(language: str) -> bool {
+    match language {
+        "Blood" | "Python" | "Go" | "C" | "C++" | "JavaScript" | "TypeScript" | "Rust" => true
+        _ => false
+    }
+}
+
+priv fn rename_identifier(name: str) -> bool {
+    if name.is_empty() || name.len() > 128 || !syntax_letter(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        if name.byte(i) >= 128 || !completion_char(name.byte(i)) { return false }
+    }
+    true
+}
+
+priv struct RenameLex { end: str = "", escaped: bool = false, line_comment: bool = false, depth: u64 = 0, ambiguous: bool = false }
+
+priv fn rename_offsets(line: str, language: str, name: str, mut lex: RenameLex) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if lex.line_comment { lex.line_comment = line.ends_with("\\"); return found }
+    let js = language == "JavaScript" || language == "TypeScript"
+    let cpp = language == "C++"
+    let rust = language == "Rust"
+    let i: u64 = 0
+    while i < line.len() {
+        let c = line.byte(i)
+        if !lex.end.is_empty() {
+            if rust && lex.end == "*/" && syntax_at(line, i, "/*") { lex.depth += 1; i += 2; continue }
+            if js && lex.end == "`" && c == 36 && i+1 < line.len() && line.byte(i+1) == 123 { lex.ambiguous = true; break }
+            if lex.escaped && c == 92 { i = std.num.min(line.len(), i+2); continue }
+            if syntax_at(line, i, lex.end) {
+                i += lex.end.len()
+                if lex.depth > 0 { lex.depth -= 1 } else { lex.end = "" }
+            } else { i += 1 }
+        } else if language == "Python" && c == 35 || language != "Python" && syntax_at(line, i, "//") {
+            lex.line_comment = (language == "C" || cpp) && line.ends_with("\\")
+            break
+        } else if (language == "C" || cpp || rust || js || language == "Go") && syntax_at(line, i, "/*") {
+            lex.end = "*/"
+            lex.escaped = false
+            i += 2
+        } else if js && c == 47 || cpp && syntax_at(line, i, "R\"") || rust && (syntax_at(line, i, "r#") || syntax_at(line, i, "r\"")) {
+            // Regex literals, raw delimiters and escaped preprocessor tokens
+            // need language-specific parsing. Exclude the entire ambiguous file.
+            lex.ambiguous = true
+            break
+        } else if rust && c == 39 && i+1 < line.len() && syntax_letter(line.byte(i+1)) {
+            i += 1
+            while i < line.len() && completion_char(line.byte(i)) { i += 1 }
+            if i < line.len() && line.byte(i) == 39 { i += 1 }
+        } else if c == 34 || c == 39 || (js || language == "Go") && c == 96 {
+            let delimiter = line[i..i+1].clone()
+            let triple = "$delimiter$delimiter$delimiter"
+            lex.end = if (language == "Python" || language == "Blood") && syntax_at(line, i, triple) { triple.clone() } else { delimiter.clone() }
+            lex.escaped = (c != 96 || js) && !(language == "Blood" && i > 0 && line.byte(i-1) == 114)
+            i += lex.end.len()
+        } else if completion_char(c) {
+            let start = i
+            while i < line.len() && completion_char(line.byte(i)) { i += 1 }
+            if (cpp && i < line.len() && line.byte(i) == 34 && line.byte(i-1) == 82) || rust && i < line.len() && (line.byte(i) == 35 || line.byte(i) == 34) && line.byte(i-1) == 114 {
+                lex.ambiguous = true
+                break
+            }
+            if i < line.len() && (line.byte(i) == 34 || line.byte(i) == 39) { continue }
+            if js && (start > 0 && line.byte(start-1) == 36 || i < line.len() && line.byte(i) == 36) { continue }
+            if i-start == name.len() && syntax_at(line, start, name) { found.push(start) }
+        } else { i += 1 }
+    }
+    found
+}
+
+priv fn rename_clear(mut r: RefactorState) {
+    r.recovery_dir = ""
+    r.recovery_text = ""
+    r.recovery_items.clear()
+    r.resources.clear()
+    r.plan.clear()
+    r.title = ""
+    r.pending = false
+    r.file = 0
+    r.review = SemanticReview {}
+    r.snapshots.clear()
+    r.changes.clear()
+    r.count = 0
+    r.page = 0
+    r.message = ""
+}
+
+priv fn rename_preview(mut r: RefactorState, ed: Studio) {
+    rename_clear(mut r)
+    if !rename_identifier(r.source) || !rename_identifier(r.target) {
+        r.message = "Use ASCII identifiers up to 128 characters."
+        return
+    }
+    if r.source == r.target { r.message = "Choose a different new name."; return }
+    let skipped: Vec<str> = []
+    for t in 0..ed.tabs.len() {
+        let b = ed.tabs[t]
+        let lang = language_for(b.path).name
+        if !rename_supported(lang) { continue }
+        let text = buffer_text(b)
+        let size = text.len()
+        let lex = RenameLex {}
+        let count_before = r.count
+        let rows_before = r.changes.len()
+        let changed = false
+        for n in 0..b.lines.len() {
+            let line = b.lines[n].value
+            let offsets = rename_offsets(line, lang, r.source, mut lex)
+            if lex.ambiguous || ((lang == "C" || lang == "C++") && line.ends_with("\\")) {
+                skipped.push(b.name.clone())
+                r.changes.truncate(rows_before)
+                r.count = count_before
+                break
+            }
+            if offsets.is_empty() { continue }
+            if syntax_keyword(r.target, lang) || syntax_keyword(r.source, lang) {
+                rename_clear(mut r)
+                r.message = "Choose names that are identifiers in $lang."
+                return
+            }
+            changed = true
+            size = size - offsets.len()*r.source.len() + offsets.len()*r.target.len()
+            if size > 1048576 {
+                rename_clear(mut r)
+                r.message = "Rename would exceed the 1 MiB file limit in ${b.name}."
+                return
+            }
+            let after = ""
+            let pos: u64 = 0
+            for at in offsets {
+                after.push(line[pos..at])
+                after.push(r.target)
+                pos = at + r.source.len()
+            }
+            after.push(line[pos..line.len()])
+            r.changes.push(RenameLine { tab: t, row: n, first: offsets[0], before: line.clone(), after: move after })
+            r.count += offsets.len()
+        }
+        if changed && b.lines.len() > 30000 {
+            rename_clear(mut r)
+            r.message = "Rename supports up to 30,000 lines per file."
+            return
+        }
+    }
+    let skipped_names = std.text.join(skipped, ", ")
+    let note = if skipped.is_empty() { "" } else { " Skipped files containing ambiguous syntax: $skipped_names." }
+    if r.count == 0 { r.message = "No matching code identifiers in supported open files.$note"; return }
+    r.plan_root = ed.root.clone()
+    for b in ed.tabs { r.snapshots.push(RenameSnapshot { path: b.path.clone(), text: buffer_text(b) }) }
+    r.message = "${r.count} occurrences on ${r.changes.len()} lines.$note"
+}
+
+priv fn rename_current(r: RefactorState, ed: Studio) -> bool {
+    if ed.root != r.plan_root || ed.tabs.len() != r.snapshots.len() { return false }
+    for i in 0..ed.tabs.len() {
+        if ed.tabs[i].path != r.snapshots[i].path || buffer_text(ed.tabs[i]) != r.snapshots[i].text { return false }
+    }
+    true
+}
+
+priv fn rename_edit(mut row: ui.TextField, change: RenameLine, source: str, target: str) {
+    // Native paste records one undo step. Only the identifier passes through
+    // paste normalization, preserving tabs and spacing in the reviewed line.
+    row.select(change.first, change.first+source.len())
+    let _ = row.paste(target)
+    row.value = change.after.clone()
+    row.select(change.first+target.len(), change.first+target.len())
+}
+
+priv fn rename_apply(mut r: RefactorState, mut ed: Studio) {
+    if r.changes.is_empty() { return }
+    if !rename_current(r, ed) {
+        rename_clear(mut r)
+        r.message = "Open files changed. Preview again before applying."
+        return
+    }
+    let last_tab = ed.tabs.len()
+    for change in r.changes {
+        if last_tab != change.tab && last_tab < ed.tabs.len() {
+            ed.tabs[last_tab].dirty = buffer_text(ed.tabs[last_tab]) != ed.tabs[last_tab].original
+        }
+        rename_edit(mut ed.tabs[change.tab].lines[change.row], change, r.source, r.target)
+        last_tab = change.tab
+    }
+    ed.tabs[last_tab].dirty = buffer_text(ed.tabs[last_tab]) != ed.tabs[last_tab].original
+    r.undo.clear()
+    r.undo_root = ed.root.clone()
+    for i in 0..ed.tabs.len() {
+        let after = buffer_text(ed.tabs[i])
+        if after != r.snapshots[i].text {
+            r.undo.push(WorkspaceChange { file: ed.tabs[i].path.clone(),
+                edit: FileEdit { original: move after, content: r.snapshots[i].text.clone() } })
+        }
+    }
+    let count = r.count
+    rename_clear(mut r)
+    r.message = "Renamed $count occurrences. Save the affected tabs to write the changes."
+    ed.status = r.message.clone()
+}
+
+priv fn refactor_update(mut s: State, move action: RefactorAction) {
+    match move action {
+        .Open => {
+            s.panel = "Refactor"
+            rename_clear(mut s.refactor)
+            s.refactor.source = ""
+            s.refactor.target = ""
+            if s.studio.active < s.studio.tabs.len() {
+                let b = s.studio.tabs[s.studio.active]
+                if b.caret < b.lines.len() {
+                    let row = b.lines[b.caret]
+                    let (start, _, end) = completion_span(row)
+                    if rename_identifier(row.value[start..end]) { s.refactor.source = row.value[start..end].clone() }
+                }
+            }
+        }
+        .Source(name) => { rename_clear(mut s.refactor); s.refactor.source = move name }
+        .Target(name) => { rename_clear(mut s.refactor); s.refactor.target = move name }
+        .Preview => rename_preview(mut s.refactor, s.studio)
+        .Apply => rename_apply(mut s.refactor, mut s.studio)
+        .Page(n) => { if !s.refactor.changes.is_empty() && n <= (s.refactor.changes.len()-1)/20 { s.refactor.page = n } }
+        _ => ()
+    }
+}
+
+priv fn refactor_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let r = s.refactor
+    let style = button_style(pa, mut v, pa.control, pa.title)
+    let spec = ui.FieldSpec { style, h: .Fixed { pt: 34.0 } }
+    if !r.recovery_dir.is_empty() { resource_recovery_view(pa, s, mut v); return }
+    if !r.resources.is_empty() { resource_view(pa, s, mut v); return }
+    if !r.plan.is_empty() {
+        semantic_review_view(pa, s, mut v)
+        return
+    }
+    caption(pa, mut v, "heading", "Rename symbol", 23.0, pa.title)
+    caption(pa, mut v, "scope", "The language server renames the symbol at the caret. The spelling fallback matches identifiers across supported open files, including unrelated scopes.", 14.0, pa.muted)
+    v.field("new", "New name", r.target, spec, { move t => Event.Refactor(.Target(move t)) })
+    button(pa, mut v, "semantic", "Preview symbol rename", pa.selected, pa.title, .Refactor(.Semantic))
+    v.field("old", "Spelling to match in open files", r.source, spec, { move t => Event.Refactor(.Source(move t)) })
+    v.row("actions", ui.Box.row(6.0)) { mut v =>
+        button(pa, mut v, "preview", "Preview spelling matches", pa.control, pa.text, .Refactor(.Preview))
+        if !r.changes.is_empty() { button(pa, mut v, "apply", "Apply rename", pa.selected, pa.title, .Refactor(.Apply)) }
+        button(pa, mut v, "close", "Close", pa.control, pa.text, .Panel(""))
+    }
+    button(pa, mut v, "recover", "Find interrupted file operations", pa.control, pa.text, .Refactor(.FindRecovery))
+    if !r.undo.is_empty() && r.undo_root == s.studio.root {
+        button(pa, mut v, "undo", "Undo last workspace edit", pa.control, pa.text, .Refactor(.Undo))
+    }
+    if !r.message.is_empty() { caption(pa, mut v, "result", r.message, 14.0, pa.accent) }
+    if r.changes.is_empty() { return }
+    v.row("pages", ui.Box.row(6.0)) { mut v =>
+        if r.page > 0 { button(pa, mut v, "prev", "Previous", pa.control, pa.text, .Refactor(.Page(r.page-1))) }
+        if (r.page+1)*20 < r.changes.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .Refactor(.Page(r.page+1))) }
+    }
+    v.scroll("review-${r.page}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        for i in r.page*20..std.num.min((r.page+1)*20, r.changes.len()) {
+            let c = r.changes[i]
+            caption(pa, mut v, "path-$i", "${r.snapshots[c.tab].path} · line ${c.row+1}", 14.0, pa.title)
+            caption(pa, mut v, "before-$i", "− ${c.before}", 13.0, pa.muted)
+            caption(pa, mut v, "after-$i", "+ ${c.after}", 13.0, pa.green)
+        }
+    }
+}

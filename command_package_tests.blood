@@ -1,0 +1,65 @@
+namespace pulse
+
+test "clean extension trust preview binds nested helper bytes through worker dispatch before audited activation" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-audited-package")?
+        defer temp.close_quiet()
+        let pack = temp.join("fixture")?
+        let project = temp.join("workspace")?
+        std.sys.Fs.make_dir_all("$pack/helper")?
+        std.sys.Fs.make_dir_all(project)?
+        let file = std.path.join(project, "demo.js")
+        std.sys.Fs.write_atomic(file, "saved")?
+        let manifest = r#"{"name":"audited","publisher":"fixture","version":"1.0.0","main":"command.cjs","contributes":{"commands":[{"command":"fixture.insert","title":"Insert punctuation"}]}}"#
+        std.sys.Fs.write_atomic("$pack/package.json", manifest)?
+        let script = r#"const v=require('vscode');exports.activate=()=>v.commands.registerCommand('fixture.insert',()=>v.window.activeTextEditor.edit(b=>b.insert(new v.Position(0,0),require('./helper/mark.cjs'))));"#
+        std.sys.Fs.write_atomic("$pack/command.cjs", script)?
+        std.sys.Fs.write_atomic("$pack/helper/mark.cjs", "module.exports='!';")?
+        let root = std.path.resolve(".") ?? ""
+        let host = std.path.join(root, "assets/compat/host.cjs")
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let s = layout_fixture()
+        s.panel = "Import"
+        s.import_folder = pack.clone()
+        s.import_commands = compat_commands(pack)
+        s.studio = Studio { open: true, root: project.clone(), tabs: [source_buffer(file, "draft")] }
+        s.compat_host = host.clone()
+        s.tool_paths = ["node=$node"]
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        let content = ui.key("workspace").child("screen").child("panel").child("import").child("import-content")
+        let row = content.child("commands").child("command-0")
+        assert layout_scene(s, 1080.0).control(row.child("confirm").child("run")).is_none()
+        command_review(mut s, "fixture.insert")
+        let scene = layout_scene(s, 1080.0)
+        assert scene.rect_of(row.child("trust")).is_some() && scene.rect_of(row.child("shared-tab-0")).is_some()
+        // The real temporary paths can wrap the disclosures below the viewport.
+        let assert .Some(range) = scene.scroll_range_of(content)
+        if range.most > 0.0 {
+            let window = ui.Window.headless(.Dark)
+            assert scene.eph.scroll_by(content, range.most, range.most, 0u64)
+            scene.invalidate()
+            let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+        }
+        assert scene.control(row.child("confirm").child("run")).is_some() && jobs.try_recv().is_err()
+        std.sys.Fs.write_atomic("$pack/helper/mark.cjs", "module.exports='?';")?
+        command_confirm(mut s, s.import_review.revision, jobs)
+        assert jobs.try_recv().is_err() && s.import_status.contains("package changed")
+        std.sys.Fs.write_atomic("$pack/helper/mark.cjs", "module.exports='!';")?
+        command_review(mut s, "fixture.insert")
+        command_confirm(mut s, s.import_review.revision, jobs)
+        let assert .Ok(queued) = jobs.try_recv()
+        std.sys.Fs.write_atomic("$pack/helper/extra.cjs", "module.exports=0;")?
+        let late = project_job(queued)
+        assert late.edit.is_none() && late.entry.text.contains("package changed")
+        std.sys.Fs.remove("$pack/helper/extra.cjs")?
+        s.panel = "Import"
+        s.scanning.clear()
+        command_review(mut s, "fixture.insert")
+        command_confirm(mut s, s.import_review.revision, jobs)
+        let assert .Ok(approved) = jobs.try_recv()
+        let ran = project_job(approved)
+        let assert .Some(edit) = ran.edit
+        assert edit.original == "draft" && edit.content == "!draft" && std.sys.Fs.read_text(file)? == "saved"
+    }
+}

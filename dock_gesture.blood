@@ -1,0 +1,19 @@
+namespace pulse
+
+// The host reports drag positions in this window's logical coordinate space at every display scale.
+priv fn dock_gesture(mut v: ui.View<Event>, group: PulseWindow, detached: bool) {
+    let width = v.width()
+    let height = v.height()
+    v.on_drag({ ev =>
+        if ev.kind != .End || (std.f32.abs(ev.dx) < 20.0 && std.f32.abs(ev.dy) < 20.0) { return .None }
+        if ev.x > 8.0 && ev.y > 8.0 && ev.x < width - 8.0 && ev.y < height - 8.0 { return .None }
+        match group {
+            .Editor => .Some(Event.Preference(.EditorPopout(!detached)))
+            .Sidebar => .Some(Event.Preference(.SidebarPopout))
+            .Terminal => .Some(Event.Preference(.TerminalPopout))
+            .Chat => .Some(Event.Preference(.ChatPopout))
+            .Main => .None
+        }
+    })
+    hover_help(mut v, if detached { "Drag to a window edge to redock" } else { "Drag to a window edge to detach" }, false)
+}

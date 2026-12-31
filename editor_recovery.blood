@@ -1,0 +1,241 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct DraftFile { path: str, original: str, text: str, reviewed_disk_id: str = "" }
+
+@derive(std.Json)
+priv struct DraftSet { root: str, files: Vec<DraftFile> = [] }
+
+// Room for 64 originals and drafts of 1 MiB each, including JSON escaping.
+priv const DRAFT_JSON_LIMIT: u64 = 285212672
+
+priv fn read_edits(path: str) -> Option<DraftSet> needs { std.sys.Fs } {
+    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_nofollow(path, DRAFT_JSON_LIMIT) else { return .None }
+    let .Ok(text) = try raw.to_str() else { return .None }
+    let .Ok(saved) = try std.json.decode<DraftSet>(text) else { return .None }
+    if saved.files.len() > EDITOR_TAB_LIMIT { return .None }
+    .Some(move saved)
+}
+
+priv fn capture_edits(ed: Studio) -> DraftSet {
+    let drafts = DraftSet { root: ed.root.clone() }
+    for b in ed.tabs {
+        if b.dirty { drafts.files.push(DraftFile { path: b.path.clone(), original: b.original.clone(), text: buffer_text(b), reviewed_disk_id: b.reviewed_disk_id.clone() }) }
+    }
+    drafts
+}
+
+priv fn write_edits(drafts: DraftSet, path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(exists) = try std.sys.Fs.exists(path) else { return false }
+    if exists && read_edits(path) is .None { return false }
+    if drafts.files.is_empty() && !exists { return true }
+    let text = std.json.encode(drafts)
+    if drafts.files.len() > EDITOR_TAB_LIMIT || text.len() > DRAFT_JSON_LIMIT { return false }
+    (try std.sys.Fs.write_atomic(path, text)).is_ok()
+}
+
+priv fn save_edits(ed: Studio, path: str) -> bool needs { std.sys.Fs } {
+    write_edits(capture_edits(ed), path)
+}
+
+priv fn restore_edits(mut ed: Studio, path: str) needs { std.sys.Fs } {
+    if !(std.sys.Fs.exists(path) ?? true) { return }
+    let .Some(saved) = read_edits(path) else {
+        ed.status = "Could not read editor drafts. Check editor-drafts.json before editing."
+        return
+    }
+    restore_draft_set(mut ed, saved)
+}
+
+priv fn restore_draft_set(mut ed: Studio, saved: DraftSet) needs { std.sys.Fs } {
+    if saved.files.is_empty() { return }
+    ed.root = saved.root.clone()
+    ed.folder = saved.root.clone()
+    ed.files = project_list(ed.root, ed.folder)
+    for draft in saved.files {
+        let tab = source_buffer(draft.path, draft.text, true)
+        tab.reviewed_disk_id = draft.reviewed_disk_id.clone()
+        tab.original = draft.original.clone()
+        tab.dirty = true
+        ed.tabs.push(move tab)
+    }
+    ed.open = true
+    ed.status = "Restored unsaved edits. Review before saving."
+}
+
+priv fn draft_slot(base: str, index: u64) -> str {
+    if index == 0 { base.clone() } else { "$base.session-$index" }
+}
+
+// Each process owns its slot until shutdown. A crashed process releases the
+// operating system lock; the saved JSON then becomes available on next launch.
+priv fn reserve_empty_draft_slot(base: str, mut chosen: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    let index: u64 = 0
+    while true {
+        let path = draft_slot(base, index)
+        index += 1
+        let .Ok(candidate) = try std.sys.Fs.try_lock_path(path) else { return .None }
+        let .Some(lock) = candidate else { continue }
+        if !(std.sys.Fs.exists(path) ?? true) {
+            chosen = path.clone()
+            return .Some(move lock)
+        }
+        if read_edits(path) is .Some(saved) {
+            if saved.files.is_empty() {
+                chosen = path.clone()
+                return .Some(move lock)
+            }
+        }
+        std.sys.Fs.Lock.release(move lock)
+    }
+    .None
+}
+
+priv fn open_draft_session(mut ed: Studio, base: str, mut chosen: str) -> Option<std.sys.Fs.Lock> needs { std.sys.Fs } {
+    let flavor = std.path.host_flavor()
+    let parent = std.path.parent_in(flavor, base) ?? "."
+    let name = std.path.file_name_in(flavor, base) ?? base.clone()
+    let prefix = "$name.session-"
+    let slots: Vec<u64> = []
+    let .Ok(entries) = try std.sys.Fs.list(parent) else { return .None }
+    for entry in entries {
+        if entry.name == name { slots.push(0); continue }
+        if !entry.name.starts_with(prefix) { continue }
+        let suffix = entry.name[prefix.len()..entry.name.len()].clone()
+        let parsed: Option<u64> = try std.num.parse_u64(suffix)
+        let .Some(index) = parsed else { continue }
+        if index > 0 && suffix == "$index" { slots.push(index) }
+    }
+    slots.sort()
+    let damaged = ""
+    for index in slots {
+        let path = draft_slot(base, index)
+        let .Ok(candidate) = try std.sys.Fs.try_lock_path(path) else { continue }
+        let .Some(lock) = candidate else { continue }
+        if read_edits(path) is .Some(saved) {
+            if !saved.files.is_empty() {
+                restore_draft_set(mut ed, saved)
+                if !damaged.is_empty() { ed.status.push(" Unreadable drafts were preserved at $damaged.") }
+                chosen = path.clone()
+                return .Some(move lock)
+            }
+        } else { damaged = path.clone() }
+        std.sys.Fs.Lock.release(move lock)
+    }
+    if !damaged.is_empty() { ed.status = "Unreadable drafts were preserved at $damaged. New edits will use a separate recovery file." }
+    reserve_empty_draft_slot(base, mut chosen)
+}
+
+// Keep a damaged file intact even if it became unreadable after startup.
+priv fn save_session_edits(ed: Studio, path: str, base: str) -> bool needs { std.sys.Fs } {
+    if save_edits(ed, path) { return true }
+    for tab in ed.tabs { if tab.dirty { break } } else { return false }
+    let fallback = ""
+    let .Some(lock) = reserve_empty_draft_slot(base, mut fallback) else { return false }
+    defer std.sys.Fs.Lock.release(move lock)
+    save_edits(ed, fallback)
+}
+
+test "editor recovery preserves the original version for conflict detection" {
+    provide { std.sys.MemFs } {
+        let ed = Studio { root: "/src" }
+        let tab = source_buffer("/src/test", "original")
+        let _ = edit_lines(mut tab, 0, "new ")
+        ed.tabs.push(move tab)
+        assert save_edits(ed, "recovery.json")
+        let restored = Studio {}
+        restore_edits(mut restored, "recovery.json")
+        assert restored.open && restored.tabs[0].dirty
+        assert restored.tabs[0].original == "original"
+        assert buffer_text(restored.tabs[0]) == "new original"
+        restored.tabs[0].dirty = false
+        assert save_edits(restored, "recovery.json")
+        let clean = Studio {}
+        restore_edits(mut clean, "recovery.json")
+        assert clean.tabs.is_empty() && clean.status.is_empty()
+    }
+}
+
+test "editor recovery preserves damaged drafts through shutdown" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("recovery.json", "{broken")?
+        let ed = Studio {}
+        restore_edits(mut ed, "recovery.json")
+        assert !ed.status.is_empty()
+        assert !save_edits(ed, "recovery.json")
+        assert std.sys.Fs.read_text("recovery.json")? == "{broken"
+    }
+}
+
+test "editor recovery reports a failed draft write" {
+    provide { std.sys.MemFs } {
+        let ed = Studio { root: "/src" }
+        let tab = source_buffer("/src/test", "original")
+        tab.dirty = true
+        ed.tabs.push(move tab)
+        std.sys.Fs.make_dir_all("folder")?
+        assert !save_edits(ed, "folder/missing/drafts.json")
+    }
+}
+
+priv fn draft_test_studio(text: str) -> Studio {
+    let tab = source_buffer("/src/note", text)
+    tab.original = "disk"
+    tab.dirty = true
+    Studio { root: "/src", tabs: [move tab] }
+}
+
+test "concurrent draft sessions reserve different slots and recover both versions" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-draft-sessions")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("editor-drafts.json")?
+        let first = Studio {}
+        let second = Studio {}
+        let a = ""
+        let b = ""
+        let .Some(lock_a) = open_draft_session(mut first, base, mut a) else { assert false; return }
+        let .Some(lock_b) = open_draft_session(mut second, base, mut b) else {
+            std.sys.Fs.Lock.release(move lock_a)
+            assert false
+            return
+        }
+        assert a == base && b != a
+        assert save_session_edits(draft_test_studio("first"), a, base)
+        assert save_session_edits(draft_test_studio("second"), b, base)
+        std.sys.Fs.Lock.release(move lock_a)
+        std.sys.Fs.Lock.release(move lock_b)
+        let restored = Studio {}
+        let chosen = ""
+        let .Some(lease) = open_draft_session(mut restored, base, mut chosen) else { assert false; return }
+        assert buffer_text(restored.tabs[0]) == "first"
+        restored.tabs[0].dirty = false
+        assert save_session_edits(restored, chosen, base)
+        std.sys.Fs.Lock.release(move lease)
+        let next = Studio {}
+        let .Some(last) = open_draft_session(mut next, base, mut chosen) else { assert false; return }
+        defer std.sys.Fs.Lock.release(move last)
+        assert chosen == b && buffer_text(next.tabs[0]) == "second"
+    }
+}
+
+test "damaged recovery before or during a session preserves all old and new drafts" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-draft-damage")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("editor-drafts.json")?
+        std.sys.Fs.write_atomic(base, "{before")?
+        let chosen = ""
+        let ed = Studio {}
+        let .Some(lease) = open_draft_session(mut ed, base, mut chosen) else { assert false; return }
+        assert chosen != base && ed.status.contains("preserved")
+        if (try std.sys.Fs.write_atomic(chosen, "{during")) is .Err(_) { std.sys.Fs.Lock.release(move lease); assert false; return }
+        assert save_session_edits(draft_test_studio("survives"), chosen, base)
+        std.sys.Fs.Lock.release(move lease)
+        assert std.sys.Fs.read_text(base)? == "{before" && std.sys.Fs.read_text(chosen)? == "{during"
+        let next = Studio {}
+        let .Some(last) = open_draft_session(mut next, base, mut chosen) else { assert false; return }
+        defer std.sys.Fs.Lock.release(move last)
+        assert next.tabs.len() == 1 && buffer_text(next.tabs[0]) == "survives"
+    }
+}

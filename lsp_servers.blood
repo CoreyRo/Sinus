@@ -1,0 +1,102 @@
+namespace pulse
+
+priv fn lsp_language(file: str) -> str {
+    let name = language_for(file).name
+    match name {
+        "C++" => "cpp"
+        "C#" => "csharp"
+        "JSX" => "javascriptreact"
+        "TSX" => "typescriptreact"
+        _ => std.text.ascii_lower_str(name)
+    }
+}
+
+// Only use host installations. Never search the document directory or accept
+// a relative tool location that would resolve against the project at launch.
+priv fn lsp_host_path(path: str, root: str) -> bool {
+    std.path.OsPath.from_str(path).is_absolute() &&
+        (root.is_empty() || !std.path.is_under_in(std.path.host_flavor(), std.path.normalize(path), std.path.normalize(root)))
+}
+
+priv fn lsp_install_dirs(name: str) -> Vec<str> needs { std.sys.Env } {
+    let dirs: Vec<str> = []
+    if name == "clangd" && pulse_windows() {
+        for key in ["ProgramW6432", "ProgramFiles"] {
+            if std.sys.Env.var_non_empty(key) is .Some(dir) { dirs.push(std.path.join(dir, "LLVM/bin")) }
+        }
+        dirs.push("C:/Program Files/LLVM/bin")
+    }
+    if name == "gopls" || name == "rust-analyzer" {
+        let home = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+        if name == "gopls" {
+            if std.sys.Env.var_non_empty("GOBIN") is .Some(dir) { dirs.push(dir) }
+            if std.sys.Env.var_non_empty("GOPATH") is .Some(paths) {
+                for dir in std.path.split_paths(paths) { dirs.push(std.path.join(dir, "bin")) }
+            }
+            if !home.is_empty() { dirs.push(std.path.join(home, "go/bin")) }
+        } else {
+            if std.sys.Env.var_non_empty("CARGO_HOME") is .Some(dir) { dirs.push(std.path.join(dir, "bin")) }
+            if !home.is_empty() { dirs.push(std.path.join(home, ".cargo/bin")) }
+        }
+    }
+    dirs
+}
+
+priv fn lsp_binary(name: str, root: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.which(name, .BinaryOnly) is .Some(path) && lsp_host_path(path, root) { return .Some(path) }
+    for dir in lsp_install_dirs(name) {
+        let path = std.path.join(dir, pulse_program(name))
+        if lsp_host_path(path, root) && std.sys.which(path, .BinaryOnly) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+// npm's Windows launchers are batch files. Run the installed package beside
+// the PATH launcher directly with Node.
+priv fn lsp_node_server(name: str, entry: str, root: str = "") -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
+    let launcher = std.sys.which(name, .AllowScripts)?
+    if !lsp_host_path(launcher, root) { return .None }
+    if !pulse_windows() {
+        let cmd = std.sys.command(launcher)
+        cmd.args = ["--stdio"]
+        return .Some(cmd)
+    }
+    let .Ok(folder) = try std.path.parent(project_path(launcher)) else { return .None }
+    let script = std.path.join(folder, "node_modules/${entry}")
+    let .Ok(info) = try std.sys.Fs.stat(script) else { return .None }
+    if info.kind != .File { return .None }
+    if !lsp_host_path(script, root) { return .None }
+    let cmd = std.sys.command(lsp_binary("node", root)?)
+    cmd.args = [script, "--stdio"]
+    .Some(cmd)
+}
+
+priv fn lsp_server(compiler: str, file: str, root: str = "") -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
+    let language = lsp_language(file)
+    if language == "blood" {
+        if !lsp_host_path(compiler, root) { return .None }
+        let cmd = std.sys.command(compiler)
+        cmd.args = ["lsp", "--stdio"]
+        return .Some(cmd)
+    }
+    let name = match language {
+        "rust" => "rust-analyzer"
+        "go" => "gopls"
+        "c" | "cpp" | "objective-c" | "objective-c++" => "clangd"
+        "csharp" => "csharp-ls"
+        "zig" => "zls"
+        "lua" => "lua-language-server"
+        "python" => {
+            if lsp_binary("pylsp", root) is .Some(path) { return .Some(std.sys.command(path)) }
+            return lsp_node_server("pyright-langserver", "pyright/langserver.index.js", root)
+        }
+        "javascript" | "javascriptreact" | "typescript" | "typescriptreact" =>
+            return lsp_node_server("typescript-language-server", "typescript-language-server/lib/cli.mjs", root)
+        "json" | "jsonc" => return lsp_node_server("vscode-json-language-server", "vscode-langservers-extracted/bin/vscode-json-language-server", root)
+        "html" => return lsp_node_server("vscode-html-language-server", "vscode-langservers-extracted/bin/vscode-html-language-server", root)
+        "css" | "scss" | "less" => return lsp_node_server("vscode-css-language-server", "vscode-langservers-extracted/bin/vscode-css-language-server", root)
+        "yaml" => return lsp_node_server("yaml-language-server", "yaml-language-server/bin/yaml-language-server", root)
+        _ => return .None
+    }
+    .Some(std.sys.command(lsp_binary(name, root)?))
+}

@@ -1,0 +1,45 @@
+namespace pulse
+
+test "native file drop decodes local UTF-8 lists and rejects malformed and remote payloads before pinning" {
+    assert context_drop_path("file:///project/blue%20%E2%98%83%23.txt", false) == .Some("/project/blue ☃#.txt")
+    assert context_drop_path("file://localhost/project/a.txt", false) == .Some("/project/a.txt")
+    assert context_drop_path("C:\\project\\a.txt", true) == .Some("C:/project/a.txt")
+    for uri in ["file://remote/project/a", "https://example.invalid/a", "file:////server/share",
+        "file:///ok%00suffix", "file:///abc%0Adef", "file:///abc%FF", "file:///bad%4",
+        "file:///a/%2E%2E/b", "file:///a?ignored", "file:///a#fragment"] {
+        assert context_drop_files("file:///project/ok\n$uri\n", false).is_none()
+    }
+    for path in ["C:relative", "\\\\server\\share", "\\\\?\\C:\\project\\a", "C:/ok/../outside", "C:/bad\x00file"] {
+        assert context_drop_path(path, true).is_none()
+    }
+    let huge = "a".repeat(4096)
+    assert context_drop_path("file:///project/$huge", false).is_none()
+    assert context_drop_files("file:///a\n".repeat(5), false).is_none()
+    let .Some(paths) = context_drop_files("#selected\r\nfile:///project/a.txt\r\nfile:///project/b.txt\r\n", false) else { assert false; return }
+    assert paths.len() == 2 && paths[1] == "/project/b.txt"
+}
+
+test "native file drops only pin readable authorized files in the visible Context panel" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/shared")?
+        std.sys.Fs.write_atomic("/src/code.txt", "visible fixture")?
+        std.sys.Fs.write_atomic("/src/.env", "private fixture")?
+        std.sys.Fs.write_atomic("/shared/note.txt", "linked fixture")?
+        let s = State { history: History {}, path: "" }
+        context_set_workspace(mut s.history.rooms[0], "/src")
+        context_receive_drop(mut s, "file:///src/code.txt", false)
+        assert s.history.rooms[0].context.pins.is_empty()
+        s.panel = "Context"
+        context_receive_drop(mut s, "file:///src/code.txt\nfile:///remote%00bad", false)
+        assert s.history.rooms[0].context.pins.is_empty()
+        context_receive_drop(mut s, "file:///src/code.txt\nfile:///src/.env\nfile:///shared/note.txt", false)
+        assert s.history.rooms[0].context.pins.len() == 1 && s.history.rooms[0].context.pins[0] == "/src/code.txt"
+        assert s.context_browser.linked.is_empty() && !s.context_browser.notice.is_empty()
+        context_update(mut s, .Input("/shared"))
+        context_update(mut s, .Approve("/shared"))
+        context_receive_drop(mut s, "file:///shared/note.txt", false)
+        assert s.history.rooms[0].context.pins.len() == 2
+        assert s.history.rooms[0].log.is_empty() && s.history.rooms[0].draft.is_empty()
+    }
+}

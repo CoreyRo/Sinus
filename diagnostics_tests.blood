@@ -1,0 +1,76 @@
+namespace pulse
+
+test "quick fixes preserve diagnostic data only for intersecting file ranges and flatten display lines" {
+    let ed = Studio {}
+    let file = if pulse_windows() { "C:/src/app.cpp" } else { "/src/app.cpp" }
+    let uri = std.json.encode(lsp_uri(file))
+    let range = r#"{"start":{"line":1,"character":2},"end":{"line":4,"character":0}}"#
+    let message = std.json.encode("Missing name (fix available)\r\napp.cpp:4:9:\nCheck type")
+    let item = "{\"range\":$range,\"code\":\"A17\",\"message\":$message,\"data\":{\"token\":[2,true]}}"
+    let big = std.json.encode("x".repeat(17000))
+    let oversized = "{\"range\":$range,\"message\":\"Large\",\"data\":$big}"
+    let prefix = "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":$uri,\"diagnostics\":"
+    intel_diagnostics(mut ed, "$prefix[$oversized,$item]}}")
+    assert ed.diagnostics.len() == 2
+    assert ed.diagnostics[1].message == "Missing name (fix available) · app.cpp:4:9: · Check type"
+    assert intel_problem_context(ed, file, 0) == "[]"
+    assert intel_problem_context(ed, file, 1) == "[$item]"
+    assert intel_problem_context(ed, file, 3) == "[$item]"
+    assert intel_problem_context(ed, file, 4) == "[]"
+    assert intel_problem_context(ed, "$file.other", 2) == "[]"
+    intel_diagnostics(mut ed, "$prefix[$item]}}{}")
+    assert ed.diagnostics.len() == 2
+    let repeated = std.text.join(Vec.filled<str>(40, item.clone()), ",")
+    intel_diagnostics(mut ed, "$prefix[$repeated]}}")
+    let context = std.json.Cursor.new(intel_problem_context(ed, file, 2))
+    assert context.index(31)?.field("data")?.field("token")?.index(0)?.as_u64()? == 2
+    assert (try context.index(32)).is_err()
+}
+
+test "published diagnostics replace only their document and clear on an empty report" {
+    let ed = Studio {}
+    let a = if pulse_windows() { "C:/src/a b" } else { "/src/a b" }
+    let b = if pulse_windows() { "C:/src/other" } else { "/src/other" }
+    let first = std.json.encode(lsp_uri(a))
+    let second = std.json.encode(lsp_uri(b))
+    let range = r#"{"start":{"line":3,"character":1},"end":{"line":3,"character":4}}"#
+    let warning = "{\"range\":$range,\"severity\":2,\"source\":\"test\",\"message\":\"Unused\"}"
+    let error = "{\"range\":$range,\"message\":\"Missing name\"}"
+    let method = "textDocument/publishDiagnostics"
+    let packet = "{\"method\":\"$method\",\"params\":{\"uri\":$first,\"diagnostics\":[$warning,$error]}}"
+    intel_diagnostics(mut ed, packet)
+    intel_diagnostics(mut ed, packet)
+    intel_diagnostics(mut ed, "{\"method\":\"$method\",\"params\":{\"uri\":$second,\"diagnostics\":[$warning]}}")
+    assert ed.diagnostics.len() == 3
+    assert diagnostic_at(ed, a, 3) == .Some(1)
+    assert diagnostic_at(ed, b, 3) == .Some(2)
+    assert diagnostic_label(ed.diagnostics[0]).contains("Warning (test)")
+    assert diagnostic_label(ed.diagnostics[0]).contains("a b:4:2")
+    intel_diagnostics(mut ed, "{\"method\":\"$method\",\"params\":{\"uri\":$first,\"diagnostics\":null}}")
+    assert ed.diagnostics.len() == 3
+    intel_diagnostics(mut ed, "{\"method\":\"$method\",\"params\":{\"uri\":$first,\"diagnostics\":[]}}")
+    assert ed.diagnostics.len() == 1 && ed.diagnostics[0].path == b
+    clear_diagnostics(mut ed, b)
+    assert ed.diagnostics.is_empty()
+}
+
+test "diagnostic navigation ignores invalid ranges and locates the UTF-16 start in an open tab" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-diagnostics")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = project_path(temp.join("src")?)
+        let file = "$root/a"
+        std.sys.Fs.make_dir_all(root)?
+        std.sys.Fs.write_atomic(file, "disk")?
+        let ed = Studio { root: root.clone(), tabs: [source_buffer(file, "line\n😀ok")] }
+        let uri = std.json.encode(lsp_uri(file))
+        let valid = r#"{"range":{"start":{"line":1,"character":2},"end":{"line":1,"character":4}},"message":"Check this"}"#
+        let invalid = r#"{"range":{"start":{"line":2,"character":2},"end":{"line":1,"character":4}},"message":"Reversed"}"#
+        intel_diagnostics(mut ed, "{\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":$uri,\"diagnostics\":[$invalid,$valid]}}")
+        assert ed.diagnostics.len() == 1
+        jump_diagnostic(mut ed, 5)
+        assert ed.tabs[0].caret == 0
+        jump_diagnostic(mut ed, 0)
+        assert ed.tabs[0].caret == 1 && ed.tabs[0].lines[1].selection.caret == 4
+    }
+}

@@ -1,0 +1,26 @@
+namespace pulse
+
+// Opt in with ZLS and LuaLS on PATH. Both workspaces contain only synthetic files.
+test "installed ZLS diagnoses and reopens a Zig draft with builtin snippets" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("SINUS_LIVE_ZLS") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("sinus-live-zig")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("main.zig")?)
+        let draft = "pub fn main() void {\n    @tra"
+        live_language_server(root, file, "const broken = ;\n", draft, draft.len(), "trap")?
+    }
+}
+
+test "installed LuaLS diagnoses and reopens a Lua draft with keyword snippets" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("SINUS_LIVE_LUALS") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("sinus-live-lua")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("main.lua")?)
+        let draft = "local item = 5\nif"
+        live_language_server(root, file, "local count = )\n", draft, draft.len(), "if")?
+    }
+}

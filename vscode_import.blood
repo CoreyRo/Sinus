@@ -1,0 +1,113 @@
+namespace pulse
+
+pub struct ImportPreview {
+    package_data: Option<PlasmaPackage> = .None, report: str = ""
+    browser: Option<BrowserEntry> = .None
+}
+
+@derive(std.Json)
+priv struct VscodeMetadata {
+    name: str
+    version: str
+    displayName: str = ""
+    publisher: str = ""
+}
+
+priv fn vscode_read(root: str, relative: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let path = relative.replace("\\", "/")
+    if path.starts_with("./") { path = path[2..path.len()].clone() }
+    if path.is_empty() || path.starts_with("/") || path.ends_with("/") || path.contains("//") || path.len() > 1024 { return .None }
+    for part in path.split("/") { if !project_file_name(part) { return .None } }
+    let file = project_path(std.path.join(root, path))
+    if !project_allowed(root, file, false) { return .None }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(file, limit) else { return .None }
+    let .Ok(raw) = try data.to_str() else { return .None }
+    .Some(move raw)
+}
+
+priv fn vscode_field(item: std.json.Cursor, key: str) -> str {
+    let .Ok(field) = try item.field(key) else { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn vscode_import(folder: str) -> ImportPreview needs { std.sys.Fs } {
+    let root = project_path(folder.trim())
+    if !project_allowed(root, root, true) {
+        return ImportPreview { report: "Choose an absolute, local unpacked VS Code extension folder without linked paths." }
+    }
+    let .Some(raw) = vscode_read(root, "package.json", 262144) else {
+        return ImportPreview { report: "Cannot read package.json as a regular UTF-8 file up to 256 KiB." }
+    }
+    let cleaned = jsonc_clean(raw)
+    let .Ok(metadata) = try std.json.decode<VscodeMetadata>(cleaned) else {
+        return ImportPreview { report: "Invalid package.json. A name and version are required." }
+    }
+    let name = if plasma_label(metadata.displayName) && !metadata.displayName.starts_with("%") { metadata.displayName.clone() } else { metadata.name.clone() }
+    if !plasma_label(name) || !plasma_label(metadata.version) || metadata.version.len() > 32 {
+        return ImportPreview { report: "The extension has an invalid package name or version." }
+    }
+    let author = if plasma_label(metadata.publisher) { metadata.publisher.clone() } else { name.clone() }
+    let pkg = PlasmaPackage { name, version: metadata.version.clone() }
+    let size = std.json.encode(pkg).len()
+    let manifest = std.json.Cursor.new(cleaned)
+    let features: Vec<str> = []
+    for key in ["main", "browser", "activationEvents", "scripts", "extensionDependencies", "extensionPack"] {
+        if (try manifest.field(key)).is_ok() { features.push(key.clone()) }
+    }
+    let skipped: u64 = 0
+    let limited = false
+    if (try manifest.field("contributes")) is .Ok(contributions) {
+        let keys = contributions
+        loop {
+            let .Some(field) = keys.next_field() ?? .None else { break }
+            let key = field.key_str() ?? ""
+            if key != "themes" && key != "snippets" {
+                if features.len() < 12 && plasma_label(key) { features.push(move key) }
+                else { limited = true }
+            }
+        }
+        for kind in ["themes", "snippets"] {
+            let .Ok(entries) = try contributions.field(kind) else { continue }
+            for i in 0..65 {
+                let .Ok(entry) = try entries.index(i) else { break }
+                if i == 64 { limited = true; break }
+                let .Some(data) = vscode_read(root, vscode_field(entry, "path"), 1048576) else { skipped = skipped + 1; continue }
+                if kind == "themes" {
+                    let .Some(theme) = vscode_theme_file(root, vscode_field(entry, "path"), data, vscode_field(entry, "label"), author) else { skipped = skipped + 1; continue }
+                    let duplicate = false
+                    for old in pkg.themes { if harness_equal(theme.name, old.name) { duplicate = true } }
+                    let cost = std.json.encode(theme).len() + 1
+                    if duplicate || pkg.themes.len() >= 32 || size + cost > 65536 { skipped = skipped + 1; continue }
+                    pkg.themes.push(move theme)
+                    size = size + cost
+                } else {
+                    let (commands, rejected) = vscode_snippet_import(data, vscode_field(entry, "language"))
+                    skipped += rejected
+                    if commands.is_empty() && rejected == 0 { skipped += 1 }
+                    for cmd in commands {
+                        let duplicate = false
+                        for old in pkg.commands { if harness_equal(cmd.title, old.title) { duplicate = true } }
+                        let cost = std.json.encode(cmd).len() + 1
+                        if duplicate || (cmd.action != "insert" && cmd.action != "snippet") || pkg.commands.len() >= 32 || size + cost > 65536 { skipped = skipped + 1; continue }
+                        pkg.commands.push(cmd.clone())
+                        size = size + cost
+                    }
+                }
+            }
+        }
+    }
+    let report = "Converted ${pkg.themes.len()} themes and ${pkg.commands.len()} snippet commands."
+    if skipped > 0 { report.push(" Skipped $skipped unreadable, unsupported, duplicate or over-limit items.") }
+    if !features.is_empty() { report.push(" Unsupported features skipped: ${std.text.join(features, ", ")}.") }
+    let browser = browser_entry(root, raw, manifest)
+    if !vscode_field(manifest, "browser").is_empty() && vscode_field(manifest, "main").is_empty() {
+        report.push(" This package declares a browser-only JavaScript entry.")
+        if browser.is_some() { report.push(" Review its source and one command separately under Browser commands.") }
+        else { report.push(" Only small local scripts with declared command IDs can be reviewed.") }
+    }
+    if limited { report.push(" Additional contributions omitted.") }
+    let .Some(valid) = plasma_manifest(std.json.encode(pkg)) else {
+        return ImportPreview { report: "$report No installable Serum package.", browser }
+    }
+    ImportPreview { package_data: .Some(move valid), report, browser }
+}

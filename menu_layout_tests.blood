@@ -1,0 +1,40 @@
+namespace pulse
+
+test "layout menu stays on screen when the window narrows" {
+    let state = layout_fixture()
+    state.menu = "Help"
+    let scene = layout_scene(state, 360.0)
+    let dropdown = ui.key("workspace").child("menu-position").child("dropdown")
+    assert inside_frame(scene, dropdown, 360.0)
+    let .Some(rect) = scene.rect_of(dropdown) else { assert false; return }
+    assert rect.w == 248.0
+    let .Some(item) = scene.rect_of(dropdown.child("Blood website")) else { assert false; return }
+    assert item.x >= rect.x && item.x + item.w <= rect.x + rect.w
+    let .Some(action) = scene.control(dropdown.child("Blood website")) else { assert false; return }
+    assert scene.pick(.Control, item.x + 8.0, item.y + item.h / 2.0) == .Some(action)
+    let bar = ui.key("workspace").child("screen").child("navigation")
+    for name in ["File", "Edit", "View", "Help"] {
+        let .Some(header) = scene.rect_of(bar.child(name)) else { assert false; return }
+        let .Some(button) = scene.control(bar.child(name)) else { assert false; return }
+        assert scene.pick(.Control, header.x + header.w / 2.0, header.y + header.h / 2.0) == .Some(button)
+    }
+}
+
+test "layout long IDE menus scroll within a short window" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.menu = "View"
+    let scene = ui.Scene.open<Event>(512, 800.0, 320.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+    let dropdown = ui.key("workspace").child("menu-position").child("dropdown")
+    let .Some(rect) = scene.rect_of(dropdown) else { assert false; return }
+    assert rect.y + rect.h <= 320.0
+    let .Some(range) = scene.scroll_range_of(dropdown) else { assert false; return }
+    assert range.most > 0.0
+    assert scene.eph.scroll_by(dropdown, range.most, range.most, 0u64)
+    scene.invalidate()
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+    assert scene.control(dropdown.child("Window")) is .Some(_)
+}

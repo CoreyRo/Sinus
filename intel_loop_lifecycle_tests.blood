@@ -1,0 +1,73 @@
+namespace pulse
+
+test "LSP lifecycle bounds retries, reopens the latest draft and allows an immediate manual retry" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "", studio: Studio { open: true, root: "/project" } }
+        s.history.preferences.language_services = true
+        s.studio.tabs.push(source_buffer("/project/main.py", "old"))
+        let commands = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        s.intel.refresh = true
+        intel_tick(mut s, commands, updates)
+        let opened = commands.try_recv()?
+        assert opened.action == "sync"
+        s.studio.tabs[0].lines[0].value = "latest"
+        for attempt in 1..=4 {
+            intel_accept(mut s, LspUpdate { session: s.intel.session, action: "disconnected", text: "fixture exit" })
+            assert s.intel.restart.attempts == attempt && !s.intel.active
+            let ticks: u64 = if attempt == 1 { 10 } else if attempt == 2 { 40 } else { 160 }
+            for _ in 0..ticks { intel_tick(mut s, commands, updates); assert commands.try_recv().is_err() }
+            intel_tick(mut s, commands, updates)
+            if attempt <= 3 {
+                let sync = commands.try_recv()?
+                assert sync.action == "sync" && sync.text == "latest" && sync.session != opened.session
+            } else { assert commands.try_recv().is_err() }
+        }
+        intel_request(mut s, "hover", "")
+        intel_tick(mut s, commands, updates)
+        let sync = commands.try_recv()?
+        let request = commands.try_recv()?
+        assert sync.action == "sync" && request.action == "hover" && s.intel.restart.attempts == 0
+        let stale = lsp_ticket(request)
+        stale.version -= 1
+        stale.raw = r#"{"result":{"contents":"obsolete"}}"#
+        intel_accept(mut s, stale)
+        assert s.intel.pending && !s.studio.output.contains("obsolete")
+    }
+}
+
+test "LSP lifecycle keeps other documents active when one sync fails" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "" }
+        s.intel.active = true
+        s.intel.session = 5
+        s.intel.opened = [CompatDocument { file: "a", version: 2, text: "one" }, CompatDocument { file: "b", version: 3, text: "two" }]
+        let failure = LspUpdate { action: "sync", session: 5, file: "a", version: 1, text: "Unusable document" }
+        intel_accept(mut s, failure)
+        assert s.intel.active && s.intel.opened.len() == 2
+        failure.version = 2
+        intel_accept(mut s, failure)
+        assert s.intel.active && s.intel.opened.len() == 1 && s.intel.opened[0].file == "b"
+    }
+}
+
+test "LSP lifecycle retries a cancellation after command queue backpressure" {
+    provide { std.sys.Host } {
+        let commands = std.sync.Channel.new<LspCommand>(1)
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let s = State { history: History {}, path: "" }
+        s.intel.cancel = 17
+        s.intel.session = 3
+        assert commands.try_send(LspCommand { action: "sync" }).is_ok()
+        intel_tick(mut s, commands, updates)
+        assert s.intel.cancel == 17
+        assert commands.try_recv()?.action == "sync"
+        intel_tick(mut s, commands, updates)
+        let cancel = commands.try_recv()?
+        assert s.intel.cancel == 0 && cancel.action == "cancel" && cancel.request == 17 && cancel.session == 3
+    }
+}

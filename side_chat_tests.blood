@@ -1,0 +1,53 @@
+namespace pulse
+
+test "side chat submits and persists the selected secondary thread without changing the main draft or context" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("side.json")
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        s.history.rooms[0].draft = "primary draft"
+        s.history.rooms[0].context.instructions = "main only"
+        s.history.rooms.push(Room { id: 2, target: "Claude", context: RoomContext { instructions: "side only" } })
+        s.history.next = 3
+        side_chat_update(mut s, .Open(2), jobs)
+        side_chat_update(mut s, .Draft(2, "check this"), jobs)
+        side_chat_update(mut s, .Send(2), jobs)
+        let job = jobs.try_recv()?
+        assert job.id == 2 && job.turn.agent == "Claude"
+        assert job.turn.prompt.contains("side only") && !job.turn.prompt.contains("main only")
+        assert job.turn.prompt.ends_with("check this")
+        assert s.current == 0 && s.pending.contains(2) && !s.pending.contains(1)
+        let restored = load("side.json")
+        assert restored.current == 0 && restored.history.rooms[0].draft == "primary draft"
+        assert restored.history.rooms[0].log.is_empty()
+        assert restored.history.rooms[1].draft.is_empty() && restored.history.rooms[1].log[0].text == "check this"
+    }
+}
+
+test "new side chat isolates worktrees and rejects stale composer events after switching threads" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("side.json")
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        s.history.rooms[0].tree = "original"
+        s.history.rooms[0].workspace = "/project"
+        side_chat_update(mut s, .New, jobs)
+        assert s.current == 0 && s.history.next == 3 && s.side_chat.id == 2
+        assert s.history.rooms[1].workspace == "/project"
+        assert !s.history.rooms[1].tree.is_empty() && s.history.rooms[1].tree != "original"
+        side_chat_update(mut s, .Draft(2, "keep"), jobs)
+        side_chat_update(mut s, .New, jobs)
+        // Fixed randomness repeats the UUID. Reject the collision without switching drafts.
+        assert s.history.rooms.len() == 2 && s.side_chat.id == 2 && !s.warning.is_empty()
+        s.history.rooms[0].tree = ""
+        side_chat_update(mut s, .New, jobs)
+        assert s.side_chat.id == 3 && s.history.rooms[2].tree.is_empty()
+        side_chat_update(mut s, .Draft(2, "stale"), jobs)
+        side_chat_update(mut s, .Send(2), jobs)
+        assert jobs.try_recv().is_err() && s.history.rooms[1].draft == "keep" && s.history.rooms[2].draft.is_empty()
+        side_chat_update(mut s, .Open(2), jobs)
+        s.current = 1
+        side_chat_update(mut s, .Draft(2, "wrong pane"), jobs)
+        assert side_room(s).is_none() && s.history.rooms[1].draft == "keep"
+    }
+}

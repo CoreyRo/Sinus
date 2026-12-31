@@ -1,0 +1,34 @@
+namespace pulse
+
+priv fn project_window_folder(base: str, root: str) -> str needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(root).is_absolute() || !project_allowed(root, root, true) { return "" }
+    let id = context_link_id(root)
+    if id.is_empty() { return "" }
+    std.path.join(std.path.join(base, "project-windows"), id.replace("/", "-"))
+}
+
+priv fn open_project_window(root: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    if !project_allowed(root, root, true) { return "Choose an accessible project folder first." }
+    let .Ok(program) = try std.sys.Process.self_path() else { return "Could not locate Sinus." }
+    let cmd = std.sys.command(program)
+    cmd.args = ["--project-window", root.clone()]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+    let failure = "Could not start the project window."
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return failure }
+    match std.sys.IoChild.detach(move child) {
+        .Ok(_) => "",
+        .Err(problem) => {
+            let std.sys.IoDetachError { child: live, error: _ } = move problem
+            live.abort()
+            failure
+        }
+    }
+}
+
+priv fn initialize_project_window(mut s: State, root: str) needs { std.sys.Fs } {
+    s.project_window_name = std.path.file_name(root) ?? root.clone()
+    if s.studio.open { return } // Recovery has priority over the launch location.
+    context_set_workspace(mut s.history.rooms[s.current], root.clone())
+    let cmds = ui.Cmds.new<Event>()
+    studio_action(mut s.studio, root, .Toggle, mut cmds)
+}

@@ -1,0 +1,183 @@
+namespace pulse
+
+priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v: ui.View<Event>) {
+    let ed = s.studio
+    if !s.merge.path.is_empty() && s.merge.root == ed.root {
+        merge_editor_view(s, editor_width, mut v)
+        return
+    }
+    let prefs = s.history.preferences
+    let rail = panel(pa, mut v, pa.rail, 0.0)
+    let content_width = editor_width - 28.0
+    if !ed.tabs.is_empty() && s.menu.is_empty() {
+        if ed.tabs.len() > 1 {
+            v.key(.PageUp, ui.Mods { cmd: true }, .Edit(.Tab((ed.active + ed.tabs.len() - 1) % ed.tabs.len())))
+            v.key(.PageDown, ui.Mods { cmd: true }, .Edit(.Tab((ed.active + 1) % ed.tabs.len())))
+        }
+        v.key(.F { n: 12 }, ui.Mods {}, .Intel("definition", ""))
+        v.key(.F { n: 12 }, ui.Mods { shift: true }, .Intel("references", ""))
+    }
+    v.col("editor", ui.Box { h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+        let editor_scope = v.scope_id()
+        if !ed.tabs.is_empty() && s.menu.is_empty() && !ed.tab_picker.open {
+            v.key(.Char { ch: 101 }, ui.Mods { cmd: true, shift: true }, .Edit(.PickTab(.Open(editor_scope))))
+        }
+        v.row("actions", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            let grip = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), color: .Some(ink(pa.muted)) })
+            v.text_box("dock-grip", "⠿", .Fixed { pt: 22.0 }, .Fixed { pt: 24.0 }, grip)
+            dock_gesture(mut v, .Editor, prefs.editor_popout)
+            if prefs.editor_popout { button(pa, mut v, "redock-editor", "Redock", pa.surface, pa.title, .Preference(.EditorPopout(false))) }
+            if !ed.tabs.is_empty() {
+                action_icon(pa, mut v, "save", "\u{e74e}", "Save file", ed.tabs[ed.active].dirty, .Edit(.Save))
+                if ed.discard {
+                    serum_action(pa, mut v, "close-tab", "Discard?", 76.0, pa.warning, .Edit(.Close))
+                } else {
+                    action_icon(pa, mut v, "close-tab", "\u{e711}", "Close tab", false, .Edit(.Close))
+                }
+            }
+            let action_width = std.num.clamp((content_width - 166.0) / 3.0, 58.0, 104.0)
+            serum_action(pa, mut v, "debug", "Debug", action_width, pa.green, .Debug(""))
+            serum_action(pa, mut v, "check", "Check", action_width, pa.text, .Project("check"))
+            serum_action(pa, mut v, "test", "Test", action_width, pa.text, .Project("test"))
+            if wide || prefs.chat_popout { serum_action(pa, mut v, "chat", "Chat", 54.0, if ed.chat { pa.accent } else { pa.text }, .Edit(.Chat)) }
+        }
+        if !ed.status.is_empty() { caption(pa, mut v, "status", ed.status, 14.0, pa.accent) }
+        if ed.tabs.is_empty() {
+            v.col("intro", ui.Box { h: .Fill, justify: .Center, gap: 8.0 }) { mut v =>
+                caption(pa, mut v, "start", "Open a project file", 26.0, pa.title)
+                caption(pa, mut v, "root", ed.root, 14.0, pa.muted)
+            }
+        } else if ed.tab_picker.open {
+            editor_tab_picker(pa, ed, content_width, mut v)
+        } else {
+            let first = (ed.active / 6) * 6
+            let end = std.num.min(first + 6, ed.tabs.len())
+            if ed.tabs.len() > 6 {
+                v.row("tab-pages", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    if first > 0 { action_icon(pa, mut v, "previous-tabs", "\u{e76b}", "Previous tabs", false, .Edit(.Tab(first-6))) }
+                    caption(pa, mut v, "tab-range", "${first+1}–$end of ${ed.tabs.len()}", 13.0, pa.muted)
+                    if end < ed.tabs.len() { action_icon(pa, mut v, "next-tabs", "\u{e76c}", "Next tabs", false, .Edit(.Tab(end))) }
+                    button(pa, mut v, "all-tabs", "All tabs", pa.surface, pa.title, .Edit(.PickTab(.Open(editor_scope))))
+                    hover_help(mut v, "Search all open tabs (Ctrl+Shift+E)", false)
+                }
+            }
+            let columns: u64 = if content_width < 540.0 { 2 } else { 3 }
+            for row in 0..((end-first+columns-1)/columns) {
+                let start = first + row * columns
+                let stop = std.num.min(start + columns, end)
+                let count = (stop-start).to_f32()
+                let tab_width = std.num.min(224.0, (content_width - (count-1.0)*4.0) / count)
+                v.row("tabs-$row", ui.Box.row(4.0)) { mut v =>
+                    for i in start..stop {
+                        let tab = ed.tabs[i]
+                        let inset: f32 = if tab.dirty { 42.0 } else { 22.0 }
+                        let name = serum_label(tab.name, tab_width - inset)
+                        let label = if tab.dirty { "●  $name" } else { name.clone() }
+                        let active = ed.active == i
+                        let accessible = tab.path.clone()
+                        if active { accessible.push(" · Active") }
+                        if tab.dirty { accessible.push(" · Unsaved changes") }
+                        if pa.blood {
+                            let underline = panel(pa, mut v, if active { pa.accent } else { pa.line }, 0.0)
+                            v.col("file-$i", ui.Box { style: underline, w: .Fixed { pt: tab_width }, h: .Fixed { pt: 32.0 } }) { mut v =>
+                                let style = v.style(ui.Style {
+                                    pad: ui.Insets.xy(10.0, 6.0), bg: .Some(ink(pa.bg)), hover_bg: .Some(ink(pa.surface)),
+                                    color: .Some(ink(if active { pa.title } else { pa.muted })), hover_color: .Some(ink(pa.title)),
+                                    radius: 0.0, font: ui.Font.aligned(13.0, pa.face, .Center)
+                                })
+                                v.button_box("tab-$i", label.trim(), .Fill, .Fixed { pt: 30.0 }, style, .Edit(.Tab(i)))
+                                v.describe_label(accessible)
+                                hover_help(mut v, tab.path, false, .None, true)
+                            }
+                        } else {
+                            let style = button_style(pa, mut v, if active { pa.selected } else { pa.surface }, pa.title)
+                            v.button_box("tab-$i", label, .Fixed { pt: tab_width }, .Fixed { pt: 32.0 }, style, .Edit(.Tab(i)))
+                            v.describe_label(accessible)
+                            hover_help(mut v, tab.path, false, .None, true)
+                        }
+                    }
+                }
+            }
+            let b = ed.tabs[ed.active]
+            let language = language_for(b.path)
+            let path = project_path(b.path)
+            let root = project_path(ed.root)
+            let relative = if path.starts_with("$root/") { path[root.len()+1..path.len()].clone() } else { path.clone() }
+            let breadcrumb = serum_label(relative, content_width - 120.0)
+            caption(pa, mut v, "path", "$breadcrumb    ·    ${language.name}", 13.0, pa.accent)
+            v.describe_label("$path · ${language.name}")
+            hover_help(mut v, path, false)
+            v.row("views", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+                action_icon(pa, mut v, "Preview", if ed.preview { "\u{e70f}" } else { "\u{e890}" }, if ed.preview { "Edit file" } else { "Preview file" }, ed.preview, .Edit(.Preview))
+                action_icon(pa, mut v, "split-view", "\u{e89f}", if ed.split_peer.is_empty() { "Split editor" } else { "Close split view" }, !ed.split_peer.is_empty(), .Edit(.SplitView))
+                if ed.tabs.len() > 1 && (ed.split_peer.is_empty() || ed.split_peer != b.path) {
+                    action_icon(pa, mut v, "split-same", "\u{e8a7}", "Split this file", false, .Edit(.SplitSame))
+                }
+                button(pa, mut v, "changes", if ed.changes { "Edit" } else { "Changes" }, if ed.changes { pa.selected } else { pa.surface }, pa.text, .Edit(.Changes))
+                if !language.comment.is_empty() && !ed.preview && !ed.changes {
+                    button(pa, mut v, "comment", "Comment", pa.surface, pa.text, .Edit(.Comment))
+                }
+            }
+            let tool_width = std.num.clamp((content_width - 80.0) / 3.0, 72.0, 104.0)
+            v.row("tools", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+                serum_action(pa, mut v, "suggest", "Suggest", tool_width, pa.text, .Suggest)
+                if language.name == "Blood" { serum_action(pa, mut v, "symbols", "Signatures", tool_width, pa.text, .Project("symbols")) }
+                else { serum_action(pa, mut v, "format", "Format", tool_width, pa.text, .Project("format")) }
+                serum_action(pa, mut v, "lint", "Lint", tool_width, pa.text, .Project("lint"))
+                action_icon(pa, mut v, "lsp-complete", "\u{e8ef}", "Language server completions", false, .Project("lsp-complete"))
+                action_icon(pa, mut v, "lsp-hover", "\u{e946}", "Language server hover at caret", false, .Project("lsp-hover"))
+            }
+            if !ed.suggestions.is_empty() {
+                v.scroll("suggestions", ui.Box { h: .Fixed { pt: 100.0 }, gap: 3.0 }) { mut v =>
+                    for i in 0..ed.suggestions.len() {
+                        let word = ed.suggestions[i]
+                        button(pa, mut v, "word-$i", word, pa.selected, pa.title, .Complete(word.clone()))
+                    }
+                }
+            }
+            if split_peer_index(ed) is .Some(peer) {
+                let area = ui.Box { h: .Fill }
+                if editor_width >= 720.0 {
+                    v.row("split", area) { mut v => split_editor(pa, ed, peer, s.history.preferences, true, (content_width - 8.0) / 2.0, mut v) }
+                } else {
+                    v.col("split", area) { mut v => split_editor(pa, ed, peer, s.history.preferences, false, content_width, mut v) }
+                }
+            } else if ed.changes { changes_view(pa, b, mut v) } else { code_view(pa, b, ed, s.history.preferences, content_width, mut v) }
+        }
+        if !ed.output.is_empty() {
+            v.row("result-heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                caption(pa, mut v, "label", "OUTPUT", 12.0, pa.muted)
+                v.col("dismiss", ui.Box { w: .Fixed { pt: 30.0 } }) { mut v =>
+                    action_icon(pa, mut v, "clear-output", "\u{e711}", "Dismiss output", false, .ClearOutput)
+                }
+            }
+            v.scroll("output", ui.Box { style: rail, h: .Fixed { pt: 128.0 }, pad: ui.Insets.all(10.0) }) { mut v =>
+                caption(pa, mut v, "result", ed.output, 13.0, pa.text)
+            }
+        }
+    }
+}
+
+priv fn editor_window(detached: bool) -> PulseWindow {
+    if detached { .Editor } else { .Main }
+}
+
+priv fn editor_group_scope(detached: bool) -> ui.Id {
+    if detached { ui.key("popout").child("pane").child("editor") }
+    else { ui.key("workspace").child("screen").child("ide").child("editor") }
+}
+
+priv fn focus_editor_group(mut runner: ui.app.Runner<PulseWindow, Event>, mut s: State) needs { ui.WindowHost } {
+    let ed = s.studio
+    if ed.active >= ed.tabs.len() || ed.preview || ed.changes || ed.tab_picker.open { return }
+    let detached = s.history.preferences.editor_popout
+    let scope = editor_group_scope(detached)
+    if split_peer_index(ed).is_some() { scope = scope.child("split").child(split_pane_key(ed.split_right)) }
+    let b = ed.tabs[ed.active]
+    let (first, end) = code_range(b)
+    let line = if b.caret >= first && b.caret < end { b.caret } else { first }
+    let _ = runner.send(mut s, editor_window(detached), .Edit(.Jump(line, scope.child("source-area"))),
+        { mut state, move event, mut cmds =>
+            if move event is .Edit(action) { edit_source(mut state.studio.tabs[state.studio.active], move action, mut cmds) }
+        })
+}

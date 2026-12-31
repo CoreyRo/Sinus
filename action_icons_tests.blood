@@ -1,0 +1,18 @@
+namespace pulse
+
+test "compact icons use readable Linux symbols and preserve Windows glyphs" {
+    assert icon_text("\u{e710}", false) == "+"
+    assert icon_text("\u{e74a}", false) == "↑"
+    assert icon_text("\u{e76b}", false) == "←"
+    assert icon_text("\u{e76c}", false) == "→"
+    assert icon_text("\u{e710}", true) == "\u{e710}"
+    assert icon_text("?", false) == "?"
+}
+
+test "compact icons show thread pins and CLI status in DejaVu Sans" {
+    assert icon_text("\u{e718}", false) == "⚑"
+    assert icon_text("\u{e946}", false) == "ℹ"
+    assert icon_text("\u{e73e}", false) == "✓"
+    assert icon_text("\u{e718}", true) == "\u{e718}"
+    assert icon_text("\u{e946}", true) == "\u{e946}"
+}

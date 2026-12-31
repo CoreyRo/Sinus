@@ -1,0 +1,54 @@
+namespace pulse
+
+priv fn record_inline_merge(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match event {
+        .Merge(.Inline(path, hunk, side, snapshot)) => s.studio.status = "$path/$hunk/$side/$snapshot"
+        .Merge(.OpenAt(path, hunk, snapshot)) => s.studio.status = "$path/$hunk/compare/$snapshot"
+        _ => ()
+    }
+    move cmds
+}
+
+test "inline merge offers all hunk actions at wide and compact widths" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.tabs[1] = source_buffer("C:/project/main.blood", "<<<<<<< current\na\n=======\nb\n>>>>>>> topic")
+    let editor = ui.key("workspace").child("screen").child("ide").child("editor")
+    let source = editor.child("source-area").child("source-C:/project/main.blood-0")
+    let snapshot = merge_snapshot(buffer_text(s.studio.tabs[1]))
+    for width in [960.0f32, 1440.0] {
+        let scene = layout_scene(s, width)
+        assert scene.control(editor.child("merge-toolbar").child("open-merge")).is_some()
+        for side in ["current", "incoming", "both", "compare"] {
+            let visible = false
+            for row in 0..4 {
+                let control = source.child("hunk-0-actions-$row").child(side)
+                if scene.control(control).is_some() {
+                    assert inside_frame(scene, control, width)
+                    let .Some(rect) = scene.rect_of(control) else { assert false; return }
+                    let x = rect.x + rect.w / 2.0
+                    let y = rect.y + rect.h / 2.0
+                    scene.input_with(mut s, .Down { x, y }, draw, record_inline_merge)
+                    scene.input_with(mut s, .Up { x, y }, draw, record_inline_merge)
+                    assert s.studio.status == "C:/project/main.blood/0/$side/$snapshot"
+                    s.studio.status = ""
+                    visible = true
+                }
+            }
+            assert visible
+        }
+    }
+}
+
+test "inline merge rejects incomplete markers and sees an unsaved conflict" {
+    let b = source_buffer("sample", "clean")
+    let (clean, _) = inline_merge_plan(b)
+    assert clean.hunks.is_empty()
+    buffer_set_text(mut b, "<<<<<<< ours\nincomplete")
+    let (broken, snapshot) = inline_merge_plan(b)
+    assert !broken.valid && snapshot.is_empty()
+    buffer_set_text(mut b, "\u{feff}<<<<<<< ours\r\none\r\n||||||| old\nancestor\n=======\ntwo\n>>>>>>> theirs")
+    let (plan, key) = inline_merge_plan(b)
+    assert plan.valid && plan.hunks.len() == 1 && plan.hunks[0].has_base
+    assert key == merge_snapshot(buffer_text(b))
+}

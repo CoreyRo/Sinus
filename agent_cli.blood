@@ -1,0 +1,147 @@
+namespace pulse
+
+priv fn pulse_bundle() -> str needs { std.sys.Process, std.sys.Fs } {
+    let exe = std.sys.Process.self_path() ?? ""
+    std.path.parent_in(std.path.host_flavor(), exe) ?? (std.sys.Fs.resolve(".") ?? "")
+}
+
+priv fn agent_log_query(args: Vec<str>) -> Option<AgentLogQuery> {
+    let query = AgentLogQuery {}
+    let i: u64 = 1
+    if i < args.len() && !args[i].starts_with("--") { i += 1 }
+    while i < args.len() {
+        if i + 1 >= args.len() || args[i + 1].len() > 256 { return .None }
+        let key = args[i]
+        let value = args[i + 1]
+        match key {
+            "--event" => {
+                if !agent_log_kind(value) { return .None }
+                query.event = value.clone()
+            }
+            "--result" => {
+                if !agent_log_result(value) { return .None }
+                query.result = value.clone()
+            }
+            "--limit" | "--id" | "--run" | "--session" => {
+                let parsed: Option<u64> = try std.num.parse_u64(value)
+                let .Some(number) = parsed else { return .None }
+                match key {
+                    "--id" => query.room = .Some(number)
+                    "--run" => query.run = .Some(number)
+                    "--session" => query.session = .Some(number)
+                    _ => {
+                        if number == 0 || number > 1000 { return .None }
+                        query.limit = number
+                    }
+                }
+            }
+            _ => return .None
+        }
+        i += 2
+    }
+    .Some(move query)
+}
+
+// Read-only endpoints must never start the renderer, restore a workspace or run scheduled jobs.
+priv fn agent_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    if args.is_empty() || (args[0] != "--agent-help" && args[0] != "--agent-log") { return .None }
+    let query = if args.len() > 1 { args[1].trim() } else { "" }
+    let output = ""
+    let status: u8 = 0
+    if (args[0] == "--agent-help" && args.len() > 2) || query.len() > 256 {
+        output = "{\"error\":\"invalid_arguments\"}\n"
+        status = 2
+    } else if args[0] == "--agent-help" {
+        let guide = load_agent_guide(std.path.join(pulse_bundle(), "docs/agent-help.json"))
+        if guide.error.is_empty() {
+            output = "${std.json.encode(agent_topics(guide, query))}\n"
+        } else {
+            output = "{\"error\":\"guide_unavailable\"}\n"
+            status = 1
+        }
+    } else if !query.is_empty() && !query.starts_with("--") && !agent_log_component(query) {
+        output = "{\"error\":\"unknown_component\"}\n"
+        status = 2
+    } else if agent_log_query(args) is .Some(filter) {
+        let home = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? "."
+        output = agent_log_tail(pulse_data(home), if query.starts_with("--") { "" } else { query.clone() }, filter)
+    } else {
+        output = "{\"error\":\"invalid_arguments\"}\n"
+        status = 2
+    }
+    if !output.is_empty() && (try std.sys.Stdio.write_out(output)).is_err() { return .Some(1) }
+    .Some(status)
+}
+
+priv fn turn_component(name: str) -> str {
+    match name {
+        "Codex" => "codex", "Claude" => "claude", "Grok" => "grok", "Cursor" => "cursor",
+        "Copilot" => "copilot", "Devin" => "devin", "OpenCode" => "opencode", "Pi" => "pi", "Ollama" => "ollama",
+        _ => "custom",
+    }
+}
+
+priv fn log_reply(mut s: State, reply: ResultMessage) needs { std.sys.Fs, std.sys.Clock } {
+    if reply.progress { return }
+    if reply.id != 0 {
+        let code = turn_component(reply.entry.author)
+        let result = if reply.started { "started" }
+            else if !reply.entry.failed { "ok" }
+            else if reply.entry.cancelled_run != 0 || reply.entry.text == "Cancelled." { "cancelled" }
+            else if reply.entry.text == "The CLI exceeded its five-minute timeout." ||
+                reply.entry.text.starts_with("The CLI exceeded its five-minute timeout.\n\nPartial response\n") { "timeout" }
+            else if reply.entry.text == "Missing custom adapter. Check harnesses.json." { "missing" }
+            else { "failed" }
+        agent_log_event(mut s.diagnostics, code, "turn", result, reply.id, reply.elapsed_ms, reply.run_id)
+        if result == "failed" && code == "ollama" &&
+            (reply.entry.text == "Check that the selected model is installed in Ollama." ||
+            reply.entry.text == "Choose an installed local Ollama model.") {
+            agent_log_event(mut s.diagnostics, code, "model", "missing", reply.id, 0, reply.run_id)
+        }
+        if result == "ok" && !reply.entry.demo && code != "custom" {
+            let status = if reply.entry.usage.reported { "ok" } else { "missing" }
+            agent_log_event(mut s.diagnostics, code, "usage", status, reply.id, 0, reply.run_id)
+        }
+        return
+    }
+    match reply.entry.author {
+        "Model library" => {
+            let note = reply.models.note
+            if reply.entry.target == "paste" || reply.entry.target == "remove" {
+                agent_log_event(mut s.diagnostics, "models", "credentials", if note == "Credential updated." { "ok" } else { "failed" })
+            } else if note == "Check your Hugging Face token and model access." || note == "Invalid Hugging Face token." {
+                agent_log_event(mut s.diagnostics, "models", "credentials", "rejected")
+            } else {
+                let ok = note.is_empty() || note.starts_with("Pulled ") || note.starts_with("Installed ")
+                agent_log_event(mut s.diagnostics, "models", "model", if ok { "ok" } else { "failed" })
+            }
+        }
+        "Codex limits" => {
+            let event = if reply.limits.note == "Codex could not report account limits. Check CLI sign-in and try again." { "credentials" } else { "usage" }
+            agent_log_event(mut s.diagnostics, "codex", event, if reply.limits.windows.is_empty() { "failed" } else { "ok" })
+        }
+        "Dictation" => {
+            let event = if reply.entry.failed && voice_auth_error(reply.entry.text) { "credentials" } else { "request" }
+            agent_log_event(mut s.diagnostics, "dictation", event, if reply.entry.failed { "failed" } else { "ok" })
+        }
+        "GitHub write" => agent_log_event(mut s.diagnostics, "github", "write", if reply.entry.text.starts_with("Completed:") { "ok" } else { "failed" })
+        "Source Control" => agent_log_event(mut s.diagnostics, "git", "command", if reply.source.ok { "ok" } else { "failed" })
+        "Blood setup" => agent_log_event(mut s.diagnostics, "workspace", "install", if reply.entry.target.is_empty() { "failed" } else { "ok" })
+        _ => ()
+    }
+}
+
+priv fn log_intel_tick(mut s: State, commands: std.sync.Channel<LspCommand>, replies: std.sync.Channel<LspUpdate>) needs { std.sys.Clock, std.sys.Fs } {
+    let was_pending = s.intel.pending
+    let session = s.intel.session
+    let key = s.intel.request
+    intel_tick(mut s, commands, replies)
+    if s.intel.session != session && !s.intel.active {
+        agent_log_event(mut s.diagnostics, "lsp", "session", if s.studio.open && !s.intel.status.is_empty() { "disconnected" } else { "closed" }, session)
+    } else if !was_pending && s.intel.pending && !s.intel.auto {
+        agent_log_event(mut s.diagnostics, "lsp", "request", "started", s.intel.request)
+    } else if was_pending && !s.intel.pending && !s.intel.auto {
+        let result = if s.intel.ticks >= 300 { "timeout" } else if s.intel.cancel == key { "cancelled" } else { "closed" }
+        agent_log_event(mut s.diagnostics, "lsp", "request", result, key)
+    }
+}

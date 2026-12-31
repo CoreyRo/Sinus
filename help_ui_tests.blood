@@ -1,0 +1,63 @@
+namespace pulse
+
+test "Help finds launch commands and shortcuts by the labels people type" {
+    let topics = help_topics()
+    for query in ["Ctrl+Shift+E All tabs", "Ctrl+PageUp previous", "Ctrl+PageDown next",
+        "Ctrl+Backtick terminal", "Ctrl+` terminal", "F5 debug", "Shortcuts Alt+Right",
+        "Show whitespace tabs", "CSV quoting", "Allow folder access", "Cancel transfer",
+        "Parent check result", "Schedule Pause", "Previous file Undo last workspace edit"] {
+        let found = for topic in topics { if help_matches(topic, query) { break true } } else { false }
+        assert found
+    }
+}
+
+test "Help links lead to a distinct searchable topic" {
+    let topics = help_topics()
+    let links: u64 = 0
+    for topic in topics {
+        if topic.related.is_empty() { continue }
+        assert topic.related != topic.title
+        let found = for target in topics {
+            if target.title == topic.related && help_matches(target, topic.related) { break true }
+        } else { false }
+        assert found
+        links += 1
+    }
+    assert links > 0
+}
+
+test "Help finds assignment recovery, run limits, revision review and tool choices" {
+    let topics = help_topics()
+    for query in ["Subagents success criteria", "Stop run retry", "Maximum agent jobs across all projects",
+        "Worker limit Use profile", "Use editor indentation", "Keyboard shortcuts F8",
+        "Accept Both Changes", "Compare Changes Merge Editor", "three-pane Result", "Take All Incoming",
+        "Accept Merge unsaved draft", "Merge Changes Take Both", "Undo merge change Save",
+        "Stage this file", "Review conflicts Reload file",
+        "Schedule exactly matches", "worktree approve this revision", "terminal independent",
+        "Previous terminal page Ctrl+C", "Wrap long lines", "Add next 30-second", "Allow static text panel", "Open this panel once Run this browser command once",
+        "Send nonblank recipient", "Find highlights token modifiers", "Format selection with LSP", "GitHub Load patch", "Actions Cancel run", "SINUS_AGENT_LOG"] {
+        let found = for topic in topics { if help_matches(topic, query) { break true } } else { false }
+        assert found
+    }
+}
+
+test "Help search combines words across the title, section, keys and instructions" {
+    let topic = HelpTopic { section: "Shortcuts", title: "Save in Serum", keys: "Ctrl + S", body: "Write the active file." }
+    assert help_matches(topic, "  FILE   save  ")
+    assert help_matches(topic, "shortcuts Ctrl+S")
+    assert help_matches(topic, "Ctrl + S")
+    assert !help_matches(topic, "save terminal")
+    assert !help_matches(topic, "Ctrl+B")
+}
+
+test "Help filters expose each section and clear restores the guide" {
+    let topics = help_topics()
+    for name in ["Getting started", "Tools", "Shortcuts", "Troubleshooting", "Privacy"] {
+        let found = false
+        for topic in topics {
+            assert help_matches(topic, "")
+            if topic.section == name && help_matches(topic, name) { found = true }
+        }
+        assert found
+    }
+}

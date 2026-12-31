@@ -1,0 +1,286 @@
+diff --git a/linux/text_linux.c b/linux/text_linux.c
+index 5d30c10..dbd03e8 100644
+--- a/linux/text_linux.c
++++ b/linux/text_linux.c
+@@ -6,6 +6,7 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
++#include "../powerline_fallback.h"
+ #include "../ui_clips.h"
+ #if UI_LINUX_HAS_TEXT
+ UI_LINUX_DEP_LIB("harfbuzz");
+@@ -79,6 +80,7 @@ typedef struct {
+     uint32_t cluster;
+     float    adv, dx, dy;
+     bool     fb;
++    bool     powerline;
+     bool     blank;
+ } Shaped;
+ 
+@@ -423,7 +425,7 @@ static uint32_t ensure_shaped(UiText *t, uint32_t need) {
+ 
+ // Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
+ // and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
+-static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
++static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, SizedFont *pl, const uint8_t *s, uint32_t len, float *width_px, const Shaped **out_glyphs) {
+     if (!s || len == 0u) {
+         *width_px = 0.0f;
+         *out_glyphs = t->shaped;
+@@ -479,10 +481,17 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+                 if (sg != 0) adv = (float)hb_font_get_glyph_h_advance(shb, sg) / 64.0f;
+             }
+             g = (Shaped){ .cluster = g.cluster, .adv = adv, .blank = true };
+-        } else if (g.gid == 0 && fb) {
+-            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
+-            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+-                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
++        } else if (g.gid == 0) {
++            uint32_t scalar = ui_utf8_scalar_at(s, len, g.cluster);
++            hb_codepoint_t donor_gid;
++            if (pl && pulse_powerline_scalar(scalar) && hb_font_get_nominal_glyph(pl->hb, scalar, &donor_gid)) {
++                g = (Shaped){ .gid = donor_gid, .cluster = g.cluster,
++                    .adv = (float)hb_font_get_glyph_h_advance(pl->hb, donor_gid) / 64.0f, .powerline = true };
++            } else if (fb) {
++                FT_UInt fg = FT_Get_Char_Index(fb->ft, scalar);
++                if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
++                    g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
++                }
+             }
+         }
+         t->shaped[i] = g;
+@@ -552,21 +561,21 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+ }
+ 
+ // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
+-static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
++static void emit_range(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, SizedFont *pl, const Shaped *shaped, uint32_t i0, uint32_t i1, float x_px, float base_px) {
+     float pen = x_px;
+     for (uint32_t i = i0; i < i1; i++) {
+         const Shaped *g = &shaped[i];
+-        if (!g->blank) emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
++        if (!g->blank) emit_glyph(t, em, g->powerline ? pl : (g->fb ? fb : f), g->gid, pen + g->dx, base_px, g->dy);
+         pen += g->adv;
+     }
+ }
+ 
+-static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
++static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, SizedFont *pl, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float tw = 0.0f;
+     const Shaped *shaped = NULL;
+-    uint32_t n = shape(t, f, fb, s, len, &tw, &shaped);
++    uint32_t n = shape(t, f, fb, pl, s, len, &tw, &shaped);
+     uint32_t keep = n;
+     uint32_t ell = 0;
+     if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
+@@ -582,7 +591,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+     float ox = box_x + ui_align_offset(tr->align, box_w, tw);
+     float base = ui_single_line_baseline(
+         tr, sc, f->ascent_px, f->descent_px, f->line_px, f->cap_px);
+-    emit_range(t, em, f, fb, shaped, 0, keep, ox, base);
++    emit_range(t, em, f, fb, pl, shaped, 0, keep, ox, base);
+     if (keep < n && ell) {
+         float pen = ox;
+         for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
+@@ -592,7 +601,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+ 
+ // A run taller than 2.2 lines: each paragraph wrapped greedily at its spaces.
+ // Returns the number of lines visited; when em is NULL, counts lines without rasterizing.
+-static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const uint8_t *s, uint32_t len, const TextRun *tr) {
++static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, SizedFont *pl, const uint8_t *s, uint32_t len, const TextRun *tr) {
+     float sc = t->scale;
+     float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
+     float top = tr->rect[1] * sc;
+@@ -617,7 +626,7 @@ static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, c
+         while (p1 < len && s[p1] != '\n' && s[p1] != '\r') p1++;
+         float pw = 0.0f;
+         const Shaped *shaped = NULL;
+-        uint32_t n = p1 > p0 ? shape(t, f, fb, s + p0, p1 - p0, &pw, &shaped) : 0u;
++        uint32_t n = p1 > p0 ? shape(t, f, fb, pl, s + p0, p1 - p0, &pw, &shaped) : 0u;
+         uint32_t start = 0;
+         do {
+             if (line_idx == UINT32_MAX || (em && em->n >= em->cap)) return line_idx;
+@@ -669,7 +678,7 @@ static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, c
+                     ox += ui_align_offset(al, box_w, lw);
+                     if (trim_start < end && isfinite(lead_w)) ox -= lead_w;
+                 }
+-                emit_range(t, em, f, fb, shaped, start, end, ox, base);
++                emit_range(t, em, f, fb, pl, shaped, start, end, ox, base);
+             }
+             if (!explicit_pitch) base += pitch;
+             line_idx++;
+@@ -776,6 +785,11 @@ uint32_t ui_text_shape_band(
+         if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
+         if (fb == f) fb = NULL;
+         const uint8_t *s = text_bytes + tr->byte_off;
++        SizedFont *pl = NULL;
++        if (tr->face == PULSE_EDITOR_FACE && t->faces[PULSE_POWERLINE_FACE].set &&
++            memchr(s, 0xee, tr->byte_len) && f->ft->family_name && strcmp(f->ft->family_name, "Fira Mono") == 0) {
++            pl = get_font(t, PULSE_POWERLINE_FACE, tr->size_milli);
++        }
+         em.zoom = ui_run_scale(tr);
+         em.zoom_y = ui_run_scale_y(tr, em.zoom);
+         TextRun natural;
+@@ -800,7 +814,7 @@ uint32_t ui_text_shape_band(
+                 f->ascent_px, f->descent_px, f->line_px, f->cap_px);
+             if (st == UI_VCLIP_DROP) continue;
+             if (st == UI_VCLIP_COUNT && !ui_vclip_apply_count(
+-                    &vp, emit_wrapped(t, NULL, f, fb, s, tr->byte_len, tr))) continue;
++                    &vp, emit_wrapped(t, NULL, f, fb, pl, s, tr->byte_len, tr))) continue;
+         }
+         ClipRect want_clip;
+         if (!ui_vclip_make_clip(&vp, &want_clip)) continue;
+@@ -819,8 +833,8 @@ uint32_t ui_text_shape_band(
+         };
+         uint32_t g_start = em.n;
+         uint32_t drawn = 0u;
+-        if (wrapped) drawn = emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
+-        else emit_line(t, &em, f, fb, s, tr->byte_len, tr);
++        if (wrapped) drawn = emit_wrapped(t, &em, f, fb, pl, s, tr->byte_len, tr);
++        else emit_line(t, &em, f, fb, pl, s, tr->byte_len, tr);
+         if (!ui_vclip_finish(&vp, em.n != g_start, drawn, &want_clip)) {
+             em.n = g_start;
+             continue;
+diff --git a/linux/wgpu_linux.c b/linux/wgpu_linux.c
+index 414cadd..a9af56e 100644
+--- a/linux/wgpu_linux.c
++++ b/linux/wgpu_linux.c
+@@ -6,6 +6,7 @@
+ #define _POSIX_C_SOURCE 200809L
+ #include "ui_linux.h"
+ #include "../ui_ime.h"
++#include "../powerline_fallback.h"
+ 
+ // Direct single-pass HarfBuzz/FreeType/Fontconfig measurement whenever those headers are in the
+ // include path (every real desktop Linux build), unless -DUI_LINUX_MEASURE_DIRECT_HB=0 is set.
+@@ -2444,6 +2445,10 @@ static void ui_measure_clear_widths_for_locked(MeasureWidthEntry *widths, uint64
+ static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight, bool registered) {
+     if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS) return;
+     pthread_mutex_lock(&g_measure_mu);
++    if (face == PULSE_POWERLINE_FACE) {
++        const MeasureRegFace *editor = ui_measure_find_reg_locked(t, PULSE_EDITOR_FACE);
++        if (editor) ui_measure_clear_widths_for_locked(g_measure.widths, editor->id);
++    }
+     uint32_t slot = MEASURE_REG_CAP;
+     uint32_t free_ix = MEASURE_REG_CAP;
+     for (uint32_t i = 0; i < MEASURE_REG_CAP; i++) {
+@@ -2573,6 +2578,12 @@ float ui_text_measure(
+         fb = NULL;
+     }
+     if (fb == f) fb = NULL;
++    MeasureSizedFont *pl = NULL;
++    if (!custom_family && face == PULSE_EDITOR_FACE && memchr(text, 0xee, (size_t)text_len) &&
++        f->ft->family_name && strcmp(f->ft->family_name, "Fira Mono") == 0) {
++        const MeasureRegFace *donor = ui_measure_find_reg_locked(t, PULSE_POWERLINE_FACE);
++        if (donor) pl = ui_measure_get_sized_locked(&donor->file, px_q4);
++    }
+ 
+     ui_hb_shape_utf8(f->hb, f->ft, g_measure.buf, text, (uint32_t)text_len);
+     unsigned int count = 0;
+@@ -2594,6 +2605,14 @@ float ui_text_measure(
+             }
+             continue;
+         }
++        if (info[i].codepoint == 0u && pl) {
++            uint32_t scalar = ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster);
++            hb_codepoint_t gid;
++            if (pulse_powerline_scalar(scalar) && hb_font_get_nominal_glyph(pl->hb, scalar, &gid)) {
++                w_px += (double)hb_font_get_glyph_h_advance(pl->hb, gid) / 64.0;
++                continue;
++            }
++        }
+         if (info[i].codepoint == 0u && fb && fb->used) {
+             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
+             if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+diff --git a/powerline_fallback.h b/powerline_fallback.h
+new file mode 100644
+index 0000000..1830991
+--- /dev/null
++++ b/powerline_fallback.h
+@@ -0,0 +1,13 @@
++#ifndef PULSE_POWERLINE_FALLBACK_H
++#define PULSE_POWERLINE_FALLBACK_H
++#include <stdbool.h>
++#include <stdint.h>
++
++// Pulse registers its editor and bundled Powerline donor in these user slots.
++#define PULSE_EDITOR_FACE 18u
++#define PULSE_POWERLINE_FACE 23u
++
++static inline bool pulse_powerline_scalar(uint32_t cp) {
++    return (cp >= 0xe0a0u && cp <= 0xe0a2u) || (cp >= 0xe0b0u && cp <= 0xe0b3u);
++}
++#endif
+diff --git a/win/text_win.c b/win/text_win.c
+index acf17d8..1b1e8a0 100644
+--- a/win/text_win.c
++++ b/win/text_win.c
+@@ -27,6 +27,7 @@
+ #include "ui_win.h"
+ #include "dwrite_c.h"
+ #include "../ui_ime.h"
++#include "../powerline_fallback.h"
+ #include "../ui_clips.h"
+ #include <math.h>
+ #include <stdio.h>
+@@ -1134,6 +1135,7 @@ bool ui_text_register_face(UiText *t, uint32_t face, const uint8_t *spec, uint64
+     }
+     if (t->slots[face].set) drop_slot(&t->slots[face]);
+     t->slot_rev[face]++;
++    if (face == PULSE_POWERLINE_FACE) t->slot_rev[PULSE_EDITOR_FACE]++;
+     t->atlas_full = true;
+     if (ok) t->slots[face] = found;
+     return ok;
+@@ -1423,6 +1425,14 @@ static uint32_t pick_shape_chunk_len(const WCHAR *wstr, uint32_t start, uint32_t
+     return clen;
+ }
+ 
++static bool use_powerline_face(IDWriteFontFace *primary, IDWriteFontFace *donor, WCHAR ch) {
++    if (!donor || !pulse_powerline_scalar(ch)) return false;
++    UINT32 cp = ch;
++    UINT16 gid = 0;
++    return SUCCEEDED(primary->lpVtbl->GetGlyphIndices(primary, &cp, 1u, &gid)) && !gid &&
++           SUCCEEDED(donor->lpVtbl->GetGlyphIndices(donor, &cp, 1u, &gid)) && gid;
++}
++
+ static uint32_t shape_utf16(
+     UiText *t, const FaceSlot *slot, IDWriteFontFace *primary_face,
+     const WCHAR *wstr, uint32_t wlen, float base_em_px, bool intern_faces,
+@@ -1439,6 +1449,8 @@ static uint32_t shape_utf16(
+     IDWriteFontCollection *base_col = slot->collection ? slot->collection : t->sys_col;
+     const WCHAR *base_family = slot->family[0] ? slot->family : NULL;
+     bool base_is_symbol = family_is_symbol_or_icon(base_family);
++    IDWriteFontFace *donor = slot == &t->slots[PULSE_EDITOR_FACE] && base_family &&
++        wcscmp(base_family, L"Fira Mono") == 0 ? t->slots[PULSE_POWERLINE_FACE].face : NULL;
+ 
+     uint32_t out_n = 0u;
+     float total_w = 0.0f;
+@@ -1455,7 +1467,10 @@ static uint32_t shape_utf16(
+         bool release_run_face = false;
+         bool run_is_symbol = base_is_symbol;
+ 
+-        if (base_family != NULL) {
++        if (use_powerline_face(primary_face, donor, wstr[pos])) {
++            run_face = donor;
++            mapped_len = 1u;
++        } else if (base_family != NULL) {
+             HRESULT hr = t->fallback->lpVtbl->MapCharacters(
+                 t->fallback, &src.iface, pos, wlen - pos,
+                 base_col, base_family, slot->weight,
+@@ -1501,6 +1516,14 @@ static uint32_t shape_utf16(
+ 
+         // Analyze and shape scripts inside [pos, pos + mapped_len), chunking on SCRIPT_CAP overflow.
+         if (mapped_len > wlen - pos) mapped_len = wlen - pos;
++        if (donor && run_face != donor) {
++            for (uint32_t i = 1u; i < mapped_len; ++i) {
++                if (use_powerline_face(primary_face, donor, wstr[pos + i])) {
++                    mapped_len = i;
++                    break;
++                }
++            }
++        }
+         uint32_t seg_pos = pos;
+         uint32_t seg_end = pos + mapped_len;
+         while (seg_pos < seg_end && out_n < SHAPE_MAX && !oom) {

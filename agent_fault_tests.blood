@@ -1,0 +1,63 @@
+namespace pulse
+
+test "agent fault restart isolates a retry from late CLI errors and duplicate completions" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = child_test_state()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        child_test_form(mut s, "Inspect the first file")
+        child_update(mut s, .Assign(1, 1, 2), jobs)
+        let first = jobs.try_recv()?
+        let restored = load(s.path)
+        restored.available = ["Codex"]
+        assert restored.history.children[0].status == "Interrupted"
+        let failure = Entry { author: "Codex", target: "", text: "", demo: false }
+        codex_event(r#"{"type":"turn.failed","error":{"message":"Old CLI error"}}"#, mut failure)?
+        assert failure.failed && failure.text == "Old CLI error"
+        accept(mut restored, ResultMessage { id: first.id, run_id: first.run_id, entry: failure.clone() })
+        assert restored.history.children[0].status == "Interrupted" && restored.history.rooms[0].log.len() == 3
+
+        child_update(mut restored, .Start(first.id, first.run_id), jobs)
+        let retry = jobs.try_recv()?
+        assert retry.id == first.id && retry.run_id == first.run_id + 1
+        let answer = Entry { author: "Codex", target: "", text: "Checking", demo: false }
+        live_progress(mut restored, ResultMessage { id: retry.id, run_id: retry.run_id, progress: true, entry: answer.clone() })
+        accept(mut restored, ResultMessage { id: first.id, run_id: first.run_id, entry: failure.clone() })
+        assert restored.live.len() == 1 && restored.live[0].text == "Checking"
+        assert restored.pending.contains(retry.id) && restored.history.rooms[1].waiting == ["Codex"]
+        assert restored.history.children[0].status == "Running" && restored.history.children[0].detail.is_empty()
+
+        answer.text = "Verified"
+        accept(mut restored, ResultMessage { id: retry.id, run_id: retry.run_id, entry: answer.clone() })
+        accept(mut restored, ResultMessage { id: retry.id, run_id: retry.run_id, entry: move answer })
+        accept(mut restored, ResultMessage { id: retry.id, run_id: retry.run_id, entry: move failure })
+        assert restored.history.children[0].status == "Completed" && restored.history.children[0].report_entry == 4
+        assert restored.live.is_empty() && restored.pending.is_empty() && restored.history.rooms[1].waiting.is_empty()
+        save(mut restored)
+        let reopened = load(restored.path)
+        assert reopened.history.rooms[0].log.len() == 4 && reopened.history.rooms[0].log[3].text.contains("Verified")
+        let log = reopened.history.rooms[1].log
+        assert log.len() == 4 && log[1].failed && log[1].text.contains("closed before a result")
+        assert log[2].text == log[0].text && log[3].text == "Verified"
+    }
+}
+
+test "agent fault malformed CLI frames preserve the last preview and allow the next answer" {
+    let preview = AgentPreview {}
+    let stream = std.bytes.Bytes.new()
+    stream.push_str(r#"{"type":"item.completed","item":{"type":"agent_message","text":"First"}}"#)
+    stream.push_byte(10)
+    agent_preview_lines("Codex", stream, 0, false, mut preview)
+    assert preview.text == "First"
+    let offset = stream.len()
+    stream.push_str(r#"{"type":"item.completed","item":{"type":"agent_message","text":"truncated"#)
+    stream.push_byte(10)
+    stream.push_str(r#"{"type":"item.completed","item":{"type":"agent_message","text":"private"}} garbage"#)
+    stream.push_byte(10)
+    agent_preview_lines("Codex", stream, offset, false, mut preview)
+    assert preview.text == "First"
+    let next = stream.len()
+    stream.push_str(r#"{"type":"item.completed","item":{"type":"agent_message","text":"Recovered"}}"#)
+    agent_preview_lines("Codex", stream, next, true, mut preview)
+    assert preview.text == "Recovered"
+}

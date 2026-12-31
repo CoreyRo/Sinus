@@ -1,0 +1,45 @@
+namespace pulse
+
+// Abort owns the process group and reaps it before the caller removes recorded audio.
+priv fn voice_process(cmd: std.sys.Command, stdin: str, failure: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry
+    needs { std.sys.Process, std.sys.Clock } {
+    if agent_stop_requested(stops, 0, run) { return voice_failure("Dictation cancelled.") }
+    // The caller resolves the recorder/transcriber before entering its recording directory.
+    if !std.path.OsPath.from_str(cmd.program).is_absolute() || cmd.raw_win_args.is_some() ||
+        cmd.timeout_ns == 0 || cmd.timeout_ns > 65000000000 || stdin.len() > 1024 { return voice_failure(failure) }
+    let started = std.sys.Clock.now()
+    let options = std.sys.SpawnOptions { stdin: if stdin.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return voice_failure(failure) }
+    defer child.abort()
+    if !stdin.is_empty() {
+        if (try child.write_all(stdin)).is_err() { return voice_failure(failure) }
+        child.close_stdin()
+    }
+    let bytes = std.bytes.Bytes.new()
+    let eof = false
+    loop {
+        if agent_stop_requested(stops, 0, run) { return voice_failure("Dictation cancelled.") }
+        let elapsed = std.sys.Clock.now() - started
+        if elapsed >= cmd.timeout_ns { return voice_failure(failure) }
+        let slice = std.num.min(50000000, cmd.timeout_ns - elapsed)
+        if eof {
+            match try child.wait_within(slice) {
+                .Ok(.None) => ()
+                .Ok(.Some(status)) => {
+                    if status != (std.sys.Exit.Code { code: 0 }) { return voice_failure(failure) }
+                    let .Ok(text) = try bytes.to_str() else { return voice_failure("Invalid dictation response.") }
+                    return Entry { author: "Dictation", target: "", text: move text, demo: false }
+                }
+                .Err(_) => return voice_failure(failure)
+            }
+        } else {
+            match try child.read_stdout_within(mut bytes, slice) {
+                .Ok(count) => {
+                    if bytes.len() > 262148 { return voice_failure("Dictation response too large.") }
+                    eof = count == 0
+                }
+                .Err(error) => { if error.kind != .TimedOut { return voice_failure(failure) } }
+            }
+        }
+    }
+}

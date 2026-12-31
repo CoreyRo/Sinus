@@ -1,0 +1,133 @@
+namespace pulse
+
+priv fn editor_dpi_event(mut state: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .Edit(action) {
+        if action is .PickTab(pick) { editor_tab_action(mut state.studio, pick.clone(), mut cmds) }
+        else { edit_source(mut state.studio.tabs[state.studio.active], move action, mut cmds) }
+    }
+    move cmds
+}
+
+test "editor DPI keyboard picks the full long filename and crosses page boundaries at compact size" {
+    let scales: Vec<f32> = [1.25, 1.5, 2.0]
+    for scale in scales {
+        let s = layout_fixture()
+        s.studio.open = true
+        s.studio.chat = false
+        s.history.preferences.compact = true
+        s.history.preferences.sidebar = false
+        let editor = ui.key("workspace").child("screen").child("ide").child("editor")
+        let picker = editor.child("tab-picker")
+        let file = std.text.join(Vec.filled<str>(20, "界report"), "-")
+        let path = "${s.studio.root}/very-long/$file.cs"
+        let rows = Vec.filled<str>(205, "row")
+        s.studio.tabs.push(source_buffer(path, std.text.join(rows, "\r\n")))
+        s.studio.tabs[2].dirty = true
+        s.studio.tabs[2].caret = 99
+        let scene = ui.Scene.open<Event>(512, 960.0, 640.0)
+        let shell = ui.FakeShell {}
+        scene.prefer(.Instant)
+        scene.set_pixel_scale(scale)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        scene.input_with(mut s, .Key { key: .Char { ch: 101 }, mods: ui.Mods { cmd: true, shift: true } }, draw, editor_dpi_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert scene.focused() == picker.child("query")
+        scene.input_with(mut s, .Commit { text: "very-long/" }, draw, editor_dpi_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let result = picker.child("results").child("file-2")
+        assert launch_visible(scene, result, 960.0, 640.0)
+        let .Some(node) = scene.a11y.node(result) else { assert false; return }
+        let start = node.label_at.to_u64()
+        let names = scene.a11y.curr.name_bytes()
+        let label = std.text.from_utf8_slice(names[start..start + node.label_len.to_u64()])?
+        assert label == "very-long/$file.cs · Unsaved changes"
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, editor_dpi_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let source = editor.child("source-area")
+        assert s.studio.active == 2 && scene.focused() == source_field_id(source, s.studio.tabs[2], 99)
+        scene.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, draw, editor_dpi_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert s.studio.tabs[2].page == 1 && scene.focused() == source_field_id(source, s.studio.tabs[2], 100)
+        scene.input_with(mut s, .Commit { text: "界" }, draw, editor_dpi_event)
+        scene.input_with(mut s, .Key { key: .Up, mods: ui.Mods {} }, draw, editor_dpi_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert scene.focused() == source_field_id(source, s.studio.tabs[2], 99)
+        rows[100] = "界row"
+        assert buffer_text(s.studio.tabs[2]) == std.text.join(rows, "\r\n")
+    }
+}
+
+test "editor DPI recovery restores exact mixed endings after losing an active session without shutdown" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-editor-checkpoint")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("editor-drafts.json")?
+        let path = temp.join("source.txt")?
+        std.sys.Fs.write_atomic(path, "original")?
+        let writing = Studio {}
+        let slot = ""
+        let .Some(lease) = open_draft_session(mut writing, base, mut slot) else { assert false; return }
+        writing.root = std.path.parent_in(std.path.host_flavor(), path) ?? ""
+        let text = "界\r\nsecond\nfinal\r\n"
+        writing.tabs.push(source_buffer(path, text, true))
+        writing.tabs[0].original = "original"
+        writing.tabs[0].dirty = true
+        let snapshot = DraftSet { root: "" }
+        assert checkpoint_edits(writing, slot, mut snapshot) is .Saved
+        // A locked, idle session never serializes or writes an unchanged draft again.
+        assert checkpoint_edits(writing, slot, mut snapshot) is .Unchanged
+        std.sys.Fs.Lock.release(move lease)
+        // The OS releases the lock on process death. Open a new session using
+        // only the checkpoint. The previous session's quit handler did not run.
+        let restored = Studio {}
+        let recovered_slot = ""
+        let .Some(next) = open_draft_session(mut restored, base, mut recovered_slot) else { assert false; return }
+        defer std.sys.Fs.Lock.release(move next)
+        assert restored.tabs.len() == 1 && restored.tabs[0].dirty && restored.tabs[0].original == "original"
+        assert buffer_text(restored.tabs[0]) == text && std.sys.Fs.read_text(path)? == "original"
+        // The new line ends inside the previous line's multibyte character.
+        restored.tabs[0].lines[0].value = "ab"
+        assert checkpoint_edits(restored, recovered_slot, mut snapshot) is .Saved
+        restored.tabs[0].dirty = false
+        assert checkpoint_edits(restored, recovered_slot, mut snapshot) is .Saved
+        assert checkpoint_edits(restored, recovered_slot, mut snapshot) is .Unchanged
+        let .Some(clean) = read_edits(recovered_slot) else { assert false; return }
+        assert clean.files.is_empty()
+    }
+}
+
+test "editor DPI checkpoint retries a failed atomic write without replacing damaged recovery" {
+    provide { std.sys.MemFs } {
+        let ed = draft_test_studio("first")
+        let saved = DraftSet { root: "" }
+        assert checkpoint_edits(ed, "/recover", mut saved) is .Saved
+        let intact = std.sys.Fs.read_text("/recover")?
+        std.sys.Fs.write_atomic("/recover", "damaged")?
+        assert checkpoint_edits(ed, "/recover", mut saved) is .Unchanged
+        ed.tabs[0].lines[0].value = "next"
+        assert checkpoint_edits(ed, "/recover", mut saved) is .Failed
+        assert std.sys.Fs.read_text("/recover")? == "damaged" && saved.files[0].text == "first"
+        std.sys.Fs.write_atomic("/recover", intact)?
+        assert checkpoint_edits(ed, "/recover", mut saved) is .Saved
+        let .Some(drafts) = read_edits("/recover") else { assert false; return }
+        assert drafts.files[0].text == "next"
+    }
+}
+
+test "editor DPI checkpoint timer monitors dirty files and clears saved or discarded drafts" {
+    let s = layout_fixture()
+    for (dirty, saved, expected) in [(false, false, false), (true, false, true), (false, true, true)] {
+        s.studio.tabs[0].dirty = dirty
+        s.recovery_saved = saved
+        let shell = ui.app.Shell.new<PulseWindow, Event>()
+        pulse_windows_shell(s, mut shell)
+        let found = false
+        for periodic in shell.everies {
+            if shell.msgs[periodic.msg_idx] is .RecoveryTick {
+                assert periodic.interval_ns == 2000000000 && !found
+                found = true
+            }
+        }
+        assert found == expected
+    }
+}

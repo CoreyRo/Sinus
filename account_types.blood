@@ -1,0 +1,10 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct QuotaWindow { label: str, used: u64, resets: u64 = 0 }
+
+@derive(std.Json)
+pub struct AccountQuota { windows: Vec<QuotaWindow> = [], note: str = "", checked: u64 = 0 }
+
+pub struct ModelFile { repo: str, license: str = "", file: str = "", revision: str = "", sha256: str = "", size: u64 = 0 }
+pub struct ModelResults { staging_free: Option<u64> = .None, items: Vec<ModelFile> = [], note: str = "" }

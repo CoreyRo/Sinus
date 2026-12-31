@@ -1,0 +1,125 @@
+namespace pulse
+
+priv fn scan_project_tools(mut s: State) needs { std.sys.Env, std.sys.Fs } {
+    let root = if s.studio.open || s.current < s.history.rooms.len() { repository_root(s) } else { "" }
+    s.tool_paths = language_tools(root)
+    for item in formatter_tools(root) { s.tool_paths.push(item.clone()) }
+    for item in toolchain_discovery(root) { s.tool_paths.push(item.clone()) }
+    for item in linter_tools() { s.tool_paths.push(item.clone()) }
+    s.gh = std.sys.which(pulse_program("gh"), .BinaryOnly) ?? ""
+    s.git = std.sys.which(pulse_program("git"), .BinaryOnly) ?? ""
+    let detected = toolchain_binary("blood", root)
+    if detected.is_empty() && debug_host_tool(s.setup_paths.compiler, root) {
+        detected = std.sys.which(s.setup_paths.compiler, .BinaryOnly) ?? ""
+    }
+    s.setup_paths.compiler = move detected
+    if !s.history.compiler.is_empty() && (!debug_host_tool(s.history.compiler, root) || std.sys.which(s.history.compiler, .BinaryOnly).is_none()) {
+        s.tool_paths.push("unavailable-blood=${s.history.compiler}")
+    }
+}
+
+priv fn project_job(job: Job) -> ResultMessage needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Env } {
+    let t = job.turn
+    let answer = ResultMessage { id: 0, entry: Entry { author: "Project", target: t.workspace.clone(), text: "", demo: false } }
+    match t.prompt {
+        "debug-build" => {
+            let build = debug_build(t.session, t.workspace)
+            answer.entry.text = build.status.clone()
+            answer.entry.session = build.file.clone()
+        }
+        "lint" => answer.entry.text = lint_source(t.workspace, job.file, t.session, job.tool_paths)
+        "symbols" => {
+            let rows = blood_signatures(t.session, t.workspace, job.source)
+            answer.entry.text = if rows.is_empty() { "No matching Blood signatures. Try a qualified name such as std.text." } else { std.text.join(rows, "\n") }
+        }
+        "format" | "compat" => {
+            let result = if job.extension is .Some(request) {
+                checked_command_run(check_setting(job.tool_paths, "node"), job.host, t.workspace, request, job.reviewed_package, job.reviewed_peer)
+            } else { format_source(t.workspace, job.file, job.source, job.tool_paths, job.format_start, job.format_end) }
+            answer.entry.text = result.status.clone()
+            if result.ok {
+                answer.outline = result.outline.clone()
+                if job.extension is .Some(request) {
+                    answer.browser_panel = result.browser_panel.clone()
+                    answer.browser_ticket = request.browser_ticket
+                    answer.providers = result.providers.clone()
+                    answer.provider_revision = request.provider_revision
+                    answer.provider_caret = request.caret
+                }
+                answer.open_terminal = result.open_terminal
+                answer.extras = result.extras.clone()
+                answer.edit_path = job.file.clone()
+                answer.edit = .Some(FileEdit { original: job.source.clone(), content: result.text.clone() })
+            }
+        }
+        _ => answer.entry.text = language_check(t.session, t.workspace, CheckSource { file: job.file.clone(), language: job.language.clone() }, t.prompt, job.tool_paths)
+    }
+    answer
+}
+
+priv fn lsp_buffer_offset(b: Buffer) -> u64 {
+    if b.caret >= b.lines.len() { return std.u64.MAX }
+    let offset = b.lines[b.caret].selection.caret
+    for i in 0..b.caret { offset += b.lines[i].value.len() + buffer_eol(b, i).len() }
+    offset
+}
+
+priv fn accept_edit(mut ed: Studio, path: str, edit: FileEdit) {
+    for i in 0..ed.tabs.len() {
+        if ed.tabs[i].path != path { continue }
+        if buffer_text(ed.tabs[i]) != edit.original { ed.output = "Your file changed while the tool was running. Run it again."; return }
+        if edit.content == edit.original { return }
+        if !project_text(edit.content) { ed.output = "The output is too large or contains binary data."; return }
+        let layout_issue = editor_line_issue(edit.content)
+        if !layout_issue.is_empty() { ed.output = move layout_issue; return }
+        let updated = source_buffer(path, edit.content)
+        updated.reviewed_disk_id = ed.tabs[i].reviewed_disk_id.clone()
+        updated.reviewed_origin_id = ed.tabs[i].reviewed_origin_id.clone()
+        updated.original = ed.tabs[i].original.clone()
+        updated.dirty = updated.original != edit.content
+        ed.tabs[i] = move updated
+        ed.active = i
+        ed.preview = false
+        ed.changes = true
+        ed.suggestions.clear()
+        ed.status = "Review the changes before saving."
+        return
+    }
+    ed.output = "The original tab was closed. Nothing was applied."
+}
+
+priv fn symbol_prefix(b: Buffer) -> str {
+    let row = b.lines[b.caret]
+    let end = row.selection.caret
+    let start = end
+    while start > 0 && (completion_char(row.value.byte(start-1)) || row.value.byte(start-1) == 46) { start -= 1 }
+    row.value[start..end].clone()
+}
+
+priv fn extension_request(s: State) -> Option<CompatRequest> {
+    let ed = s.studio
+    if ed.tabs.is_empty() || s.import_confirm.is_empty() { return .None }
+    let b = ed.tabs[ed.active]
+    let sel = b.lines[b.caret].selection
+    let offset: u64 = 0
+    for i in 0..b.caret { offset += b.lines[i].value.len() + buffer_eol(b, i).len() }
+    let documents: Vec<CompatDocument> = []
+    for tab in ed.tabs {
+        if tab.path == b.path { continue }
+        documents.push(CompatDocument { file: tab.path.clone(), text: buffer_text(tab), language: lsp_language(tab.path) })
+    }
+    .Some(CompatRequest { request_browser_panel: s.import_review.request_browser_panel, browser_ticket: if s.import_review.request_browser_panel { s.import_review.revision } else { 0 }, documents, peer_folder: s.import_review.peer_folder.clone(), id: s.import_confirm.clone(),
+        provider_revision: if s.import_review.request_hover || s.import_review.request_diagnostics { s.import_review.revision } else { 0 },
+        request_hover: s.import_review.request_hover, request_diagnostics: s.import_review.request_diagnostics,
+        followup: s.import_review.followup.clone(), followups: s.import_review.followups.clone(),
+        request_outline: s.import_review.request_outline, request_terminal: s.import_review.request_terminal, request_preview: s.import_review.request_preview, folder: s.import_folder.clone(), file: b.path.clone(),
+        text: buffer_text(b), caret: offset + sel.caret, anchor: offset + sel.anchor, language: lsp_language(b.path) })
+}
+
+test "late formatter results protect newer edits and keep the saved original" {
+    let ed = Studio { tabs: [source_buffer("x.js", "one")] }
+    accept_edit(mut ed, "x.js", FileEdit { original: "one", content: "two" })
+    assert ed.tabs[0].dirty && ed.changes
+    accept_edit(mut ed, "x.js", FileEdit { original: "one", content: "three" })
+    assert buffer_text(ed.tabs[0]) == "two" && ed.tabs[0].original == "one"
+}

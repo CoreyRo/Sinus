@@ -1,0 +1,33 @@
+namespace pulse
+
+test "Agreement acceptance persists only for the selected user folder" {
+    provide { std.sys.MemFs } {
+        assert !agreement_accepted("/alice/sinus")
+        assert accept_agreement("/alice/sinus")
+        assert std.sys.Fs.read_text("/alice/sinus/agreement.txt")? == "sinus-agpl-3.0-v1"
+        assert agreement_accepted("/alice/sinus")
+        assert !agreement_accepted("/bob/sinus")
+    }
+}
+
+test "Agreement acceptance requires the exact current marker" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/sinus")?
+        for marker in ["", "sinus-mit-v1", "sinus-agpl-3.0-v1\n"] {
+            std.sys.Fs.write_atomic("/sinus/agreement.txt", marker)?
+            assert !agreement_accepted("/sinus")
+        }
+        assert accept_agreement("/sinus")
+        assert agreement_accepted("/sinus")
+    }
+}
+
+test "Agreement acceptance fails closed without a usable folder" {
+    provide { std.sys.MemFs } {
+        assert !accept_agreement("")
+        assert !agreement_accepted("")
+        std.sys.Fs.write_atomic("/file", "occupied")?
+        assert !accept_agreement("/file")
+        assert !agreement_accepted("/file")
+    }
+}

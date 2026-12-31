@@ -1,0 +1,365 @@
+namespace pulse
+
+priv fn intel_family(file: str) -> str {
+    match lsp_language(file) {
+        "cpp" | "c" | "objective-c" | "objective-c++" => "clangd"
+        "javascript" | "javascriptreact" | "typescript" | "typescriptreact" => "typescript"
+        "css" | "scss" | "less" => "css"
+        "json" | "jsonc" => "json"
+        other => other.clone()
+    }
+}
+
+priv struct LspDocument { file: str, uri: str, text: str, version: u64 }
+priv struct LspPending { update: LspUpdate, deadline: u64, preview: str = "", ambiguous: bool = false, cancelled: bool = false }
+priv struct LspConnection {
+    root: str, family: str, compiler: str, session: u64,
+    init: str = "", documents: Vec<LspDocument> = [], requests: Vec<LspPending> = [],
+    deferred: Vec<LspCommand> = []
+}
+
+priv fn lsp_ticket(cmd: LspCommand) -> LspUpdate {
+    LspUpdate { session: cmd.session, request: cmd.request, action: cmd.action.clone(), file: cmd.file.clone(), version: cmd.version }
+}
+
+priv fn lsp_notice(cmd: LspCommand, detail: str, updates: std.sync.Channel<LspUpdate>) {
+    let update = lsp_ticket(cmd)
+    update.text = detail.clone()
+    let _ = updates.try_send(move update)
+}
+
+priv fn lsp_boot_error(cmd: LspCommand, detail: str, updates: std.sync.Channel<LspUpdate>) -> std.sys.IoError {
+    if cmd.request != 0 { lsp_notice(cmd, detail, updates) }
+    std.sys.IoError { kind: .Invalid, path: detail.clone() }
+}
+
+priv fn lsp_provider_available(init: str, action: str) -> bool {
+    if action == "semanticTokens" { return lsp_semantic_legend(init).is_some() }
+    let field = if action == "outlinePreview" { "executeCommandProvider" } else { intel_provider(action) }
+    if field.is_empty() { return false }
+    let .Ok(result) = try std.json.Cursor.new(init).field("result") else { return false }
+    let .Ok(caps) = try result.field("capabilities") else { return false }
+    let .Ok(provider) = try caps.field(field) else { return false }
+    if action == "outlinePreview" {
+        let .Ok(commands) = try provider.field("commands") else { return false }
+        for _ in 0..128 {
+            let .Some(cmd) = commands.next_elem() ?? .None else { break }
+            if (cmd.as_str() ?? "") == "clangd.applyTweak" { return true }
+        }
+        return false
+    }
+    if action == "resolveAction" { return provider.bool_or("resolveProvider", false) ?? false }
+    (provider.kind() ?? .Null) == .Object || (provider.as_bool() ?? false)
+}
+
+priv fn lsp_document_index(s: LspConnection, file: str) -> u64 {
+    for i in 0..s.documents.len() {
+        if semantic_same_file(s.documents[i].file, file) { return i }
+    }
+    s.documents.len()
+}
+
+priv fn lsp_sync_document(mut s: LspConnection, mut child: std.sys.IoChild, cmd: LspCommand) -> bool fails { std.sys.IoError } {
+    let options = lsp_sync_capabilities(s.init)
+    let index = lsp_document_index(s, cmd.file)
+    if cmd.action == "close" {
+        if index < s.documents.len() {
+            if options.open_close { rpc_send(mut child, lsp_close(cmd.file))? }
+            let _ = (try s.documents.remove(index)).ok()
+        }
+        return true
+    }
+    if index == s.documents.len() {
+        if options.open_close { rpc_send(mut child, lsp_open_version(cmd.file, cmd.text, cmd.version))? }
+        s.documents.push(LspDocument { file: cmd.file.clone(), uri: lsp_uri(cmd.file), text: cmd.text.clone(), version: cmd.version })
+    } else {
+        if cmd.version < s.documents[index].version { return false }
+        if cmd.version == s.documents[index].version && cmd.text != s.documents[index].text { return false }
+        if cmd.version > s.documents[index].version {
+            let change = lsp_change(cmd.file, s.documents[index].text, cmd.text, cmd.version, options.kind)
+            if !change.is_empty() { rpc_send(mut child, change)? }
+            else if options.kind == 0 && options.open_close {
+                rpc_send(mut child, lsp_close(cmd.file))?
+                rpc_send(mut child, lsp_open_version(cmd.file, cmd.text, cmd.version))?
+            }
+            else if options.kind != 0 {
+                let uri = std.json.encode(s.documents[index].uri)
+                rpc_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/didChange\",\"params\":{\"textDocument\":{\"uri\":$uri,\"version\":${cmd.version}},\"contentChanges\":[]}}")?
+            }
+            s.documents[index].version = cmd.version
+            s.documents[index].text = cmd.text.clone()
+        }
+    }
+    if cmd.action == "save" && options.save { rpc_send(mut child, lsp_save(cmd.file, cmd.text, options.save_text))? }
+    true
+}
+
+priv fn lsp_diagnostics_update(s: LspConnection, message: std.json.Cursor, raw: str) -> Option<LspUpdate> {
+    let .Ok(params) = try message.field("params") else { return .None }
+    let uri = vscode_field(params, "uri")
+    let .Some(path) = lsp_file_path(uri) else { return .None }
+    for doc in s.documents {
+        if !semantic_same_file(doc.file, path) { continue }
+        if (try params.field("version")) is .Ok(field) && (field.kind() ?? .Null) != .Null &&
+            (field.as_u64() ?? std.u64.MAX) != doc.version { return .None }
+        return .Some(LspUpdate { session: s.session, action: "diagnostics", file: doc.file.clone(), version: doc.version, raw: raw.clone() })
+    }
+    .None
+}
+
+priv fn lsp_check_initialization(raw: str) fails { std.sys.IoError } {
+    let message = std.json.Cursor.new(raw)
+    if (try message.field("error")).is_ok() {
+        fail std.sys.IoError { kind: .Invalid, path: lsp_result(raw, false) }
+    }
+    let .Ok(result) = try message.field("result") else { fail rpc_invalid() }
+    let .Ok(caps) = try result.field("capabilities") else { fail rpc_invalid() }
+    if (caps.kind() ?? .Null) != .Object { fail rpc_invalid() }
+    if (caps.str_or("positionEncoding", "utf-16") ?? "") != "utf-16" {
+        fail std.sys.IoError { kind: .Invalid, path: "Language server requires an unsupported position encoding." }
+    }
+}
+
+priv fn lsp_dispatch(mut s: LspConnection, mut child: std.sys.IoChild, raw: str, updates: std.sync.Channel<LspUpdate>) fails { std.sys.IoError } {
+    let message = std.json.Cursor.new(raw)
+    if vscode_field(message, "jsonrpc") != "2.0" { fail rpc_invalid() }
+    if (try message.field("method")).is_ok() {
+        if vscode_field(message, "method") == "textDocument/publishDiagnostics" {
+            if lsp_diagnostics_update(s, message, raw) is .Some(update) { let _ = updates.try_send(move update) }
+        }
+        let reviewing = false
+        if s.family == "clangd" && vscode_field(message, "method") == "workspace/applyEdit" && !lsp_server_reply(message).is_empty() {
+            for i in 0..s.requests.len() {
+                if s.requests[i].update.action != "outlinePreview" { continue }
+                reviewing = true
+                if s.requests[i].cancelled { break }
+                if !s.requests[i].preview.is_empty() { s.requests[i].ambiguous = true; break }
+                let .Ok(params) = try message.field("params") else { break }
+                let .Ok(edit) = try params.field("edit") else { break }
+                let .Ok(bytes) = try edit.raw() else { break }
+                s.requests[i].preview = std.text.from_utf8_slice(bytes) ?? ""
+                break
+            }
+        }
+        let reply = lsp_server_reply(message, reviewing)
+        if !reply.is_empty() { rpc_send(mut child, reply)? }
+        return
+    }
+    let id = message.u64_or("id", 0) ?? 0
+    if id == 1 && s.init.is_empty() {
+        lsp_check_initialization(raw)?
+        rpc_send(mut child, r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#)?
+        s.init = raw.clone()
+        s.deferred.reverse()
+        return
+    }
+    for i in 0..s.requests.len() {
+        if s.requests[i].update.request != id { continue }
+        let .Ok(done) = try s.requests.remove(i) else { return }
+        if done.cancelled { return }
+        let update = done.update.clone()
+        if update.action == "outlinePreview" && !done.preview.is_empty() && !done.ambiguous {
+            update.raw = "{\"result\":${done.preview}}"
+        } else { update.raw = raw.clone() }
+        let _ = updates.try_send(move update)
+        return
+    }
+}
+
+priv fn lsp_cancel(mut child: std.sys.IoChild, id: u64) fails { std.sys.IoError } {
+    rpc_send(mut child, "{\"jsonrpc\":\"2.0\",\"method\":\"$/cancelRequest\",\"params\":{\"id\":$id}}")?
+}
+
+priv fn lsp_control(mut s: LspConnection, mut child: std.sys.IoChild, cmd: LspCommand, updates: std.sync.Channel<LspUpdate>)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    if cmd.action == "cancel" {
+        for i in 0..s.requests.len() {
+            if s.requests[i].update.request == cmd.request {
+                lsp_cancel(mut child, cmd.request)?
+                if s.requests[i].update.action == "outlinePreview" {
+                    s.requests[i].cancelled = true
+                    s.requests[i].preview = ""
+                } else { let _ = (try s.requests.remove(i)).ok() }
+                break
+            }
+        }
+        for i in 0..s.deferred.len() {
+            if s.deferred[i].request == cmd.request {
+                let _ = (try s.deferred.remove(i)).ok()
+                break
+            }
+        }
+        return
+    }
+    if s.init.is_empty() {
+        s.deferred.push(cmd.clone())
+        return
+    }
+    if cmd.action != "close" && (!project_allowed(s.root, project_path(cmd.file), false) || !formatter_text(cmd.text) ||
+        cmd.offset > cmd.text.len() || !cmd.text.is_char_boundary(cmd.offset) || cmd.anchor > cmd.text.len() || !cmd.text.is_char_boundary(cmd.anchor)) {
+        lsp_notice(cmd, "The document or caret is outside the supported project range.", updates)
+        return
+    }
+    if !lsp_sync_document(mut s, mut child, cmd)? {
+        lsp_notice(cmd, "The document changed before this request.", updates)
+        return
+    }
+    if cmd.action == "close" || cmd.action == "save" || cmd.action == "sync" { return }
+    if !lsp_provider_available(s.init, cmd.action) {
+        lsp_notice(cmd, "This language server does not provide ${cmd.action}.", updates)
+        return
+    }
+    if cmd.action == "outlinePreview" {
+        for pending in s.requests {
+            if pending.update.action == cmd.action {
+                lsp_notice(cmd, "A move preview is already pending.", updates)
+                return
+            }
+        }
+    }
+    let packet = intel_wire(cmd)
+    if packet.is_empty() || cmd.request < 10 || s.requests.len() >= 128 {
+        lsp_notice(cmd, "Could not queue the language server request.", updates)
+        return
+    }
+    rpc_send(mut child, packet)?
+    let ticket = lsp_ticket(cmd)
+    if cmd.action == "semanticTokens" {
+        let .Some(legend) = lsp_semantic_legend(s.init) else { return }
+        ticket.legend = legend.types.clone()
+        ticket.modifiers = legend.modifiers.clone()
+    }
+    if cmd.action == "codeAction" || cmd.action == "organizeImports" { ticket.resolve = lsp_provider_available(s.init, "resolveAction") }
+    s.requests.push(LspPending { update: move ticket, deadline: std.sys.Clock.now() + 10000000000 })
+}
+
+priv fn lsp_next_command(mut s: LspConnection, commands: std.sync.Channel<LspCommand>) -> Option<LspCommand> {
+    if s.init.is_empty() {
+        // Leave excess commands in the channel until initialization finishes.
+        if s.deferred.len() >= 128 { return .None }
+    } else if !s.deferred.is_empty() { return (try s.deferred.pop()).ok() }
+    commands.try_recv().ok()
+}
+
+priv fn lsp_exchange(mut s: LspConnection, mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, first: LspCommand,
+    commands: std.sync.Channel<LspCommand>, updates: std.sync.Channel<LspUpdate>) -> LspCommand
+    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    s.deferred.push(first.clone())
+    rpc_send(mut child, lsp_initialize(s.root))?
+    let deadline = std.sys.Clock.now() + 10000000000
+    loop {
+        if commands.is_closed() { return LspCommand { action: "stop" } }
+        let incoming = lsp_next_command(mut s, commands)
+        if incoming is .Some(cmd) {
+            if cmd.action == "stop" || cmd.action == "reset" { return cmd.clone() }
+            if cmd.action != "cancel" && (cmd.session != s.session || cmd.root != first.root ||
+                intel_family(cmd.file) != s.family || cmd.compiler != s.compiler) {
+                if cmd.action != "close" { return cmd.clone() }
+            } else if cmd.session == s.session {
+                if (try lsp_control(mut s, mut child, cmd, updates)) is .Err(error) {
+                    lsp_notice(cmd, "The language server connection failed.", updates)
+                    fail error
+                }
+            }
+        }
+        if rpc_poll(mut child, mut bytes)? is .Some(packet) {
+            lsp_dispatch(mut s, mut child, packet, updates)?
+        } else {
+            if child.try_wait()?.is_some() { fail std.sys.IoError { kind: .UnexpectedEof, path: "The language server exited." } }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        let now = std.sys.Clock.now()
+        if s.init.is_empty() && now >= deadline { fail std.sys.IoError { kind: .TimedOut, path: "Language server initialization timed out." } }
+        let i = s.requests.len()
+        while i > 0 {
+            i -= 1
+            if now < s.requests[i].deadline { continue }
+            if s.requests[i].update.action == "outlinePreview" {
+                fail std.sys.IoError { kind: .TimedOut, path: "Language server move preview timed out." }
+            }
+            let .Ok(item) = try s.requests.swap_remove(i) else { break }
+            let update = item.update.clone()
+            update.text = "Language server request timed out."
+            let _ = updates.try_send(move update)
+            lsp_cancel(mut child, item.update.request)?
+        }
+    }
+}
+
+priv fn lsp_finish(mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes) -> bool needs { std.sys.Clock, std.sys.Process } {
+    if (try rpc_send(mut child, r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#)).is_err() { return false }
+    if (try lsp_response(mut child, mut bytes, 2, std.sys.Clock.now() + 500000000)).is_err() { return false }
+    if (try rpc_send(mut child, r#"{"jsonrpc":"2.0","method":"exit"}"#)).is_err() { return false }
+    child.close_stdin()
+    (child.wait_within(250000000) ?? .None).is_some()
+}
+
+priv fn lsp_connection(first: LspCommand, commands: std.sync.Channel<LspCommand>, updates: std.sync.Channel<LspUpdate>) -> LspCommand
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let root = project_path(first.root)
+    if !project_allowed(root, project_path(first.file), false) {
+        lsp_notice(first, "Open a saved file inside the project.", updates)
+        return LspCommand {}
+    }
+    let .Some(launch) = lsp_server(first.compiler, first.file, root) else {
+        fail lsp_boot_error(first, "No installed language server found for ${language_for(first.file).name}.", updates)
+    }
+    launch.cwd = root.clone()
+    launch.timeout_ns = 14400000000000
+    let .Ok(child) = try rpc_start(launch) else {
+        fail lsp_boot_error(first, "Could not start the language server.", updates)
+    }
+    let s = LspConnection { root: move root, family: intel_family(first.file), compiler: first.compiler.clone(), session: first.session }
+    let bytes = std.bytes.Bytes.new()
+    let result = try lsp_exchange(mut s, mut child, mut bytes, first, commands, updates)
+    let reaped = !s.init.is_empty() && lsp_finish(mut child, mut bytes)
+    if reaped {
+        if (try child.wait()).is_err() { lsp_notice(first, "Could not reap the language server.", updates) }
+    } else { std.sys.IoChild.abort(move child) }
+    let detail = "Language server session ended."
+    if result is .Err(err) {
+        detail = if err.path.is_empty() || err.path == "RPC frame" || err.path == "RPC response" {
+            "Language server connection failed (${std.text.show(err.kind)})."
+        } else { err.path.clone() }
+    }
+    for pending in s.requests {
+        let update = pending.update.clone()
+        update.text = detail.clone()
+        let _ = updates.try_send(move update)
+    }
+    for cmd in s.deferred { if cmd.request != 0 { lsp_notice(cmd, detail, updates) } }
+    match result {
+        .Ok(next) => next.clone()
+        .Err(error) => { fail std.sys.IoError { kind: error.kind, path: detail.clone() } }
+    }
+}
+
+priv fn lsp_worker(commands: std.sync.Channel<LspCommand>, updates: std.sync.Channel<LspUpdate>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    let next = LspCommand {}
+    let failed_session: Option<u64> = .None
+    let failure = ""
+    loop {
+        if next.action == "reset" { failed_session = .None }
+        if next.action.is_empty() || next.action == "reset" || next.action == "cancel" || next.action == "close" {
+            let .Ok(cmd) = try commands.recv() else { return }
+            next = move cmd
+            continue
+        }
+        if next.action == "stop" { return }
+        if failed_session == .Some(next.session) {
+            if next.request != 0 { lsp_notice(next, failure, updates) }
+            next = LspCommand {}
+        } else {
+            match try lsp_connection(next, commands, updates) {
+                .Ok(cmd) => { next = cmd.clone() }
+                .Err(error) => {
+                    failed_session = .Some(next.session)
+                    failure = error.path.clone()
+                    let _ = updates.try_send(LspUpdate { session: next.session, action: "disconnected", text: failure.clone() })
+                    next = LspCommand {}
+                }
+            }
+        }
+    }
+}

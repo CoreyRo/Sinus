@@ -1,0 +1,54 @@
+namespace pulse
+
+priv fn aorta_png(bundle: str, icon: bool) -> Option<image.Image> needs { std.sys.Fs } {
+    let asset = if icon { "assets/Aorta-Icon-coral-64x64.png" } else { "assets/Aorta-Logo-coral-860x256.png" }
+    let .Ok(data) = try std.sys.Fs.read_regular_bounded_nofollow(std.path.join(bundle, asset), 65536) else { return .None }
+    let .Ok(source) = try image.png_decode(data.view_of(), image.Caps { max_pixels: 860 * 256 }, .Libpng) else { return .None }
+    let width: u32 = if icon { 32 } else { 215 }
+    let height: u32 = if icon { 32 } else { 64 }
+    let .Ok(filtered) = try image.resize(source, width, height) else { return .None }
+    .Some(move filtered)
+}
+
+priv fn aorta_upload(mut art: PlasmaArt, mut window: ui.Window, bundle: str) needs { std.sys.Fs, ui.WindowHost } {
+    if aorta_png(bundle, true) is .Some(icon) {
+        art.aorta_icon = window.replace_image(art.aorta_icon, icon.pixels.view_of(), icon.w.to_u64(), icon.h.to_u64())
+    }
+    if aorta_png(bundle, false) is .Some(logo) {
+        art.aorta_logo = window.replace_image(art.aorta_logo, logo.pixels.view_of(), logo.w.to_u64(), logo.h.to_u64())
+    }
+}
+
+priv fn aorta_harness_heading(pa: Palette, art: PlasmaArt, mut v: ui.View<Event>) {
+    v.row("heading", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        if art.aorta_logo.is_none() { caption(pa, mut v, "title", "Aorta", 21.0, pa.title) }
+        else {
+            v.image("wordmark", ui.Size { w: 134.375, h: 40.0 }, art.aorta_logo)
+            v.describe_label("Aorta")
+        }
+        caption(pa, mut v, "purpose", "Blood chat", 15.0, pa.muted)
+    }
+}
+
+priv fn aorta_tab_button(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let bg = if s.artery.selected { pa.selected } else { pa.surface }
+    v.row("aorta-tab", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+        if !s.art.aorta_icon.is_none() {
+            v.image("mark", ui.Size { w: 20.0, h: 20.0 }, s.art.aorta_icon)
+            v.on_click(.Artery(.Select))
+            v.describe_label("Open Aorta chat")
+            v.describe_click_label("Open Aorta chat")
+        }
+        button(pa, mut v, "Aorta", if s.artery.terminal.active { "●   Aorta" } else { "Aorta" }, bg, pa.accent, .Artery(.Select))
+    }
+}
+
+test "Aorta bundled artwork decodes into separate icon and logo textures" {
+    provide { std.sys.Host } {
+        let icon = aorta_png(".", true).unwrap_or(image.Image { w: 0, h: 0, pixels: [] })
+        let logo = aorta_png(".", false).unwrap_or(image.Image { w: 0, h: 0, pixels: [] })
+        assert icon.w == 32 && icon.h == 32 && icon.pixels.len() == 32 * 32 * 4
+        assert logo.w == 215 && logo.h == 64 && logo.pixels.len() == 215 * 64 * 4
+        assert aorta_png("missing-bundle", true).is_none()
+    }
+}

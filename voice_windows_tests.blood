@@ -1,0 +1,27 @@
+namespace pulse
+
+test "Windows dictation uses only the installed system shell for one bounded phrase" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let root = if pulse_windows() { "C:/Windows" } else { "/Windows" }
+        std.sys.Env.Test.set("SystemRoot", root)
+        let folder = std.path.join(root, "System32/WindowsPowerShell/v1.0")
+        let exe = std.path.join(folder, "powershell.exe")
+        std.sys.Fs.make_dir_all(folder)?
+        assert windows_dictation().program.is_empty()
+        std.sys.Fs.write_atomic(exe, "")?
+        let cmd = windows_dictation()
+        assert cmd.program == exe && cmd.cwd == root
+        assert cmd.timeout_ns == 15000000000
+        assert cmd.args.len() == 5 && cmd.args[0] == "-NoLogo" && cmd.args[1] == "-NoProfile"
+        assert cmd.args[2] == "-NonInteractive" && cmd.args[3] == "-Command"
+        let script = cmd.args[4]
+        assert script.contains("System.Speech.Recognition.SpeechRecognitionEngine")
+        assert script.contains("DictationGrammar") && script.contains("SetInputToDefaultAudioDevice()")
+        assert script.contains(".Recognize([TimeSpan]::FromSeconds(12))")
+        assert script.contains("UTF8Encoding") && script.contains(r"[Console]::Write($result.Text)")
+        assert script.contains("finally") && script.contains(".Dispose()")
+        assert script.contains("exit 1")
+        std.sys.Env.Test.set("SystemRoot", ".")
+        assert windows_dictation().program.is_empty()
+    }
+}

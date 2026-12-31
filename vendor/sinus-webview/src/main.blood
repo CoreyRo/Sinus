@@ -1,0 +1,37 @@
+namespace cyclops.html
+
+// Each process consumes one approved in-memory document. It retains no session
+// state, project paths, ambient JavaScript globals, file layer or network capability.
+@derive(std.Json)
+struct Request { version: u64, kind: str, entry: str, source: str, command: str = "", events: Vec<str> }
+
+@derive(std.Json)
+struct Node { tag: str, id: str = "", text: str, action: str = "" }
+
+@derive(std.Json)
+struct Reply { version: u64 = 1, ok: bool = false, nodes: Vec<Node> = [] }
+
+fn render(raw: str) -> str {
+    let deny = std.json.encode(Reply {})
+    if raw.len() > 65536 { return deny }
+    let .Ok(input) = try std.json.decode<Request>(raw) else { return deny }
+    if input.version != 1 || input.source.is_empty() || input.source.len() > 8192 ||
+        input.events.len() > 32 || !virtual_entry(input.entry) || !panel_text(input.source) { return deny }
+    let output: Option<Vec<Node>> = match input.kind {
+        "panel" => if input.command.is_empty() { project(input.source, input.events) } else { .None }
+        "browser" => browser_activate(input)
+        _ => .None,
+    }
+    let .Some(nodes) = output else { return deny }
+    let reply = std.json.encode(Reply { ok: true, nodes: move nodes })
+    if reply.len() <= 65536 { reply } else { deny }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemStdio } {
+        let bytes = (try std.sys.Stdio.read_all_bytes(65536)).ok()
+        let response = if bytes is .Some(data) { render(data.to_str() ?? "") } else { std.json.encode(Reply {}) }
+        if (try std.sys.Stdio.write_out(response)).is_err() { return 1 }
+        0
+    }
+}

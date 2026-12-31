@@ -1,0 +1,177 @@
+namespace pulse
+
+pub struct MarketItem {
+    id: str = ""
+    publisher: str = ""
+    name: str = ""
+    title: str = ""
+    description: str = ""
+    version: str = ""
+    license: str = "Not specified"
+    downloads: u64 = 0
+    download_url: str = ""
+}
+
+pub struct MarketResult { status: str = "", rows: Vec<MarketItem> = [], offset: u64 = 0, more: bool = false }
+
+@derive(std.Json)
+priv struct MarketFiles { download: str = "" }
+@derive(std.Json)
+priv struct MarketEntry {
+    r#namespace: str
+    name: str
+    version: str
+    displayName: Option<str> = .None
+    description: Option<str> = .None
+    license: Option<str> = .None
+    downloadCount: u64 = 0
+    files: Option<MarketFiles> = .None
+}
+@derive(std.Json)
+priv struct MarketPage { extensions: Vec<MarketEntry>, totalSize: Option<u64> = .None, offset: Option<u64> = .None }
+
+priv fn market_token(value: str, version: bool) -> bool {
+    if value.is_empty() || value.len() > 128 { return false }
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 { continue }
+        if i > 0 && (c == 45 || c == 95 || version && (c == 46 || c == 43)) { continue }
+        return false
+    }
+    true
+}
+
+priv fn market_platform() -> str {
+    if pulse_windows() { "win32-x64" } else { "linux-x64" }
+}
+
+priv fn market_valid_download(item: MarketItem) -> bool {
+    if !market_token(item.publisher, false) || !market_token(item.name, false) || !market_token(item.version, true) { return false }
+    if item.id != "${item.publisher}.${item.name}" { return false }
+    let base = "https://open-vsx.org/api/${item.publisher}/${item.name}"
+    let file = "${item.id}-${item.version}"
+    let platform = market_platform()
+    item.download_url == "${base}/${item.version}/file/${file}.vsix"
+        || item.download_url == "${base}/${platform}/${item.version}/file/${file}@${platform}.vsix"
+}
+
+priv fn market_item(entry: MarketEntry, search_result: bool = false) -> Option<MarketItem> {
+    let .Some(files) = entry.files else { return .None }
+    let title = github_text(entry.displayName ?? "")
+    let item = MarketItem {
+        id: "${entry.r#namespace}.${entry.name}", publisher: entry.r#namespace.clone(), name: entry.name.clone(),
+        title: if title.is_empty() { entry.name.clone() } else { title }, description: github_text(entry.description ?? ""),
+        version: entry.version.clone(), license: github_text(entry.license ?? "Not specified"), downloads: entry.downloadCount,
+        download_url: files.download.clone()
+    }
+    if market_valid_download(item) { return .Some(move item) }
+    // Target-filtered search may list a different platform's file for the release.
+    if search_result {
+        let parts = files.download.split("/")
+        if parts.len() == 10 {
+            let listed = parts[6]
+            let base = "https://open-vsx.org/api/${item.publisher}/${item.name}"
+            let file = "${item.id}-${item.version}"
+            if market_token(listed, false) && files.download == "${base}/${listed}/${item.version}/file/${file}@${listed}.vsix" {
+                let platform = market_platform()
+                item.download_url = "${base}/${platform}/${item.version}/file/${file}@${platform}.vsix"
+                if market_valid_download(item) { return .Some(move item) }
+            }
+        }
+    }
+    .None
+}
+
+priv fn market_parse(raw: str, offset: u64 = 0) -> MarketResult {
+    let invalid = MarketResult { status: "Open VSX returned an unreadable response. Search again." }
+    if raw.len() > 1048576 || offset > 4294967295 { return invalid }
+    let .Ok(page) = try std.json.decode<MarketPage>(raw) else { return invalid }
+    // Open VSX can return zero here even when the requested offset produced a later page.
+    let reported = page.offset ?? offset
+    if reported != 0 && reported != offset { return invalid }
+    let rows: Vec<MarketItem> = []
+    for i in 0..std.num.min(30, page.extensions.len()) {
+        if market_item(page.extensions[i], true) is .Some(item) { rows.push(move item) }
+    }
+    let status = if rows.is_empty() { "No matching ${market_platform()} or universal extensions found." } else { "Showing ${rows.len()} Open VSX results." }
+    let more = page.extensions.len() >= 30
+    if page.totalSize is .Some(total) { more = !page.extensions.is_empty() && offset + 30 < total }
+    MarketResult { status: move status, rows: move rows, offset, more }
+}
+
+priv fn market_read(curl: str, url: str) -> str needs { std.sys.Process } {
+    if !std.path.OsPath.from_str(curl).is_absolute() { return "" }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q", "--fail", "--silent", "--globoff", "--proto", "=https", "--connect-timeout", "4", "--max-time", "7",
+        "--max-filesize", "1048576", "--", url.clone()]
+    catalog_read(move cmd)
+}
+
+priv fn market_search_url(query: str, offset: u64 = 0) -> str {
+    let url = "https://open-vsx.org/api/-/search?size=30&targetPlatform=${market_platform()}"
+    if offset > 0 { url.push("&offset=$offset") }
+    url.push("&query=")
+    std.url.encode_component(mut url, query.trim())
+    url
+}
+
+priv fn market_search(curl: str, query: str, offset: u64) -> MarketResult needs { std.sys.Process } {
+    if query.len() > 512 { return MarketResult { status: "Keep the search under 513 bytes." } }
+    if !std.path.OsPath.from_str(curl).is_absolute() { return MarketResult { status: "System curl is unavailable." } }
+    let raw = market_read(curl, market_search_url(query, offset))
+    if raw.is_empty() { return MarketResult { status: "Could not reach Open VSX. Check your connection and search again." } }
+    market_parse(raw, offset)
+}
+
+priv fn market_newer(version: str, installed: str) -> bool {
+    let parts = version.split(".")
+    let old = installed.split(".")
+    if parts.len() != 3 || old.len() != 3 { return false }
+    let newer = false
+    for i in 0..3 {
+        let a = std.num.parse_u64(parts[i]) ?? 0
+        let b = std.num.parse_u64(old[i]) ?? 0
+        if "$a" != parts[i] || "$b" != old[i] { return false }
+        if !newer && a < b { return false }
+        if a > b { newer = true }
+    }
+    newer
+}
+
+priv fn market_candidate(pkg: MarketInstall, raw: str) -> MarketResult {
+    let invalid = MarketResult { status: "Could not verify a compatible Open VSX release for ${pkg.id}." }
+    if raw.len() > 1048576 { return invalid }
+    let .Ok(entry) = try std.json.decode<MarketEntry>(raw) else { return invalid }
+    let .Some(item) = market_item(entry) else { return invalid }
+    if !harness_equal(pkg.id, item.id) { return invalid }
+    if !market_newer(item.version, pkg.version) {
+        return MarketResult { status: "No newer supported stable release found for ${pkg.id} v${pkg.version}." }
+    }
+    MarketResult { rows: [move item] }
+}
+
+priv fn market_latest(curl: str, pkg: MarketInstall) -> MarketResult needs { std.sys.Process } {
+    let parts = pkg.id.split(".")
+    if parts.len() != 2 || !market_token(parts[0], false) || !market_token(parts[1], false) {
+        return MarketResult { status: "Invalid installed package identity." }
+    }
+    let url = "https://open-vsx.org/api/${parts[0]}/${parts[1]}/latest?targetPlatform=${market_platform()}"
+    market_candidate(pkg, market_read(curl, url))
+}
+
+priv fn market_detail_parse(item: MarketItem, raw: str) -> MarketItem {
+    if raw.len() <= 1048576 {
+        if (try std.json.decode<MarketEntry>(raw)) is .Ok(entry) {
+            if market_item(entry) is .Some(detail) {
+                if detail.download_url == item.download_url { return detail }
+            }
+        }
+    }
+    item.clone()
+}
+
+priv fn market_details(curl: str, item: MarketItem) -> MarketItem needs { std.sys.Process } {
+    if !market_valid_download(item) { return item.clone() }
+    let path = item.download_url.split("/file/")
+    market_detail_parse(item, market_read(curl, path[0]))
+}

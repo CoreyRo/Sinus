@@ -1,0 +1,79 @@
+namespace pulse
+
+test "formatter desktop rediscovery rebuilds the tool list after a trusted PATH change and removes missing tools" {
+    provide { std.sys.Host } {
+        let host = std.sys.Env.var("PULSE_RESCAN_GOFMT") ?? ""
+        let temp = std.r#test.TempDir.with_prefix("pulse-rescan")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("refresh.go")?)
+        std.sys.Fs.write_atomic(file, "package foo\n")?
+        let s = layout_fixture()
+        s.studio = Studio { open: true, root: root.clone(), tabs: [source_buffer(file, "package foo\nvar x=1\n")] }
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("PATH", root)
+            scan_project_tools(mut s)
+            assert check_setting(s.tool_paths, "gofmt").is_empty()
+            if !host.is_empty() {
+                assert std.path.OsPath.from_str(host).is_absolute()
+                std.sys.Env.Test.set("PATH", std.path.parent(host)?)
+                scan_project_tools(mut s)
+                assert semantic_same_file(check_setting(s.tool_paths, "gofmt"), host)
+                assert toolchain_path("gofmt", s.tool_paths, "", "") == check_setting(s.tool_paths, "gofmt")
+                std.sys.Env.Test.set("PATH", root)
+                scan_project_tools(mut s)
+                assert check_setting(s.tool_paths, "gofmt").is_empty()
+            }
+        }
+        assert std.sys.Fs.read_text(file)? == "package foo\n"
+        assert buffer_text(s.studio.tabs[0]) == "package foo\nvar x=1\n"
+    }
+}
+
+test "formatter desktop rejects a real reply after a draft changes or closes and refuses unsupported selection" {
+    provide { std.sys.Host } {
+        if std.sys.Env.var("PULSE_LIVE_NATIVE_FORMATTERS") != .Some("1") { return }
+        let temp = std.r#test.TempDir.with_prefix("pulse-format-conflict")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let file = project_path(temp.join("unsaved.go")?)
+        let saved = "package main\n"
+        let draft = "package main\nvar x=1\n"
+        std.sys.Fs.write_atomic(file, saved)?
+        let tools = formatter_tools(root)
+        assert !check_setting(tools, "gofmt").is_empty()
+        let range = format_source(root, file, draft, tools, 13, 20)
+        assert !range.ok && range.status.contains("full documents")
+        let edit = format_source(root, file, draft, tools)
+        assert edit.ok && edit.text == "package main\n\nvar x = 1\n"
+        let ed = Studio { root: root.clone(), tabs: [source_buffer(file, draft)] }
+        ed.tabs[0].original = saved.clone()
+        ed.tabs[0].dirty = true
+        let reply = FileEdit { original: draft.clone(), content: edit.text.clone() }
+        ed.tabs[0].lines[1].value = "var x=99"
+        accept_edit(mut ed, file, reply)
+        assert ed.output.contains("changed") && buffer_text(ed.tabs[0]) == "package main\nvar x=99\n"
+        assert ed.tabs[0].dirty && ed.tabs[0].original == saved && !ed.changes
+        ed.tabs.clear()
+        accept_edit(mut ed, file, reply)
+        assert ed.output.contains("closed") && ed.tabs.is_empty()
+        assert std.sys.Fs.read_text(file)? == saved
+    }
+}
+
+test "formatter desktop applies only current UTF-16 edits and rejects split scalars and malformed range outputs" {
+    let text = "// 🚀\r\nx=1;\r\n"
+    let plan = formatter_range(runner(["node"], ["entry"]), text, 9, 13)
+    assert plan.args == ["entry", "--range-start", "7", "--range-end", "11"]
+    let native = formatter_range(runner(["clang-format"], []), text, 9, 13)
+    assert native.args == ["--offset=9", "--length=4"]
+    assert !formatter_range(runner(["node"], []), text, 4, 13).issue.is_empty()
+    assert !formatter_range(runner(["node"], []), text, 8, 13).issue.is_empty()
+    let replacement = semantic_test_edit(0, 4, 5, "X")
+    assert !formatter_lsp(text, "{\"result\":[$replacement]}", 0, 0).ok
+    let valid = semantic_test_edit(1, 0, 4, "x = 1;")
+    assert formatter_lsp(text, "{\"result\":[$valid]}", 9, 13).text == "// 🚀\r\nx = 1;\r\n"
+    let extra = semantic_test_edit(0, 0, 2, "/*")
+    assert !formatter_lsp(text, "{\"result\":[$valid,$extra]}", 9, 13).ok
+    assert !formatter_lsp(text, "{\"result\":[$valid,$valid]}", 9, 13).ok
+}

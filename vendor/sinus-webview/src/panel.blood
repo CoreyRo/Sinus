@@ -1,0 +1,165 @@
+namespace cyclops.html
+
+// A flat, parent-linked tree keeps disclosure replay iterative. HTML parsing
+// comes from Cyclops, but this renderer never converts HTML back into code.
+struct Element {
+    name: str
+    parent: u64
+    text: str = ""
+    id: str = ""
+    controls: str = ""
+    hidden: bool = false
+    pressed: bool = false
+}
+
+fn panel_text(value: str) -> bool {
+    for c in value.chars() {
+        if c < 32 && c != 9 && c != 10 && c != 13 { return false }
+        if (c >= 127 && c <= 159) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069) { return false }
+    }
+    true
+}
+
+fn token_id(value: str) -> bool {
+    if value.is_empty() || value.len() > 64 { return false }
+    for c in value.chars() {
+        if !(c >= 65 && c <= 90) && !(c >= 97 && c <= 122) && !(c >= 48 && c <= 57) && c != 95 && c != 45 { return false }
+    }
+    true
+}
+
+// The path is metadata. It must never be resolved as a URI or a filesystem name.
+fn virtual_entry(path: str) -> bool {
+    if path.is_empty() || path.len() > 256 || path.contains(":") || path.contains("\\") || !panel_text(path) { return false }
+    for part in path.split("/") {
+        if part.is_empty() || part == "." || part == ".." || part != part.trim() { return false }
+    }
+    true
+}
+
+fn element(t: Token, parent: u64) -> Option<Element> {
+    if !(t.name is "html" | "body" | "div" | "span" | "section" | "main" | "strong" | "em" | "b" | "i" |
+        "p" | "pre" | "code" | "li" | "ul" | "ol" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "button") { return .None }
+    let e = Element { name: t.name.clone(), parent }
+    let names = Set.new<str>()
+    for attr in t.attrs {
+        if names.contains(attr.name) { return .None }
+        names.insert(attr.name.clone())
+        if attr.name == "id" && token_id(attr.value) { e.id = attr.value.clone() }
+        else if t.name == "button" && attr.name == "aria-controls" && token_id(attr.value) { e.controls = attr.value.clone() }
+        else if attr.name == "hidden" && attr.value.is_empty() { e.hidden = true }
+        else { return .None }
+    }
+    if (e.name == "button" && e.id.is_empty()) || (e.hidden && e.id.is_empty()) { return .None }
+    .Some(move e)
+}
+
+fn panel_tree(source: str) -> Option<Vec<Element>> {
+    let z = Tokenizer {}
+    let tree: Vec<Element> = [Element { name: "root", parent: 0 }]
+    let ids = Set.new<str>()
+    let current: u64 = 0
+    let depth: u64 = 0
+    while z.at < source.len() {
+        let from = z.at
+        let token = z.next(source)
+        if z.at <= from || tree.len() > 257 { return .None }
+        match token.kind {
+            .Start => {
+                if tree[current].name == "button" { return .None }
+                if token.name == "br" {
+                    if !token.attrs.is_empty() { return .None }
+                    tree.push(Element { name: "text", parent: current, text: "\n" })
+                    continue
+                }
+                if depth >= 24 || token.closes_itself { return .None }
+                let .Some(node) = element(token, current) else { return .None }
+                if !node.id.is_empty() {
+                    if ids.contains(node.id) { return .None }
+                    ids.insert(node.id.clone())
+                }
+                current = tree.len()
+                tree.push(move node)
+                depth += 1
+            }
+            .End => {
+                if current == 0 || tree[current].name != token.name || !token.attrs.is_empty() || token.closes_itself { return .None }
+                if token.name == "button" && tree[current].text.trim().is_empty() { return .None }
+                current = tree[current].parent
+                depth -= 1
+            }
+            .Text => {
+                if source[from..z.at].contains("<") || !panel_text(token.text) { return .None }
+                if tree[current].name == "button" { tree[current].text.push(token.text) }
+                else if !token.text.trim().is_empty() {
+                    tree.push(Element { name: "text", parent: current, text: token.text.clone() })
+                }
+            }
+            _ => return .None
+        }
+    }
+    if current != 0 || tree.len() > 257 { return .None }
+    .Some(move tree)
+}
+
+fn visible(tree: Vec<Element>, index: u64) -> bool {
+    let at = index
+    while at != 0 {
+        if tree[at].hidden { return false }
+        at = tree[at].parent
+    }
+    true
+}
+
+fn find_node(tree: Vec<Element>, key: str) -> Option<u64> {
+    for i in 1..tree.len() { if tree[i].id == key { return .Some(i) } }
+    .None
+}
+
+fn project(source: str, events: Vec<str>) -> Option<Vec<Node>> {
+    let .Some(tree) = panel_tree(source) else { return .None }
+    // Resolve references before displaying any control. Reject a control that
+    // could hide itself and become impossible to operate again.
+    for i in 1..tree.len() {
+        if tree[i].controls.is_empty() { continue }
+        let .Some(target) = find_node(tree, tree[i].controls) else { return .None }
+        let at = i
+        while at != 0 {
+            if at == target { return .None }
+            at = tree[at].parent
+        }
+    }
+    for event in events {
+        if !token_id(event) { return .None }
+        let .Some(i) = find_node(tree, event) else { return .None }
+        if tree[i].name != "button" || !visible(tree, i) { return .None }
+        if !tree[i].controls.is_empty() {
+            let .Some(target) = find_node(tree, tree[i].controls) else { return .None }
+            tree[target].hidden = !tree[target].hidden
+        } else { tree[i].pressed = !tree[i].pressed }
+    }
+    let out: Vec<Node> = []
+    let total: u64 = 0
+    for i in 1..tree.len() {
+        let item = tree[i]
+        if !visible(tree, i) || item.text.is_empty() { continue }
+        let button = item.name == "button"
+        let parent = tree[item.parent].name
+        let heading = parent is "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        let node = Node { tag: if button { "button" } else if heading { "heading" } else { "text" }, text: item.text.clone() }
+        if button {
+            node.id = item.id.clone()
+            node.action = item.id.clone()
+            let on = item.pressed
+            if !item.controls.is_empty() {
+                let .Some(target) = find_node(tree, item.controls) else { return .None }
+                on = !tree[target].hidden
+            }
+            node.text.push(if on { " [on]" } else { " [off]" })
+        }
+        total += node.text.len()
+        if total > 8192 || out.len() >= 128 { return .None }
+        out.push(move node)
+    }
+    if out.is_empty() { .None } else { .Some(move out) }
+}

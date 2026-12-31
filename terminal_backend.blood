@@ -1,0 +1,190 @@
+namespace pulse
+
+priv fn terminal_directory(folder: str) -> bool needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(folder).is_absolute() || (pulse_windows() && folder.contains("\"")) || folder.contains("\r") || folder.contains("\n") { return false }
+    let .Ok(info) = try std.sys.Fs.stat(folder) else { return false }
+    info.kind == .Dir
+}
+
+priv fn terminal_program(candidates: Vec<str>) -> str needs { std.sys.Fs } {
+    for path in candidates {
+        if !std.path.OsPath.from_str(path).is_absolute() || (pulse_windows() && path.contains("\"")) { continue }
+        let .Ok(info) = try std.sys.Fs.stat(path) else { continue }
+        if info.kind == .File { return path.clone() }
+        // POSIX toolchains commonly install command names as symbolic links.
+        // Preserve the invocation name for programs that dispatch using argv[0].
+        if !pulse_windows() && info.kind == .Symlink {
+            let .Ok(target) = try std.path.resolve(path) else { continue }
+            if (try std.sys.Fs.stat(target)) is .Ok(actual) && actual.kind == .File { return path.clone() }
+        }
+    }
+    ""
+}
+
+priv fn terminal_bash(windows: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    let candidates: Vec<str> = []
+    if std.sys.which("git-bash.exe", .BinaryOnly) is .Some(path) { candidates.push(path) }
+    if std.sys.which("git.exe", .BinaryOnly) is .Some(git) {
+        let bin = std.path.parent(git) ?? ""
+        let root = std.path.parent(bin) ?? ""
+        candidates.push(std.path.join(root, "git-bash.exe"))
+    }
+    for key in ["ProgramW6432", "ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA"] {
+        if std.sys.Env.var_non_empty(key) is .Some(base) {
+            let rel = if key == "LOCALAPPDATA" { "Programs/Git/git-bash.exe" } else { "Git/git-bash.exe" }
+            candidates.push(std.path.join(base, rel))
+        }
+    }
+    // System32 and WindowsApps can expose WSL launchers even without an installed distribution.
+    if std.sys.which("bash.exe", .BinaryOnly) is .Some(bash) {
+        let path = std.text.ascii_lower_str(std.text.replace(bash, "\\", "/"))
+        let system = std.text.ascii_lower_str(std.text.replace(windows, "\\", "/"))
+        if !path.starts_with("${system}/") && !path.contains("/windowsapps/") {
+            candidates.push(bash)
+        }
+    }
+    terminal_program(candidates)
+}
+
+// Auto falls through Bash and PowerShell to the system Command Prompt.
+// An explicit preference reports a missing installation so the user can choose another shell.
+priv fn terminal_shell(windows: str, shell: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if shell == "Auto" || shell == "Bash" {
+        let bash = terminal_bash(windows)
+        if !bash.is_empty() || shell == "Bash" { return bash }
+    }
+    if shell == "Auto" || shell == "PowerShell" {
+        let powershell = terminal_program([
+            std.sys.which("pwsh.exe", .BinaryOnly) ?? "",
+            std.path.join(windows, "System32/WindowsPowerShell/v1.0/powershell.exe")
+        ])
+        if !powershell.is_empty() || shell == "PowerShell" { return powershell }
+    }
+    if shell == "Auto" || shell == "System" { return terminal_program([std.path.join(windows, "System32/cmd.exe")]) }
+    ""
+}
+
+priv fn terminal_launch_command(windows: str, program: str, folder: str, explorer: bool) -> std.sys.Command needs { std.sys.Env } {
+    let name = std.text.ascii_lower_str(std.path.file_name_in(.Windows, program) ?? "")
+    if explorer || name == "git-bash.exe" {
+        let gui = std.sys.command(program)
+        gui.cwd = if explorer { windows.clone() } else { folder.clone() }
+        if explorer { gui.args = [folder.clone()] }
+        gui.stdout = .Null
+        gui.stderr = .Null
+        return gui
+    }
+    let cmd = std.sys.command(std.text.replace(std.path.join(windows, "System32/cmd.exe"), "/", "\\"))
+    cmd.cwd = windows.clone()
+    // Keep paths in quoted environment values so shell metacharacters in project names stay literal.
+    let env: Vec<str> = []
+    append_inherited_env(mut env, ["pulse_launch_program", "pulse_launch_folder"], false)
+    env.push("PULSE_LAUNCH_PROGRAM=${std.text.replace(program, "/", "\\")}")
+    env.push("PULSE_LAUNCH_FOLDER=${std.text.replace(folder, "/", "\\")}")
+    cmd.env = .Some(move env)
+    // Console shells need a new visible console. A detached console child has no console.
+    cmd.raw_win_args = .Some("/d /e:on /v:off /s /c \"start \"\" /d \"%PULSE_LAUNCH_FOLDER%\" \"%PULSE_LAUNCH_PROGRAM%\"\"")
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 5000000000
+    cmd
+}
+
+priv fn terminal_start(windows: str, program: str, folder: str, explorer: bool) -> str needs { std.sys.Env, std.sys.Process } {
+    let failure = if explorer { "Could not open the extensions folder in File Explorer." } else { "Could not start the project terminal." }
+    for path in [windows.clone(), program.clone(), folder.clone()] {
+        if !std.path.is_abs_in(.Windows, path) || path.contains("\"") || path.contains("\r") || path.contains("\n") { return failure }
+    }
+    let cmd = terminal_launch_command(windows, program, folder, explorer)
+    if cmd.raw_win_args.is_none() {
+        let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true }
+        let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return failure }
+        let result = std.sys.IoChild.detach(move child)
+        match move result {
+            .Ok(_) => return "",
+            .Err(problem) => {
+                let std.sys.IoDetachError { child: live, error: _ } = move problem
+                live.abort()
+            }
+        }
+    } else if (try std.sys.Process.run_status(cmd)) is .Ok(result) && !result.timed_out && result.status == (std.sys.Exit.Code { code: 0 }) { return "" }
+    failure
+}
+
+priv fn terminal_linux_shell(preference: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if preference == "PowerShell" { return std.sys.which("pwsh", .BinaryOnly) ?? "" }
+    if preference == "Bash" || preference == "Auto" {
+        let bash = std.sys.which("bash", .BinaryOnly) ?? ""
+        if !bash.is_empty() || preference == "Bash" { return bash }
+    }
+    if preference == "System" || preference == "Auto" { return std.sys.which("sh", .BinaryOnly) ?? "" }
+    ""
+}
+
+priv fn terminal_linux_launcher() -> str needs { std.sys.Fs, std.sys.Env } {
+    for name in ["x-terminal-emulator", "gnome-terminal", "konsole", "xterm"] {
+        if std.sys.which(name, .BinaryOnly) is .Some(path) { return path.clone() }
+    }
+    ""
+}
+
+priv fn terminal_linux_flag(launcher: str) -> str {
+    if (std.path.file_name(launcher) ?? "") == "gnome-terminal" { "--" } else { "-e" }
+}
+
+// util-linux setsid --fork releases the GUI immediately. All paths are argv data.
+priv fn terminal_linux_start(folder: str, preference: str, directory: bool) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let setsid = terminal_program(["/usr/bin/setsid", "/bin/setsid"])
+    // Prefer the system utility; a nonstandard Linux installation can supply it via PATH.
+    if setsid.is_empty() { setsid = std.sys.which("setsid", .BinaryOnly) ?? "" }
+    if setsid.is_empty() { return "Install util-linux to launch a desktop application." }
+    if std.sys.Env.var_non_empty("DISPLAY").is_none() && std.sys.Env.var_non_empty("WAYLAND_DISPLAY").is_none() {
+        return "A desktop display is required to open a separate window."
+    }
+    let cmd = std.sys.command(setsid)
+    cmd.cwd = folder.clone()
+    cmd.args = ["--fork", "--"]
+    if directory {
+        let .Some(opener) = std.sys.which("xdg-open", .BinaryOnly) else { return "Install xdg-utils to open the extensions folder." }
+        cmd.args.push(opener)
+        cmd.args.push(folder.clone())
+    } else {
+        let program = terminal_linux_shell(preference)
+        if program.is_empty() { return "The selected shell is unavailable. Choose another in Preferences." }
+        let launcher = terminal_linux_launcher()
+        let flag = terminal_linux_flag(launcher)
+        if launcher.is_empty() { return "Install a desktop terminal or use the integrated terminal." }
+        cmd.args.push(move launcher)
+        cmd.args.push(move flag)
+        cmd.args.push(move program)
+    }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    cmd.timeout_ns = 5000000000
+    if (try std.sys.Process.run_status(cmd)) is .Ok(result) && !result.timed_out && result.status == (std.sys.Exit.Code { code: 0 }) { return "" }
+    "Could not launch the desktop application."
+}
+
+priv fn open_terminal(project: str, shell: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !terminal_directory(project) { return "Choose an existing absolute project folder before opening the terminal." }
+    if !pulse_windows() { return terminal_linux_start(project, shell, false) }
+    let windows = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    let program = terminal_shell(windows, shell)
+    if program.is_empty() {
+        return match shell {
+            "Auto" => "Could not find Bash, PowerShell or Command Prompt."
+            "Bash" => "Could not find Bash. Install Git for Windows or choose another shell."
+            "PowerShell" => "Could not find PowerShell. Install PowerShell or choose another shell."
+            "System" => "Could not find the system Command Prompt."
+            _ => "Choose Auto, Bash, PowerShell or System."
+        }
+    }
+    terminal_start(windows, program, project, false)
+}
+
+priv fn open_extensions_folder(folder: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if !terminal_directory(folder) { return "Could not find the extensions folder." }
+    if !pulse_windows() { return terminal_linux_start(folder, "", true) }
+    let windows = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+    terminal_start(windows, std.path.join(windows, "explorer.exe"), folder, true)
+}

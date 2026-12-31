@@ -1,0 +1,59 @@
+namespace pulse
+
+priv fn intel_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let intel = s.intel
+    let active_report = s.studio.active < s.studio.tabs.len() && provider_fresh(s.studio.tabs[s.studio.active])
+    let problem_count = s.studio.diagnostics.len() + if active_report { s.studio.tabs[s.studio.active].provider_report.diagnostics.len() } else { 0 }
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    let selected = button_style(pa, mut v, pa.selected, pa.title)
+    let result = v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 7.0), radius: 6.0, bg: .Some(ink(pa.surface)), hover_bg: .Some(ink(pa.hover)),
+        color: .Some(ink(pa.text)), hover_color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Left)
+    })
+    v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        caption(pa, mut v, "title", "Intelligence", 23.0, pa.title)
+        v.button_box("settings", "Preferences", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Preferences"))
+        v.button_box("back", "Back to editor", .Hug, .Fixed { pt: 32.0 }, selected, .Panel(""))
+    }
+    if !s.studio.tabs.is_empty() {
+        v.row("lookup", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            v.field("symbol", "Workspace symbol", intel.query, ui.FieldSpec { style: result, h: .Fixed { pt: 34.0 } },
+                { move value => Event.Intel("query", move value) })
+            v.on_key(.Enter, ui.Mods {}, .Intel("workspaceSymbols", intel.query.clone()))
+            v.button_box("search", "Search", .Hug, .Fixed { pt: 32.0 }, selected, .Intel("workspaceSymbols", intel.query.clone()))
+        }
+        let keys = ["definition", "references", "symbols", "signature", "codeAction", "organizeImports", "problems"]
+        let labels = ["Definition", "References", "Document symbols", "Signature help", "Code actions", "Organize imports", "Problems ($problem_count)"]
+        for row in 0..2 {
+            v.row("tools-$row", ui.Box.row(6.0)) { mut v =>
+                for i in row*4..std.num.min(row*4+4, keys.len()) {
+                    let bg = if intel.action == keys[i] { pa.selected } else { pa.control }
+                    button(pa, mut v, keys[i], labels[i], bg, pa.text, .Intel(keys[i].clone(), ""))
+                }
+            }
+        }
+    }
+    v.scroll("results-${intel.action}", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>
+        if active_report { provider_view(pa, s.studio.tabs[s.studio.active], intel.action == "problems", mut v) }
+        if !intel.status.is_empty() { caption(pa, mut v, "status", intel.status, 15.0, pa.title) }
+        if intel.action == "problems" || s.studio.tabs.is_empty() {
+            if problem_count == 0 { caption(pa, mut v, "empty", "No problems reported.", 14.0, pa.muted) }
+            for i in 0..s.studio.diagnostics.len() {
+                let label = diagnostic_label(s.studio.diagnostics[i])
+                v.button_box("diagnostic-$i", label, .Fill, .Fixed { pt: 34.0 }, result, .Intel("diagnostic", "$i"))
+                hover_help(mut v, label, false)
+            }
+        } else {
+            for i in 0..intel.locations.len() {
+                let loc = intel.locations[i]
+                let name = if loc.name.is_empty() { "" } else { "${loc.name}    " }
+                let label = "$name${loc.file}:${loc.line + 1}:${loc.character + 1}"
+                v.button_box("location-$i", label, .Fill, .Fixed { pt: 34.0 }, result, .Intel("jump", "$i"))
+                hover_help(mut v, label, false)
+            }
+            for i in 0..intel.actions.len() {
+                button(pa, mut v, "action-$i", intel.actions[i].title, pa.selected, pa.title, .Intel("applyAction", "$i"))
+            }
+        }
+    }
+}

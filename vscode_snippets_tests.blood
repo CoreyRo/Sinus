@@ -1,0 +1,104 @@
+namespace pulse
+
+test "CSharp style repeated filename defaults share one editable snippet stop" {
+    let b = source_buffer("/sample/Station.cs", "")
+    assert vscode_insert_snippet(mut b, r#"${1:$TM_FILENAME_BASE} -> ${1:$TM_FILENAME_BASE} / $1$0"#)
+    assert buffer_text(b) == "Station -> Station / Station"
+    assert b.lines[0].selection.anchor == 0 && b.lines[0].selection.caret == 7
+    let before = buffer_text(b)
+    assert !vscode_insert_snippet(mut b, r#"${1:first} ${1:conflict}"#)
+    assert buffer_text(b) == before
+}
+
+test "vscode snippets flatten defaults mirrors and multiline tab stops" {
+    let raw = r#"{
+        // language pack
+        "Print": {"prefix":"log","body":["print(\u0024{1:message})","\t\u00241\u00240",]},
+        "Greeting": {"body":"Hello \u0024{2:世界}\u0024{0}"},
+    }"#
+    let items = vscode_snippets(raw, "python")
+    assert items.len() == 2
+    assert items[0].title == "Print (python)" && items[0].action == "snippet"
+    assert vscode_snippet_text(items[0].text) == "print(message)\n\tmessage"
+    assert vscode_snippet_text(items[1].text) == "Hello 世界"
+}
+
+test "vscode snippets skip invalid and dynamic entries without losing literal text" {
+    let raw = r#"{
+        "Transform":{"body":"\u0024{1/a/b/g}"},
+        "Variable":{"body":"file \u0024TM_FILENAME"},
+        "Fallback":{"body":"\u0024{CLIPBOARD:text}"},
+        "Bad":{"body":["line",false]},
+        "Missing":{},
+        "Empty":{"body":"\u00240"},
+        "Literal":{"body":"\\\u0024HOME"},
+        "literal":{"body":"duplicate"}
+    }"#
+    let items = vscode_snippets(raw, "")
+    assert items.len() == 2
+    assert items[0].title == "Variable" && items[0].action == "snippet"
+    assert items[1].title == "Literal" && items[1].text.len() == 5
+    assert items[1].text.byte(0) == 36 && items[1].text.ends_with("HOME")
+}
+
+test "vscode snippets expand escaped separators and forward choice mirrors" {
+    let raw = r#"{"Choices":{"body":"\u00241=\u0024{1|a\\,b,c\\|d|}"}}"#
+    let items = vscode_snippets(raw, "")
+    assert items.len() == 1 && vscode_snippet_text(items[0].text) == "a,b=a,b"
+    let raw_bad = r#"{"Missing end":{"body":"\u0024{1|a,b}"},"Nested":{"body":"\u0024{1:\u0024{2:n}}"}}"#
+    let (commands, rejected) = vscode_snippet_import(raw_bad, "")
+    assert commands.is_empty() && rejected == 2
+}
+
+test "installed snippets expand buffer variables choices and whole capture transforms at invocation" {
+    let raw = r#"{"Describe":{"body":"\u0024TM_FILENAME:\u0024TM_LINE_NUMBER:\u0024{TM_FILENAME_BASE/(.*)/\u0024{1:/upcase}/} \u0024{1:\u0024{TM_SELECTED_TEXT:fallback}}-\u00241\u00240"}}"#
+    let commands = vscode_snippets(raw, "python")
+    assert commands.len() == 1 && commands[0].action == "snippet"
+    assert command_event(commands[0]) is .Edit(.InsertSnippet(_))
+    let b = source_buffer("/src/mixed.case.py", "# draft\r\nuse 世界")
+    b.caret = 1
+    b.lines[1].select(4,10)
+    assert vscode_insert_snippet(mut b, commands[0].text)
+    assert buffer_text(b) == "# draft\r\nuse mixed.case.py:2:MIXED.CASE 世界-世界"
+    assert b.caret == 1 && b.lines[1].selection.caret-b.lines[1].selection.anchor == 6
+    let other = source_buffer("/src/new.py", "")
+    assert vscode_insert_snippet(mut other, commands[0].text)
+    assert buffer_text(other) == "new.py:1:NEW fallback-fallback"
+}
+
+test "snippet expansion treats untrusted buffer contents literally and rejects unsupported transforms atomically" {
+    let b = source_buffer("/src/file.py", r#"x ${1:literal}"#)
+    b.lines[0].select(2, b.lines[0].value.len())
+    assert vscode_insert_snippet(mut b, r#"${1:$TM_SELECTED_TEXT} $1"#)
+    assert buffer_text(b) == r#"x ${1:literal} ${1:literal}"#
+    let before = buffer_text(b)
+    for unsupported in [r#"${1:${2:value}}"#, r#"${TM_FILENAME/(a+)/b/g}"#, r#"$CLIPBOARD"#] {
+        assert !vscode_insert_snippet(mut b, unsupported)
+        assert buffer_text(b) == before
+    }
+}
+
+test "LSP snippet variables use the requested file and current line" {
+    let raw = r#"{"result":[{"label":"describe","insertTextFormat":2,"insertText":"\u0024TM_FILENAME \u0024TM_LINE_INDEX:\u0024TM_CURRENT_LINE (\u0024TM_CURRENT_WORD)"}]}"#
+    let text = "first\nfn des"
+    let b = source_buffer("/src/active.py", text)
+    b.caret = 1
+    b.lines[1].select(6,6)
+    assert intel_completions(raw, text, text.len(), b.path).len() == 1
+    assert intel_complete(mut b, "describe", raw, text, text.len())
+    assert buffer_text(b) == "first\nfn active.py 1:fn des (des)"
+}
+
+test "vscode snippets respect Serum command and text limits" {
+    let raw = "{"
+    for i in 0..35 {
+        raw.push("\"Snippet $i\":{\"body\":\"text\"},")
+    }
+    raw.push("}")
+    assert vscode_snippets(raw, "").len() == 32
+    let body = ""
+    for _ in 0..8192 { body.push("x") }
+    assert vscode_snippet_text(body) == body
+    body.push("x")
+    assert vscode_snippet_text(body).is_empty()
+}

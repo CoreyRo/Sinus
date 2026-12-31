@@ -1,0 +1,38 @@
+namespace pulse
+
+test "project worker limits migrate persist inherit reset and share the global pool" {
+    provide { std.sys.MemFs } {
+        let a = std.sync.Channel.unbounded<StopRun>()
+        let b = std.sync.Channel.unbounded<StopRun>()
+        let c = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move a)
+        defer std.sync.Channel.release(move b)
+        defer std.sync.Channel.release(move c)
+        let root = if pulse_windows() { "D:/fixture/one" } else { "/fixture/one" }
+        let other = worker_project(if pulse_windows() { "D:/fixture/two" } else { "/fixture/two" })
+        let p = std.json.decode<Preferences>(r#"{"max_workers":2}"#)?
+        assert p.project_workers.is_empty()
+        set_preference(mut p, .ProjectWorkers(root.clone(), 1))
+        set_preference(mut p, .ProjectWorkers("${root}/", 1))
+        set_preference(mut p, .ProjectWorkers(other.clone(), 3))
+        let restored = std.json.decode<Preferences>(std.json.encode(p))?
+        let key = worker_project(root)
+        assert restored.project_workers.len() == 2 && project_worker_limit(restored, key) == 1
+        let s = State { history: History { preferences: restored.clone() }, path: "", pending: [11, 12, 13] }
+        for worker in [1u64, 2, 3] {
+            s.permits.push(RunPermit { worker, id: 10 + worker, run: 0, agent: "Codex", project: if worker == 3 { other.clone() } else { key.clone() } })
+        }
+        permit_jobs(mut s, a, b, c)
+        assert a.len() == 1 && b.len() == 0 && c.len() == 1 && s.running_jobs.len() == 2
+        set_preference(mut s.history.preferences, .ProjectWorkers(root.clone(), 0))
+        assert project_worker_limit(s.history.preferences, key) == 0
+        assert project_worker_limit(s.history.preferences, other) == 3
+        permit_jobs(mut s, a, b, c)
+        assert b.len() == 0
+        release_worker(mut s, 3)
+        permit_jobs(mut s, a, b, c)
+        assert b.len() == 1 && s.permits.is_empty()
+        set_preference(mut s.history.preferences, .Reset)
+        assert s.history.preferences.project_workers.is_empty()
+    }
+}

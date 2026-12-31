@@ -1,0 +1,77 @@
+namespace pulse
+
+test "Workspace edit review locates a multiline replacement and keeps added lines" {
+    let review = semantic_review(FileEdit { original: "keep\r\nbefore\r\nend\r\n", content: "keep\r\nafter\r\nextra\r\nend\r\n" })
+    assert review.first == 1 && review.before == ["before"] && review.after == ["after", "extra"]
+}
+
+test "Workspace undo preflights every tab and preserves earlier unsaved edits" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "" }
+        s.studio.root = "/src"
+        s.refactor.undo_root = "/src"
+        std.sys.Fs.make_dir_all("/src")?
+        for path in ["/src/a.py", "/src/b.py"] {
+            std.sys.Fs.write_atomic(path, "saved")?
+            s.studio.tabs.push(source_buffer(path, "saved"))
+        }
+        s.studio.tabs[0].lines[0].value = "applied"
+        s.studio.tabs[1].lines[0].value = "later typing"
+        for path in ["/src/a.py", "/src/b.py"] {
+            s.refactor.undo.push(WorkspaceChange { file: path.clone(), edit: FileEdit { original: "applied", content: "earlier edit" } })
+        }
+        semantic_undo(mut s)
+        assert buffer_text(s.studio.tabs[0]) == "applied" && s.refactor.undo.len() == 2
+        assert s.refactor.message.contains("Undo unavailable")
+        s.studio.tabs[1].lines[0].value = "applied"
+        semantic_undo(mut s)
+        for tab in s.studio.tabs {
+            assert buffer_text(tab) == "earlier edit" && tab.original == "saved" && tab.dirty
+        }
+        assert s.refactor.undo.is_empty()
+    }
+}
+
+test "Code action undo reopens a saved closed target only when its disk text matches" {
+    provide { std.sys.Host } {
+        let s = State { history: History {}, path: "" }
+        let temp = std.r#test.TempDir.with_prefix("pulse-closed-undo")?
+        defer temp.close_quiet()
+        s.studio.root = project_path(temp.path())
+        let first = project_path(temp.join("a.py")?)
+        let second = project_path(temp.join("b.py")?)
+        std.sys.Fs.write_atomic(first, "old")?
+        std.sys.Fs.write_atomic(second, "old")?
+        s.studio.tabs.push(source_buffer(first, "old"))
+        let edit = semantic_test_edit(0, 0, 3, "new")
+        let a = std.json.encode(lsp_uri(first))
+        let b = std.json.encode(lsp_uri(second))
+        let changes = "{\"changes\":{$a:[$edit],$b:[$edit]}}"
+        s.intel.actions = intel_actions("{\"result\":[{\"title\":\"Update callers\",\"edit\":$changes}]}")
+        intel_event(mut s, "applyAction", "0")
+        assert s.panel == "Refactor" && s.refactor.title == "Update callers"
+        assert s.refactor.plan.len() == 2 && s.studio.tabs.len() == 1
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.undo.len() == 2 && s.studio.tabs.len() == 2
+        let _ = (try s.studio.tabs.remove(1)).ok()
+        std.sys.Fs.write_atomic(second, "external")?
+        semantic_undo(mut s)
+        assert s.refactor.undo.len() == 2 && s.studio.tabs.len() == 1
+        assert buffer_text(s.studio.tabs[0]) == "new"
+        std.sys.Fs.write_atomic(second, "new")?
+        semantic_undo(mut s)
+        assert s.refactor.undo.is_empty() && s.studio.tabs.len() == 2
+        assert buffer_text(s.studio.tabs[0]) == "old" && !s.studio.tabs[0].dirty
+        assert buffer_text(s.studio.tabs[1]) == "old" && s.studio.tabs[1].dirty
+        assert s.studio.tabs[1].original == "new" && std.sys.Fs.read_text(second)? == "new"
+    }
+}
+
+test "A new target disarms the previous semantic rename request" {
+    let s = State { history: History {}, path: "" }
+    s.panel = "Refactor"
+    s.refactor.pending = true
+    refactor_update(mut s, .Target("different"))
+    semantic_error(mut s, "late response")
+    assert s.refactor.message.is_empty() && !s.refactor.pending
+}

@@ -1,0 +1,79 @@
+namespace pulse
+
+test "DAP starts only saved supported sources inside the selected project" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-dap")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = project_path(temp.path())
+        let absent = project_path(temp.join("missing.py")?)
+        let cmd = DapCommand { session: 1, action: "start", root: root.clone(), file: absent.clone() }
+        assert (try dap_setup(cmd)) is .Err(e) && e.path.contains("saved regular file")
+        std.sys.Fs.write_atomic(absent, "pass")?
+        cmd.breakpoints = [DapBreakpoints { file: project_path(temp.join("outside.py")?), lines: [3] }]
+        assert (try dap_setup(cmd)) is .Err(e) && e.path.contains("Breakpoints")
+    }
+}
+
+// With PULSE_DAP_SMOKE_SOURCE pointing at a five-line C program that declares
+// marker=41 on line 2, increments on line 3, and returns it on line 4, exercise
+// the installed adapter and the worker channels against its matching debug build.
+test "DAP native session reaches a source breakpoint, steps and reads locals" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let file = project_path(std.sys.Env.var_non_empty("PULSE_DAP_SMOKE_SOURCE") ?? "")
+        let live = !file.is_empty()
+        let break_file = project_path(std.sys.Env.var_non_empty("PULSE_DAP_SMOKE_BREAK_FILE") ?? "")
+        let root = project_path(std.path.parent(file) ?? "")
+        let commands = std.sync.Channel.unbounded<DapCommand>()
+        defer std.sync.Channel.release(move commands)
+        let updates = std.sync.Channel.unbounded<DapUpdate>()
+        defer std.sync.Channel.release(move updates)
+        let reached = false
+        let stepped = false
+        let ended = false
+        let failure = ""
+        let points: Vec<DapBreakpoints> = [DapBreakpoints { file: if break_file.is_empty() { file.clone() } else { break_file.clone() }, lines: [3] }]
+        let _ = commands.try_send(DapCommand { session: 1, action: "start", file, root, breakpoints: points })
+        scope {
+            let job = fork { provide { std.sys.Env.Snapshot } { dap_worker(commands, updates) } }
+            let deadline = std.sys.Clock.now() + 45000000000
+            let resumed = false
+            while !ended && std.sys.Clock.now() < deadline {
+                let .Ok(update) = updates.recv_timeout(100000000) else { continue }
+                if update.phase == "error" { failure = update.detail.clone(); break }
+                if update.phase == "ended" { ended = true }
+                if update.phase != "stopped" || update.frames.is_empty() { continue }
+                let labels = update.variables.map { node => node.label.clone() }
+                if !resumed && update.line != 3 {
+                    let _ = commands.try_send(DapCommand { session: 1, action: "continue" })
+                    resumed = true
+                } else if !reached && update.line == 3 && labels.contains("marker = 41") {
+                    reached = true
+                    let _ = commands.try_send(DapCommand { session: 1, action: "next" })
+                } else if reached && !stepped && update.line == 4 && labels.contains("marker = 42") {
+                    stepped = true
+                    let _ = commands.try_send(DapCommand { session: 1, action: "stop" })
+                }
+            }
+            commands.close()
+            std.tasks.Task.join_ok(move job)
+        }
+        if live && !failure.is_empty() { std.sys.Stdio.write_out(failure)? }
+        assert if live { failure.is_empty() && reached && stepped && ended } else { failure.contains("saved regular file") }
+    }
+}
+
+test "DAP environment passes runtime paths without inheriting provider tokens" {
+    provide { std.sys.Host } {
+        let env = dap_environment("LLDB_RUNTIME")
+        let paths: u64 = 0
+        for line in env {
+            assert !line.starts_with("OPENAI_API_KEY=") && !line.starts_with("ANTHROPIC_API_KEY=")
+            assert !line.starts_with("HF_TOKEN=") && !line.starts_with("GITHUB_TOKEN=") && !line.starts_with("PULSE_DAP_SMOKE_SOURCE=")
+            if line.starts_with("PATH=") {
+                paths += 1
+                assert line == "PATH=LLDB_RUNTIME" || line.starts_with("PATH=LLDB_RUNTIME;")
+            }
+        }
+        assert paths == 1
+    }
+}

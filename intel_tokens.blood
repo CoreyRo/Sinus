@@ -1,0 +1,51 @@
+namespace pulse
+
+priv fn intel_tokens_enabled(s: State) -> bool {
+    s.studio.open && s.history.preferences.language_services && !s.studio.root.is_empty() &&
+        s.history.preferences.semantic_root == s.studio.root && s.intel.root == s.studio.root
+}
+
+priv fn intel_clear_tokens(mut studio: Studio) {
+    for i in 0..studio.tabs.len() {
+        studio.tabs[i].semantic_source = ""
+        studio.tabs[i].semantic_tokens.clear()
+        studio.tabs[i].semantic_version = 0
+        studio.tabs[i].semantic_request = 0
+    }
+}
+
+priv fn intel_queue_tokens(mut s: State, current: u64, compiler: str, commands: std.sync.Channel<LspCommand>) {
+    if !intel_tokens_enabled(s) { return }
+    let doc = s.intel.opened[current]
+    let i = s.studio.active
+    if s.studio.tabs[i].semantic_version == doc.version { return }
+    s.studio.tabs[i].semantic_tokens.clear()
+    s.studio.tabs[i].semantic_source = ""
+    s.studio.tabs[i].semantic_request = 0
+    s.intel.issued += 1
+    let cmd = LspCommand { action: "semanticTokens", session: s.intel.session, request: s.intel.issued,
+        root: s.studio.root.clone(), compiler: compiler.clone(), file: doc.file.clone(), version: doc.version, text: doc.text.clone() }
+    if commands.try_send(move cmd).is_ok() {
+        s.studio.tabs[i].semantic_version = doc.version
+        s.studio.tabs[i].semantic_request = s.intel.issued
+    }
+}
+
+priv fn intel_accept_tokens(mut s: State, reply: LspUpdate) {
+    if !intel_tokens_enabled(s) || reply.request == 0 { return }
+    for i in 0..s.studio.tabs.len() {
+        if s.studio.tabs[i].path != reply.file || s.studio.tabs[i].semantic_request != reply.request ||
+            s.studio.tabs[i].semantic_version != reply.version { continue }
+        s.studio.tabs[i].semantic_request = 0
+        if !reply.text.is_empty() { return }
+        for doc in s.intel.opened {
+            if doc.file != reply.file || doc.version != reply.version || doc.text != buffer_text(s.studio.tabs[i]) { continue }
+            if lsp_semantic_tokens(reply.raw, doc.text, reply.legend, reply.modifiers) is .Some(tokens) {
+                s.studio.tabs[i].semantic_tokens = move tokens
+                s.studio.tabs[i].semantic_source = doc.text.clone()
+            }
+            return
+        }
+        return
+    }
+}

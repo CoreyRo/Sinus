@@ -1,0 +1,41 @@
+namespace pulse
+
+test "completion ranks nearby unsaved words then other tabs and language vocabulary" {
+    let ed = Studio {}
+    ed.tabs.push(source_buffer("main.py", "printer = 0\npri\nprinter = 1"))
+    ed.tabs.push(source_buffer("other.py", "private_name = 2"))
+    ed.tabs[0].caret = 1
+    ed.tabs[0].lines[1].select(3, 3)
+    let found = completions(ed)
+    assert found.len() == 3
+    assert found[0] == "printer" && found[1] == "private_name" && found[2] == "print"
+}
+
+test "completion replaces whole identifier across caret or just the selected bytes" {
+    let b = source_buffer("main.rs", "界.renOld()")
+    b.lines[0].select(7, 7)
+    apply_completion(mut b, "render")
+    assert buffer_text(b) == "界.render()" && b.lines[0].selection.caret == 10 && b.dirty
+    b.lines[0].select(10, 4)
+    apply_completion(mut b, "run")
+    assert buffer_text(b) == "界.run()"
+}
+
+test "completion skips the current token, handles empty prefixes and caps results" {
+    let ed = Studio {}
+    assert completions(ed).is_empty()
+    ed.tabs.push(source_buffer("x.txt", "token"))
+    assert completions(ed).is_empty()
+    ed.tabs[0].lines[0].select(2, 2)
+    assert completions(ed).is_empty()
+    for i in 0..20 { ed.tabs[0].lines.push(ui.TextField { value: "token$i" }) }
+    assert completions(ed).len() == 10
+}
+
+test "completion offers case insensitive SQL vocabulary" {
+    let ed = Studio {}
+    ed.tabs.push(source_buffer("x.sql", "SEL"))
+    ed.tabs[0].lines[0].select(3, 3)
+    let found = completions(ed)
+    assert found.len() == 1 && found[0] == "select"
+}

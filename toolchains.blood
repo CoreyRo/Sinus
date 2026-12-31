@@ -1,0 +1,157 @@
+namespace pulse
+
+priv struct Toolchain {
+    languages: Vec<str>
+    names: Vec<str>
+    setup: str
+}
+
+priv fn toolchains() -> Vec<Toolchain> {
+    [
+        Toolchain { languages: ["Blood"], names: ["blood"], setup: "Choose Set up Blood or add Blood 0.0.28 to PATH. Check the native build tools below before compiling." },
+        Toolchain { languages: ["C#", "F#", "Visual Basic"], names: ["dotnet"], setup: "Install the .NET SDK and restore project packages before building." },
+        Toolchain { languages: ["Rust"], names: ["cargo"], setup: "Install Rust with rustup. Cargo needs Cargo.toml, a lockfile and cached dependencies." },
+        Toolchain { languages: ["Go"], names: ["go"], setup: "Install Go. Open a module with go.mod and download its dependencies first." },
+        Toolchain { languages: ["Java"], names: ["javac", "mvnd", "mvn", "gradle"], setup: if pulse_windows() {
+            "Install a JDK for single files. Projects need mvnd, mvn.exe or gradle.exe and cached dependencies. Run .cmd and .bat scripts in the terminal."
+        } else { "Install a JDK for single files. Projects need mvnd, mvn or gradle on PATH and cached dependencies." } },
+        Toolchain { languages: ["JavaScript", "TypeScript", "TSX", "JSX"], names: ["node"], setup: "Install Node.js. TypeScript and JSX checks also need tsconfig.json and local tsc in node_modules/typescript/bin. Run their tests in the terminal." },
+        Toolchain { languages: ["Python"], names: ["python", "python3"], setup: "Install Python 3 with either executable on PATH. Test uses unittest discovery." },
+        Toolchain { languages: ["Ruby"], names: ["ruby"], setup: "Install Ruby. Tests need the rake gem and a Rakefile with a test task." },
+        Toolchain { languages: ["PHP"], names: ["php"], setup: "Install PHP CLI. Tests need the project's vendor/bin/phpunit." },
+        Toolchain { languages: ["C", "C++", "Objective-C", "Objective-C++", "CMake"], names: ["clang", "gcc", "clang++", "g++", "ctest"], setup: "Install LLVM Clang or GCC for C and C++. Objective-C and Objective-C++ use Clang. Install CMake and configure CTest in the project root or build folder." }
+    ]
+}
+
+priv fn toolchain_addons() -> Vec<Toolchain> {
+    [
+        Toolchain { languages: ["Formatters"], names: ["node", "prettier", "ruff", "black", "gofmt", "rustfmt", "clang-format", "shfmt"],
+            setup: "Use project-local Prettier with Node. Python uses Ruff first, then Black. For a selection use Prettier, clang-format or a language server with range support." },
+        Toolchain { languages: ["Debuggers"], names: ["lldb", "gdb", "netcoredbg", "dotnet", "python3", "python", "node", "ruby"],
+            setup: "Use LLDB or GDB for native code and netcoredbg with dotnet for DLLs. Python uses pdb, Node uses inspect and Ruby needs the debug gem." },
+        Toolchain { languages: ["Language servers"], names: ["rust-analyzer", "gopls", "clangd", "csharp-ls", "zls", "lua-language-server", "pylsp",
+            "pyright-langserver", "typescript-language-server", "vscode-json-language-server", "vscode-html-language-server", "vscode-css-language-server", "yaml-language-server"],
+            setup: "Install servers on PATH outside the project. Blood uses its compiler. Node-based servers also need Node on Windows. Formatting support depends on server capabilities." },
+        native_build_tools(pulse_windows())
+    ]
+}
+
+priv fn native_build_tools(windows: bool) -> Toolchain {
+    if windows {
+        return Toolchain { languages: ["Blood native builds"], names: ["clang", "cl", "link", "rc"],
+            setup: "Install LLVM, Visual Studio C++ Build Tools and the Windows SDK. Start Sinus from an x64 Developer PowerShell so the SDK and MSVC tools are on PATH." }
+    }
+    Toolchain { languages: ["Blood native builds"], names: ["clang", "ld.lld"],
+        setup: "Add Clang and LLD to PATH. For the Sinus build use LLVM 19 and the WebGPU headers listed in the Linux build guide." }
+}
+
+priv fn formatter_setup(name: str, windows: bool) -> str {
+    match name {
+        "node" => "Install Node.js and put its bin directory on PATH."
+        "prettier" => "Restore Prettier in this trusted project's node_modules, then rescan."
+        "ruff" | "black" => if windows { "Install Ruff or Black and add its Scripts folder to PATH." } else { "Install Ruff or Black and add its bin folder to PATH." }
+        "gofmt" => "Install Go and add its bin directory to PATH or set GOROOT."
+        "rustfmt" => "Add the rustfmt component with rustup and put Cargo's bin folder on PATH."
+        "clang-format" => if windows { "Install LLVM with clang-format and add LLVM\\bin to PATH." } else { "Install clang-format from LLVM and put its bin directory on PATH." }
+        "shfmt" => "Install shfmt for your OS and add its folder to PATH or set GOBIN."
+        _ => ""
+    }
+}
+
+priv fn toolchain_notice(name: str, path: str, tools: Vec<str>, root: str) -> str {
+    if name == "prettier" {
+        if root.is_empty() { return "Open a project to check its local Prettier." }
+        if check_setting(tools, "prettier-root") != project_path(root) { return "Rescan to check this project's Prettier." }
+        if !path.is_empty() && check_setting(tools, "node").is_empty() { return "Found $path. Install Node.js to run it." }
+    }
+    if name == "blood" && !path.is_empty() && check_setting(tools, "unavailable-blood") == path {
+        return "Saved compiler unavailable. Choose Set up Blood."
+    }
+    if !path.is_empty() { return "" }
+    let hint = formatter_setup(name, pulse_windows())
+    if hint.is_empty() { "Missing" } else { "Missing. $hint" }
+}
+
+priv fn toolchain_discovery(root: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let paths: Vec<str> = []
+    for name in native_build_tools(pulse_windows()).names {
+        let path = toolchain_binary(name, root)
+        if !path.is_empty() { paths.push("$name=$path") }
+    }
+    for name in ["lldb", "gdb", "netcoredbg", "dotnet"] {
+        let path = debug_program(["${name}.exe"])
+        if !path.is_empty() { paths.push("$name=$path") }
+    }
+    for name in ["rust-analyzer", "gopls", "clangd", "csharp-ls", "zls", "lua-language-server", "pylsp"] {
+        if lsp_binary(name, root) is .Some(path) { paths.push("$name=$path") }
+    }
+    for (name, script) in [
+        ("pyright-langserver", "pyright/langserver.index.js"),
+        ("typescript-language-server", "typescript-language-server/lib/cli.mjs"),
+        ("vscode-json-language-server", "vscode-langservers-extracted/bin/vscode-json-language-server"),
+        ("vscode-html-language-server", "vscode-langservers-extracted/bin/vscode-html-language-server"),
+        ("vscode-css-language-server", "vscode-langservers-extracted/bin/vscode-css-language-server"),
+        ("yaml-language-server", "yaml-language-server/bin/yaml-language-server")
+    ] {
+        if lsp_node_server(name, script, root) is .Some(cmd) {
+            let path = if pulse_windows() { cmd.args[0].clone() } else { cmd.program.clone() }
+            paths.push("$name=$path")
+        }
+    }
+    paths
+}
+
+priv fn toolchain_names() -> Vec<str> {
+    let names: Vec<str> = []
+    for group in toolchains() {
+        for name in group.names {
+            if name != "blood" { names.push(name.clone()) }
+        }
+    }
+    names
+}
+
+priv fn toolchain_path(name: str, tools: Vec<str>, saved: str, detected: str) -> str {
+    if name == "blood" { return if saved.is_empty() { detected.clone() } else { saved.clone() } }
+    check_setting(tools, name)
+}
+
+priv fn toolchains_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let ed = s.studio
+    let language = if ed.tabs.is_empty() { "" } else {
+        let path = ed.tabs[ed.active].path
+        check_file_language(path, language_for(path).name)
+    }
+    v.col("toolchains", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+        v.row("heading", ui.Box.row(8.0)) { mut v =>
+            caption(pa, mut v, "title", "Toolchains", 21.0, pa.title)
+            let style = button_style(pa, mut v, pa.selected, pa.accent)
+            v.button_box("rescan", "Rescan", .Hug, .Fixed { pt: 32.0 }, style, .RescanTools)
+        }
+        caption(pa, mut v, "scope", "Rescan checks files on this computer. Restart Sinus after changing PATH. Versions and project dependencies are unverified.", 14.0, pa.text)
+        let root = if ed.open || s.current < s.history.rooms.len() { repository_root(s) } else { "" }
+        let groups = toolchain_addons()
+        for group in toolchains() { groups.push(group.clone()) }
+        v.scroll("tool-list-$language", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
+            for current in [true, false] {
+                for group in groups {
+                    if group.languages.contains(language) != current { continue }
+                    let title = group.languages[0].clone()
+                    for i in 1..group.languages.len() { title.push(" · ${group.languages[i]}") }
+                    let card = panel(pa, mut v, if current { pa.selected } else { pa.surface }, 10.0)
+                    v.col("chain-$title", ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 5.0 }) { mut v =>
+                        caption(pa, mut v, "languages", title, 16.0, if current { pa.accent } else { pa.title })
+                        for name in group.names {
+                            let path = toolchain_path(name, s.tool_paths, s.history.compiler, s.setup_paths.compiler)
+                            let notice = toolchain_notice(name, path, s.tool_paths, root)
+                            let status = if notice.is_empty() { path.clone() } else { notice.clone() }
+                            caption(pa, mut v, name, "$name    $status", 14.0, if notice.is_empty() { pa.text } else { pa.yellow })
+                        }
+                        caption(pa, mut v, "setup", group.setup, 13.0, pa.muted)
+                    }
+                }
+            }
+        }
+    }
+}
+

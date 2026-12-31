@@ -1,0 +1,121 @@
+namespace pulse
+
+// Serum only opens absolute local paths. Preserve separators and the Windows
+// drive colon, and percent-encode each component (including literal percent).
+priv fn lsp_uri(path: str) -> str {
+    let p = if pulse_windows() { path.replace("\\", "/") } else { path.clone() }
+    let uri = "file://"
+    let start: u64 = 0
+    if pulse_windows() && p.len() >= 2 && p.byte(1) == 58 {
+        uri.push("/${p[0..2]}")
+        start = 2
+    }
+    let parts = p[start..p.len()].clone().split("/")
+    for i in 0..parts.len() {
+        if i > 0 { uri.push("/") }
+        std.url.encode_component(mut uri, parts[i])
+    }
+    uri
+}
+
+priv fn lsp_initialize(root: str) -> str {
+    let uri = std.json.encode(lsp_uri(root))
+    let caps = r#"{"general":{"positionEncodings":["utf-16"]},"#
+    caps.push(r#""workspace":{"symbol":{},"workspaceEdit":{"documentChanges":true,"resourceOperations":["create","rename","delete"],"failureHandling":"abort"}},"#)
+    caps.push(r#""textDocument":{"publishDiagnostics":{"versionSupport":true},"synchronization":{"didSave":true},"hover":{"contentFormat":["plaintext","markdown"]},"declaration":{},"#)
+    caps.push(r#""completion":{"completionItem":{"snippetSupport":true}},"#)
+    caps.push(r#""semanticTokens":{"requests":{"full":true},"tokenTypes":["namespace","type","class","enum","interface","struct","typeParameter","parameter","variable","property","enumMember","event","function","method","macro","keyword","modifier","comment","string","number","regexp","operator","decorator"],"tokenModifiers":["declaration","definition","readonly","static","deprecated","abstract","async","modification","documentation","defaultLibrary"],"formats":["relative"],"overlappingTokenSupport":false,"multilineTokenSupport":false},"#)
+    caps.push(r#""codeAction":{"dataSupport":true,"resolveSupport":{"properties":["edit"]},"codeActionLiteralSupport":{"codeActionKind":{"valueSet":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite","source","source.organizeImports","source.fixAll"]}}}}}"#)
+    "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"processId\":null,\"rootUri\":$uri,\"capabilities\":$caps}}"
+}
+
+priv fn lsp_open(file: str, text: str) -> str {
+    lsp_open_version(file, text, 1)
+}
+
+priv fn lsp_position(text: str, offset: u64) -> (u64, u64) {
+    let end = text.floor_char_boundary(std.num.min(text.len(), offset))
+    let line: u64 = 0
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < end {
+        let c = text.byte(i)
+        i += 1
+        if c == 13 || c == 10 {
+            if c == 13 && i < end && text.byte(i) == 10 { i += 1 }
+            line += 1
+            start = i
+        }
+    }
+    (line, std.utf16.utf8_to_utf16(text[start..end].clone()).len())
+}
+
+priv fn lsp_request(file: str, text: str, offset: u64, hover: bool) -> str {
+    let uri = std.json.encode(lsp_uri(file))
+    let method = if hover { "hover" } else { "completion" }
+    let (line, column) = lsp_position(text, offset)
+    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"textDocument/$method\",\"params\":{\"textDocument\":{\"uri\":$uri},\"position\":{\"line\":$line,\"character\":$column}}}"
+}
+
+priv fn lsp_hover_piece(value: std.json.Cursor) -> str {
+    if (try value.as_str()) is .Ok(s) { return project_diagnostics(s) }
+    project_diagnostics(vscode_field(value, "value"))
+}
+
+priv fn lsp_hover_text(result: std.json.Cursor) -> str {
+    let .Ok(contents) = try result.field("contents") else { return "" }
+    let direct = lsp_hover_piece(contents)
+    if !direct.is_empty() { return direct }
+    let entries = contents
+    let parts: Vec<str> = []
+    let size: u64 = 0
+    for _ in 0..32 {
+        let .Some(item) = entries.next_elem() ?? .None else { break }
+        let part = lsp_hover_piece(item)
+        if !part.is_empty() { size += part.len(); parts.push(move part) }
+        if size >= 8192 { break }
+    }
+    project_diagnostics(std.text.join(parts, "\n\n"))
+}
+
+priv fn lsp_completion_text(result: std.json.Cursor) -> str {
+    let entries = result.field("items") ?? result
+    let rows: Vec<str> = []
+    for _ in 0..32 {
+        let .Some(item) = entries.next_elem() ?? .None else { break }
+        let label = vscode_field(item, "label").trim()
+        if label.is_empty() { continue }
+        let detail = vscode_field(item, "detail").trim()
+        let end = label.floor_char_boundary(std.num.min(label.len(), 240))
+        let row = label[0..end].clone()
+        if !detail.is_empty() {
+            let limit = detail.floor_char_boundary(std.num.min(detail.len(), 240))
+            row.push(" — ${detail[0..limit]}")
+        }
+        rows.push(move row)
+    }
+    project_diagnostics(std.text.join(rows, "\n"))
+}
+
+priv fn lsp_result(raw: str, hover: bool) -> str {
+    let reply = std.json.Cursor.new(raw)
+    if (try reply.field("error")) is .Ok(problem) {
+        let message = project_diagnostics(vscode_field(problem, "message"))
+        return if message.is_empty() { "Language server returned an error." } else { "Language server error: $message" }
+    }
+    let .Ok(result) = try reply.field("result") else { return "Invalid language server response." }
+    let body = if hover { lsp_hover_text(result) } else { lsp_completion_text(result) }
+    if !body.is_empty() { return body }
+    if hover { "No hover information at the caret." } else { "No completions at the caret." }
+}
+
+// Serum's suggestion picker replaces the identifier under the caret.
+// Only offer insertions that this operation can reproduce exactly.
+priv fn lsp_matches_position(pos: std.json.Cursor, line: u64, column: u64) -> bool {
+    (pos.u64_or("line", std.u64.MAX) ?? std.u64.MAX) == line &&
+        (pos.u64_or("character", std.u64.MAX) ?? std.u64.MAX) == column
+}
+
+priv fn lsp_insertions(raw: str, text: str, offset: u64) -> Vec<str> {
+    intel_completion_words(raw, text, offset, false)
+}

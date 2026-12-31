@@ -1,0 +1,95 @@
+namespace pulse
+
+pub struct LspSemanticToken { row: u64, first: u64, last: u64, kind: str, modifiers: Vec<str> = [] }
+priv struct LspSemanticLegend { types: Vec<str>, modifiers: Vec<str> }
+
+priv fn lsp_semantic_names(field: std.json.Cursor, limit: u64) -> Option<Vec<str>> {
+    if (field.kind() ?? .Null) != .Array { return .None }
+    let cursor = field
+    let names: Vec<str> = []
+    while (cursor.next_elem() ?? .None) is .Some(entry) {
+        let name = (try entry.as_str()).ok()?
+        if names.len() == limit || name.is_empty() || name.len() > 128 || names.contains(name) { return .None }
+        names.push(name.clone())
+    }
+    .Some(move names)
+}
+
+priv fn lsp_semantic_legend(init: str) -> Option<LspSemanticLegend> {
+    let result = (try std.json.Cursor.new(init).field("result")).ok()?
+    let caps = (try result.field("capabilities")).ok()?
+    let provider = (try caps.field("semanticTokensProvider")).ok()?
+    let full = (try provider.field("full")).ok()?
+    if (full.kind() ?? .Null) != .Object && !(full.as_bool() ?? false) { return .None }
+    let legend = (try provider.field("legend")).ok()?
+    let types = lsp_semantic_names((try legend.field("tokenTypes")).ok()?, 256)?
+    let modifiers = lsp_semantic_names((try legend.field("tokenModifiers")).ok()?, 31)?
+    if types.is_empty() { return .None }
+    .Some(LspSemanticLegend { types, modifiers })
+}
+
+priv fn lsp_semantic_tokens(raw: str, text: str, legend: Vec<str>, modifiers: Vec<str> = []) -> Option<Vec<LspSemanticToken>> {
+    if raw.len() > 2097152 || legend.is_empty() || legend.len() > 256 || modifiers.len() > 31 { return .None }
+    let envelope = std.json.Cursor.new(raw)
+    let reply = (envelope.next_doc() ?? .None)?
+    if !envelope.at_end() || (try reply.field("error")).is_ok() { return .None }
+    let result = (try reply.field("result")).ok()?
+    let data = (try result.field("data")).ok()?
+    if (data.kind() ?? .Null) != .Array { return .None }
+    let tokens: Vec<LspSemanticToken> = []
+    let name_bytes: u64 = 0
+    let cursor = SemanticCursor {}
+    let row: u64 = 0
+    let line_start: u64 = 0
+    let column: u64 = 0
+    while (data.next_elem() ?? .None) is .Some(head) {
+        let lines = (try head.as_u64()).ok()?
+        let start = (try (data.next_elem() ?? .None)?.as_u64()).ok()?
+        let length = (try (data.next_elem() ?? .None)?.as_u64()).ok()?
+        let index = (try (data.next_elem() ?? .None)?.as_u64()).ok()?
+        let mask = (try (data.next_elem() ?? .None)?.as_u64()).ok()?
+        if tokens.len() == 65536 || lines > text.len() || start > text.len() || length == 0 || length > text.len() || index >= legend.len() { return .None }
+        if lines != 0 {
+            row += lines
+            column = 0
+            if !semantic_advance(text, SemanticPosition { line: row, column: 0 }, mut cursor) { return .None }
+            line_start = cursor.byte_offset
+        }
+        column += start
+        if !semantic_advance(text, SemanticPosition { line: row, column }, mut cursor) { return .None }
+        let first = cursor.byte_offset - line_start
+        if !semantic_advance(text, SemanticPosition { line: row, column: column+length }, mut cursor) { return .None }
+        let flags: Vec<str> = []
+        for name in modifiers {
+            if mask == 0 { break }
+            if mask % 2 == 1 { name_bytes += name.len(); flags.push(name.clone()) }
+            mask /= 2
+        }
+        name_bytes += legend[index].len()
+        if mask != 0 || name_bytes > 4194304 { return .None }
+        tokens.push(LspSemanticToken { row, first, last: cursor.byte_offset-line_start, kind: legend[index].clone(), modifiers: move flags })
+    }
+    .Some(move tokens)
+}
+
+test "semantic token negotiation requires full support and ordered distinct legend names" {
+    let init = r#"{"result":{"capabilities":{"semanticTokensProvider":{"full":{"delta":true},"legend":{"tokenTypes":["variable","function"],"tokenModifiers":["readonly"]}}}}}"#
+    let .Some(legend) = lsp_semantic_legend(init) else { assert false; return }
+    assert legend.types == ["variable","function"] && legend.modifiers == ["readonly"]
+    assert lsp_semantic_legend(init.replace("{\"delta\":true}", "true")).is_some()
+    assert lsp_semantic_legend(init.replace("{\"delta\":true}", "false")).is_none()
+    assert lsp_semantic_legend(init.replace("function", "variable")).is_none()
+    assert lsp_semantic_legend(init.replace("tokenModifiers", "bad")).is_none()
+}
+
+test "semantic token full results validate UTF16 positions and modifier bits" {
+    let text = "😀x\r\nab"
+    let names: Vec<str> = ["function","variable"]
+    let result = r#"{"result":{"data":[0,2,1,1,1,1,0,2,0,0]}}"#
+    let .Some(tokens) = lsp_semantic_tokens(result, text, names, ["readonly"]) else { assert false; return }
+    assert tokens.len() == 2 && tokens[0].first == 4 && tokens[0].last == 5 && tokens[0].modifiers == ["readonly"]
+    assert tokens[1].row == 1 && tokens[1].first == 0 && tokens[1].last == 2 && tokens[1].kind == "function"
+    for bad in ["0,1,1,0,0","0,2,1,0","0,2,1,2,0","0,2,1,0,2","0,0,2,0,0,0,1,1,0,0","0,2,2,0,0"] {
+        assert lsp_semantic_tokens("{\"result\":{\"data\":[$bad]}}", text, names, ["readonly"]).is_none()
+    }
+}

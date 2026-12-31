@@ -1,0 +1,166 @@
+namespace pulse
+
+pub struct VoiceState {
+    prompt: u64 = 0, prompt_target: str = "", running: u64 = 0, serial: u64 = 0, discard: bool = false,
+    openai: bool = false, grok: bool = false, opencode: bool = false, error: str = "", error_room: u64 = 0
+}
+
+priv enum VoiceAction { Pick(u64, u64), Choose(u64, u64, str), Stop(u64, u64) }
+
+priv fn voice_composer_visible(s: State) -> bool {
+    let width = if s.shell.main_width > 0.0 { s.shell.main_width } else { s.history.preferences.width.to_f32() }
+    s.current < s.history.rooms.len() && s.panel.is_empty() && !s.studio.open && !s.artery.selected && !s.settings && !s.skills_open &&
+        s.close_error.is_empty() && !(side_visible(s.side, width) && (s.side.expanded || width < 785.0))
+}
+
+priv fn voice_reconcile(mut s: State) {
+    if s.voice.prompt == 0 { return }
+    if !voice_composer_visible(s) || s.voice.prompt != s.history.rooms[s.current].id ||
+        s.voice.prompt_target != s.history.rooms[s.current].target {
+        s.voice.prompt = 0
+        s.voice.serial += 1
+    }
+}
+
+priv fn voice_can_stop(s: State, room: u64, run: u64) -> bool {
+    room != 0 && room == s.voice.running && run == s.voice.serial && !s.voice.discard && voice_composer_visible(s)
+}
+
+priv fn voice_service(target: str) -> str {
+    match target {
+        "Codex" => "OpenAI",
+        "Grok" => "Grok",
+        "OpenCode" => "OpenCode",
+        _ => ""
+    }
+}
+
+priv fn voice_provider(s: State) -> str {
+    if s.artery.selected || s.current >= s.history.rooms.len() { return "" }
+    let service = voice_service(s.history.rooms[s.current].target)
+    if (service == "OpenAI" && s.voice.openai) || (service == "Grok" && s.voice.grok) ||
+        (service == "OpenCode" && s.voice.opencode) { return service }
+    ""
+}
+
+priv fn voice_disclosure(target: str, provider: str) -> str {
+    let service = voice_service(target)
+    if service.is_empty() { return "Review the draft before sending." }
+    if provider == service { return "Upload 6 seconds to $service. API fees may apply." }
+    let key = voice_variable(service)
+    "For $service, set $key and restart."
+}
+
+priv fn voice_transcript(provider: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    if !voice_variable(provider).is_empty() { return cloud_dictation(provider, run, stops) }
+    if provider != "local" { return voice_failure("Unknown dictation provider.") }
+    if !pulse_windows() { return linux_dictation(run, stops) }
+    let cmd = windows_dictation()
+    if !cmd.program.is_empty() {
+        let entry = voice_process(cmd, "", "Check microphone access and the installed Windows speech language.", run, stops)
+        if entry.failed { return entry }
+        entry.text = entry.text.trim()
+        if entry.text.is_empty() { return voice_failure("No speech detected. Try again.") }
+        return entry
+    }
+    voice_failure("Check microphone access and the installed Windows speech language.")
+}
+
+priv fn voice_update(mut s: State, action: VoiceAction, jobs: std.sync.Channel<Job>) {
+    if !voice_composer_visible(s) { return }
+    let room = s.history.rooms[s.current]
+    match action {
+        .Stop(id, run) => { if voice_can_stop(s, id, run) { s.voice.discard = true } }
+        .Pick(id, serial) => {
+            if s.voice.running != 0 || id != room.id || serial != s.voice.serial { return }
+            s.voice.serial += 1
+            s.voice.error = ""
+            s.voice.error_room = id
+            s.voice.prompt = if s.voice.prompt == id { 0 } else { id }
+            s.voice.prompt_target = room.target.clone()
+        }
+        .Choose(id, serial, provider) => {
+            if s.voice.running != 0 || id != room.id || s.voice.prompt != id || serial != s.voice.serial ||
+                s.voice.prompt_target != room.target { return }
+            if !provider.is_empty() && provider != "local" && provider != voice_provider(s) { return }
+            s.voice.prompt = 0
+            s.voice.serial += 1
+            if provider.is_empty() { return }
+            let turn = Turn { agent: "Dictation", workspace: "", prompt: "", session: provider.clone() }
+            if jobs.try_send(Job { id: 0, run_id: s.voice.serial, turn: move turn }).is_ok() {
+                s.voice.running = id
+                s.voice.discard = false
+                s.scanning.push("Dictation")
+            } else { s.voice.error = "Dictation is busy. Try again." }
+        }
+    }
+}
+
+priv fn voice_accept(mut s: State, run: u64, entry: Entry) -> bool {
+    let id = s.voice.running
+    if id == 0 || run == 0 || run != s.voice.serial { return false }
+    s.voice.running = 0
+    for i in 0..s.scanning.len() {
+        if s.scanning[i] == "Dictation" { let _ = s.scanning.remove(i) ?? ""; break }
+    }
+    if s.voice.discard { return false }
+    if entry.failed {
+        s.voice.error_room = id
+        s.voice.error = entry.text.clone()
+        return false
+    }
+    for i in 0..s.history.rooms.len() {
+        if s.history.rooms[i].id == id {
+            if !s.history.rooms[i].draft.is_empty() { s.history.rooms[i].draft.push(" ") }
+            s.history.rooms[i].draft.push(entry.text)
+            return true
+        }
+    }
+    false
+}
+
+priv fn voice_button(pa: Palette, s: State, id: u64, mut v: ui.View<Event>) {
+    if s.voice.running != 0 { return }
+    let active = s.voice.prompt == id
+    let style = composer_style(pa, mut v, active)
+    // Draw the microphone with strokes on both systems, independent of the installed font.
+    v.col("mic", ui.Box { style, w: .Fixed { pt: 42.0 }, h: .Fixed { pt: 40.0 }, align: .Center, justify: .Center }) { mut v =>
+        v.canvas("mark", ui.Size { w: 20.0, h: 20.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(pa.title) }
+            let left = ui.canvas.Pt.new(7.0, 9.0)
+            let right = ui.canvas.Pt.new(13.0, 9.0)
+            ctx.line(left, ui.canvas.Pt.new(7.0, 5.0), pen)
+            ctx.line(right, ui.canvas.Pt.new(13.0, 5.0), pen)
+            ctx.quad_bezier(ui.canvas.Pt.new(7.0, 5.0), ui.canvas.Pt.new(10.0, -1.0), ui.canvas.Pt.new(13.0, 5.0), pen)
+            ctx.quad_bezier(left, ui.canvas.Pt.new(10.0, 15.0), right, pen)
+            ctx.quad_bezier(ui.canvas.Pt.new(4.0, 9.0), ui.canvas.Pt.new(5.0, 15.0), ui.canvas.Pt.new(10.0, 15.0), pen)
+            ctx.quad_bezier(ui.canvas.Pt.new(16.0, 9.0), ui.canvas.Pt.new(15.0, 15.0), ui.canvas.Pt.new(10.0, 15.0), pen)
+            ctx.line(ui.canvas.Pt.new(10.0, 15.0), ui.canvas.Pt.new(10.0, 18.0), pen)
+            ctx.line(ui.canvas.Pt.new(7.0, 18.0), ui.canvas.Pt.new(13.0, 18.0), pen)
+        }
+    }
+    let label = if active { "Close dictation options" } else { "Dictate a message" }
+    v.on_click(.Voice(.Pick(id, s.voice.serial)))
+    v.describe_label(label)
+    v.describe_click_label(label)
+    if active { v.describe(ui.SELECTED, "") }
+    composer_help(mut v, label)
+}
+
+priv fn voice_notice(pa: Palette, s: State, id: u64, mut v: ui.View<Event>) {
+    if s.voice.running != 0 {
+        v.row("listening", ui.Box { gap: 8.0, align: .Center }) { mut v =>
+            caption(pa, mut v, "status", if s.voice.discard { "Cancelling dictation…" } else { "Recording or transcribing…" }, 13.0, pa.text)
+            if !s.voice.discard { button(pa, mut v, "discard", "Cancel dictation", pa.surface, pa.text, .Voice(.Stop(s.voice.running, s.voice.serial))) }
+        }
+    } else if s.voice.prompt == id {
+        let provider = voice_provider(s)
+        caption(pa, mut v, "local-info", if pulse_windows() { "On device · Windows Speech · one phrase" } else { "On device · whisper.cpp · 6 seconds" }, 13.0, pa.text)
+        caption(pa, mut v, "api-info", voice_disclosure(s.voice.prompt_target, provider), 13.0, pa.text)
+        v.row("record", ui.Box { gap: 6.0 }) { mut v =>
+            button(pa, mut v, "local", "Record locally", pa.accent, pa.on_accent, .Voice(.Choose(id, s.voice.serial, "local")))
+            if !provider.is_empty() { button(pa, mut v, "api", "Use $provider", pa.surface, pa.title, .Voice(.Choose(id, s.voice.serial, provider.clone()))) }
+            button(pa, mut v, "cancel", "Cancel", pa.surface, pa.text, .Voice(.Choose(id, s.voice.serial, "")))
+        }
+    } else if s.voice.error_room == id && !s.voice.error.is_empty() { caption(pa, mut v, "voice-error", s.voice.error, 13.0, pa.text) }
+}

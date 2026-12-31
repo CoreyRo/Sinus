@@ -1,0 +1,87 @@
+namespace pulse
+
+// Keep the editable draft and its addressed message distinct until Send succeeds.
+priv struct DraftIntent {
+    text: str = "", target: str = "", issue: str = ""
+}
+
+priv fn composer_intent(room: Room) -> DraftIntent {
+    let text = room.draft.trim()
+    if text.is_empty() { return DraftIntent { issue: "Type a message to enable Send." } }
+    let target = room.target.clone()
+    if text.starts_with("@") {
+        let lower = std.text.ascii_lower_str(text)
+        let found = for name in room.enabled {
+            let prefix = "@${std.text.ascii_lower_str(name)} "
+            if lower.starts_with(prefix) {
+                target = name.clone()
+                text = text[prefix.len()..text.len()].trim()
+                break true
+            }
+        } else { false }
+        if !found || text.is_empty() { return DraftIntent { issue: "Use @ followed by an enabled agent name, a space and your message." } }
+    }
+    if text == "-" || text.len() > 24000 {
+        return DraftIntent { issue: "Use a message under 24,000 bytes, other than a single dash." }
+    }
+    DraftIntent { text: text.clone(), target: move target }
+}
+
+priv fn composer_block(s: State, room: Room) -> str {
+    if s.pending.contains(room.id) { return "Wait for this reply before sending again." }
+    if s.tree_review.busy && s.tree_review.room == room.id { return "Wait for the worktree operation to finish." }
+    if child_index(s.history, room.id).is_some() && s.child_editor.dispatch_room != room.id {
+        return "Use Subagents to run or retry this assignment."
+    }
+    let intent = composer_intent(room)
+    if !intent.issue.is_empty() { return intent.issue }
+    agent_queue_notice(s, room, intent.target)
+}
+
+priv fn composer_help(mut v: ui.View<Event>, text: str) {
+    hover_help(mut v, text, false, .None, true)
+}
+
+priv fn composer_location(pa: Palette, mut v: ui.View<Event>, mode: str) {
+    let label = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.sized(13.0, pa.face), text_trim: .Cap })
+    v.row("location", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 22.0 }, w: .Hug }) { mut v =>
+        v.canvas("folder", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+            let edge = ui.canvas.StrokeStyle { width: 1.2, ink: ink(pa.muted) }
+            let points: [(f32, f32); 7] = [(1.5, 3.0), (6.0, 3.0), (8.0, 5.0), (14.5, 5.0), (14.5, 13.0), (1.5, 13.0), (1.5, 3.0)]
+            for i in 1..points.len() {
+                let (x, y) = points[i-1]
+                let (end_x, end_y) = points[i]
+                ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(end_x, end_y), edge)
+            }
+        }
+        v.text_box("value", mode, .Hug, .Hug, label)
+    }
+}
+
+priv fn composer_style(pa: Palette, mut v: ui.View<Event>, selected: bool) -> ui.StyleId {
+    let base = if selected { pa.selected } else { mix(pa.control, pa.title, 0.045) }
+    v.style(ui.Style {
+        bg: .Some(ink(base)), hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(pa.selected)),
+        color: .Some(ink(pa.title)), border_w: 1.0, radius: 7.0, border: .Some(ink(if selected { pa.accent } else { mix(pa.line, pa.title, 0.12) })),
+        hover_border: .Some(ink(pa.muted)), pressed_border: .Some(ink(pa.accent)),
+        font: ui.Font.aligned(14.0, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(7.0, 0.0)
+    })
+}
+
+priv fn composer_send(pa: Palette, mut v: ui.View<Event>, issue: str, compact: bool, move event: Event, key: str = "send") {
+    let enabled = issue.is_empty()
+    let bg = if enabled { pa.accent } else { mix(pa.control, pa.muted, 0.12) }
+    let fg = if enabled { pa.on_accent } else { pa.muted }
+    let style = v.style(ui.Style {
+        bg: .Some(ink(bg)), color: .Some(ink(fg)), radius: 7.0, border_w: 2.0, border: .Some(ink(bg)),
+        hover_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.09) } else { bg })),
+        pressed_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.18) } else { bg })),
+        pressed_border: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(0.0, 0.0)
+    })
+    let width: f32 = if compact { 44.0 } else { 90.0 }
+    let title = if compact { "↑" } else { "↑  Send" }
+    v.button_box(key, title, .Fixed { pt: width }, .Fixed { pt: 40.0 }, style, if enabled { move event } else { .LeaveHint })
+    v.describe_label(if enabled { "Send message · Enter" } else { "Send message · $issue" })
+    if !enabled { v.describe(ui.DISABLED, "") }
+    composer_help(mut v, if enabled { "Send message · Enter" } else { issue.clone() })
+}

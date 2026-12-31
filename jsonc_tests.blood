@@ -1,0 +1,26 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct JsoncFixture { colors: Vec<u64> }
+
+test "jsonc accepts BOM comments and trailing commas after nested values" {
+    let raw = "﻿/* thème */{\"colors\": [1, // first\r\n2, /* last */ ], // end\r} // eof"
+    let clean = jsonc_clean(raw)
+    assert clean.contains("\r\n")
+    let fixture = std.json.decode<JsoncFixture>(clean)?
+    assert fixture.colors.len() == 2 && fixture.colors[1] == 2
+}
+
+test "jsonc preserves escaped quotes backslashes and comment markers inside strings" {
+    let raw = r#"{"url":"https://例.com/*x*/","quote":"\"//,]","path":"C:\\","text":",}"}"#
+    assert jsonc_clean(raw) == raw
+}
+
+test "jsonc keeps malformed token boundaries and rejects unfinished block comments" {
+    assert jsonc_clean("1/**/2") == "1    2"
+    assert jsonc_clean("[,]") == "[,]"
+    assert jsonc_clean("[1,,]") == "[1,,]"
+    assert jsonc_clean("{} /* unfinished") == ""
+    assert jsonc_clean("{} /*") == ""
+    assert jsonc_clean("") == ""
+}

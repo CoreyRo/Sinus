@@ -1,0 +1,54 @@
+namespace pulse
+
+test "debug build rejects linked project paths and never reuses a folder" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed, std.sys.SystemProcess } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/package.blood", "Package {}")?
+        let compiler = if pulse_windows() { "C:/tools/blood.exe" } else { "/usr/bin/blood" }
+        std.sys.Fs.make_dir_all(std.path.parent(compiler) ?? "")?
+        std.sys.Fs.write_atomic(compiler, "")?
+        std.sys.Fs.symlink("/src", "/alias")?
+        std.sys.Fs.symlink(compiler, "/linked.exe")?
+        assert debug_build(compiler, "/alias").status.contains("linked")
+        assert debug_build("/linked.exe", "/src").status.contains("Set up Blood")
+        assert debug_build("blood.exe", "/src").file.is_empty()
+        let shadow = std.path.join("/src", pulse_program("blood.exe"))
+        std.sys.Fs.write_atomic(shadow, "")?
+        assert debug_build(shadow, "/src").status.contains("Set up Blood")
+        let folder = "/src/.pulse-debug-${std.enc.hex_str(std.sys.Random.bytes(12)?)}"
+        std.sys.Fs.make_dir_all(folder)?
+        let old = std.path.join(folder, pulse_program("program.exe"))
+        std.sys.Fs.write_atomic(old, "old")?
+        assert debug_build(compiler, "/src").status.contains("fresh")
+        assert std.sys.Fs.read_text(old)? == "old"
+    }
+}
+
+test "debug build requires a successful compiler and a regular executable and symbols" {
+    provide { std.sys.MemFs } {
+        let folder = "/src/.pulse-debug-test"
+        let file = std.path.join(folder, pulse_program("program.exe"))
+        let pdb = std.path.join(folder, "program.pdb")
+        let out = std.sys.Output { status: .Code { code: 0 }, stdout: "", stderr: "" }
+        std.sys.Fs.make_dir_all(folder)?
+        assert debug_build_result("/src", folder, out).status.contains(pulse_program("program.exe"))
+        std.sys.Fs.write_atomic(file, "exe")?
+        if pulse_windows() {
+            assert debug_build_result("/src", folder, out).status.contains("program.pdb")
+            std.sys.Fs.symlink(file, pdb)?
+            assert debug_build_result("/src", folder, out).file.is_empty()
+            std.sys.Fs.remove(pdb)?
+            std.sys.Fs.write_atomic(pdb, "symbols")?
+            assert debug_build_result("/src", folder, out).file == file
+        } else {
+            assert debug_build_result("/src", folder, out).status.contains("ELF")
+        }
+        out.timed_out = true
+        assert debug_build_result("/src", folder, out).file.is_empty()
+        out.timed_out = false
+        out.status = .Code { code: 1 }
+        out.stderr = "unsupported --symbols"
+        assert debug_build_result("/src", folder, out).status.contains("unsupported --symbols")
+        assert debug_build_result("/src", folder, out).file.is_empty()
+    }
+}

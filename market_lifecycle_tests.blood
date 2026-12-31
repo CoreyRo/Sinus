@@ -1,0 +1,57 @@
+namespace pulse
+
+test "synthetic marketplace upgrade restart rollback and uninstall preserve modified files and clear managed folders" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-market-restart")?
+        defer temp.close_quiet()
+        let profile = project_path(temp.path())
+        std.sys.Fs.make_dir_all("$profile/extensions")?
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        for version in ["1.0.0", "2.0.0"] {
+            let stage = "$profile/open-vsx/stage-$version"
+            std.sys.Fs.make_dir_all(stage)?
+            let id = "fixture.pigment"
+            let pkg = MarketItem { publisher: "fixture", name: "pigment", id: id.clone(), version: version.clone() }
+            let archive = zip.Archive.new()
+            archive.put("extension/package.json", "{\"name\":\"pigment\",\"publisher\":\"fixture\",\"version\":\"$version\",\"contributes\":{\"snippets\":[{\"path\":\"text.json\"}]}}", .Deflated)?
+            archive.put("extension/text.json", "{\"Version\":{\"prefix\":\"v\",\"body\":\"$version\"}}", .Stored)?
+            let result = market_publish(archive.to_bytes(), stage, "$profile/open-vsx/${market_key(id, version)}", pkg)
+            assert !result.folder.is_empty()
+        }
+        let s = State { path: "", history: History {}, panel: "Marketplace" }
+        s.gallery.folder = profile.clone()
+        market_update(mut s, .Installed, jobs)
+        assert s.market.installed.len() == 2
+        let i: u64 = if s.market.installed[0].version == "1.0.0" { 0 } else { 1 }
+        let old = s.market.installed[i].clone()
+        let latest = s.market.installed[1-i].clone()
+        market_update(mut s, .Switch(i), jobs)
+        market_update(mut s, .Activate(old.folder.clone()), jobs)
+        market_update(mut s, .Switch(1-i), jobs)
+        market_update(mut s, .Activate(latest.folder.clone()), jobs)
+        let restarted = State { path: "", history: History {}, panel: "Marketplace" }
+        restarted.gallery.folder = profile.clone()
+        market_update(mut restarted, .Installed, jobs)
+        assert restarted.market.installed.len() == 2
+        let j: u64 = if restarted.market.installed[0].version == "1.0.0" { 0 } else { 1 }
+        market_update(mut restarted, .Switch(j), jobs)
+        assert restarted.market.review_text.contains("Roll back")
+        market_update(mut restarted, .Activate(old.folder.clone()), jobs)
+        assert plasma_packages("$profile/extensions")[0].version == "1.0.0"
+        market_update(mut restarted, .Remove(j), jobs)
+        std.sys.Fs.write_atomic("${old.folder}/personal-note.txt", "Preserve my note.")?
+        market_update(mut restarted, .Uninstall(old.folder.clone()), jobs)
+        assert std.sys.Fs.read_text("${old.folder}/personal-note.txt")? == "Preserve my note."
+        assert restarted.market.status.contains("changed")
+        std.sys.Fs.remove("${old.folder}/personal-note.txt")?
+        market_update(mut restarted, .Remove(j), jobs)
+        market_update(mut restarted, .Uninstall(old.folder.clone()), jobs)
+        assert !std.sys.Fs.exists(old.folder)? && !std.sys.Fs.exists(market_conversion(profile, old.id))?
+        assert market_matches(profile, latest)
+        market_update(mut restarted, .Remove(0), jobs)
+        market_update(mut restarted, .Uninstall(latest.folder.clone()), jobs)
+        assert restarted.market.installed.is_empty() && !std.sys.Fs.exists(latest.folder)?
+        assert jobs.try_recv().is_err()
+    }
+}

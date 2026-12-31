@@ -1,0 +1,111 @@
+namespace pulse
+
+priv fn model_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let m = s.library
+    let card = panel(pa, mut v, pa.surface, 10.0)
+    let chip = button_style(pa, mut v, pa.control, pa.text)
+    let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+    let height: ui.Sizing = .Fixed { pt: 32.0 }
+    v.col("models", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "title", "Models", 23.0, pa.title)
+            v.button_box("close", "Close", .Hug, height, chip, .Panel(""))
+        }
+        v.scroll("body", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
+            if !m.note.is_empty() { caption(pa, mut v, "status", m.note, 14.0, pa.accent) }
+            if m.busy && m.transfer && !m.stopping {
+                v.button_box("stop", "Cancel transfer", .Hug, height, chip, .Models(.Stop(m.serial)))
+            }
+            if m.confirm && !m.busy {
+                let item = m.selected
+                let pull = item.file.is_empty()
+                let title = if m.removing { "Remove local model" } else if pull { "Pull or update in Ollama" } else { "Import from Hugging Face" }
+                v.col("review", ui.Box { style: card, gap: 7.0, pad: ui.Insets.all(14.0) }) { mut v =>
+                    caption(pa, mut v, "title", title, 19.0, pa.title)
+                    caption(pa, mut v, "repo", item.repo, 16.0, pa.text)
+                    if m.removing {
+                        caption(pa, mut v, "identity", "Installed ID  ${item.revision}", 14.0, pa.text)
+                        caption(pa, mut v, "scope", "Remove this tag from the local Ollama server. Ollama may retain layers used by other tags.", 14.0, pa.muted)
+                    } else if pull {
+                        if !item.revision.is_empty() {
+                            caption(pa, mut v, "identity", "Installed ID  ${item.revision}", 14.0, pa.text)
+                            caption(pa, mut v, "size", "Download size unknown. Ollama will update this tag.", 14.0, pa.muted)
+                        } else {
+                            caption(pa, mut v, "size", "Download size unknown. Ollama will install this tag if it is still absent.", 14.0, pa.muted)
+                        }
+                    } else {
+                        caption(pa, mut v, "file", item.file, 15.0, pa.title)
+                        let available = match m.staging_free { .Some(bytes) => "$bytes bytes available", .None => "available space unknown" }
+                        caption(pa, mut v, "size", "Sinus staging: ${item.size} bytes required, $available. Sinus checks SHA-256 before import.", 14.0, pa.muted)
+                        caption(pa, mut v, "destination", "Local Ollama tag · ${hf_local_tag(item)}", 14.0, pa.text)
+                        caption(pa, mut v, "store", "Ollama final store size and free space are unknown.", 14.0, pa.muted)
+                        let license = if item.license.is_empty() { "Unspecified" } else { item.license.clone() }
+                        caption(pa, mut v, "license", "Model card license · $license", 13.0, pa.muted)
+                        if hf_valid_file(item) {
+                            v.button_box("model-card", "Review pinned model card ↗", .Hug, height, chip, .WebLink("https://huggingface.co/${item.repo}/blob/${item.revision}/README.md"))
+                        }
+                        caption(pa, mut v, "revision", "Revision  ${item.revision}", 13.0, pa.muted)
+                    }
+                }
+                v.row("approval", ui.Box.row(8.0)) { mut v =>
+                    v.button_box("cancel", "Cancel", .Hug, height, chip, .Models(.Review(m.serial, false)))
+                    v.button_box("confirm", if m.removing { "Confirm removal" } else if pull { "Confirm pull or update" } else { "Download and install" }, .Hug, height, primary, .Models(.Review(m.serial, true)))
+                }
+            } else if !m.busy {
+                let input = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+                    border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font.sized(15.0, pa.face) })
+                v.field("query", "Hugging Face search or Ollama tag (e.g. qwen3:8b)", m.query,
+                    ui.FieldSpec { style: input, h: .Fixed { pt: 38.0 } }, { move t => Event.Models(.Query(move t)) })
+                v.on_key(.Enter, ui.Mods {}, .Models(.Run("search")))
+                v.row("actions", ui.Box.row(8.0)) { mut v =>
+                    v.button_box("search", "Search GGUF", .Hug, height, primary, .Models(.Run("search")))
+                    v.button_box("pull", "Pull tag", .Hug, height, chip, .Models(.Run("pull")))
+                    v.button_box("local", "Installed", .Hug, height, chip, .Models(.Run("local")))
+                }
+                v.col("account", ui.Box { style: card, gap: 7.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    let source = if m.source.is_empty() { "Public access" } else { m.source.clone() }
+                    caption(pa, mut v, "source", "Hugging Face   ·   $source", 15.0, pa.title)
+                    v.row("token", ui.Box.row(6.0)) { mut v =>
+                        v.button_box("get", "Get token ↗", .Hug, height, chip, .WebLink("https://huggingface.co/settings/tokens"))
+                        if m.source != "HF_TOKEN" {
+                            v.button_box("paste", "Paste & save token", .Hug, height, chip, .Models(.Credential(m.serial, true)))
+                        }
+                        if m.source == "Sinus" {
+                            v.button_box("remove", "Remove", .Hug, height, chip, .Models(.Credential(m.serial, false)))
+                        }
+                    }
+                }
+                v.row("ollama", ui.Box.row(8.0)) { mut v =>
+                    v.button_box("library", "Ollama library ↗", .Hug, height, chip, .WebLink("https://ollama.com/library"))
+                    v.button_box("install", "Install Ollama ↗", .Hug, height, chip, .WebLink("https://ollama.com/download"))
+                }
+                let local = m.mode == "local"
+                let files = m.mode == "files"
+                let heading = if local { "Installed in Ollama" } else if files { "GGUF files" } else { "Hugging Face repositories" }
+                caption(pa, mut v, "heading", heading, 19.0, pa.title)
+                if local {
+                    caption(pa, mut v, "privacy", "Start a new chat with only the selected local model.", 14.0, pa.muted)
+                } else if m.items.is_empty() && m.note.is_empty() {
+                    caption(pa, mut v, "hint", "Search by model name or enter an exact Ollama tag to pull it.", 14.0, pa.muted)
+                }
+                for i in 0..m.items.len() {
+                    let item = m.items[i]
+                    let action = if local { "New chat" } else if files { "Review" } else { "View files" }
+                    v.row("item-$i", ui.Box { style: card, align: .Center, gap: 8.0, pad: ui.Insets.xy(12.0, 9.0) }) { mut v =>
+                        v.col("info", ui.Box { gap: 4.0 }) { mut v =>
+                            caption(pa, mut v, "name", if files { item.file } else { item.repo }, 15.0, pa.title)
+                            if files { caption(pa, mut v, "repo", item.repo, 13.0, pa.muted) }
+                            if item.size > 0 {
+                                let size = if item.size >= 1000000000 { "${item.size / 1000000000}.${item.size / 100000000 % 10} GB" }
+                                    else if item.size >= 1000000 { "${item.size / 1000000} MB" } else { "${item.size} bytes" }
+                                caption(pa, mut v, "size", size, 13.0, pa.muted)
+                            }
+                        }
+                        if local { v.button_box("remove-model", "Remove", .Hug, height, chip, .Models(.Remove(m.serial, i))) }
+                        v.button_box("select", action, .Hug, height, chip, .Models(.Select(m.serial, i)))
+                    }
+                }
+            }
+        }
+    }
+}

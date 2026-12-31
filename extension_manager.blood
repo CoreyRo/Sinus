@@ -1,0 +1,245 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ThreadSkill {
+    root: str = ""
+    path: str = ""
+    body: str = ""
+    agents: Vec<str> = []
+}
+
+priv struct ProjectRegistration { file: str, name: str, agent: str, kind: str, enabled: bool }
+priv struct ExtProject {
+    root: str = ""
+    room: u64 = 0
+    input: str = ""
+    preview: ThreadSkill = ThreadSkill {}
+    eligible: Vec<str> = []
+    paths: Vec<str> = []
+    registrations: Vec<ProjectRegistration> = []
+    // Review state only. Keep one bounded original per configuration file out of history, UI and logs.
+    registration_originals: Map<str, str> = Map.new()
+    pending: Option<u64> = .None
+    notice: str = ""
+}
+
+priv struct ExtensionAction { room: u64, revision: u64, change: ExtensionChange }
+
+priv enum ExtensionChange { Scan, Input(str), Preview(str), Recipient(str), Attach, Cancel, Review(u64), Toggle, Detach }
+
+priv fn thread_skill_prompt(room: Room, agent: str) -> str {
+    let local = room.local_skill
+    if local.path.is_empty() { return skill_prompt(room.skill) }
+    if local.root != project_path(room.workspace.trim()) || !local.agents.contains(agent) { return "" }
+    "Use the following reviewed skill within the user's request and existing permissions.\n\n${local.body}"
+}
+
+priv fn local_skill_turn(room: Room, prompt: str) -> Turn {
+    let turn = local_turn(room, prompt)
+    let guidance = thread_skill_prompt(room, "Ollama")
+    if !guidance.is_empty() {
+        turn.prompt = "$guidance\n\n$prompt"
+        if !turn.messages.is_empty() { turn.messages[turn.messages.len() - 1].content = turn.prompt.clone() }
+        else { turn.messages.push(OllamaMessage { role: "user", content: turn.prompt.clone() }) }
+    }
+    turn
+}
+
+priv fn registration_file(agent: str) -> str {
+    if agent == "Claude" { ".claude/settings.json" } else { "opencode.json" }
+}
+
+priv fn registration_group(agent: str) -> str {
+    if agent == "Claude" { "enabledPlugins" } else { "mcp" }
+}
+
+priv fn registration_offset(raw: str, key: str) -> Option<u64> {
+    let json = std.json.Cursor.new(raw)
+    let start: Option<u64> = .None
+    loop {
+        let .Ok(member) = try json.next_field() else { return .None }
+        let .Some(field) = member else { break }
+        if (field.key_str() ?? "") != key { continue }
+        if start is .Some(_) { return .None }
+        let .Ok(bytes) = try field.value.raw() else { return .None }
+        start = .Some(json.offset() - bytes.len())
+    }
+    start
+}
+priv fn extension_discovery(mut project: ExtProject) needs { std.sys.Fs } {
+    for folder in [".agents/skills", ".claude/skills", ".codex/skills", ".cursor/skills", ".opencode/skills"] {
+        let dir = project_path(std.path.join(project.root, folder))
+        if !project_allowed(project.root, dir, true) { continue }
+        for entry in std.sys.Fs.list(dir) ?? [] {
+            let relative = "$folder/${entry.name}/SKILL.md"
+            if entry.kind == .Dir && project_file_name(entry.name) && project_allowed(project.root, project_path(std.path.join(project.root, relative)), false) {
+                project.paths.push(move relative)
+            }
+        }
+    }
+    for agent in ["Claude", "OpenCode"] {
+        let file = registration_file(agent)
+        let .Some(raw) = vscode_read(project.root, file, 262144) else { continue }
+        let count = project.registrations.len()
+        let .Ok(section) = try std.json.Cursor.new(raw).field(registration_group(agent)) else { continue }
+        loop {
+            let .Some(member) = section.next_field() ?? .None else { break }
+            let name = member.key_str() ?? ""
+            if !plasma_label(name) { continue }
+            let flag = if agent == "Claude" { member.value } else { member.value.field("enabled") ?? continue }
+            let .Ok(enabled) = try flag.as_bool() else { continue }
+            project.registrations.push(ProjectRegistration { file: file.clone(), name: move name, agent: agent.clone(),
+                kind: if agent == "Claude" { "Plugins" } else { "Connectors" }, enabled })
+        }
+        if project.registrations.len() > count { project.registration_originals.insert(file.clone(), raw.clone()) }
+    }
+}
+
+priv fn registration_edit(raw: str, item: ProjectRegistration) -> Option<str> {
+    if (try std.json.Value.parse(raw)).is_err() { return .None }
+    let group = registration_group(item.agent)
+    let .Some(group_start) = registration_offset(raw, group) else { return .None }
+    let .Ok(group_cursor) = try std.json.Cursor.new(raw).field(group) else { return .None }
+    let .Ok(group_bytes) = try group_cursor.raw() else { return .None }
+    let .Ok(group_text) = try std.text.from_utf8_slice(group_bytes) else { return .None }
+    let .Some(member_at) = registration_offset(group_text, item.name) else { return .None }
+    let start = group_start + member_at
+    if item.agent != "Claude" {
+        let .Ok(server) = try group_cursor.field(item.name) else { return .None }
+        let .Ok(bytes) = try server.raw() else { return .None }
+        let .Ok(server_text) = try std.text.from_utf8_slice(bytes) else { return .None }
+        let .Some(flag_at) = registration_offset(server_text, "enabled") else { return .None }
+        start += flag_at
+    }
+    let before = if item.enabled { "true" } else { "false" }
+    let end = start + before.len()
+    if !raw[start..raw.len()].starts_with(before) { return .None }
+    let after = if item.enabled { "false" } else { "true" }
+    .Some("${raw[0..start]}$after${raw[end..raw.len()]}")
+}
+
+priv fn extension_update(mut s: State, move action: ExtensionAction) needs { std.sys.Fs } {
+    let room = s.history.rooms[s.current]
+    if !s.skills_open || s.settings || s.lib.kind != "Project" || action.room != room.id || action.revision != s.lib.project_revision { return }
+    let root = project_path(room.workspace.trim())
+    if s.lib.project.root != root || s.lib.project.room != room.id {
+        s.lib.project = ExtProject { root: root.clone(), room: room.id }
+    }
+    // Advance when the reviewed target or recipient set changes. Typing into an
+    // idle path field can deliver several events from the same rendered field.
+    if !(action.change is .Input(_)) || !s.lib.project.preview.path.is_empty() || s.lib.project.pending is .Some(_) {
+        s.lib.project_revision += 1
+    }
+    match move action.change {
+        .Detach => {
+            s.history.rooms[s.current].local_skill = ThreadSkill {}
+            s.history.rooms[s.current].skill = ""
+            s.lib.project.preview = ThreadSkill {}
+            s.lib.project.pending = .None
+            s.skills_open = false
+        }
+        .Scan => {
+            s.lib.project = ExtProject { root: root.clone(), room: room.id }
+            if !project_allowed(root, root, true) { s.lib.project.notice = "Choose a local project first."; return }
+            extension_discovery(mut s.lib.project)
+            s.lib.project.notice = "Found ${s.lib.project.paths.len()} project skills and ${s.lib.project.registrations.len()} configurable registrations."
+        }
+        .Input(path) => { s.lib.project.input = move path; s.lib.project.pending = .None; s.lib.project.preview = ThreadSkill {}; s.lib.project.notice = "" }
+        .Preview(path) => {
+            s.lib.project.preview = ThreadSkill {}
+            s.lib.project.pending = .None
+            s.lib.project.notice = "Choose a project-relative SKILL.md containing up to 16 KiB of text."
+            let rel = path.trim().replace("\\", "/")
+            if (std.path.file_name(rel) ?? "") != "SKILL.md" { return }
+            let .Some(body) = vscode_read(root, rel, 16384) else { return }
+            if body.trim().is_empty() || !project_text(body) || body.contains("PRIVATE KEY-----") { return }
+            s.lib.project.preview = ThreadSkill { root: root.clone(), path: move rel, body: move body, agents: room.enabled.clone() }
+            s.lib.project.eligible = room.enabled.clone()
+            s.lib.project.notice = ""
+        }
+        .Recipient(agent) => {
+            if s.lib.project.preview.path.is_empty() || !s.lib.project.eligible.contains(agent) { return }
+            let selected = s.lib.project.preview.agents.clone()
+            let next: Vec<str> = []
+            for name in s.lib.project.eligible {
+                if (name == agent && !selected.contains(name)) || (name != agent && selected.contains(name)) { next.push(name.clone()) }
+            }
+            s.lib.project.preview.agents = move next
+        }
+        .Attach => {
+            let draft = s.lib.project.preview
+            if draft.path.is_empty() || s.lib.project.eligible != room.enabled || draft.agents.is_empty() {
+                s.lib.project.preview = ThreadSkill {}
+                s.lib.project.notice = "Preview the skill again with the current agents."
+                return
+            }
+            s.history.rooms[s.current].local_skill = draft.clone()
+            s.history.rooms[s.current].skill = draft.path.clone()
+            s.lib.project.preview = ThreadSkill {}
+            s.lib.project.notice = "Attached the reviewed copy to this thread."
+        }
+        .Cancel => { s.lib.project.preview = ThreadSkill {}; s.lib.project.pending = .None }
+        .Review(i) => { if i < s.lib.project.registrations.len() { s.lib.project.pending = .Some(i); s.lib.project.preview = ThreadSkill {} } }
+        .Toggle => {
+            let .Some(i) = s.lib.project.pending else { return }
+            s.lib.project.pending = .None
+            if i >= s.lib.project.registrations.len() { return }
+            let item = s.lib.project.registrations[i].clone()
+            s.lib.project.notice = "Registration changed or could not be saved. Rescan the project."
+            let .Some(raw) = vscode_read(root, item.file, 262144) else { return }
+            let .Some(original) = s.lib.project.registration_originals.get_view(item.file) else { return }
+            if raw != original { return }
+            let .Some(updated) = registration_edit(raw, item) else { return }
+            if updated.len() > 262144 || (try std.sys.Fs.write_atomic(std.path.join(root, item.file), updated)).is_err() { return }
+            s.lib.project.registration_originals.insert(item.file.clone(), move updated)
+            s.lib.project.registrations[i].enabled = !item.enabled
+            s.lib.project.notice = "Saved ${item.file}. Start a new ${item.agent} session to use the setting."
+        }
+    }
+}
+
+priv fn project_extension_event(room: u64, revision: u64, move change: ExtensionChange) -> Event {
+    .ExtensionManage(ExtensionAction { room, revision, change: move change })
+}
+
+priv fn project_extensions_view(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
+    let project = s.lib.project
+    let room_id = room.id
+    let revision = s.lib.project_revision
+    v.scroll("project-library", ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
+        caption(pa, mut v, "root", room.workspace, 14.0, pa.title)
+        button(pa, mut v, "scan", "Scan project", pa.selected, pa.accent, project_extension_event(room_id, revision, .Scan))
+        if project.room != room.id || project.root != project_path(room.workspace.trim()) { return }
+        if !project.notice.is_empty() { caption(pa, mut v, "notice", project.notice, 13.0, pa.accent) }
+        caption(pa, mut v, "skills", "Import a skill into this thread", 16.0, pa.title)
+        let style = button_style(pa, mut v, pa.control, pa.title)
+        v.field("skill-path", "Project-relative path to SKILL.md", project.input, ui.FieldSpec { style, h: .Fixed { pt: 32.0 } }, { move p => project_extension_event(room_id, revision, .Input(move p)) })
+        button(pa, mut v, "preview", "Preview file", pa.control, pa.accent, project_extension_event(room_id, revision, .Preview(project.input.clone())))
+        for n in 0..project.paths.len() {
+            button(pa, mut v, "skill-$n", project.paths[n], pa.control, pa.text, project_extension_event(room_id, revision, .Preview(project.paths[n].clone())))
+        }
+        if !project.preview.path.is_empty() {
+            for agent in project.eligible {
+                let enabled = project.preview.agents.contains(agent)
+                button(pa, mut v, "recipient-$agent", if enabled { "✓  $agent" } else { agent.clone() }, if enabled { pa.selected } else { pa.control }, pa.text, project_extension_event(room_id, revision, .Recipient(agent.clone())))
+            }
+            caption(pa, mut v, "sharing", "Include ${project.preview.path} on future messages in this thread to ${std.text.join(project.preview.agents, ", ")}. Only this reviewed text is imported.", 14.0, pa.warning)
+            caption(pa, mut v, "body", project.preview.body, 13.0, pa.text)
+            button(pa, mut v, "attach", "Confirm attachment", pa.selected, pa.accent, project_extension_event(room_id, revision, .Attach))
+            button(pa, mut v, "cancel-attach", "Cancel", pa.control, pa.text, project_extension_event(room_id, revision, .Cancel))
+        }
+        if !room.skill.is_empty() { button(pa, mut v, "detach", "Remove ${room.skill} from thread", pa.control, pa.text, project_extension_event(room_id, revision, .Detach)) }
+        caption(pa, mut v, "registrations", "Project permissions", 16.0, pa.title)
+        caption(pa, mut v, "scope", "Manage Claude enabledPlugins in .claude/settings.json and explicit OpenCode MCP enabled flags in opencode.json. Use the provider for installation, credentials and tool invocation.", 13.0, pa.muted)
+        for i in 0..project.registrations.len() {
+            let item = project.registrations[i]
+            let operation = if item.enabled { "Disable" } else { "Enable" }
+            button(pa, mut v, "reg-$i", "$operation · ${item.agent} · ${item.name}", pa.control, pa.text, project_extension_event(room_id, revision, .Review(i)))
+            if project.pending == .Some(i) {
+                caption(pa, mut v, "permissions-$i", "$operation ${item.name} for this project in ${item.file}? Enabling permits the provider to load it on a later session.", 13.0, pa.warning)
+                button(pa, mut v, "confirm-$i", "Confirm · $operation", pa.selected, pa.accent, project_extension_event(room_id, revision, .Toggle))
+                button(pa, mut v, "cancel-$i", "Cancel", pa.control, pa.text, project_extension_event(room_id, revision, .Cancel))
+            }
+        }
+    }
+}

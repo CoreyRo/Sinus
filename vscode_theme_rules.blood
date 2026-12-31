@@ -1,0 +1,235 @@
+namespace pulse
+
+// Normalize editor language IDs to the names emitted by language_for.
+priv fn vscode_language_id(value: str) -> str {
+    let id = std.text.ascii_lower_str(value.trim())
+    match id {
+        "js" | "javascriptreact" | "jsx" => "javascript"
+        "ts" | "typescriptreact" | "tsx" => "typescript"
+        "rs" => "rust"
+        "py" => "python"
+        "cs" | "csharp" => "c#"
+        "cpp" | "cxx" => "c++"
+        "sh" | "bash" | "shellscript" => "shell"
+        "md" => "markdown"
+        _ => move id
+    }
+}
+
+priv fn vscode_root_language(scope: str) -> Option<str> {
+    if scope == "text.html.basic" { return .Some("html") }
+    if scope == "text.html.markdown" { return .Some("markdown") }
+    let fields = scope.split(".")
+    if fields.len() != 2 || !vscode_scope_atom(fields[1]) { return .None }
+    .Some(vscode_language_id(fields[1]))
+}
+
+// Only accept exclusions that are provably disjoint from the selected language or role.
+priv fn vscode_selector(scope: str) -> Option<(SyntaxKind, str, str)> {
+    if scope.is_empty() || scope.len() > 256 { return .None }
+    let parts = std.text.split_whitespace(scope)
+    let stop = parts.len()
+    for i in 0..parts.len() { if parts[i] == "-" { stop = i; break } }
+    if stop == 0 { return .None }
+    let leaf = parts[stop-1]
+    let .Some(kind) = vscode_scope(leaf) else { return .None }
+    let language = ""
+    let ancestors: Vec<str> = []
+    for i in 0..stop-1 {
+        let prefix = parts[i]
+        if prefix.starts_with("source.") || prefix.starts_with("text.") {
+            if !ancestors.is_empty() { return .None }
+            let .Some(next) = vscode_root_language(prefix) else { return .None }
+            if !language.is_empty() && language != next { return .None }
+            language = move next
+        } else {
+            if !vscode_scope_atom(prefix) || ancestors.len() >= 8 { return .None }
+            ancestors.push(prefix.clone())
+        }
+    }
+    if !vscode_scope_atom(leaf) { return .None }
+    let scopes = leaf.split(".")
+    if scopes.len() > 1 {
+        let suffix = scopes[scopes.len()-1]
+        let lang = language_by_extension(suffix)
+        let scoped = if lang.name != "Plain Text" { vscode_language_id(lang.name) }
+            else if " rust python java csharp ".contains(" $suffix ") { vscode_language_id(suffix) } else { "" }
+        if !scoped.is_empty() {
+            if !language.is_empty() && scoped != language { return .None }
+            language = move scoped
+        }
+    }
+    let i = stop
+    while i < parts.len() {
+        if parts[i] != "-" || i + 1 >= parts.len() { return .None }
+        let excluded = parts[i+1]
+        if excluded.starts_with("source.") || excluded.starts_with("text.") {
+            let .Some(other) = vscode_root_language(excluded) else { return .None }
+            if language.is_empty() || other == language { return .None }
+        } else {
+            let .Some(other) = vscode_scope(excluded) else { return .None }
+            if other == kind { return .None }
+        }
+        i += 2
+    }
+    let context = ""
+    if !ancestors.is_empty() {
+        ancestors.push(leaf.clone())
+        context = std.text.join(ancestors, " ")
+    }
+    .Some((kind, move language, move context))
+}
+
+priv fn vscode_semantic_kind(key: str) -> Option<SyntaxKind> {
+    match key {
+        "keyword" | "modifier" => .Some(.Keyword)
+        "number" | "numberLiteral" => .Some(.Number)
+        "string" | "stringLiteral" | "regexp" => .Some(.String)
+        "comment" => .Some(.Comment)
+        "type" | "class" | "interface" | "enum" | "typeParameter" | "struct" | "namespace" => .Some(.TypeName)
+        "function" | "method" | "macro" => .Some(.Function)
+        "property" | "enumMember" => .Some(.Property)
+        "operator" => .Some(.Operator)
+        _ => .None
+    }
+}
+
+priv fn vscode_font_style(settings: std.json.Cursor) -> str {
+    let .Ok(raw) = try settings.field("fontStyle") else { return "" }
+    let .Ok(style) = try raw.as_str() else { return "" }
+    if style.trim().is_empty() { return "normal" }
+    let tokens = std.text.split_whitespace(style)
+    let bold = tokens.contains("bold")
+    let italic = tokens.contains("italic")
+    if bold && italic { return "bold italic" }
+    if bold { return "bold" }
+    if italic { return "italic" }
+    if tokens.contains("underline") || tokens.contains("strikethrough") { return "normal" }
+    ""
+}
+
+priv fn vscode_remember_rule(mut rules: Vec<ThemeRule>, rule: ThemeRule) {
+    if rule.language.len() > 44 || rule.foreground.is_empty() && rule.font.is_empty() { return }
+    // Equal-specificity contextual selectors cascade in their original order,
+    // including repeated selectors separated by another matching rule.
+    if !rule.context.is_empty() {
+        if rules.len() < 192 { rules.push(rule.clone()) }
+        return
+    }
+    for i in 0..rules.len() {
+        if rules[i].language == rule.language && rules[i].slot == rule.slot && rules[i].context == rule.context && rules[i].semantic == rule.semantic {
+            if !rule.foreground.is_empty() { rules[i].foreground = rule.foreground.clone() }
+            if !rule.font.is_empty() { rules[i].font = rule.font.clone() }
+            return
+        }
+    }
+    if rules.len() < 192 { rules.push(rule.clone()) }
+}
+
+priv struct VscodeSemanticRule {
+    role: Option<SyntaxKind>, language: str, foreground: str
+    bold: Option<bool> = .None, italic: Option<bool> = .None
+}
+
+priv fn vscode_semantics(json: std.json.Cursor, mut rules: Vec<VscodeSemanticRule>, mut enabled: bool) {
+    if (try json.field("semanticHighlighting")) is .Ok(field) && (try field.as_bool()) is .Ok(value) { enabled = value }
+    let .Ok(colors) = try json.field("semanticTokenColors") else { return }
+    loop {
+        let .Some(entry) = colors.next_field() ?? .None else { break }
+        let key = entry.key_str() ?? ""
+        let selector = key.split(":")
+        if selector.len() > 2 || selector[0].is_empty() { continue }
+        let lang = if selector.len() == 2 { vscode_language_id(selector[1]) } else { "" }
+        if selector.len() == 2 && (lang.is_empty() || lang.len() > 44) { continue }
+        let role = vscode_semantic_kind(selector[0])
+        // The lexer cannot supply language-server modifiers such as declaration.
+        if role.is_none() && selector[0] != "*" { continue }
+        let settings = entry.value
+        let fg = if (try settings.as_str()) is .Ok(single) { feed_color(.Some(move single), "") }
+            else { vscode_color(settings, "foreground", "") }
+        let rule = VscodeSemanticRule { role, language: move lang, foreground: move fg }
+        let style = vscode_font_style(settings)
+        if !style.is_empty() {
+            rule.bold = .Some(style.contains("bold"))
+            rule.italic = .Some(style.contains("italic"))
+        } else {
+            if (try settings.field("bold")) is .Ok(field) { rule.bold = (try field.as_bool()).ok() }
+            if (try settings.field("italic")) is .Ok(field) { rule.italic = (try field.as_bool()).ok() }
+        }
+        if rules.len() < 192 && (!rule.foreground.is_empty() || rule.bold.is_some() || rule.italic.is_some()) {
+            rules.push(move rule)
+        }
+    }
+}
+
+// Resolve each property independently against the lexical face and semantic
+// defaults. Keep exact role selectors above wildcards regardless of JSON order.
+priv fn vscode_resolve_semantics(semantic: Vec<VscodeSemanticRule>, mut rules: Vec<ThemeRule>) {
+    if semantic.is_empty() { return }
+    let langs: Vec<str> = [""]
+    for field in semantic { if !langs.contains(field.language) { langs.push(field.language.clone()) } }
+    for rule in rules { if !langs.contains(rule.language) { langs.push(rule.language.clone()) } }
+    let roles: Vec<SyntaxKind> = [.Keyword, .Number, .String, .Comment, .TypeName, .Function, .Property, .Operator]
+    for lang in langs {
+        for kind in roles {
+            let slot = syntax_slot(kind)
+            let fg = ""
+            let bold = false
+            let italic = false
+            for scoped in [false, true] {
+                for rule in rules {
+                    if rule.semantic || !rule.context.is_empty() || rule.slot != slot || rule.font.is_empty() || scoped != !rule.language.is_empty() ||
+                        scoped && rule.language != lang { continue }
+                    bold = rule.font.contains("bold")
+                    italic = rule.font.contains("italic")
+                }
+            }
+            let face = false
+            for typed in [false, true] {
+                for scoped in [false, true] {
+                    for field in semantic {
+                        if typed != field.role.is_some() || (field.role is .Some(k) && k != kind) ||
+                            scoped != !field.language.is_empty() || scoped && field.language != lang { continue }
+                        if !field.foreground.is_empty() { fg = field.foreground.clone() }
+                        if field.bold is .Some(b) { bold = b; face = true }
+                        if field.italic is .Some(i) { italic = i; face = true }
+                    }
+                }
+            }
+            let font = if !face { "" } else if bold && italic { "bold italic" } else if bold { "bold" }
+                else if italic { "italic" } else { "normal" }
+            // The global semantic result is already applied to every language.
+            if !lang.is_empty() {
+                for rule in rules {
+                    if rule.semantic && rule.slot == slot && rule.language.is_empty() {
+                        if rule.foreground == fg { fg = "" }
+                        if rule.font == font { font = ""; face = false }
+                        break
+                    }
+                }
+            }
+            if !fg.is_empty() || face {
+                vscode_remember_rule(mut rules, ThemeRule { slot, language: lang.clone(), semantic: true, foreground: move fg, font })
+            }
+        }
+    }
+}
+
+priv fn syntax_valid_theme_rules(theme: ThemeItem) -> bool {
+    if !theme.match_background.is_empty() && !plasma_color(theme.match_background) { return false }
+    if !theme.match_foreground.is_empty() && !plasma_color(theme.match_foreground) { return false }
+    if !vscode_valid_provider_styles(theme.semantic_styles) { return false }
+    if theme.rules.len() > 192 { return false }
+    for rule in theme.rules {
+        if rule.context.len() > 256 { return false }
+        if !rule.context.is_empty() {
+            let atoms = std.text.split_whitespace(rule.context)
+            if rule.semantic || atoms.len() < 2 || atoms.len() > 9 { return false }
+            for atom in atoms { if !vscode_scope_atom(atom) { return false } }
+        }
+        if rule.slot >= syntax_kinds().len() || rule.language.len() > 44 ||
+            !rule.foreground.is_empty() && !plasma_color(rule.foreground) { return false }
+        match rule.font { "" | "normal" | "bold" | "italic" | "bold italic" => (), _ => return false }
+    }
+    true
+}

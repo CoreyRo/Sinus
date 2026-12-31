@@ -1,0 +1,52 @@
+namespace pulse
+
+test "changes compare current text to the original even after undo" {
+    let b = source_buffer("a.txt", "first\r\nsecond\r\n")
+    b.lines[1].value = "edited"
+    let rows = changed_lines(b)
+    assert rows.len() == 2
+    assert !rows[0].added && rows[0].number == 2 && rows[0].preview == "second"
+    assert rows[1].added && rows[1].number == 2 && rows[1].preview == "edited"
+    b.dirty = true
+    b.lines[1].value = "second"
+    assert changed_lines(b).is_empty()
+}
+
+test "changes realign separated edits with original and current line numbers" {
+    let b = source_buffer("a.txt", "one\ntwo\nthree\nfour\nfive\nsix")
+    b.lines = source_lines("one\nadded\ntwo\nthree\nfive\nsix")
+    let rows = changed_lines(b)
+    assert rows.len() == 2
+    assert rows[0].added && rows[0].number == 2 && rows[0].preview == "added"
+    assert !rows[1].added && rows[1].number == 4 && rows[1].preview == "four"
+}
+
+test "changes show empty files and final line breaks" {
+    let b = source_buffer("a.txt", "")
+    b.lines = source_lines("hello")
+    let rows = changed_lines(b)
+    assert rows.len() == 1 && rows[0].added && rows[0].number == 1
+    b.original = "hello\n"
+    let removed = changed_lines(b)
+    assert removed.len() == 1 && !removed[0].added && removed[0].number == 2
+    assert !removed[0].preview.is_empty()
+    b.lines = source_lines("")
+    b.original = "hello"
+    let cleared = changed_lines(b)
+    assert cleared.len() == 1 && !cleared[0].added && cleared[0].preview == "hello"
+}
+
+test "changes bound output and truncate at a UTF-8 boundary" {
+    let before = ""
+    let after = "x"
+    for i in 0..120 {
+        before.push("old $i\n")
+        after.push("界")
+    }
+    for i in 0..120 { after.push("\nnew $i") }
+    let b = source_buffer("a.txt", before)
+    b.lines = source_lines(after)
+    let rows = changed_lines(b)
+    assert rows.len() == 101
+    assert rows[1].preview.len() == 241 && rows[1].preview.ends_with("界…")
+}

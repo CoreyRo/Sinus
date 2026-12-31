@@ -1,0 +1,241 @@
+namespace pulse
+
+test "Space review startup recovers only private generated files and never follows redirected folders" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/profile")?
+        std.sys.Fs.make_dir_all("/other")?
+        assert review_recover("/profile")
+        let payload: Vec<u8> = [1, 2, 3, 4]
+        let .Some(staged) = review_stage_in("/profile", payload) else { assert false; return }
+        let dir = "/profile/review-attachments"
+        let unusual = "$dir/review-zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz.png"
+        std.sys.Fs.write(unusual, payload)?
+        std.sys.Fs.write("/other/original.png", payload)?
+        let linked = "$dir/review-0123456789abcdef0123456789abcdef.png"
+        std.sys.Fs.symlink("/other/original.png", linked)?
+        let child = "$dir/review-11111111111111111111111111111111.png"
+        std.sys.Fs.make_dir_all(child)?
+        std.sys.Fs.write("$child/retain.txt", payload)?
+        assert review_recover("/profile")
+        assert !std.sys.Fs.exists(staged)? && std.sys.Fs.exists(unusual)?
+        assert std.sys.Fs.exists(linked)? && std.sys.Fs.read("/other/original.png")? == payload
+        assert std.sys.Fs.read("$child/retain.txt")? == payload
+        std.sys.Fs.make_dir_all("/redirect")?
+        std.sys.Fs.symlink("/other", "/redirect/review-attachments")?
+        assert !review_recover("/redirect") && review_stage_in("/redirect", payload).is_none()
+        assert std.sys.Fs.list("/other")?.len() == 1
+    }
+}
+
+priv fn review_test_preview(mut s: State, root: str, path: str) needs { std.sys.Fs } {
+    let .Some((bitmap, png)) = space_png_preview(root, path) else { assert false; return }
+    s.space_image = SpaceImageState { item: s.space.selected, page: s.space_doc.page, root: root.clone(), path: path.clone(),
+        width: bitmap.w, height: bitmap.h, displayed_png: move png }
+}
+
+test "Space review rejects same size PNG replacement before whole and cropped approval until reload" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        let seen = image.png_encode(image.Image { w: 2, h: 1, pixels: [1, 2, 3, 255, 4, 5, 6, 255] })?
+        let other = image.png_encode(image.Image { w: 2, h: 1, pixels: [7, 8, 9, 255, 10, 11, 12, 255] })?
+        let s = State { history: History {}, path: "", panel: "Space" }
+        s.history.rooms[0].workspace = "/src"
+        s.history.spaces.items.push(SpaceItem { id: 7, kind: "Image", title: "Preview", body: "map.png", project: "/src" })
+        s.space.selected = 7
+        review_update(mut s, .Region(7, 0, 0, 0, 5000, 10000))
+        review_update(mut s, .Draft(7, 0, "Check selection"))
+        review_update(mut s, .Post(7, 0))
+        review_update(mut s, .Agent(7, 0, "Codex"))
+        std.sys.Fs.write("/src/map.png", seen)?
+        review_update(mut s, .Attach(7, 0, 0))
+        assert s.review_image.approved.is_empty()
+        review_test_preview(mut s, "/src", "map.png")
+        std.sys.Fs.write("/src/map.png", other)?
+        review_update(mut s, .Attach(7, 0, 0))
+        assert s.review_image.approved.is_empty() && s.history.rooms[0].draft.is_empty()
+        review_update(mut s, .Crop(7, 0, 0))
+        assert s.review_image.approved.is_empty() && s.history.rooms[0].draft.is_empty()
+        assert s.warning.contains("Reload") && s.panel == "Space"
+        review_test_preview(mut s, "/src", "map.png")
+        review_update(mut s, .Crop(7, 0, 0))
+        let .Some(sent) = review_attachment(s, "Codex") else { assert false; return }
+        let decoded = image.png_decode(sent.view_of(), image.Caps { max_pixels: 1 }, .Libpng)?
+        assert decoded.pixels == [7, 8, 9, 255]
+    }
+}
+
+test "Space review image requires explicit Codex consent and the same draft and PNG at send" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let root = if pulse_windows() { "C:/project" } else { "/src" }
+        let source = "$root/img/map.png"
+        std.sys.Fs.make_dir_all("$root/img")?
+        std.sys.Fs.make_dir_all("/tmp")?
+        let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [12, 34, 56, 255] })?
+        std.sys.Fs.write(source, png)?
+        let s = State { history: History {}, path: "", panel: "Space" }
+        s.history.rooms[0].workspace = root.clone()
+        s.history.spaces.items.push(SpaceItem { id: 1, kind: "Image", title: "Map", body: "img/map.png", project: root.clone() })
+        s.space.selected = 1
+        review_test_preview(mut s, root, "img/map.png")
+        review_update(mut s, .Draft(1, 0, "Check labels"))
+        review_update(mut s, .Post(1, 0))
+        review_update(mut s, .Agent(1, 0, "Codex"))
+        review_update(mut s, .Prepare(1, 0, 0))
+        let .Some(empty_png) = review_attachment(s, "Codex") else { assert false; return }
+        assert empty_png.is_empty()
+        s.history.rooms[0].draft = ""
+        review_update(mut s, .Agent(1, 0, "Claude"))
+        review_update(mut s, .Attach(1, 0, 0))
+        assert s.history.rooms[0].draft.is_empty()
+        review_update(mut s, .Agent(1, 0, "Codex"))
+        review_update(mut s, .Attach(1, 0, 0))
+        assert s.history.rooms[0].draft.contains("Check labels") && s.pending.is_empty()
+        let .Some(whole) = review_attachment(s, "Codex") else { assert false; return }
+        assert whole == png && !s.history.rooms[0].draft.contains("img/map.png")
+        assert review_attachment(s, "All agents").is_none() && review_attachment(s, "Claude").is_none()
+        let original = s.history.rooms[0].draft.clone()
+        s.history.rooms[0].draft = "@Claude review"
+        assert review_attachment(s, "Codex").is_none()
+        s.history.rooms[0].draft = move original
+        s.history.rooms[0].workspace = "/other"
+        assert review_attachment(s, "Codex").is_none()
+        s.history.rooms[0].workspace = root.clone()
+        let changed = image.png_encode(image.Image { w: 1, h: 1, pixels: [22, 44, 66, 255] })?
+        std.sys.Fs.write(source, changed)?
+        assert review_attachment(s, "Codex").is_none()
+        let jobs = std.sync.Channel.new<Job>(0)
+        defer std.sync.Channel.release(move jobs)
+        s.available = ["Codex"]
+        submit_context(mut s, jobs)
+        assert jobs.try_recv().is_err() && !s.review_image.approved.is_empty()
+        std.sys.Fs.write(source, png)?
+        submit_context(mut s, jobs)
+        let job = jobs.try_recv()?
+        assert job.turn.image.is_empty() && job.turn.review_png == png && s.review_image.approved.is_empty()
+        std.sys.Fs.write(source, changed)?
+        let .Some(staged) = review_stage_in("/tmp", job.turn.review_png) else { assert false; return }
+        assert staged != source && std.sys.Fs.read(staged)? == png
+        assert review_remove_png(staged) && std.sys.Fs.list("/tmp/review-attachments")?.is_empty()
+        assert std.sys.Fs.read(source)? == changed
+    }
+}
+
+test "Space review crop sends only selected RGBA pixels and keeps the source out of the prompt" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.make_dir_all("/tmp")?
+        let pixels: Vec<u8> = [99, 0, 0, 255, 88, 0, 0, 255, 77, 0, 0, 255, 10, 20, 30, 255]
+        let source = image.png_encode(image.Image { w: 2, h: 2, pixels: move pixels })?
+        std.sys.Fs.write("/src/private.png", source)?
+        let s = State { history: History {}, path: "", panel: "Space" }
+        s.history.rooms[0].workspace = "/src"
+        s.history.spaces.items.push(SpaceItem { id: 1, kind: "Image", title: "Diagram", body: "private.png", project: "/src" })
+        s.space.selected = 1
+        review_test_preview(mut s, "/src", "private.png")
+        review_update(mut s, .Region(1, 0, 5000, 5000, 5000, 5000))
+        review_update(mut s, .Draft(1, 0, "Read this label"))
+        review_update(mut s, .Post(1, 0))
+        review_update(mut s, .Agent(1, 0, "Codex"))
+        review_update(mut s, .Crop(1, 0, 0))
+        assert s.review_image.area.is_some() && !s.history.rooms[0].draft.contains("private.png")
+        assert !s.history.rooms[0].draft.contains("/src") && s.history.rooms[0].draft.contains("Read this label")
+        let .Some(png) = review_attachment(s, "Codex") else { assert false; return }
+        assert !png.is_empty()
+        let bitmap = image.png_decode(png.view_of(), image.Caps { max_pixels: 1 }, .Libpng)?
+        assert bitmap.w == 1 && bitmap.h == 1 && bitmap.pixels == [10, 20, 30, 255]
+        let changed = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+        std.sys.Fs.write("/src/private.png", changed)?
+        assert review_attachment(s, "Codex").is_none()
+        let .Some(staged) = review_stage_in("/tmp", png) else { assert false; return }
+        assert std.sys.Fs.read(staged)? == png
+        assert !review_remove_png("/src/private.png") && std.sys.Fs.exists("/src/private.png")?
+        assert review_remove_png(staged)
+        assert !std.sys.Fs.exists(staged)? && std.sys.Fs.list("/tmp/review-attachments")?.is_empty()
+        std.sys.Fs.write("/src/private.png", source)?
+        s.review_image.area = .Some(ReviewRegion { x: 1, y: 1, w: 1, h: 1 })
+        assert review_attachment(s, "Codex").is_none()
+        s.history.rooms[0].draft = ""
+        review_update(mut s, .Agent(1, 0, "Codex"))
+        review_update(mut s, .Attach(1, 0, 0))
+        let .Some(original) = review_attachment(s, "Codex") else { assert false; return }
+        assert original == source
+    }
+}
+
+test "Space review crop excludes fractional edge pixels and rejects text and invalid boxes" {
+    let area = ReviewRegion { x: 100, y: 100, w: 9800, h: 9800 }
+    let .Some(box) = review_pixel_box(area, 3, 3) else { assert false; return }
+    assert box.x == 1 && box.y == 1 && box.w == 1 && box.h == 1
+    assert review_pixel_box(ReviewRegion { text_area: true, ..area }, 3, 3).is_none()
+    assert review_pixel_box(ReviewRegion { w: std.u64.MAX, ..area }, 3, 3).is_none()
+    assert review_pixel_box(area, 1, 1).is_none()
+}
+
+test "Region discussions persist with replies, resolve and reopen on the original item" {
+    provide { std.sys.MemFs } {
+        let s = load("spaces-review.json")
+        s.history.spaces.items.push(SpaceItem { id: 7, kind: "Image", title: "Map", body: "map.png" })
+        s.history.spaces.items.push(SpaceItem { id: 8, kind: "Page", title: "Plan" })
+        s.space.selected = 7
+        review_update(mut s, .Region(7, 0, 2500, 3000, 9000, 1200))
+        review_update(mut s, .Draft(7, 0, "  Enlarge the river label. "))
+        review_update(mut s, .Post(7, 0))
+        review_update(mut s, .Draft(7, 0, "Use the upstream label size."))
+        review_update(mut s, .Post(7, 0))
+        review_update(mut s, .Resolve(7, 0, 0))
+        review_update(mut s, .Draft(7, 0, "Blocked while resolved"))
+        review_update(mut s, .Post(7, 0))
+        let saved = load("spaces-review.json")
+        let thread = saved.history.spaces.items[0].threads[0]
+        assert thread.resolved && thread.comments.len() == 2 && thread.comments[0] == "Enlarge the river label."
+        let .Some(r) = thread.area else { assert false; return }
+        assert r.x == 2500 && r.y == 3000 && r.w == 7500 && r.h == 1200
+        s.space.selected = 8
+        review_update(mut s, .Resolve(7, 0, 0))
+        assert s.history.spaces.items[0].threads[0].resolved && s.history.spaces.items[1].threads.is_empty()
+        s.space.selected = 7
+        review_update(mut s, .Resolve(7, 0, 0))
+        assert !s.history.spaces.items[0].threads[0].resolved
+    }
+}
+
+test "Preparing a review keeps the existing draft, chooses an enabled agent and waits for Send" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "", panel: "Spaces" }
+        s.history.spaces.items.push(SpaceItem { id: 1, kind: "Page", title: "Plan", body: "Initial proposal" })
+        s.space.selected = 1
+        s.history.rooms[0].draft = "My existing question"
+        review_update(mut s, .Draft(1, 0, "Clarify the owner"))
+        review_update(mut s, .Post(1, 0))
+        review_update(mut s, .Agent(1, 0, "Missing adapter"))
+        review_update(mut s, .Prepare(1, 0, 0))
+        assert s.panel == "Spaces" && s.history.rooms[0].draft == "My existing question"
+        review_update(mut s, .Agent(1, 0, "Claude"))
+        review_update(mut s, .Prepare(1, 0, 0))
+        let room = s.history.rooms[0]
+        assert s.panel.is_empty() && room.target == "Claude" && room.log.is_empty() && s.pending.is_empty()
+        assert room.draft.contains("Initial proposal") && room.draft.contains("Clarify the owner") && room.draft.contains("My existing question")
+    }
+}
+
+test "Slide thread anchors distinguish image and text and ignore events from another slide" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "" }
+        let slides: Vec<SpaceSlide> = [SpaceSlide { text: "Overview" }, SpaceSlide { text: "Cutaway", image: "section.png" }]
+        s.history.spaces.items.push(SpaceItem { id: 5, kind: "Slides", title: "Deck", body: std.json.encode(slides) })
+        s.space.selected = 5
+        s.space_doc.page = 1
+        review_update(mut s, .TextRegion(5, 1, 0, 2500, 10000, 5000))
+        assert review_region(s, 5, 1).is_none() && review_text_region(s, 5, 1).is_some()
+        review_update(mut s, .Draft(5, 1, "Fix this caption"))
+        review_update(mut s, .Post(5, 0))
+        assert s.history.spaces.items[0].threads.is_empty()
+        review_update(mut s, .Post(5, 1))
+        let item = s.history.spaces.items[0]
+        let prompt = review_prompt(item, item.threads[0])
+        assert prompt.contains("Slide 2") && prompt.contains("Cutaway") && prompt.contains("section.png")
+        assert prompt.contains("Text region") && prompt.contains("25% top") && !prompt.contains("Overview")
+        review_update(mut s, .Region(5, 1, 5000, 5000, 1000, 1000))
+        assert review_region(s, 5, 1).is_some() && review_text_region(s, 5, 1).is_none()
+    }
+}

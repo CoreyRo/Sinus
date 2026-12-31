@@ -1,0 +1,78 @@
+namespace pulse
+
+priv fn test_board_update(mut s: State, move action: ThreadAction) {
+    provide { std.sys.Random.Fixed } { board_update(mut s, move action) }
+}
+
+test "thread board shows pinned rooms once and groups running jobs by stable id" {
+    let s = State { path: "", pending: [20], history: History { rooms: [
+        Room { id: 10, pinned: true, needs_reply: true },
+        Room { id: 20 },
+        Room { id: 30, needs_reply: true },
+        Room { id: 40 },
+        Room { id: 50 }
+    ] } }
+    let pinned = thread_indices(s, "Pinned", "")
+    assert pinned.len() == 1 && pinned[0] == 0
+    let active = thread_indices(s, "Active", "")
+    assert active.len() == 1 && active[0] == 1
+    let waiting = thread_indices(s, "Waiting on you", "")
+    assert waiting.len() == 1 && waiting[0] == 2
+    let idle = thread_indices(s, "Idle", "")
+    assert idle.len() == 2 && idle[0] == 4 && idle[1] == 3
+    test_board_update(mut s, .Pin(10))
+    test_board_update(mut s, .NeedsReply(10))
+    assert thread_indices(s, "Idle", "").len() == 3
+    test_board_update(mut s, .Pin(999))
+    test_board_update(mut s, .Collapse("Idle"))
+    assert s.board.collapsed.contains("Idle")
+    test_board_update(mut s, .Collapse("Idle"))
+    assert s.board.collapsed.is_empty()
+}
+
+test "thread board searches project title and messages and previews the latest reply" {
+    let room = Room { id: 9, title: "Restore", workspace: "D:/Sinus", log: [
+        message("You", "Needle in the first message"), message("Codex", "Completed\nrepair")
+    ] }
+    let s = State { path: "", history: History { rooms: [room.clone()] } }
+    for query in ["needle", "sinus", "restore"] { assert thread_indices(s, "Idle", query).len() == 1 }
+    assert thread_indices(s, "Idle", "absent").is_empty()
+    assert thread_preview(room) == "Codex · Completed repair"
+    assert thread_preview(Room { id: 1, draft: "Unsent" }) == "Draft · Unsent"
+    test_board_update(mut s, .Search("RESTORE"))
+    assert s.board.query == "RESTORE"
+}
+
+test "thread board links exact GitHub pull requests and removes duplicate links" {
+    let links: Vec<ThreadPull> = []
+    thread_pull_links("See [PR](https://github.com/Acme/proj.web/pull/93), issue https://github.com/Acme/proj.web/issues/7", mut links)
+    thread_pull_links("https://github.com/Acme/proj.web/pull/93/files and https://github.com/o/r/pull/6", mut links)
+    thread_pull_links("https://github.com/o/r/pull/no-number and https://github.com//bad/pull/33", mut links)
+    assert links.len() == 2
+    assert links[0].number == "93" && links[0].url == "https://github.com/Acme/proj.web/pull/93"
+    assert links[1].number == "6"
+}
+
+priv fn thread_board_test_view(s: State, mut v: ui.View<Event>) {
+    thread_board(palette(blood_theme(), false), s, mut v)
+}
+
+test "thread board exposes conversation actions and hides collapsed rows" {
+    let s = State { path: "", history: History { rooms: [Room { id: 8, pinned: true }] } }
+    let scene = ui.Scene.open<Event>(256, 450.0, 700.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, thread_board_test_view)
+    let board = ui.key("thread-board")
+    let groups = board.child("thread-groups")
+    let row = groups.child("thread-8")
+    assert scene.control(board.child("search-threads")) is .Some(_)
+    assert scene.control(groups.child("group-Pinned")) is .Some(_)
+    assert scene.control(row.child("conversation")) is .Some(_)
+    assert scene.control(row.child("pin")) is .Some(_)
+    assert scene.control(row.child("reply")) is .Some(_)
+    test_board_update(mut s, .Collapse("Pinned"))
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, thread_board_test_view)
+    assert scene.control(row.child("conversation")).is_none()
+}

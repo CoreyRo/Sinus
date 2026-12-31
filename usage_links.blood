@@ -1,0 +1,76 @@
+namespace pulse
+
+pub struct UsageLink { label: str, url: str }
+
+priv fn openai_billing() -> UsageLink {
+    UsageLink { label: "OpenAI API billing", url: "https://platform.openai.com/settings/organization/billing/overview" }
+}
+
+priv fn anthropic_billing() -> UsageLink {
+    UsageLink { label: "Claude API billing", url: "https://platform.claude.com/spending/billing" }
+}
+
+priv fn xai_billing() -> UsageLink {
+    UsageLink { label: "xAI API billing", url: "https://console.x.ai/team/default/settings/billing" }
+}
+
+// Account pages only. The browser handles sign-in and any purchase confirmation.
+priv fn usage_destinations(provider_id: str) -> Vec<UsageLink> {
+    match provider_id {
+        "Codex" => [
+            UsageLink { label: "ChatGPT usage & credits", url: "https://chatgpt.com/codex/settings/usage" },
+            openai_billing()
+        ]
+        "Claude" => [
+            UsageLink { label: "Claude usage & credits", url: "https://claude.ai/settings/usage" },
+            anthropic_billing()
+        ]
+        "Grok" => [
+            UsageLink { label: "Grok usage", url: "https://grok.com/dashboard/usage" },
+            UsageLink { label: "Add Grok credits", url: "https://grok.com/dashboard/billing" },
+            xai_billing()
+        ]
+        "Cursor" => [
+            UsageLink { label: "Cursor usage", url: "https://cursor.com/dashboard/usage" },
+            UsageLink { label: "Cursor spending limits", url: "https://cursor.com/dashboard/spending" }
+        ]
+        "Copilot" => [UsageLink { label: "GitHub usage & budgets", url: "https://github.com/settings/billing" }]
+        "Devin" => [UsageLink { label: "Devin plans & billing", url: "https://app.devin.ai/settings/plans" }]
+        "opencode" => [UsageLink { label: "OpenCode usage & billing", url: "https://opencode.ai/console" }]
+        "openrouter" => [
+            UsageLink { label: "OpenRouter activity", url: "https://openrouter.ai/activity" },
+            UsageLink { label: "Add OpenRouter credits", url: "https://openrouter.ai/settings/credits" }
+        ]
+        _ => []
+    }
+}
+
+priv fn usage_links(agent: str, model: str) -> Vec<UsageLink> {
+    match agent {
+        "Codex" | "Claude" | "Grok" | "Cursor" | "Copilot" | "Devin" => usage_destinations(agent)
+        "Pi" | "OpenCode" => {
+            let parts = model.trim().split("/")
+            if parts.len() < 2 || parts[1].is_empty() { return [] }
+            match parts[0] {
+                "opencode" | "opencode-go" => usage_destinations("opencode")
+                "openrouter" => usage_destinations("openrouter")
+                "openai-codex" => usage_destinations("Codex")
+                "github-copilot" => usage_destinations("Copilot")
+                "openai" => [openai_billing()]
+                "anthropic" => [anthropic_billing()]
+                "xai" => [xai_billing()]
+                _ => []
+            }
+        }
+        _ => []
+    }
+}
+
+priv fn usage_url(url: str) -> bool {
+    for provider_id in ["Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "opencode", "openrouter"] {
+        for link in usage_destinations(provider_id) {
+            if url == link.url { return true }
+        }
+    }
+    false
+}

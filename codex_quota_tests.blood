@@ -1,0 +1,49 @@
+namespace pulse
+
+test "Codex quota uses every named limit without counting the compatibility copy twice" {
+    let reply = r#"{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":16},"planType":"plus","credits":{"balance":"12.50","hasCredits":true}},"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":16,"windowDurationMins":300,"resetsAt":1999999900},"secondary":{"usedPercent":0,"windowDurationMins":10080}},"other":{"limitName":"Spark","primary":{"usedPercent":100,"windowDurationMins":15}}},"rateLimitResetCredits":{"availableCount":1}}}"#
+    let quota = codex_quota_parse(reply)
+    assert quota.windows.len() == 3
+    assert quota.windows[0].label == "5h" && quota.windows[0].used == 16 && quota.windows[0].resets == 1999999900
+    assert quota.windows[1].label == "7d" && quota.windows[1].used == 0 && quota.windows[1].resets == 0
+    assert quota.windows[2].label == "Spark 15m" && quota.windows[2].used == 100
+    assert quota.note == "Plan plus · 12.50 credits · Available resets: 1"
+}
+
+test "Codex quota handles older partial and failed responses without inventing limits or printing errors" {
+    let quota = codex_quota_parse(r#"{"result":{"rateLimits":{"primary":{"usedPercent":-1},"secondary":{"usedPercent":88},"planType":null,"credits":{"unlimited":true}}}}"#)
+    assert quota.windows.len() == 1 && quota.windows[0].label == "secondary" && quota.windows[0].used == 88
+    assert quota.note == "Unlimited credits"
+    for reply in [r#"{"error":{"message":"PRIVATE"}}"#, r#"{"result":{"rateLimits":{"primary":{},"secondary":{"usedPercent":101},"credits":{"balance":"PRIVATE"}}}}"#, "bad input"] {
+        let missing = codex_quota_parse(reply)
+        assert missing.windows.is_empty() && !missing.note.is_empty() && !missing.note.contains("PRIVATE")
+    }
+}
+
+test "Codex quota exchanges only initialization and limit requests with an offline fixture" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which("node", .BinaryOnly) else { assert false; return }
+        let cmd = std.sys.command(node)
+        cmd.args = ["-e", r#"let step=0;require('readline').createInterface({input:process.stdin}).on('line',line=>{const q=JSON.parse(line);if(q.method!==['initialize','initialized','account/rateLimits/read'][step++])process.exit(2);if(step===1&&q.params.clientInfo.name==='sinus'){console.log(JSON.stringify({id:q.id,method:'notification'}));console.log(JSON.stringify({id:q.id,result:{}}))}if(step===3){process.stdout.write('{"id":2,');setTimeout(()=>console.log('"result":{"rateLimits":{"primary":{"usedPercent":37}}}}'),10)}})"#]
+        let child = rpc_start(cmd)?
+        defer child.abort()
+        let quota = codex_quota_exchange(mut child)?
+        assert quota.windows.len() == 1 && quota.windows[0].used == 37
+    }
+}
+
+test "Codex quota keeps primary account windows alongside other model meters and merges partial compatibility reports" {
+    let compat = r#"{"primary":{"usedPercent":41,"windowDurationMins":300},"secondary":{"usedPercent":63,"windowDurationMins":10080}}"#
+    let extra = r#""extra":{"primary":{"usedPercent":10}}"#
+    let missing = codex_quota_parse("{\"result\":{\"rateLimits\":$compat,\"rateLimitsByLimitId\":{$extra}}}")
+    assert missing.windows.len() == 3
+    assert missing.windows[0].used == 41 && missing.windows[1].used == 63
+    let newer = r#""codex":{"primary":{"usedPercent":49,"windowDurationMins":300}}"#
+    let partial = codex_quota_parse("{\"result\":{\"rateLimits\":$compat,\"rateLimitsByLimitId\":{$extra,$newer}}}")
+    assert partial.windows.len() == 3
+    assert partial.windows[0].used == 49 && partial.windows[1].used == 63
+    let changed = codex_quota_parse(r#"{"result":{"rateLimits":{"planType":"free","credits":{"hasCredits":false}}}}"#)
+    assert changed.windows.is_empty() && changed.note.contains("No credits available")
+    let split = codex_quota_parse(r#"{"result":{"rateLimits":{"planType":"plus"},"rateLimitsByLimitId":{"codex":{"credits":{"balance":"2.25"}}}}}"#)
+    assert split.note.contains("Plan plus · 2.25 credits")
+}

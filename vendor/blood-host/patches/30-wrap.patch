@@ -1,0 +1,422 @@
+--- a/host/text.blood
++++ b/host/text.blood
+@@ -697,6 +697,21 @@
+         c.has_word = true
+         c.breaking_word = false
+     }
++}
++
++priv layer WrapFallback: HostTextProbe {
++    fn measure(_handle: u64, _text: [u8], _size_pt: f32, _face: u32) -> f32 { 0.0 }
++    fn metrics(_handle: u64, _size_pt: f32, _face: u8) -> Option<ui.FontMetrics> { .None }
++}
++
++// Share breaks with expand_single_line_runs_with, which emits the actual glyph rows.
++priv fn field_wrap_rows(t: HostText, font: ui.Font, bytes: [u8], width: f32) -> Vec<(u64,u64,f32)> needs { HostTextProbe } {
++    let mc = MeasureCtx { t, size_pt: font.effective_pt(), sc: font.effective_scale(), face: font.measure_key() }
++    let cache = span_cache_new()
++    let cur = wrap_cursor_new(mc, bytes, 0, bytes.len(), std.num.max(1.0,width), mut cache)
++    let rows: Vec<(u64,u64,f32)> = []
++    while wrap_cursor_next(mut cur, mc, bytes, mut cache) is .Some(line) { rows.push(line) }
++    rows
+ }
+ 
+ /// Measures `len` bytes of `bytes` from `at` in `font` on one line via `WindowHost`.
+@@ -1368,6 +1383,8 @@
+ /// Host-text override so one layout/field/step kernel serves both pure `TextSystem` callers
+ /// (via `NoHostText`, keeping them free of `ui.WindowHost`) and `HostText` callers (via `LiveHostText`).
+ service HostTextOps {
++    fn wrap_rows(font: ui.Font, bytes: [u8], width: f32) -> Vec<(u64,u64,f32)>
++    fn row_stops(font: ui.Font, bytes: Vec<u8>, offsets: Vec<u64>) -> Vec<f32>
+     fn line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<ui.engine.GlyphMetrics>
+     fn wrap(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32, width: f32) -> Option<ui.engine.GlyphMetrics>
+     fn empty(font: ui.Font) -> Option<ui.engine.GlyphMetrics>
+@@ -1375,6 +1392,14 @@
+ 
+ /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
+ layer LiveHostText(text: ui.engine.HostText): HostTextOps needs { ui.WindowHost } {
++    fn wrap_rows(font: ui.Font, bytes: [u8], width: f32) -> Vec<(u64,u64,f32)> {
++        provide { HostTextProbe.Live } { field_wrap_rows(text,font,bytes,width) }
++    }
++    fn row_stops(font: ui.Font, bytes: Vec<u8>, offsets: Vec<u64>) -> Vec<f32> {
++        let xs: Vec<f32> = []
++        let _ = ui.host_field_offsets(text.handle, bytes, font.effective_pt(), font.measure_key().to_u64(), offsets, mut xs)
++        xs
++    }
+     fn line(font: ui.Font, bytes: Vec<u8>, at: u32, len: u32) -> Option<ui.engine.GlyphMetrics> {
+         Option.Some { value: text.line(font, bytes, at, len) }
+     }
+@@ -1388,6 +1413,10 @@
+ 
+ /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
+ layer NoHostText: HostTextOps {
++    fn wrap_rows(font: ui.Font, bytes: [u8], width: f32) -> Vec<(u64,u64,f32)> {
++        provide { WrapFallback } { field_wrap_rows(HostText {},font,bytes,width) }
++    }
++    fn row_stops(_font: ui.Font, _bytes: Vec<u8>, _offsets: Vec<u64>) -> Vec<f32> { [] }
+     fn line(_font: ui.Font, _bytes: Vec<u8>, _at: u32, _len: u32) -> Option<ui.engine.GlyphMetrics> {
+         Option.None
+     }
+--- a/routing/routes.blood
++++ b/routing/routes.blood
+@@ -135,6 +135,7 @@
+ /// unconfirmed or dropped frame's rect, alignment, or horizontal scroll.
+ @derive(Copy)
+ pub struct DisplayedField {
++    wrap_first: u64 = 0, wrap_count: u64 = 0
+     target: ui.authority.Target
+     text_rect: ui.Rect
+     align: ui.TextAlign
+@@ -155,6 +156,7 @@
+ pub struct DisplayedKey { node: u32, overlay: bool, occluded: bool = false }
+ 
+ pub struct FrameData {
++    wrap_points: Vec<WrapPoint> = []
+     block: Option<u64> = .None
+     focus: Option<ui.authority.Target> = .None
+     /// Focused, enabled, non-occluded single-line field clipped out of the visible viewport.
+@@ -199,6 +201,7 @@
+     f.tabs.clear()
+     f.scrolls.clear()
+     f.editors.clear()
++    f.wrap_points.clear()
+     f.fields.clear()
+     f.drags.clear()
+     f.inputs.clear()
+@@ -276,6 +279,7 @@
+     copy_vec(mut r.pointer_routes.stops, src.stops)
+     r.pointer_frame.block = r.displayed.block
+     copy_vec(mut r.pointer_frame.scrolls, r.displayed.scrolls)
++    copy_vec(mut r.pointer_frame.wrap_points, r.displayed.wrap_points)
+     copy_vec(mut r.pointer_frame.fields, r.displayed.fields)
+     copy_vec(mut r.pointer_frame.drags, r.displayed.drags)
+     copy_vec(mut r.pointer_frame.inputs, r.displayed.inputs)
+@@ -312,11 +316,25 @@
+             let i = f.node.to_u64()
+             let at = if i < shown.presented.len() { shown.presented[i] } else { ui.Rect.zero() }
+             let st = if i < shown.style.len() { shown.style[i] } else { decl.style_of(i) }
+-            let text_rect = button_text_rect_in(at, st.pad, laid.is_cell_medium())
++            let text_rect = if f.soft_wrap { editor_text_rect_in(at, st.pad, laid.is_cell_medium()) } else { button_text_rect_in(at, st.pad, laid.is_cell_medium()) }
++            let wrap_first = r.staged.wrap_points.len()
++            if f.soft_wrap {
++                let lo: u64 = 0
++                let hi = shown.wrap_points.len()
++                while lo < hi {
++                    let mid = lo + (hi-lo)/2
++                    if shown.wrap_points[mid].node < f.node { lo = mid+1 } else { hi = mid }
++                }
++                while lo < shown.wrap_points.len() && shown.wrap_points[lo].node == f.node {
++                    r.staged.wrap_points.push(shown.wrap_points[lo])
++                    lo += 1
++                }
++            }
++            let wrap_count = r.staged.wrap_points.len() - wrap_first
+             let font = if i < decl.font.len() { decl.font[i] } else { ui.Font.body() }
+             let (slide_dx, slide_min_w) = field_slide_info(shown, i, mut slide)
+             r.staged.fields.push(DisplayedField {
+-                target
++                wrap_first, wrap_count, target
+                 text_rect
+                 align: field_text_align(st, font)
+                 slide_dx
+--- a/slab/field.blood
++++ b/slab/field.blood
+@@ -279,21 +279,31 @@
+ /// run by the horizontal caret scroll so Metal never pre-truncates before shifting, and emits
+ /// selection/caret marks in node order without mutating `decl`. Leaves `shown.clip[i]` at its
+ /// ancestor clip so outset focus rings remain visible; `encode_gpu` self-clips field text and marks.
+-@budget(max_heap_allocs: 0)
+ pub fn refresh_field_chrome<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fields: [ui.engine.FieldBinding], stops: [ui.authority.GlyphStop], laid: Laid, text: T, mut shown: ui.engine.Shown, eph: ui.engine.Ephemera) {
+     provide { NoHostText } { refresh_field_chrome_with(decl, fields, stops, laid, text, mut shown, eph) }
+ }
+ 
+ /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
+-@budget(max_heap_allocs: 0)
+ fn refresh_field_chrome_host_text(decl: ui.engine.Decl, fields: [ui.engine.FieldBinding], stops: [ui.authority.GlyphStop], laid: Laid, text: HostText, mut shown: ui.engine.Shown, eph: ui.engine.Ephemera) needs { ui.WindowHost } {
+     provide { LiveHostText(text) } { refresh_field_chrome_with(decl, fields, stops, laid, NoText {}, mut shown, eph) }
+ }
+ 
+ /// Internal to `pkg/ui` (bare `Vis.Public` only because `priv` is file-scoped in Blood; do not call outside `pkg/ui`).
+-@budget(max_heap_allocs: 0)
+ fn refresh_field_chrome_with<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fields: [ui.engine.FieldBinding], stops: [ui.authority.GlyphStop], laid: Laid, text: T, mut shown: ui.engine.Shown, eph: ui.engine.Ephemera) needs { HostTextOps } {
+     shown.field_slides.clear()
++    for f in fields {
++        if f.soft_wrap { paint_field_chrome(decl, fields, stops, laid, text, mut shown, eph); return }
++    }
++    paint_unwrapped_chrome(decl, fields, stops, laid, text, mut shown, eph)
++}
++@budget(max_heap_allocs: 0)
++fn paint_unwrapped_chrome<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fields: [ui.engine.FieldBinding], stops: [ui.authority.GlyphStop], laid: Laid, text: T, mut shown: ui.engine.Shown, eph: ui.engine.Ephemera) needs { HostTextOps } {
++    shown.field_slides.clear()
++    paint_field_chrome(decl, fields, stops, laid, text, mut shown, eph)
++}
++fn paint_field_chrome<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fields: [ui.engine.FieldBinding], stops: [ui.authority.GlyphStop], laid: Laid, text: T, mut shown: ui.engine.Shown, eph: ui.engine.Ephemera) needs { HostTextOps } {
++    shown.field_slides.clear()
++    shown.wrap_points.clear()
+     shown.field_paints.clear()
+     shown.field_text.clear()
+     shown.field_preedit_node = ui.NO_NODE
+@@ -348,6 +358,10 @@
+                 if plen > 0u32 { .Some((plen, p.cursor_start, p.cursor_end)) } else { .None }
+             }
+             .None => .None
++        }
++        if f.soft_wrap {
++            wrapped_field_chrome(decl, f, st, laid, i, at, text_at, anchor, head, sel_lo, sel_hi, pre_info, focused, caret_color, selection_color, pre_bytes, mut shown)
++            continue
+         }
+         let prev_scroll = match carried_scroll {
+             .Some((scroll_id, offset)) => if scroll_id == f.id { offset } else { 0.0 }
+@@ -1080,7 +1094,7 @@
+ /// displayed text revision is stale, rejects the stale coordinate hit and preserves
+ /// the live selection rather than mixing confirmed geometry with unconfirmed glyphs.
+ @budget(max_heap_allocs: 0)
+-fn place_field_hit<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, x: f32, keep: Option<ui.doc.Selection>) -> bool {
++fn place_field_hit<Msg>(mut w: ui.Scene<Msg>, id: ui.Id, x: f32, keep: Option<ui.doc.Selection>, y: f32 = 0.0, extend: bool = false) -> bool {
+     let .Some(f) = current_field(w, id) else { return false }
+     if !(f.kind is .SingleLine) || f.read_only { return false }
+     let owner = field_owner(w, id)
+@@ -1100,6 +1114,12 @@
+         return sync_field_eph(mut w, id, fallback) || canceled
+     }
+     let tr = df.text_rect
++    if df.wrap_count > 0 {
++        let pts = if w.routing.pointer_frozen { w.routing.pointer_frame.wrap_points.view_of() } else { w.routing.displayed.wrap_points.view_of() }
++        let byte = wrapped_hit(pts, df.wrap_first, df.wrap_count, x - tr.x, y - tr.y)
++        let anchor = if extend { fallback.anchor } else { byte }
++        return sync_field_eph(mut w, id, ui.doc.Selection { anchor, caret: byte }) || canceled
++    }
+     let base_x = (x - tr.x) - df.slide_dx
+     let rstops: [ui.authority.GlyphStop] = if w.routing.pointer_frozen { w.routing.pointer_routes.stops.view_of() } else { w.latch.routes().stops.view_of() }
+     if field_stops_valid(rstops, route.first_stop, route.stop_count) {
+--- a/slab/slab.blood
++++ b/slab/slab.blood
+@@ -706,6 +706,7 @@
+     /// `tri_nodes` or pointing out of range are skipped rather than emitted unshifted.
+     tri_nodes: Vec<u32> = []
+     field_slides: Vec<ui.engine.TextSlide> = []
++    wrap_points: Vec<ui.engine.WrapPoint> = []
+     field_paints: Vec<ui.engine.PaintAt> = []
+     field_text: Vec<u8> = []
+     field_preedit_node: u32 = ui.NO_NODE
+--- /dev/null
++++ b/slab/wrapped_field.blood
+@@ -0,0 +1,149 @@
++namespace ui.engine
++
++@derive(Copy)
++pub struct WrapPoint { node: u32, byte: u64, x: f32, y: f32, h: f32 }
++
++fn wrapped_hit(points: [WrapPoint], first: u64, count: u64, x: f32, y: f32) -> u64 {
++    let best: u64 = first
++    let near_y = 3.4e38f32
++    let near_x = 3.4e38f32
++    for n in first..std.num.min(points.len(),first+count) {
++        let p = points[n]
++        let dy = std.f32.abs(y - (p.y + p.h*0.5))
++        let dx = std.f32.abs(x-p.x)
++        if dy < near_y || (dy == near_y && dx < near_x) { best = n; near_y = dy; near_x = dx }
++    }
++    if best < points.len() { points[best].byte } else { 0 }
++}
++
++priv fn wrap_paint(mut shown: Shown, node: u32, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, caret: bool) {
++    if w <= 0.0 || h <= 0.0 { return }
++    shown.field_paints.push(PaintAt { node, caret_ink: caret, mark: ui.PaintRect { at: ui.Rect.new(x,y,w,h), fill } })
++}
++
++priv fn wrap_stops(font: ui.Font, text: str, row_width: f32, mut offsets: Vec<u64>) -> Vec<f32> needs { HostTextOps } {
++    offsets.push(0)
++    let byte: u64 = 0
++    while byte < text.len() { byte = text.next_grapheme(byte); offsets.push(byte) }
++    let xs = HostTextOps.row_stops(font,std.bytes.of_str(text),offsets)
++    if xs.len() == offsets.len() { return xs }
++    // Headless hosts have no shaper. Allocate the measured row width by grapheme cells.
++    xs.clear()
++    xs.push(0.0)
++    let cells: f32 = 0.0
++    for n in 1..offsets.len() {
++        cells += std.text.grapheme_width(text[offsets[n-1]..offsets[n]]).to_f32()
++        xs.push(cells)
++    }
++    if cells > 0.0 { for x in mut xs { x = x*row_width/cells } }
++    xs
++}
++
++fn wrapped_field_chrome(decl: Decl, f: FieldBinding, st: ui.Style, laid: Laid, i: u64, at: ui.Rect, text_at: u32,
++    anchor: u32, head: u32, sel_lo: u32, sel_hi: u32, pre_info: Option<(u32,u32,u32)>, focused: bool,
++    caret_color: ui.Color, selection_color: ui.Color, pre_bytes: [u8], mut shown: Shown) needs { HostTextOps } {
++    let tr = editor_text_rect_in(at,st.pad,laid.is_cell_medium())
++    let font = ui.Font { face: effective_face(decl.font[i],st), ..decl.font[i] }
++    let raw = decl.bytes.view_of()[text_at.to_u64()..text_at.to_u64()+f.value_len.to_u64()]
++    let active = head.to_u64()
++    let lo = std.num.min(anchor,head).to_u64()
++    let hi = std.num.max(anchor,head).to_u64()
++    let marking = false
++    let mark_end: u64 = 0
++    if pre_info is .Some((len,start,end)) {
++        marking = true
++        shown.field_preedit_node = f.node
++        shown.field_text.push_bytes(raw[0..sel_lo.to_u64()])
++        shown.field_text.push_bytes(pre_bytes[0..len.to_u64()])
++        shown.field_text.push_bytes(raw[sel_hi.to_u64()..raw.len()])
++        lo = sel_lo.to_u64() + std.num.min(start,end).to_u64()
++        hi = sel_lo.to_u64() + std.num.max(start,end).to_u64()
++        active = sel_lo.to_u64() + end.to_u64()
++        mark_end = sel_lo.to_u64() + len.to_u64()
++    }
++    let display = if marking { shown.field_text.view_of() } else { raw }
++    let rows = HostTextOps.wrap_rows(font,display,tr.w)
++    let height = if i < laid.line_h.len() && laid.line_h[i] > 0.0 { laid.line_h[i] } else { font.effective_pt()*1.23 }
++    let pitch = if font.line_height > 0.0 { font.line_height } else { height }
++    let cx: f32 = 0.0
++    let cy: f32 = 0.0
++    let points: Vec<WrapPoint> = []
++    let paints: Vec<ui.PaintRect> = []
++    for n in 0..rows.len() {
++        let row = rows[n]
++        let span = std.text.from_utf8_slice(display[row.0..row.1]) ?? ""
++        let offsets: Vec<u64> = []
++        let xs = wrap_stops(font,span,row.2,mut offsets)
++        let y = n.to_f32()*pitch
++        for k in 0..offsets.len() {
++            let byte = row.0 + offsets[k]
++            let x = xs[k]
++            let committed = if !marking || byte <= sel_lo.to_u64() { byte } else if byte < mark_end { sel_lo.to_u64() } else { byte-mark_end+sel_hi.to_u64() }
++            points.push(WrapPoint { node: f.node, byte: committed, x, y, h: pitch })
++            if byte == active { cx = x; cy = y }
++            if k+1 >= offsets.len() { continue }
++            let left = std.num.min(x,xs[k+1]) + tr.x-at.x
++            let width = std.f32.abs(xs[k+1]-x)
++            if f.wrap_whitespace && byte < display.len() && (display[byte] == 32 || display[byte] == 9) && width >= 2.0 {
++                let ink = ui.Color { a: 0.55, ..caret_color }
++                let mid = tr.y-at.y+y+height*0.56
++                let dot = std.num.max(1.0,font.effective_pt()/10.0)
++                let cx = left+width*0.5
++                if display[byte] == 32 { paints.push(ui.PaintRect { at: ui.Rect.new(cx-dot*0.5,mid,dot,dot), fill: ink }) }
++                else {
++                    let shaft = std.num.clamp(width*0.65,2.0,11.0)
++                    paints.push(ui.PaintRect { at: ui.Rect.new(cx-shaft*0.5,mid,shaft,1.0), fill: ink })
++                    paints.push(ui.PaintRect { at: ui.Rect.new(cx+shaft*0.5-2.0,mid-1.0,1.0,3.0), fill: ink })
++                }
++            }
++            if !focused { continue }
++            if byte >= lo && byte < hi {
++                paints.push(ui.PaintRect { at: ui.Rect.new(left,tr.y-at.y+y,width,height), fill: selection_color })
++            }
++            if marking && byte >= sel_lo.to_u64() && byte < mark_end {
++                paints.push(ui.PaintRect { at: ui.Rect.new(left,tr.y-at.y+y+height-1.5,width,1.5), fill: caret_color })
++            }
++        }
++    }
++    if points.is_empty() { points.push(WrapPoint { node: f.node, byte: 0, x: 0.0, y: 0.0, h: pitch }) }
++    // Preedit can introduce extra visual rows before the next committed edit
++    // changes the field height. Keep its insertion point inside the viewport.
++    let scroll = if focused && marking { std.num.max(0.0, cy + height - tr.h) } else { 0.0 }
++    if scroll > 0.0 {
++        shown.field_slides.push(TextSlide { node: f.node, dx: 0.0, dy: 0.0-scroll, fade_y: 0.0, min_w: 0.0 })
++        for p in mut points { p.y -= scroll }
++        for m in mut paints { m.at.y -= scroll }
++        cy -= scroll
++    }
++    for p in move points { shown.wrap_points.push(p) }
++    for mark in move paints { shown.field_paints.push(PaintAt { node: f.node, mark }) }
++    if focused {
++        let x = tr.x-at.x+cx
++        let y = tr.y-at.y+cy
++        wrap_paint(mut shown,f.node,x,y,1.5,height,caret_color,true)
++        let u16_lo = ui.edit_utf16(raw,0,raw.len(),sel_lo.to_u64())
++        let u16_hi = ui.edit_utf16(raw,0,raw.len(),sel_hi.to_u64())
++        shown.ime_cursor = ui.ImeCursor.at(ui.Rect.new(tr.x+cx,tr.y+cy,1.5,height),u16_lo,u16_hi)
++    }
++}
++
++fn move_wrapped_caret<Msg>(mut w: ui.Scene<Msg>, down: bool, extend: bool) -> bool {
++    let id = w.eph.focus
++    let .Some(sel) = prior_field_sel(w,id) else { return false }
++    if w.eph.preedit.is_some() { return false }
++    let .Some(route) = w.field_route(id) else { return false }
++    let .Some(f) = current_field(w,id) else { return false }
++    if !f.soft_wrap || route.text_rev != f.text_rev { return false }
++    let .Some(df) = w.pointer_displayed_field(route.target) else { return false }
++    let pts = if w.routing.pointer_frozen { w.routing.pointer_frame.wrap_points.view_of() } else { w.routing.displayed.wrap_points.view_of() }
++    if df.wrap_count == 0 || df.wrap_first+df.wrap_count > pts.len() { return false }
++    let last = df.wrap_first + df.wrap_count - 1
++    let at = df.wrap_first
++    for n in df.wrap_first..last+1 { if pts[n].byte == sel.caret { at = n } }
++    let p = pts[at]
++    if (down && p.y == pts[last].y) || (!down && p.y == pts[df.wrap_first].y) { return false }
++    let y = if down { p.y + 1.5*p.h } else { p.y - 0.5*p.h }
++    let caret = wrapped_hit(pts,df.wrap_first,df.wrap_count,p.x,y)
++    let anchor = if extend { sel.anchor } else { caret }
++    sync_field_eph(mut w,id,ui.doc.Selection { anchor,caret })
++}
+--- a/step.blood
++++ b/step.blood
+@@ -4979,6 +4979,13 @@
+                 }
+                 paint_if(moved)
+             }
++            if w.eph.grip is .Some(p) {
++                let id = ui.Id { bits: p.target.owner.key }
++                if id == w.eph.focus && w.pointer_displayed_field(p.target) is .Some(df) && df.wrap_count > 0 && ui.engine.prior_field_sel(w,id) is .Some(keep) {
++                    let moved_caret = ui.engine.place_field_hit(mut w, id, x, .Some(keep), y, true)
++                    return .Ready { need: hover_need.join(paint_if(moved_caret)), action: .Done }
++                }
++            }
+             if w.eph.drag is .Some(dg) {
+                 if ui.engine.drag_grip_live(w.authority, w.members, dg) {
+                     let drag_ev = ui.DragEvent {
+@@ -5014,7 +5021,7 @@
+             let focused = focus_button(mut w.eph, id)
+             w.eph.pointer_focus = !id.is_none()
+             let modality = w.eph.pointer_focus != was_ptr
+-            let placed = if id.is_none() { false } else { ui.engine.place_field_hit(mut w, id, x, keep) }
++            let placed = if id.is_none() { false } else { ui.engine.place_field_hit(mut w, id, x, keep, y) }
+             let down_need = paint_if(pressed || focused || modality || placed)
+             let next_grip: Option<ui.engine.DragGrip> = if picked is .Some(p)
+                 && std.f32.is_finite(x) && std.f32.is_finite(y)
+@@ -5075,6 +5082,11 @@
+                     need: paint_if(reveal),
+                     action: .Refresh { event: .Key { key, mods } },
+                 }
++            }
++            if (key is .Up || key is .Down) && !mods.cmd && !mods.ctrl && !mods.opt
++                && ui.engine.move_wrapped_caret(mut w, key is .Down, mods.shift) {
++                w.key_handled = true
++                return .Ready { need: .Paint, action: .Done }
+             }
+             let (kn, act): (ui.engine.FrameKind, InputAction<Msg>) = if bound_key_slot(w, key, mods) is .Some((b, i)) {
+                 (.Idle, .Send { msg: w.bindings[b].msgs[i.to_u64()].clone() })
+--- a/view.blood
++++ b/view.blood
+@@ -2022,6 +2022,8 @@
+ /// Input is addressed by id and the displayed incarnation, never by node.
+ @derive(Copy)
+ pub struct FieldBinding {
++    pub soft_wrap: bool = false
++    pub wrap_whitespace: bool = false
+     node: u32
+     id: ui.Id
+     selection: ui.doc.Selection
+@@ -2669,6 +2671,8 @@
+ /// font inherited from `style` or `Font.body()` when `style` is unset).
+ @derive(Copy)
+ pub struct FieldSpec {
++    pub soft_wrap: bool = false
++    pub wrap_whitespace: bool = false
+     w: ui.Sizing = ui.Sizing.Fill
+     h: ui.Sizing = ui.Sizing.Fixed { pt: 34.0 }
+     /// Explicit font override; `.None` uses `style`'s font (or `ui.Font.body()` when unset).
+@@ -2726,6 +2730,11 @@
+ priv fn text_field_declare<Msg>(mut v: View<Msg>, key: str, label: str, f: ui.TextField, spec: ui.FieldSpec) -> Option<ui.FieldChange> {
+     let (slot, font) = resolve_field_slot_font(v.decl, spec)
+     declare_field_styled(mut v, key, label, spec.w, spec.h, font, slot, f.value, f.selection, f.rev, .SingleLine, f.read_only)
++    if spec.soft_wrap {
++        v.fields[v.fields.len()-1].soft_wrap = true
++        v.fields[v.fields.len()-1].wrap_whitespace = spec.wrap_whitespace
++        v.decl.marks[v.decl.marks.len()-1].multiline_field = true
++    }
+     if v.request is .Some(_) {
+         return take_field_change(mut v, f)
+     }

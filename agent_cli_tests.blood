@@ -1,0 +1,185 @@
+namespace pulse
+
+test "agent log dictation classifies credential failures without logging keys or transcripts" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-log-dictation")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        for provider in ["OpenAI", "Grok", "OpenCode"] {
+            log_reply(mut s, ResultMessage { id: 0, entry: voice_failure(voice_setup(provider)) })
+            for status in ["401", "403", "429"] {
+                log_reply(mut s, ResultMessage { id: 0, entry: voice_response("fixture_secret\n$status", provider) })
+            }
+            // A transcript that matches a built-in error string is still a successful request.
+            log_reply(mut s, ResultMessage { id: 0, entry: Entry { author: "Dictation", target: "",
+                demo: false, text: voice_setup(provider) } })
+        }
+        let raw = std.sys.Fs.read_text(temp.join("events.jsonl")?)?
+        let rows = agent_log_tail(temp.path(), "dictation")
+        assert rows.trim().split("\n").len() == 15
+        for marker in ["fixture_secret", "API_KEY", "OpenAI", "Grok", "OpenCode", "quota", "access", "permissions"] {
+            assert !raw.contains(marker) && !rows.contains(marker)
+        }
+        let auth = agent_log_tail(temp.path(), "dictation", AgentLogQuery { event: "credentials", result: "failed" })
+        let limited = agent_log_tail(temp.path(), "dictation", AgentLogQuery { event: "request", result: "failed" })
+        let transcript = agent_log_tail(temp.path(), "dictation", AgentLogQuery { event: "request", result: "ok" })
+        assert auth.trim().split("\n").len() == 9
+        assert limited.trim().split("\n").len() == 3 && transcript.trim().split("\n").len() == 3
+    }
+}
+
+test "agent log searchable failures exclude prompts tokens model names private paths and audio" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-scrub")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let reply = ResultMessage { id: 0, source_key: "hf_fixture_key", edit_path: "C:/private/voice.wav",
+            preview_partial: "private prompt", models: ModelResults { note: "Check your Hugging Face token and model access." },
+            entry: Entry { author: "Model library", target: "search", text: "private query", demo: false,
+                session: "session_secret", requested_model: "model_secret", audience: ["private agent"] } }
+        log_reply(mut s, reply)
+        reply.models.note = "Failed to load model_secret: hf_fixture_key"
+        log_reply(mut s, reply)
+        reply.entry.author = "Dictation"
+        reply.entry.text = "transcript_secret\n{\"event\":\"forged\",\"key\":\"api_fixture\"}"
+        reply.entry.failed = true
+        log_reply(mut s, reply)
+        reply.entry.author = "Codex limits"
+        reply.limits.note = "account_secret"
+        log_reply(mut s, reply)
+        reply.entry.author = "Claude"
+        reply.entry.target = "C:/private/recording.wav"
+        reply.id = 88
+        reply.run_id = 2
+        reply.entry.text = "Could not read audio_fixture or prompt_fixture"
+        log_reply(mut s, reply)
+        let raw = std.sys.Fs.read_text(temp.join("events.jsonl")?)?
+        let exported = agent_log_tail(temp.path(), "")
+        assert raw.trim().split("\n").len() == 5 && exported.trim().split("\n").len() == 5
+        for marker in ["secret", "fixture", "private", "forged", "wav", "token", "Hugging Face"] {
+            assert !raw.contains(marker) && !exported.contains(marker)
+        }
+        for event in ["credentials", "model", "usage", "request", "turn"] {
+            let result = if event == "credentials" { "rejected" } else { "failed" }
+            let row = agent_log_tail(temp.path(), "", AgentLogQuery { event: event.clone(), result: result.clone() })
+            let record = std.json.decode<AgentLogRecord>(row.trim())?
+            assert record.event == event && record.result == result
+        }
+    }
+}
+
+test "agent log opt out suppresses writes and keeps model credential and audio data private" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-optout")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("SINUS_AGENT_LOG", "0")
+            let disabled = agent_log_configured(temp.path())
+            agent_log_event(mut disabled, "app", "startup", "started")
+            assert !std.sys.Fs.exists(temp.join("events.jsonl")?)?
+            std.sys.Env.Test.unset("SINUS_AGENT_LOG")
+            let s = State { history: History {}, path: "", diagnostics: agent_log_configured(temp.path()) }
+            let reply = ResultMessage { id: 0, source_key: "hf_secret", models: ModelResults { note: "secret" },
+                entry: Entry { author: "Model library", target: "paste", text: "secret", demo: false } }
+            log_reply(mut s, reply)
+            reply.entry.target = "local"
+            reply.models.note = "secret model path"
+            log_reply(mut s, reply)
+            reply.entry.author = "Dictation"
+            reply.entry.text = "secret audio transcript"
+            reply.entry.failed = true
+            log_reply(mut s, reply)
+            let raw = std.sys.Fs.read_text(temp.join("events.jsonl")?)?
+            assert !raw.contains("secret")
+            assert raw.contains("\"credentials\"") && raw.contains("\"model\"") && raw.contains("\"dictation\"")
+            assert agent_log_tail(temp.path(), "", AgentLogQuery { result: "failed" }).trim().split("\n").len() == 3
+        }
+    }
+}
+
+test "agent log filters validate numbers and select matching child retries before limiting" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-filter")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let reply = ResultMessage { id: 73, run_id: 1, started: true,
+            entry: Entry { author: "Codex", target: "private.wav", text: "private prompt", demo: false } }
+        log_reply(mut s, reply)
+        reply.started = false
+        reply.progress = true
+        log_reply(mut s, reply)
+        reply.progress = false
+        reply.entry.failed = true
+        log_reply(mut s, reply)
+        reply.run_id = 2
+        reply.entry.failed = false
+        log_reply(mut s, reply)
+        let rows = agent_log_tail(temp.path(), "", AgentLogQuery { limit: 100 })
+        assert rows.trim().split("\n").len() == 4
+        assert !rows.contains("private")
+        let missing = agent_log_tail(temp.path(), "codex", AgentLogQuery { event: "usage", result: "missing" })
+        assert std.json.decode<AgentLogRecord>(missing.trim())?.run_id == 2
+        assert agent_log_tail(temp.path(), "codex", AgentLogQuery { run: .Some(3) }).is_empty()
+        let .Some(query) = agent_log_query(["--agent-log", "codex", "--run", "1", "--id", "73",
+            "--event", "turn", "--result", "failed", "--limit", "1", "--session", "${s.diagnostics.session}"]) else { assert false; return }
+        let line = agent_log_tail(temp.path(), "codex", query)
+        let record = std.json.decode<AgentLogRecord>(line.trim())?
+        assert record.run_id == 1 && record.sequence == 2
+        assert agent_log_query(["--agent-log", "--limit", "0"]).is_none()
+        assert agent_log_query(["--agent-log", "--limit", "1001"]).is_none()
+        assert agent_log_query(["--agent-log", "--event", "secret"]).is_none()
+        assert agent_log_query(["--agent-log", "--id", "18446744073709551616"]).is_none()
+        assert agent_log_query(["--agent-log", "--result"]).is_none()
+    }
+}
+
+test "agent log reports lock contention and preserves the expanded window" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-log-lock")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let log = agent_log_open(temp.path())
+        let .Some(lock) = std.sys.Fs.try_lock_path(log.path)? else { assert false; return }
+        agent_log_event(mut log, "chat", "turn", "queued")
+        std.sys.Fs.Lock.release(move lock)
+        assert log.sequence == 0 && log.dropped == 1
+        for i in 0..35 { agent_log_event(mut log, "chat", "turn", "started", i) }
+        let lines = agent_log_tail(temp.path(), "", AgentLogQuery { limit: 100 }).trim().split("\n")
+        assert lines.len() == 35
+        assert std.json.decode<AgentLogRecord>(lines[0])?.dropped_before == 1
+        assert std.json.decode<AgentLogRecord>(lines[1])?.dropped_before == 0
+    }
+}
+
+test "Agent diagnostics preserve timings without project or provider text" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-private-turn")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let reply = ResultMessage { id: 41, elapsed_ms: 279,
+            entry: Entry { author: "Private provider", target: "private path", text: "private content", demo: false, failed: true } }
+        log_reply(mut s, reply)
+        let line = agent_log_tail(temp.path(), "custom")
+        assert !line.contains("private") && !line.contains("Private")
+        let event = std.json.decode<AgentLogRecord>(line.trim())?
+        assert event.duration_ms == 279 && event.result == "failed" && event.correlation_id == 41
+    }
+}
+
+test "Agent help bundled guide returns real searchable workflows" {
+    provide { std.sys.Host } {
+        let guide = load_agent_guide("docs/agent-help.json")
+        assert guide.error.is_empty() && guide.topics.len() >= 20
+        for query in ["worktree", "rename", "agent-log", "Aorta", "merge-conflicts unsaved draft",
+            "terminal Previous terminal page", "Wrap long lines", "extension-command 30-second",
+            "extension-command Open this panel once", "extension-command Run this browser command once", "main nonblank draft", "marketplace token modifiers", "merge-conflicts Accept Merge Save", "merge-conflicts unstaged Preview Stage"] {
+            assert !agent_topics(guide, query).topics.is_empty()
+        }
+        let state = layout_fixture()
+        state.panel = "Help"
+        state.agent_mode = true
+        state.agent_guide = move guide
+        let scene = layout_scene(state, 1200.0)
+        let root = ui.key("workspace").child("screen").child("panel").child("help-center")
+        assert scene.control(root.child("agent-lookup").child("agent-search")) is .Some(_)
+    }
+}

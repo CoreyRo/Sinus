@@ -1,0 +1,59 @@
+namespace pulse
+
+test "VS Code import converts declared files and reports skipped executable features" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/import/themes")?
+        let manifest = r#"{"name":"example","displayName":"Example Pack","version":"1.0","publisher":"Demo","main":"./index.js","contributes":{"commands":[{"command":"demo.run"}],"themes":[{"label":"Night","path":"./themes/night.json"}],"snippets":[{"language":"blood","path":"snippets.json"}]}}"#
+        std.sys.Fs.write_atomic("/import/package.json", manifest)?
+        std.sys.Fs.write_atomic("/import/themes/night.json", r##"{"name":"Night","colors":{"editor.background":"#112233","editor.foreground":"#eeeeee"}}"##)?
+        std.sys.Fs.write_atomic("/import/snippets.json", r#"{"Greeting":{"prefix":"hello","body":["hello","world"]}}"#)?
+        let preview = vscode_import("/import/")
+        assert preview.report.contains("main") && preview.report.contains("commands")
+        let .Some(pkg) = preview.package_data else { assert false; return }
+        assert pkg.name == "Example Pack" && pkg.version == "1.0"
+        assert pkg.commands.len() == 1 && pkg.commands[0].action == "insert"
+        assert pkg.themes.len() == 1 && pkg.themes[0].name == "Night" && pkg.themes[0].author == "Demo"
+        assert plasma_manifest(std.json.encode(pkg)).is_some()
+    }
+}
+
+test "VS Code import refuses links unsafe paths and oversized inputs" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack")?
+        std.sys.Fs.make_dir_all("/outside")?
+        let manifest = r#"{"name":"bad","version":"1","browser":"worker.js","contributes":{"snippets":[{"path":"../outside/data.json"},{"path":"/outside/data.json"},{"path":"link.json"},{"path":"alias/data.json"},{"path":"large.json"}]}}"#
+        std.sys.Fs.write_atomic("/pack/package.json", manifest)?
+        std.sys.Fs.write_atomic("/outside/data.json", r#"{"Example":{"prefix":"x","body":"example"}}"#)?
+        std.sys.Fs.symlink("/outside/data.json", "/pack/link.json")?
+        std.sys.Fs.symlink("/outside", "/pack/alias")?
+        std.sys.Fs.symlink("/pack", "/linked")?
+        std.sys.Fs.write_atomic("/pack/large.json", Vec.filled<u8>(1048577, 32).to_str()?)?
+        let preview = vscode_import("/pack")
+        assert preview.package_data.is_none() && preview.report.contains("Skipped 5") && preview.report.contains("browser")
+        assert vscode_import("/linked").package_data.is_none()
+        assert vscode_import("pack").package_data.is_none()
+        assert vscode_read("/pack", "C:/elsewhere/data.json", 128).is_none()
+        assert vscode_read("/pack", "a\\..\\data.json", 128).is_none()
+        std.sys.Fs.write_atomic("/pack/package.json", Vec.filled<u8>(262145, 32).to_str()?)?
+        assert vscode_import("/pack").report.contains("256 KiB")
+    }
+}
+
+test "VS Code import deduplicates names and stays within installed manifest size" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/pack")?
+        let manifest = r#"{"name":"snips","version":"1","contributes":{"snippets":[{"language":"js","path":"s.json"},{"language":"js","path":"s.json"}]}}"#
+        std.sys.Fs.write_atomic("/pack/package.json", manifest)?
+        let entries: Vec<str> = []
+        let body = Vec.filled<u8>(7000, 65).to_str()?
+        for i in 0..15 {
+            entries.push("\"Entry$i\":{\"prefix\":\"e$i\",\"body\":\"$body\"}")
+        }
+        let joined = std.text.join(entries, ",")
+        std.sys.Fs.write_atomic("/pack/s.json", "{$joined}")?
+        let preview = vscode_import("/pack")
+        let .Some(pkg) = preview.package_data else { assert false; return }
+        assert pkg.commands.len() > 0 && pkg.commands.len() < 15
+        assert std.json.encode(pkg).len() <= 65536 && preview.report.contains("Skipped")
+    }
+}

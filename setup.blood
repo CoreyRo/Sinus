@@ -1,0 +1,142 @@
+namespace pulse
+
+pub struct SetupResult {
+    compiler: str = ""
+    status: str = ""
+}
+
+priv fn setup_version(banner: str) -> bool {
+    let fields = banner.trim().split(" ")
+    if fields.len() < 2 || fields[0] != "blood" { return false }
+    let parts = fields[1].split(".")
+    if parts.len() != 3 { return false }
+    for i in 0..3 {
+        let n: Option<u64> = try std.num.parse_u64_radix(parts[i], 10)
+        let .Some(value) = n else { return false }
+        if i == 2 { return value >= 28 }
+        if value > 0 { return true }
+    }
+    false
+}
+
+priv fn setup_probe(path: str, folder: str) -> SetupResult needs { std.sys.Process, std.sys.Fs } {
+    if !std.path.OsPath.from_str(path).is_absolute() { return SetupResult {} }
+    let .Ok(info) = try std.sys.Fs.stat(path) else { return SetupResult {} }
+    if info.kind != .File { return SetupResult {} }
+    let .Some(version) = nerd_run(path, ["-V"], folder) else { return SetupResult {} }
+    let .Some(guide) = nerd_run(path, ["guide"], folder) else { return SetupResult {} }
+    if !setup_version(version) || !guide.starts_with("Blood guide") { return SetupResult {} }
+    SetupResult { compiler: path.clone(), status: "Ready: ${version.trim()}" }
+}
+
+priv struct BloodRelease {
+    archive: str
+    size: u64
+    digest: str
+    executable: str
+}
+
+priv fn setup_release(windows: bool) -> BloodRelease {
+    if windows {
+        return BloodRelease {
+            archive: "blood-0.0.28-windows-x86_64.zip",
+            size: 129425723,
+            digest: "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b",
+            executable: "bin/blood.exe"
+        }
+    }
+    BloodRelease {
+        archive: "blood-0.0.28-linux-x86_64.tar.gz",
+        size: 149681457,
+        digest: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b",
+        executable: "blood"
+    }
+}
+
+priv fn setup_archive_matches(archive: str, release: BloodRelease) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Env } {
+    let .Ok(info) = try std.sys.Fs.lstat(archive) else { return false }
+    if info.kind != .File || info.len != release.size { return false }
+    if !std.path.OsPath.from_str(archive).is_absolute() || (std.path.file_name(archive) ?? "") != release.archive { return false }
+    let windows = pulse_windows()
+    let tool = pulse_system_tool(if windows { "certutil" } else { "sha256sum" })
+    if !std.path.OsPath.from_str(tool).is_absolute() { return false }
+    let cmd = std.sys.command(tool)
+    cmd.timeout_ns = 60000000000
+    cmd.env = .Some([])
+    if windows {
+        let .Ok(system) = try std.path.parent(tool) else { return false }
+        let .Ok(root) = try std.path.parent(system) else { return false }
+        cmd.env = .Some(["SystemRoot=$root"])
+        cmd.cwd = move system
+        cmd.args = ["-hashfile", archive.clone(), "SHA256"]
+    } else {
+        let .Ok(stage) = try std.path.parent(archive) else { return false }
+        cmd.cwd = move stage
+        cmd.args = ["--", release.archive.clone()]
+    }
+    let .Ok(out) = try std.sys.run_bytes(cmd, 4096) else { return false }
+    if out.timed_out || out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return false }
+    let bytes = out.stdout.view_of()
+    if !windows {
+        let .Ok(line) = try std.text.from_utf8_slice(bytes) else { return false }
+        return line == "${release.digest}  ${release.archive}\n"
+    }
+    // Certutil localizes its banner and footer. Decode just the ASCII digest row.
+    for i in 0..bytes.len() {
+        if bytes[i] != 10 { continue }
+        let end = i + 65
+        if end >= bytes.len() || !(bytes[end] == 13 || bytes[end] == 10) { return false }
+        let .Ok(row) = try std.text.from_utf8_slice(bytes[i+1..end]) else { return false }
+        return std.text.ascii_lower_str(row) == release.digest
+    }
+    false
+}
+
+priv fn setup_blood(folder: str, paths: SetupPaths) -> SetupResult needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let folder_error = SetupResult { status: "Could not open the Sinus application data folder." }
+    if !std.path.OsPath.from_str(folder).is_absolute() { return folder_error }
+    if (try std.sys.Fs.make_dir_all(folder)).is_err() { return folder_error }
+    let .Ok(base_info) = try std.sys.Fs.lstat(folder) else { return folder_error }
+    if base_info.kind != .Dir { return folder_error }
+
+    let windows = pulse_windows()
+    let release = setup_release(windows)
+    let install = std.path.join(folder, "blood-0.0.28")
+    let private_exe = std.path.join(install, release.executable)
+    let candidates: Vec<str> = [paths.compiler.clone()]
+    if windows { candidates.push(std.path.join(std.path.parent(folder) ?? "", "Programs/Blood/bin/blood.exe")) }
+    for path in candidates {
+        let result = setup_probe(path, folder)
+        if !result.compiler.is_empty() { return result }
+    }
+    if std.sys.Fs.exists(install) ?? false {
+        let result = setup_probe(private_exe, folder)
+        if !result.compiler.is_empty() { return result }
+        return SetupResult { status: "The private Blood installation failed its checks. Move ${install} aside and retry." }
+    }
+
+    if !(std.os.host_arch_raw() is .Some(.X86_64)) { return SetupResult { status: "Automatic Blood installation requires x86_64. Install Blood on PATH and retry." } }
+    if !std.path.OsPath.from_str(paths.curl).is_absolute() || !std.path.OsPath.from_str(paths.tar).is_absolute() { return SetupResult { status: "Could not locate curl and tar." } }
+    let .Ok(temp) = try std.r#test.TempDir.new_in(folder, "blood-setup") else { return folder_error }
+    let stage = temp.path()
+    defer temp.close_quiet()
+    let archive = std.path.join(stage, release.archive)
+    let payload = std.path.join(stage, "payload")
+    let url = "https://github.com/anomalyco/blood/releases/download/v0.0.28/${release.archive}"
+    if nerd_run(paths.curl, ["--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", std.text.show(release.size), "--output", archive.clone(), url], stage).is_none() {
+        return SetupResult { status: "Could not download Blood 0.0.28. Check your connection and retry." }
+    }
+    if !setup_archive_matches(archive, release) { return SetupResult { status: "Blood download failed SHA-256 verification." } }
+    if (try std.sys.Fs.create_dir_mode(payload, 448)).is_err() { return folder_error }
+    if nerd_run(paths.tar, ["-xf", archive.clone(), "-C", payload.clone()], stage).is_none() {
+        return SetupResult { status: "Could not extract the verified Blood archive." }
+    }
+    let staged = setup_probe(std.path.join(payload, release.executable), stage)
+    if staged.compiler.is_empty() { return SetupResult { status: "The downloaded compiler failed its version or guide check." } }
+    if (try std.sys.Fs.rename(payload, install)).is_err() {
+        let other = setup_probe(private_exe, folder)
+        if !other.compiler.is_empty() { return other }
+        return SetupResult { status: "Could not publish the private Blood installation." }
+    }
+    SetupResult { compiler: private_exe.clone(), status: staged.status.clone() }
+}

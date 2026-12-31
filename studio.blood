@@ -1,0 +1,90 @@
+namespace pulse
+
+// Preserve both the filename prefix and its extension on narrow tabs and rails.
+priv fn serum_label(name: str, width: f32) -> str {
+    let limit = (std.num.max(48.0, width) / 8.0).to_u64()
+    if name.len() <= limit { return name.clone() }
+    let head = limit / 2
+    let tail = name.len() - (limit - head - 1)
+    while head > 0 && !name.is_char_boundary(head) { head -= 1 }
+    while tail < name.len() && !name.is_char_boundary(tail) { tail += 1 }
+    "${name[0..head]}…${name[tail..name.len()]}"
+}
+
+priv fn serum_action(pa: Palette, mut v: ui.View<Event>, key: str, label: str, width: f32, color: u32, move event: Event) {
+    let style = v.style(ui.Style {
+        pad: ui.Insets.xy(6.0, 0.0), text_trim: .Cap, radius: 6.0, bg: .Some(ink(pa.control)),
+        hover_bg: .Some(ink(pa.hover)), color: .Some(ink(color)), hover_color: .Some(ink(pa.title)),
+        font: ui.Font.aligned(13.0, pa.face, .Center)
+    })
+    v.button_box(key, label, .Fixed { pt: width }, .Fixed { pt: 32.0 }, style, move event)
+    hover_help(mut v, help_text(key, label), false)
+}
+
+priv fn studio_view(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let ed = s.studio
+    let room = s.history.rooms[s.current]
+    let base = panel(pa, mut v, pa.bg, 0.0)
+    let prefs = s.history.preferences
+    let sidebar_width: f32 = if prefs.sidebar && !prefs.sidebar_popout {
+        std.num.clamp(v.width() * 0.20, 208.0, 260.0)
+    } else { 0.0 }
+    let wide = v.width() - sidebar_width >= 800.0
+    let chat_width: f32 = if wide && ed.chat && !prefs.chat_popout && project_path(room.workspace.trim()) == project_path(ed.root) {
+        std.num.min(v.width() - sidebar_width - 540.0, std.num.clamp(v.width() * 0.26, 260.0, 340.0))
+    } else { 0.0 }
+    let files_edge: f32 = if sidebar_width > 0.0 { 1.0 } else { 0.0 }
+    let chat_edge: f32 = if chat_width > 0.0 { 1.0 } else { 0.0 }
+    let editor_width = v.width() - sidebar_width - files_edge - chat_width - chat_edge
+    let terminal = s.shell.open && !prefs.terminal_popout
+    if terminal && prefs.terminal_top {
+        shell_view(pa, s, mut v)
+        shell_divider(pa, mut v, "terminal-edge")
+    }
+    v.row("ide", ui.Box { style: base, h: .Fill }) { mut v =>
+        if !prefs.sidebar_right && sidebar_width > 0.0 {
+            plasma_sidebar_sized(pa, s, sidebar_width, mut v)
+            shell_divider(pa, mut v, "files-edge", true)
+        }
+        if prefs.sidebar_right && chat_width > 0.0 {
+            plasma_chat(pa, s, chat_width, mut v)
+            shell_divider(pa, mut v, "chat-edge", true)
+        }
+        if prefs.editor_popout {
+            v.col("detached-editor", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 8.0 }) { mut v =>
+                caption(pa, mut v, "label", "Editor in separate window", 16.0, pa.muted)
+                button(pa, mut v, "redock-editor", "Redock editor", pa.control, pa.title, .Preference(.EditorPopout(false)))
+            }
+        } else { editor_group(pa, s, editor_width, wide, mut v) }
+        if !prefs.sidebar_right && chat_width > 0.0 {
+            shell_divider(pa, mut v, "chat-edge", true)
+            plasma_chat(pa, s, chat_width, mut v)
+        }
+        if prefs.sidebar_right && sidebar_width > 0.0 {
+            shell_divider(pa, mut v, "files-edge", true)
+            plasma_sidebar_sized(pa, s, sidebar_width, mut v)
+        }
+    }
+    if terminal && !prefs.terminal_top {
+        shell_divider(pa, mut v, "terminal-edge")
+        shell_view(pa, s, mut v)
+    }
+}
+
+priv fn plasma_chat(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
+    let room = s.history.rooms[s.current]
+    let rail = panel(pa, mut v, pa.rail, 0.0)
+    v.col("chat", ui.Box { style: rail, w: .Fixed { pt: width }, h: .Fill, gap: 12.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        caption(pa, mut v, "thread", room.title, 18.0, pa.title)
+        dock_gesture(mut v, .Chat, s.history.preferences.chat_popout)
+        caption(pa, mut v, "agent", room.target, 14.0, tint(pa, room.target))
+        pulse_transcript(pa, room, s.history.preferences.compact, mut v)
+        if !s.warning.is_empty() { caption(pa, mut v, "warn", s.warning, 13.0, pa.warning) }
+        if s.pending.contains(room.id) { caption(pa, mut v, "busy", "Waiting…", 14.0, pa.muted) }
+        v.row("composer", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            let blocked = composer_block(s, room)
+            field(pa, mut v, "draft", "Ask ${room.target}…", room.draft, false, blocked)
+            composer_send(pa, mut v, blocked, true, .Send)
+        }
+    }
+}

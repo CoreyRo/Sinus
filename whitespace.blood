@@ -1,0 +1,23 @@
+namespace pulse
+
+// Only decorate the displayed token after syntax and Find have computed byte ranges.
+priv fn whitespace_marks(token: str) -> str {
+    token.replace(" ", "·").replace("\t", "→")
+}
+
+// The active field paints and scrolls its own text. Keep its byte offsets intact.
+priv fn whitespace_summary(line: str) -> str {
+    let spaces: u64 = 0
+    let tabs: u64 = 0
+    let trailing: u64 = 0
+    for i in 0..line.len() {
+        match line.byte(i) {
+            32 => { spaces += 1; trailing += 1 }
+            9 => { tabs += 1; trailing += 1 }
+            _ => { trailing = 0 }
+        }
+    }
+    let space_label = if spaces == 1 { "space" } else { "spaces" }
+    let tab_label = if tabs == 1 { "tab" } else { "tabs" }
+    "$spaces $space_label · $tabs $tab_label · $trailing trailing"
+}

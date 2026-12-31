@@ -1,0 +1,96 @@
+namespace pulse
+
+test "editor autosave requires project consent and two stable checkpoints before committing" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-autosave")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let recovery = temp.join("recovery.json")?
+        let path = temp.join("source.txt")?
+        let root = project_path(temp.path())
+        std.sys.Fs.write_atomic(path, "original")?
+        let ed = Studio { open: true, root: root.clone(), tabs: [source_buffer(path, "original")] }
+        let checkpoint = DraftSet { root: "" }
+        let p = std.json.decode<Preferences>("{}")?
+        assert !autosave_enabled(p, ed)
+        set_preference(mut p, .AutoSave("$root/other"))
+        assert !autosave_enabled(p, ed)
+        set_preference(mut p, .AutoSave(root.clone()))
+        let restored = std.json.decode<Preferences>(std.json.encode(p))?
+        assert autosave_enabled(restored, ed)
+        assert !ed.tabs[0].dirty
+        ed.tabs[0].autosave_pending = true
+        ed.tabs[0].dirty = true
+        ed.tabs[0].lines[0].value = "draft"
+        assert editor_checkpoint(mut ed, recovery, mut checkpoint, restored) is .Saved
+        assert std.sys.Fs.read_text(path)? == "original"
+        ed.tabs[0].lines[0].value = "new draft"
+        assert editor_checkpoint(mut ed, recovery, mut checkpoint, restored) is .Saved
+        assert std.sys.Fs.read_text(path)? == "original"
+        assert editor_checkpoint(mut ed, recovery, mut checkpoint, restored) is .Saved
+        assert std.sys.Fs.read_text(path)? == "new draft"
+        assert !ed.tabs[0].dirty && checkpoint.files.is_empty()
+        set_preference(mut p, .Reset)
+        assert !autosave_enabled(p, ed)
+    }
+}
+
+test "editor autosave preserves restored drafts and conflicts across a restart" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-autosave-conflict")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let recovery = temp.join("recovery.json")?
+        let path = temp.join("source.txt")?
+        let root = project_path(temp.path())
+        std.sys.Fs.write_atomic(path, "external")?
+        let p = Preferences { autosave_root: root.clone() }
+        let ed = Studio { open: true, root: root.clone(), tabs: [source_buffer(path, "before")] }
+        let checkpoint = DraftSet { root: "" }
+        ed.tabs[0].lines[0].value = "my changes"
+        ed.tabs[0].dirty = true
+        ed.tabs[0].autosave_pending = true
+        assert editor_checkpoint(mut ed, recovery, mut checkpoint, p) is .Saved
+        assert editor_checkpoint(mut ed, recovery, mut checkpoint, p) is .Unchanged
+        assert ed.status.contains("changed on disk") && ed.tabs[0].dirty
+        assert std.sys.Fs.read_text(path)? == "external" && checkpoint.files.len() == 1
+        std.sys.Fs.write_atomic(path, "before")?
+        let reopened = Studio {}
+        restore_edits(mut reopened, recovery)
+        let saved = capture_edits(reopened)
+        assert editor_checkpoint(mut reopened, recovery, mut saved, p) is .Unchanged
+        assert reopened.tabs[0].dirty && buffer_text(reopened.tabs[0]) == "my changes"
+        assert std.sys.Fs.read_text(path)? == "before"
+    }
+}
+
+test "editor autosave arms a first Tab on its focused line and protects unconsented and recovered drafts" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-indent-autosave")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        let path = project_path(temp.join("sample.go")?)
+        let recovery = temp.join("recovery.json")?
+        let original = "first\r\n界\n"
+        std.sys.Fs.write_atomic(path, original)?
+        let s = State { path: "", history: History {}, studio: Studio { open: true, root: root.clone(), tabs: [source_buffer(path, original)] } }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move replies)
+        let scope = ui.key("editor")
+        let checkpoint = DraftSet { root: "" }
+        let indent = editor_indent(s.history.preferences, path)
+        terminal_consent_event(mut s, .Edit(.Indent(1, indent.clone(), scope)), jobs, replies)
+        assert buffer_text(s.studio.tabs[0]) == "first\r\n\t界\n" && s.studio.tabs[0].caret == 1
+        assert !s.studio.tabs[0].autosave_pending
+        set_preference(mut s.history.preferences, .AutoSave(root.clone()))
+        terminal_consent_event(mut s, .Edit(.Indent(1, indent.clone(), scope)), jobs, replies)
+        assert !s.studio.tabs[0].autosave_pending && std.sys.Fs.read_text(path)? == original
+        s.studio.tabs[0] = source_buffer(path, original)
+        terminal_consent_event(mut s, .Edit(.Indent(1, indent.clone(), scope)), jobs, replies)
+        assert s.studio.tabs[0].autosave_pending && s.studio.tabs[0].dirty
+        assert editor_checkpoint(mut s.studio, recovery, mut checkpoint, s.history.preferences) is .Saved
+        assert std.sys.Fs.read_text(path)? == original
+        assert editor_checkpoint(mut s.studio, recovery, mut checkpoint, s.history.preferences) is .Saved
+        assert std.sys.Fs.read_text(path)? == "first\r\n\t界\n" && !s.studio.tabs[0].dirty
+    }
+}

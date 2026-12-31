@@ -1,0 +1,58 @@
+namespace pulse
+
+test "LSP sync capabilities decode both server representations" {
+    let legacy = lsp_sync_capabilities(r#"{"result":{"capabilities":{"textDocumentSync":2}}}"#)
+    assert legacy.open_close && legacy.kind == 2 && legacy.save && !legacy.save_text
+    let options = lsp_sync_capabilities(r#"{"result":{"capabilities":{"textDocumentSync":{"openClose":false,"change":1,"save":{"includeText":true}}}}}"#)
+    assert !options.open_close && options.kind == 1 && options.save && options.save_text
+    let flag = lsp_sync_capabilities(r#"{"result":{"capabilities":{"textDocumentSync":{"save":true}}}}"#)
+    assert !flag.open_close && flag.kind == 0 && flag.save && !flag.save_text
+    let absent = lsp_sync_capabilities(r#"{"result":{"capabilities":{}}}"#)
+    assert absent.kind == 0 && !absent.open_close && !absent.save
+}
+
+test "LSP incrementally replaces Unicode scalars and keeps UTF-16 columns" {
+    let body = lsp_change("/demo.py", "a\r\n😀😁z", "a\r\n😀😂z", 18, 2)
+    let msg = std.json.Cursor.new(body)
+    assert msg.field("method")?.as_str()? == "textDocument/didChange"
+    let params = msg.field("params")?
+    assert params.field("textDocument")?.field("version")?.as_u64()? == 18
+    let edit = params.field("contentChanges")?.index(0)?
+    assert edit.field("text")?.as_str()? == "😂"
+    let range = edit.field("range")?
+    assert lsp_matches_position(range.field("start")?, 1, 2)
+    assert lsp_matches_position(range.field("end")?, 1, 4)
+}
+
+test "LSP incremental ranges span complete CRLF line endings" {
+    let removed = std.json.Cursor.new(lsp_incremental_edit("a\r\nb", "a\nb"))
+    assert removed.field("text")?.as_str()? == "\n"
+    let range = removed.field("range")?
+    assert lsp_matches_position(range.field("start")?, 0, 1)
+    assert lsp_matches_position(range.field("end")?, 1, 0)
+    let inserted = std.json.Cursor.new(lsp_incremental_edit("a\r\nb", "a\rX\nb"))
+    assert inserted.field("text")?.as_str()? == "\rX\n"
+    assert lsp_matches_position(inserted.field("range")?.field("start")?, 0, 1)
+}
+
+test "LSP document lifecycle encodes full changes, saves and close" {
+    let file = "/a b.rs"
+    let source = "println!(\"hi\");\n"
+    let opened = std.json.Cursor.new(lsp_open_version(file, source, 19))
+    let doc = opened.field("params")?.field("textDocument")?
+    assert doc.field("version")?.as_u64()? == 19 && doc.field("text")?.as_str()? == source
+    let full = std.json.Cursor.new(lsp_change(file, "", source, 20, 1))
+    let edit = full.field("params")?.field("contentChanges")?.index(0)?
+    assert edit.field("text")?.as_str()? == source
+    assert (try edit.field("range")).is_err()
+    assert lsp_change(file, source, source, 21, 2).is_empty()
+    assert lsp_change(file, source, "", 21, 0).is_empty()
+    let saved = std.json.Cursor.new(lsp_save(file, source, true))
+    assert saved.field("method")?.as_str()? == "textDocument/didSave"
+    assert saved.field("params")?.field("text")?.as_str()? == source
+    let quiet = std.json.Cursor.new(lsp_save(file, source, false))
+    assert (try quiet.field("params")?.field("text")).is_err()
+    let closed = std.json.Cursor.new(lsp_close(file))
+    assert closed.field("method")?.as_str()? == "textDocument/didClose"
+    assert closed.field("params")?.field("textDocument")?.field("uri")?.as_str()? == lsp_uri(file)
+}

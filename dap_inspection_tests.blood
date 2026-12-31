@@ -1,0 +1,47 @@
+namespace pulse
+
+test "DAP expandable locals preserve siblings and ignore old replies after collapse and reexpand" {
+    let body = r#"{"variables":[{"name":"list","value":"[2]","variablesReference":12},{"name":"end","value":"3"}]}"#
+    let rows = dap_variables(body, 15, 0)
+    assert rows.len() == 2 && rows[0].reference == 12 && rows[1].reference == 0
+    rows[0].expanded = true
+    rows[0].request = 16
+    dap_children(mut rows, "15-0", body, 16)
+    assert rows.len() == 4 && rows[1].depth == 1 && rows[2].depth == 1 && rows[3].depth == 0
+    rows[1].expanded = true
+    rows[1].request = 17
+    dap_children(mut rows, "16-0", body, 17)
+    assert rows[2].depth == 2 && rows.len() == 6
+    dap_collapse(mut rows, 0)
+    assert rows.len() == 2 && rows[1].label == "end = 3"
+    dap_children(mut rows, "15-0", body, 16)
+    rows[0].expanded = true
+    rows[0].request = 20
+    dap_children(mut rows, "15-0", body, 16)
+    dap_children(mut rows, "16-0", body, 17)
+    assert rows.len() == 2
+}
+
+test "DAP watch evaluates an explicitly submitted expression in the selected frame" {
+    provide { std.sys.MemFs } {
+        let session = DapUpdate { session: 9, phase: "stopped", frame_token: 44, frames: ["main"] }
+        let s = State { history: History {}, path: "", panel: "Debug", dap: session }
+        let commands = std.sync.Channel.unbounded<DapCommand>()
+        defer std.sync.Channel.release(move commands)
+        let cmds = ui.Cmds.new<Event>()
+        let expression = "values[\"雪\"] + 1"
+        dap_action(mut s, "watch-input:  $expression ", commands, mut cmds)
+        assert commands.len() == 0
+        dap_action(mut s, "evaluate", commands, mut cmds)
+        let .Ok(watch) = commands.try_recv() else { assert false; return }
+        assert watch.action == "evaluate" && watch.expression == expression && watch.frame_token == 44
+        let raw = dap_watch_args(7, watch.expression)
+        let args = std.json.Cursor.new(raw)
+        assert args.field("frameId")?.as_u64()? == 7
+        assert args.field("context")?.as_str()? == "watch"
+        assert args.field("expression")?.as_str()? == expression
+        s.dap.phase = "running"
+        dap_action(mut s, "evaluate", commands, mut cmds)
+        assert commands.len() == 0
+    }
+}

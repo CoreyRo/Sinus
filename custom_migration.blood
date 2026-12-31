@@ -1,0 +1,132 @@
+namespace pulse
+
+// Bind the migrated chat name to its original command without storing arguments in history.
+@derive(std.Json)
+pub struct HarnessBinding { alias: str, digest: str }
+
+priv fn command_digest(h: Harness) -> str {
+    std.enc.hex_str(std.hash.blake3(std.json.encode(h)))
+}
+
+priv fn harness_identity(h: Harness) -> str {
+    let command = h.clone()
+    command.name = "Aorta"
+    command_digest(command)
+}
+
+// Agent names are part of the reviewed registration. Rebind only a matching legacy
+// adapter during the explicit Aorta rename, never by looking up the current command.
+priv fn custom_snapshot(h: Harness) -> str {
+    "blake3:${command_digest(h)}"
+}
+
+priv fn custom_saved_snapshot(raw: str, name: str) -> str {
+    if raw.is_empty() && (agents().contains(name) || name == "Ollama") { return "" }
+    if raw.starts_with("blake3:") && hf_valid_hex(raw[7..raw.len()], 64) { return raw.clone() }
+    let .Ok(h) = try std.json.decode<Harness>(raw) else { return "invalid" }
+    // Only the exact representation written by the old serializer is eligible.
+    if std.json.encode(h) != raw || (h.name != name && !(name == "Aorta (offline)" && harness_equal(h.name, "Aorta"))) {
+        return "invalid"
+    }
+    custom_snapshot(h)
+}
+
+priv fn custom_snapshot_migrate(mut history: History) {
+    for item in mut history.schedule.entries { item.adapter = custom_saved_snapshot(item.adapter, item.agent) }
+    for task in mut history.children { task.adapter = custom_saved_snapshot(task.adapter, task.owner) }
+}
+
+priv fn custom_legacy_name(name: str) -> bool {
+    harness_equal(name, "Aorta") || name == "Aorta (offline)"
+}
+
+priv fn custom_rename_list(mut names: Vec<str>, alias: str) {
+    for i in 0..names.len() {
+        if custom_legacy_name(names[i]) { names[i] = alias.clone() }
+    }
+}
+
+priv fn custom_rename_history(mut history: History, alias: str, before: str, after: str) {
+    for room in mut history.rooms {
+        custom_rename_list(mut room.enabled, alias)
+        custom_rename_list(mut room.waiting, alias)
+        custom_rename_list(mut room.local_skill.agents, alias)
+        if custom_legacy_name(room.target) { room.target = alias.clone() }
+        for c in mut room.choices { if custom_legacy_name(c.agent) { c.agent = alias.clone() } }
+        for item in mut room.log {
+            if custom_legacy_name(item.author) { item.author = alias.clone() }
+            if custom_legacy_name(item.target) { item.target = alias.clone() }
+            custom_rename_list(mut item.audience, alias)
+        }
+    }
+    for view in mut history.views.items { if custom_legacy_name(view.agent) { view.agent = alias.clone() } }
+    // Keep the original adapter snapshot if the registration no longer matches.
+    for entry in mut history.schedule.entries {
+        if !custom_legacy_name(entry.agent) { continue }
+        entry.agent = alias.clone()
+        if !before.is_empty() && entry.adapter == before { entry.adapter = after.clone() }
+    }
+    for task in mut history.children {
+        if !custom_legacy_name(task.owner) { continue }
+        task.owner = alias.clone()
+        if !before.is_empty() && task.adapter == before { task.adapter = after.clone() }
+    }
+}
+
+priv fn migrate_harness(mut history: History, mut accepted: Vec<Harness>, legacy: Vec<Harness>, count: u64) -> str {
+    let alias = "Aorta custom"
+    let previous = ""
+    if history.legacy_aorta is .Some(binding) {
+        // A saved profile must never be able to select a built-in agent as an alias.
+        if binding.alias != alias || binding.digest.is_empty() {
+            custom_rename_history(mut history, "Aorta (offline)", "", "")
+            return "Check the legacy Aorta binding in history. The adapter is offline."
+        }
+        previous = binding.digest.clone()
+    }
+    let conflict = count > 1 || legacy.len() != count
+    for i in 0..accepted.len() {
+        if !harness_equal(accepted[i].name, alias) { continue }
+        if previous.is_empty() {
+            if count != 0 { conflict = true }
+        } else if count != 0 || harness_identity(accepted[i]) != previous {
+            let _ = accepted.remove(i) ?? Harness { name: "", executable: "", args: [] }
+            conflict = true
+        }
+        break
+    }
+    if previous.is_empty() && count == 1 {
+        for room in history.rooms {
+            if room.enabled.contains(alias) || room.target == alias { conflict = true }
+            for item in room.log {
+                if item.author == alias || item.target == alias || item.audience.contains(alias) { conflict = true }
+            }
+        }
+    }
+    if count == 0 && !conflict {
+        if !previous.is_empty() {
+            for registered in accepted { if registered.name == alias { return "" } }
+        } else {
+            let stranded = for room in history.rooms {
+                if custom_legacy_name(room.target) { break true }
+                let enabled = for name in room.enabled { if custom_legacy_name(name) { break true } } else { false }
+                if enabled { break true }
+            } else { false }
+            if !stranded { return "" }
+        }
+    }
+    if count == 1 && !conflict {
+        let h = legacy[0].clone()
+        let digest = harness_identity(h)
+        if previous.is_empty() || previous == digest {
+            let before = custom_snapshot(h)
+            h.name = alias.clone()
+            custom_rename_history(mut history, alias, before, custom_snapshot(h))
+            history.legacy_aorta = .Some(HarnessBinding { alias: alias.clone(), digest: move digest })
+            accepted.push(move h)
+            return "The legacy Aorta adapter appears as $alias. Rename its entry to $alias in harnesses.json."
+        }
+    }
+    custom_rename_history(mut history, "Aorta (offline)", "", "")
+    "Legacy Aorta adapter unavailable. Check for missing, duplicate or changed commands in harnesses.json."
+}

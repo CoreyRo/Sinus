@@ -1,0 +1,97 @@
+namespace pulse
+
+priv fn voice_fixture_ready(marker: str) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 5000000000 {
+        let text = std.sys.Fs.read_text(marker) ?? ""
+        if !text.is_empty() { return text.trim() }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    ""
+}
+
+test "Dictation cancellation reaps active recorders and transcribers and deletes private audio" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-dictation-cancel")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        for recording in [true, false] {
+            let folder = temp.join(if recording { "capture" } else { "recognition" })?
+            std.sys.Fs.make_dir_all(folder)?
+            let active = std.path.join(folder, "active.pid")
+            let next = temp.join("unexpected-recognition")?
+            let record = std.sys.command(node)
+            record.env = .Some([])
+            record.cwd = folder.clone()
+            record.timeout_ns = 15000000000
+            let setup = "require('fs').writeFileSync('audio.wav',Buffer.from('${dictation_test_wav()}','hex'));"
+            let wait = "const fs=require('fs');fs.writeFileSync('pid.tmp',String(process.pid));fs.renameSync('pid.tmp','active.pid');setTimeout(()=>{},20000)"
+            record.args = ["-e", if recording { "${setup}${wait}" } else { setup.clone() }]
+            let recognize = record.clone()
+            recognize.args = if recording {
+                ["-e", "require('fs').writeFileSync(process.argv[1],'started')", next.clone()]
+            } else { ["-e", wait.clone()] }
+            let stops = std.sync.Channel.unbounded<StopRun>()
+            defer std.sync.Channel.release(move stops)
+            let _ = stops.try_send(StopRun { id: 0, run: 2 })
+            scope {
+                let task = fork { linux_transcribe(folder, record, recognize, 3, stops) ?? voice_failure("cleanup failed") }
+                let pid = voice_fixture_ready(active)
+                let started = std.sys.Clock.now()
+                let _ = stops.try_send(StopRun { id: 0, run: 3 })
+                let result = std.tasks.Task.join_ok(move task)
+                assert !pid.is_empty() && result.failed && result.text == "Dictation cancelled."
+                assert std.sys.Clock.now() - started < 3000000000
+                assert !std.sys.Fs.exists(folder)? && !std.sys.Fs.exists(next)?
+                let fixture_pid = std.num.parse_u64(pid)?
+                // Signal zero probes existence. Only ESRCH proves the child was reaped.
+                assert (try std.sys.Process.kill(fixture_pid, 0)) is .Err(error) && error.code == std.os.ESRCH
+            }
+        }
+    }
+}
+
+test "Cloud dictation stops an in-flight upload on shutdown after its stdin closes" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("dictation-upload-fixture")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let marker = temp.join("received")?
+        let cmd = std.sys.command(node)
+        cmd.env = .Some([])
+        cmd.cwd = temp.path().clone()
+        cmd.args = ["-e", "process.stdin.resume();process.stdin.on('end',()=>{const fs=require('fs');fs.writeFileSync('ready.tmp','ready');fs.renameSync('ready.tmp','received');setTimeout(()=>{},20000)})"]
+        cmd.timeout_ns = 15000000000
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        scope {
+            let task = fork { voice_process(cmd, "offline fixture input\n", "failed", 8, stops) }
+            let ready = voice_fixture_ready(marker)
+            stops.close()
+            let out = std.tasks.Task.join_ok(move task)
+            assert ready == "ready" && out.failed && out.text == "Dictation cancelled."
+        }
+    }
+}
+
+test "Dictation process requires a resolved executable bounded runtime and structured arguments" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let cmd = std.sys.command(node)
+        cmd.args = ["-e", "process.stdout.write('fixture')"]
+        cmd.env = .Some([])
+        assert voice_process(cmd, "", "invalid", 1, stops).failed
+        cmd.timeout_ns = 65000000001
+        assert voice_process(cmd, "", "invalid", 1, stops).failed
+        cmd.timeout_ns = 3000000000
+        let ok = voice_process(cmd, "", "invalid", 1, stops)
+        assert !ok.failed && ok.text == "fixture"
+        cmd.raw_win_args = .Some("--version")
+        assert voice_process(cmd, "", "invalid", 1, stops).failed
+        cmd.raw_win_args = .None
+        cmd.program = "node"
+        assert voice_process(cmd, "", "invalid", 1, stops).failed
+    }
+}

@@ -1,0 +1,115 @@
+namespace pulse
+
+priv fn semantic_test_edit(line: u64, first: u64, last: u64, value: str) -> str {
+    "{\"range\":{\"start\":{\"line\":$line,\"character\":$first},\"end\":{\"line\":$line,\"character\":$last}},\"newText\":${std.json.encode(value)}}"
+}
+
+test "workspace text edit uses original UTF-16 positions and preserves insertion order" {
+    let a = semantic_test_edit(1, 2, 3, "z")
+    let b = semantic_test_edit(0, 1, 1, "1")
+    let c = semantic_test_edit(0, 1, 1, "2")
+    assert semantic_replace("X\r\n😀a", std.json.Cursor.new("[$a,$b,$c]")) == .Some("X12\r\n😀z")
+    let invalid = semantic_test_edit(1, 1, 2, "x")
+    assert semantic_replace("X\r\n😀a", std.json.Cursor.new("[$invalid]")).is_none()
+    assert semantic_replace("X\r\n😀a", std.json.Cursor.new("[$a,$a]")).is_none()
+}
+
+test "workspace edit resolves out-of-order ranges across a long UTF-16 line" {
+    let source = ""
+    let expected = ""
+    let edits: Vec<str> = []
+    for i in 0..512 {
+        source.push("😀a")
+        expected.push("😀b")
+        let column = (511-i)*3+2
+        edits.push(semantic_test_edit(0, column, column+1, "b"))
+    }
+    let raw = std.text.join(edits, ",")
+    assert semantic_replace(source, std.json.Cursor.new("[$raw]")) == .Some(expected)
+}
+
+test "workspace edit validates multiline boundaries through empty lines and EOF" {
+    let source = "A😀\r\n\r\n界z\r\n"
+    let range = "{\"start\":{\"line\":0,\"character\":3},\"end\":{\"line\":2,\"character\":1}}"
+    let across = "{\"range\":$range,\"newText\":\"-\"}"
+    let eof = semantic_test_edit(3, 0, 0, "end")
+    assert semantic_replace(source, std.json.Cursor.new("[$eof,$across]")) == .Some("A😀-z\r\nend")
+    let overlap = semantic_test_edit(1, 0, 0, "x")
+    assert semantic_replace(source, std.json.Cursor.new("[$overlap,$across]")).is_none()
+    let past_line = semantic_test_edit(1, 1, 1, "x")
+    assert semantic_replace(source, std.json.Cursor.new("[$past_line]")).is_none()
+    let past_file = semantic_test_edit(4, 0, 0, "x")
+    assert semantic_replace(source, std.json.Cursor.new("[$past_file]")).is_none()
+    let reversed = semantic_test_edit(2, 2, 1, "x")
+    assert semantic_replace(source, std.json.Cursor.new("[$reversed]")).is_none()
+}
+
+test "workspace edit checks versions and unopened files before committing drafts" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-semantic")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = project_path(temp.join("work")?)
+        std.sys.Fs.make_dir_all(root)?
+        let first = "$root/first.txt"
+        let second = "$root/second.txt"
+        std.sys.Fs.write_atomic(first, "disk")?
+        std.sys.Fs.write_atomic(second, "two")?
+        let ed = Studio { root: root.clone(), tabs: [source_buffer(first, "draft")] }
+        ed.tabs[0].original = "disk"
+        ed.tabs[0].dirty = true
+        let opened: Vec<CompatDocument> = [CompatDocument { file: first.clone(), text: "draft", version: 5 }]
+        let a = semantic_test_edit(0, 0, 5, "one")
+        let b = semantic_test_edit(0, 0, 3, "three")
+        let u = std.json.encode(lsp_uri(first))
+        let v = std.json.encode(lsp_uri(second))
+        let raw = "{\"documentChanges\":[{\"textDocument\":{\"uri\":$u,\"version\":5},\"edits\":[$a]},{\"textDocument\":{\"uri\":$v,\"version\":null},\"edits\":[$b]}]}"
+        let changes: Vec<WorkspaceChange> = []
+        let outside = project_path(temp.join("outside.txt")?)
+        std.sys.Fs.write_atomic(outside, "two")?
+        let outside_uri = std.json.encode(lsp_uri(outside))
+        assert !semantic_plan(ed, raw.replace(v, outside_uri), opened, mut changes).is_empty()
+        assert changes.is_empty()
+        let operation = "{\"documentChanges\":[{\"kind\":\"delete\",\"uri\":$u}]}"
+        assert !semantic_plan(ed, operation, opened, mut changes).is_empty()
+        assert !semantic_plan(ed, raw.replace("version\":5", "version\":4"), opened, mut changes).is_empty()
+        assert changes.is_empty()
+        assert !semantic_plan(ed, raw.replace("version\":null", "version\":1"), opened, mut changes).is_empty()
+        assert changes.is_empty()
+        assert semantic_plan(ed, raw, opened, mut changes).is_empty() && changes.len() == 2
+        std.sys.Fs.write_atomic(second, "changed")?
+        assert !semantic_apply(mut ed, changes).is_empty()
+        assert ed.tabs.len() == 1 && buffer_text(ed.tabs[0]) == "draft"
+        std.sys.Fs.write_atomic(second, "two")?
+        assert semantic_plan(ed, "{\"changes\":{$u:[$a],$v:[$b]}}", opened, mut changes).is_empty()
+        std.sys.Fs.write_atomic(first, "external change to open file")?
+        assert !semantic_apply(mut ed, changes).is_empty()
+        assert ed.tabs.len() == 1 && buffer_text(ed.tabs[0]) == "draft"
+        std.sys.Fs.write_atomic(first, "disk")?
+        assert semantic_apply(mut ed, changes).is_empty()
+        assert ed.tabs.len() == 2 && ed.tabs[0].original == "disk" && ed.tabs[1].original == "two"
+        assert buffer_text(ed.tabs[0]) == "one" && buffer_text(ed.tabs[1]) == "three"
+        assert std.sys.Fs.read_text(first)? == "disk" && std.sys.Fs.read_text(second)? == "two"
+    }
+}
+
+test "workspace edit opens and recovers more than six changed files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        let changes: Vec<WorkspaceChange> = []
+        for i in 0..8 {
+            let file = "/src/file-$i"
+            std.sys.Fs.write_atomic(file, "disk")?
+            changes.push(WorkspaceChange { file, edit: FileEdit { original: "disk", content: "new" } })
+        }
+        let ed = Studio { root: "/src" }
+        assert semantic_apply(mut ed, changes).is_empty()
+        assert save_edits(ed, "/drafts.json")
+        let restored = Studio {}
+        restore_edits(mut restored, "/drafts.json")
+        assert restored.tabs.len() == 8
+        for tab in restored.tabs {
+            assert tab.dirty && buffer_text(tab) == "new" && tab.original == "disk"
+            assert std.sys.Fs.read_text(tab.path)? == "disk"
+        }
+    }
+}

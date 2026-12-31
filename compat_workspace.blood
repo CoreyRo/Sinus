@@ -1,0 +1,51 @@
+namespace pulse
+
+priv struct WorkspaceTabUpdate { index: u64, buffer: Buffer }
+
+priv fn review_compat_workspace(mut s: State, path: str, edit: FileEdit, extras: Vec<WorkspaceChange>) needs { std.sys.Fs } {
+    let results: Vec<WorkspaceChange> = [WorkspaceChange { file: path.clone(), edit: edit.clone() }]
+    for change in extras { results.push(change.clone()) }
+    let reviewed: Vec<WorkspaceChange> = []
+    let seen: Vec<str> = []
+    for change in move results {
+        for file in seen {
+            if semantic_same_file(file, change.file) { s.studio.output = "The workspace edit contains a duplicate file."; return }
+        }
+        seen.push(change.file.clone())
+        if change.closed_snapshot {
+            let canonical = project_path(change.file)
+            if semantic_tab(s.studio, canonical).is_some() || !project_allowed(project_path(s.studio.root), canonical, false) {
+                s.studio.output = "Closed-file edit targets an open, missing or unsafe file."
+                return
+            }
+            let identity = resource_disk_id(canonical)
+            let disk = project_read(s.studio.root, canonical)
+            if identity.is_empty() || identity != change.disk_id || resource_disk_id(canonical) != identity || disk != .Some(change.edit.original.clone()) {
+                s.studio.output = "A closed file changed during the command or its file identity could not be verified."
+                return
+            }
+            if change.edit.original != change.edit.content {
+                reviewed.push(WorkspaceChange { file: move canonical, edit: move change.edit, closed_snapshot: true, disk_id: move identity })
+            }
+            continue
+        }
+        let .Some(i) = semantic_tab(s.studio, change.file) else {
+            s.studio.output = "An extension edit targets a tab that is no longer open."
+            return
+        }
+        if buffer_text(s.studio.tabs[i]) != change.edit.original {
+            s.studio.output = "A file changed while the extension was running. Run it again."
+            return
+        }
+        if change.edit.content == change.edit.original { continue }
+        if !formatter_text(change.edit.content) { s.studio.output = "Unsupported workspace edit output."; return }
+        reviewed.push(WorkspaceChange { file: s.studio.tabs[i].path.clone(), edit: move change.edit, open_only: true })
+    }
+    if reviewed.is_empty() { return }
+    rename_clear(mut s.refactor)
+    s.refactor.title = "Review extension workspace edit"
+    s.refactor.plan_root = s.studio.root.clone()
+    s.refactor.review = semantic_review(reviewed[0].edit)
+    s.refactor.plan = move reviewed
+    s.panel = "Refactor"
+}

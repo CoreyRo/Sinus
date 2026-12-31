@@ -1,0 +1,475 @@
+namespace pulse
+
+pub struct DapBreakpoints { file: str, lines: Vec<u64> }
+
+priv struct DapCommand {
+    session: u64, action: str, root: str = "", file: str = "", program: str = "", breakpoints: Vec<DapBreakpoints> = [], lines: Vec<u64> = [], expression: str = "", frame_token: u64 = 0
+}
+
+priv struct DapUpdate {
+    session: u64, phase: str, detail: str = "", file: str = "", line: u64 = 0,
+    frame: u64 = 0, frames: Vec<str> = [], variables: Vec<DapVariable> = [], frame_token: u64 = 0, watch_result: str = ""
+}
+
+priv struct DapSetup { adapter: std.sys.Command, launch: str, kind: str }
+
+priv fn dap_python(windows: str, root: str) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs } {
+    let python = debug_python(windows, root)
+    if !pulse_windows() || !python.is_empty() { return python }
+    // Packaged Windows applications can have a redirected LOCALAPPDATA and
+    // an inaccessible WindowsApps alias. Look for an installed Python runtime.
+    let .Some(home) = std.sys.Env.var_non_empty("USERPROFILE") else { return "" }
+    let folder = std.path.join(home, "AppData/Local/Python")
+    let candidates: Vec<str> = []
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if entry.kind == .Dir && entry.name.starts_with("pythoncore-") {
+            candidates.push(std.path.join(std.path.join(folder, entry.name), "python.exe"))
+        }
+    }
+    candidates.sort()
+    for candidate in candidates {
+        if debug_host_tool(candidate, root) && !terminal_program([candidate.clone()]).is_empty() { return candidate.clone() }
+    }
+    ""
+}
+
+// The adapter and debug target share a process environment. Pass runtime and
+// desktop discovery paths only, never the chat provider's environment wholesale.
+priv fn dap_environment(python_dir: str) -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    let path = std.sys.Env.var("PATH") ?? ""
+    if !python_dir.is_empty() { path = if path.is_empty() { python_dir.clone() } else { "$python_dir;$path" } }
+    if !path.is_empty() { env.push("PATH=$path") }
+    for key in ["SystemRoot", "WINDIR", "COMSPEC", "PATHEXT", "ProgramFiles", "ProgramW6432",
+        "ProgramData", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "TMPDIR",
+        "HOME", "USER", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "SHELL", "DISPLAY", "WAYLAND_DISPLAY",
+        "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "VIRTUAL_ENV"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    env
+}
+
+priv fn dap_setup(start: DapCommand) -> DapSetup needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let root = project_path(start.root)
+    let src = project_path(start.file)
+    if !project_allowed(root, src, false) { fail std.sys.IoError { kind: .Invalid, path: "Open a saved regular file inside the project." } }
+    let ext = std.text.ascii_lower_str(std.path.extension(src) ?? "")
+    for group in start.breakpoints {
+        if !project_allowed(root, project_path(group.file), false) {
+            fail std.sys.IoError { kind: .Invalid, path: "Breakpoints must refer to a saved source file inside the project." }
+        }
+    }
+    let host_dir = if pulse_windows() { std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows" } else { "/" }
+    let python = if ext == "py" || pulse_windows() { dap_python(host_dir, root) } else { "" }
+    let cwd = std.json.encode(root)
+    let cmd = std.sys.command("")
+    let launch = ""
+    let kind = "lldb-dap"
+    if ext == "py" {
+        if python.is_empty() { fail std.sys.IoError { kind: .Invalid, path: "Install Python with debugpy to start a Python session." } }
+        cmd = std.sys.command(python)
+        cmd.env = .Some(dap_environment(""))
+        cmd.args = ["-I", "-m", "debugpy.adapter"]
+        kind = "debugpy"
+        launch = "{\"name\":\"Serum\",\"type\":\"debugpy\",\"request\":\"launch\",\"program\":${std.json.encode(src)},\"cwd\":$cwd,\"python\":${std.json.encode(python)},\"console\":\"internalConsole\",\"stopOnEntry\":true,\"subProcess\":false}"
+    } else {
+        let program = project_path(start.program)
+        if ext == "blood" {
+            if !debug_native_target(root, program) { fail std.sys.IoError { kind: .Invalid, path: "Build the Blood executable with symbols first." } }
+        } else {
+            let extensions: Vec<str> = ["c", "cc", "cpp", "cxx", "c++", "ixx"]
+            if !extensions.contains(ext) { fail std.sys.IoError { kind: .Invalid, path: "Select a Python, Blood, C or C++ source file." } }
+            program = debug_compiled_path(src)
+            if !project_allowed(root, program, false) { fail std.sys.IoError { kind: .Invalid, path: "Build a matching executable with debug symbols beside the source file." } }
+            let source = std.sys.Fs.lstat(src)?
+            let build = std.sys.Fs.lstat(program)?
+            if build.modified.ns < source.modified.ns { fail std.sys.IoError { kind: .Invalid, path: "The executable is older than the source. Rebuild it with debug symbols." } }
+        }
+        if !debug_executable(program) { fail std.sys.IoError { kind: .Invalid, path: "The debug target requires a native executable image for this platform." } }
+        let name = if pulse_windows() { "lldb-dap.exe" } else { "lldb-dap" }
+        let candidates: Vec<str> = [std.sys.which(name, .BinaryOnly) ?? ""]
+        if pulse_windows() {
+            for key in ["ProgramW6432", "ProgramFiles"] {
+                if std.sys.Env.var_non_empty(key) is .Some(dir) { candidates.push(std.path.join(dir, "LLVM/bin/lldb-dap.exe")) }
+            }
+        } else if candidates[0].is_empty() {
+            for entry in std.sys.Fs.list("/usr/lib") ?? [] {
+                if entry.name.starts_with("llvm-") {
+                    candidates.push(std.path.join(std.path.join("/usr/lib", entry.name), "bin/lldb-dap"))
+                }
+            }
+        }
+        let adapter = if pulse_windows() { terminal_program(candidates) } else {
+            let found = ""
+            for path in candidates {
+                if std.sys.which(path, .BinaryOnly) is .Some(exe) { found = exe.clone(); break }
+            }
+            found
+        }
+        if !debug_host_tool(adapter, root) { fail std.sys.IoError { kind: .Invalid, path: "Install LLVM with $name outside the project to debug native programs." } }
+        cmd = std.sys.command(adapter)
+        let dir = std.path.parent(python) ?? ""
+        let needs_python = pulse_windows() && !dir.is_empty() && !dir.contains(";") && !terminal_program([std.path.join(dir, "python3.dll")]).is_empty()
+        cmd.env = .Some(dap_environment(if needs_python { dir.clone() } else { "" }))
+        let platform_options = if pulse_windows() { "" } else { ",\"disableASLR\":false,\"initCommands\":[\"settings set target.disable-aslr false\"]" }
+        launch = "{\"program\":${std.json.encode(program)},\"cwd\":$cwd,\"stopOnEntry\":true${platform_options}}"
+    }
+    cmd.cwd = host_dir
+    cmd.timeout_ns = 14400000000000
+    DapSetup { adapter: move cmd, launch: move launch, kind: move kind }
+}
+
+priv struct DapSession {
+    seq: u64 = 0, thread: u64 = 0, frames: Vec<DapFrame> = [],
+    inspection: u64 = 0, pause_query: u64 = 0, configuration: u64 = 0, resume_request: u64 = 0,
+    next_source: u64 = 0, expansions: Map<u64,str> = Map.new(), evaluation: u64 = 0, watch: str = "",
+    startup: bool = true, deadline: u64 = 0, pending: Map<u64,str> = Map.new(),
+    state: DapUpdate
+}
+
+priv fn dap_issue(mut s: DapSession, mut child: std.sys.IoChild, name: str, args: str) -> u64 fails { std.sys.IoError } {
+    if s.pending.len() >= 128 { fail std.sys.IoError { kind: .Invalid, path: "Too many unanswered debugger requests." } }
+    s.seq += 1
+    rpc_send(mut child, dap_request(s.seq, name, args))?
+    s.pending.insert(s.seq, name.clone())
+    s.seq
+}
+
+priv fn dap_configure_next(mut s: DapSession, mut child: std.sys.IoChild, groups: Vec<DapBreakpoints>) fails { std.sys.IoError } {
+    if s.next_source < groups.len() {
+        let source = groups[s.next_source]
+        s.next_source += 1
+        s.configuration = dap_issue(mut s, mut child, "setBreakpoints", dap_breakpoint_args(source.file, source.lines))?
+    } else {
+        s.configuration = 0
+        let _ = dap_issue(mut s, mut child, "configurationDone", "{}")?
+    }
+}
+
+priv fn dap_publish(s: DapSession, updates: std.sync.Channel<DapUpdate>) {
+    let _ = updates.try_send(s.state.clone())
+}
+
+priv fn dap_running(mut s: DapSession, updates: std.sync.Channel<DapUpdate>) {
+    s.inspection = 0
+    s.evaluation = 0
+    s.expansions = Map.new()
+    s.frames.clear()
+    s.state = DapUpdate { session: s.state.session, phase: "running" }
+    dap_publish(s, updates)
+}
+
+priv fn dap_select_frame(mut s: DapSession, mut child: std.sys.IoChild, index: u64, updates: std.sync.Channel<DapUpdate>) fails { std.sys.IoError } {
+    if index >= s.frames.len() { return }
+    let frame = s.frames[index]
+    s.state.frame = index
+    s.state.file = project_path(frame.file)
+    s.state.line = frame.line
+    s.state.variables.clear()
+    s.expansions = Map.new()
+    s.inspection = dap_issue(mut s, mut child, "scopes", "{\"frameId\":${frame.id}}")?
+    s.state.frame_token = s.inspection
+    dap_evaluate(mut s, mut child)?
+    dap_publish(s, updates)
+}
+
+priv fn dap_evaluate(mut s: DapSession, mut child: std.sys.IoChild) fails { std.sys.IoError } {
+    s.evaluation = 0
+    s.state.watch_result = ""
+    if s.watch.is_empty() || s.state.frame >= s.frames.len() { return }
+    let frame = s.frames[s.state.frame].id
+    let args = dap_watch_args(frame, s.watch)
+    s.evaluation = dap_issue(mut s, mut child, "evaluate", args)?
+}
+
+priv fn dap_watch_args(frame: u64, expression: str) -> str {
+    "{\"expression\":${std.json.encode(expression)},\"context\":\"watch\",\"frameId\":$frame}"
+}
+
+priv fn dap_collapse(mut rows: Vec<DapVariable>, i: u64) {
+    let depth = rows[i].depth
+    rows[i].expanded = false
+    let end = i + 1
+    while end < rows.len() && rows[end].depth > depth { end += 1 }
+    while end > i + 1 {
+        end -= 1
+        let _ = try rows.remove(end)
+    }
+}
+
+priv fn dap_expand(mut s: DapSession, mut child: std.sys.IoChild, key: str) fails { std.sys.IoError } {
+    for i in 0..s.state.variables.len() {
+        let node = s.state.variables[i]
+        if node.key != key || node.reference == 0 { continue }
+        if node.expanded {
+            dap_collapse(mut s.state.variables, i)
+        } else {
+            if s.state.variables.len() >= 1000 || node.depth >= 16 {
+                s.state.detail = "Collapse other variables or inspect this value with a watch expression."
+                return
+            }
+            let args = "{\"variablesReference\":${node.reference},\"start\":0,\"count\":100}"
+            let seq = dap_issue(mut s, mut child, "variables", args)?
+            s.expansions.insert(seq, key.clone())
+            s.state.variables[i].expanded = true
+            s.state.variables[i].request = seq
+        }
+        return
+    }
+}
+
+priv fn dap_children(mut rows: Vec<DapVariable>, key: str, body: str, seq: u64) {
+    for i in 0..rows.len() {
+        if rows[i].key != key || !rows[i].expanded || rows[i].request != seq { continue }
+        let children = dap_variables(body, seq, rows[i].depth + 1)
+        let offset: u64 = 1
+        for child in children {
+            if rows.len() >= 1000 { break }
+            let _ = try rows.insert(i + offset, child.clone())
+            offset += 1
+        }
+        return
+    }
+}
+
+priv fn dap_stop_stack(mut s: DapSession, mut child: std.sys.IoChild) fails { std.sys.IoError } {
+    s.inspection = dap_issue(mut s, mut child, "stackTrace", "{\"threadId\":${s.thread},\"startFrame\":0,\"levels\":64}")?
+}
+
+priv fn dap_dispatch(mut s: DapSession, mut child: std.sys.IoChild, msg: DapMessage, start: DapCommand, setup: DapSetup,
+    updates: std.sync.Channel<DapUpdate>) -> bool fails { std.sys.IoError } {
+    if msg.kind == "event" {
+        match msg.name {
+            "initialized" => {
+                dap_configure_next(mut s, mut child, start.breakpoints)?
+            },
+            "terminated" | "exited" => return false,
+            "continued" => { dap_running(mut s, updates) },
+            "stopped" => {
+                s.resume_request = 0
+                s.pause_query = 0
+                s.evaluation = 0
+                s.expansions = Map.new()
+                s.thread = dap_thread(msg.body)
+                s.frames.clear()
+                s.state = DapUpdate { session: start.session, phase: "stopped" }
+                dap_publish(s, updates)
+                if s.thread == 0 {
+                    s.inspection = dap_issue(mut s, mut child, "threads", "{}")?
+                } else { dap_stop_stack(mut s, mut child)? }
+            },
+            _ => {}
+        }
+        return true
+    }
+    if msg.kind == "request" {
+        s.seq += 1
+        rpc_send(mut child, "{\"seq\":${s.seq},\"type\":\"response\",\"request_seq\":${msg.seq},\"command\":${std.json.encode(msg.name)},\"success\":false,\"message\":\"Unsupported client request\"}")?
+        return true
+    }
+    if msg.kind != "response" { return true }
+    let .Some(name) = s.pending.remove(msg.request_seq) else { return true }
+    if name != msg.name { fail std.sys.IoError { kind: .Invalid, path: "Mismatched debugger response." } }
+    let parent = s.expansions.remove(msg.request_seq)
+    if !msg.success {
+        if name == "evaluate" {
+            if s.evaluation == msg.request_seq {
+                s.evaluation = 0
+                s.state.watch_result = "${s.watch}: ${msg.message}"
+                dap_publish(s, updates)
+            }
+            return true
+        }
+        if name == "variables" && msg.request_seq != s.inspection {
+            if parent is .Some(key) {
+                for i in 0..s.state.variables.len() {
+                    if s.state.variables[i].key == key && s.state.variables[i].request == msg.request_seq && s.state.variables[i].expanded {
+                        s.state.variables[i].expanded = false
+                        s.state.detail = msg.message.clone()
+                        dap_publish(s, updates)
+                    }
+                }
+            }
+            return true
+        }
+        if name == "initialize" || name == "launch" || name == "configurationDone" || msg.request_seq == s.configuration {
+            fail std.sys.IoError { kind: .Invalid, path: "${name}: ${msg.message}" }
+        }
+        if msg.request_seq == s.resume_request { s.resume_request = 0 }
+        s.state.detail = "${name}: ${msg.message}"
+        dap_publish(s, updates)
+        return true
+    }
+    match name {
+        "initialize" => { let _ = dap_issue(mut s, mut child, "launch", setup.launch)? },
+        "setBreakpoints" => {
+            if msg.request_seq == s.configuration {
+                dap_configure_next(mut s, mut child, start.breakpoints)?
+            }
+        },
+        "configurationDone" => {
+            s.startup = false
+            if s.state.phase == "starting" { dap_running(mut s, updates) }
+        },
+        "threads" => {
+            if msg.request_seq == s.pause_query {
+                s.pause_query = 0
+                let thread = dap_thread_first(msg.body)
+                if thread != 0 && s.state.phase == "running" {
+                    let _ = dap_issue(mut s, mut child, "pause", "{\"threadId\":$thread}")?
+                }
+            } else if msg.request_seq == s.inspection {
+                s.thread = dap_thread_first(msg.body)
+                if s.thread != 0 { dap_stop_stack(mut s, mut child)? }
+            }
+        },
+        "stackTrace" => {
+            if msg.request_seq == s.inspection {
+                s.frames = dap_frames(msg.body)
+                s.state.frames.clear()
+                for f in s.frames { s.state.frames.push("${f.name}  ${std.path.file_name(f.file) ?? f.file.clone()}:${f.line}") }
+                if !s.frames.is_empty() { dap_select_frame(mut s, mut child, 0, updates)? }
+            }
+        },
+        "scopes" => {
+            if msg.request_seq == s.inspection {
+                let reference = dap_scope(msg.body)
+                if reference != 0 {
+                    s.inspection = dap_issue(mut s, mut child, "variables", "{\"variablesReference\":$reference,\"start\":0,\"count\":128}")?
+                }
+            }
+        },
+        "variables" => {
+            if msg.request_seq == s.inspection {
+                s.state.variables = dap_variables(msg.body, msg.request_seq, 0)
+                dap_publish(s, updates)
+            } else if parent is .Some(key) {
+                dap_children(mut s.state.variables, key, msg.body, msg.request_seq)
+                dap_publish(s, updates)
+            }
+        },
+        "evaluate" => {
+            if s.evaluation == msg.request_seq {
+                s.evaluation = 0
+                let value = std.json.Cursor.new(msg.body).str_or("result", "No result") ?? "No result"
+                s.state.watch_result = "${s.watch} = $value"
+                dap_publish(s, updates)
+            }
+        },
+        "continue" | "next" | "stepIn" | "stepOut" => {
+            if msg.request_seq == s.resume_request {
+                s.resume_request = 0
+                if s.state.phase != "running" { dap_running(mut s, updates) }
+            }
+        },
+        _ => {}
+    }
+    true
+}
+
+priv fn dap_control(mut s: DapSession, mut child: std.sys.IoChild, cmd: DapCommand, start: DapCommand, updates: std.sync.Channel<DapUpdate>)
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let resume: Vec<str> = ["continue", "next", "stepIn", "stepOut"]
+    if cmd.action.starts_with("frame-") && s.state.phase == "stopped" && s.resume_request == 0 {
+        let index = std.num.parse_u64(cmd.action[6..cmd.action.len()]) ?? std.u64.MAX
+        dap_select_frame(mut s, mut child, index, updates)?
+    } else if (cmd.action == "evaluate" || cmd.action.starts_with("expand-")) && s.state.phase == "stopped" &&
+        s.resume_request == 0 && cmd.frame_token != 0 && cmd.frame_token == s.state.frame_token {
+        if cmd.action == "evaluate" {
+            s.watch = cmd.expression.clone()
+            dap_evaluate(mut s, mut child)?
+        } else {
+            let key = cmd.action[7..cmd.action.len()].clone()
+            dap_expand(mut s, mut child, key)?
+        }
+        dap_publish(s, updates)
+    } else if cmd.action == "breakpoints" {
+        let file = project_path(cmd.file)
+        if project_allowed(project_path(start.root), file, false) {
+            let _ = dap_issue(mut s, mut child, "setBreakpoints", dap_breakpoint_args(file, cmd.lines))?
+        }
+    } else if cmd.action == "pause" && s.state.phase == "running" && s.pause_query == 0 {
+        s.pause_query = dap_issue(mut s, mut child, "threads", "{}")?
+    } else if resume.contains(cmd.action) && s.state.phase == "stopped" && s.resume_request == 0 && s.thread != 0 {
+        s.resume_request = dap_issue(mut s, mut child, cmd.action, "{\"threadId\":${s.thread}}")?
+    }
+}
+
+priv fn dap_exchange(mut s: DapSession, mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, start: DapCommand, setup: DapSetup,
+    commands: std.sync.Channel<DapCommand>, updates: std.sync.Channel<DapUpdate>)
+    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let deferred: Vec<DapCommand> = []
+    let _ = dap_issue(mut s, mut child, "initialize",
+        "{\"clientID\":\"plasma\",\"clientName\":\"Serum\",\"adapterID\":${std.json.encode(setup.kind)},\"linesStartAt1\":true,\"columnsStartAt1\":true,\"pathFormat\":\"path\",\"supportsRunInTerminalRequest\":false}")?
+    loop {
+        if commands.is_closed() { return }
+        let outstanding = s.pending.len()
+        if commands.try_recv() is .Ok(cmd) && cmd.session == start.session {
+            if cmd.action == "stop" { return }
+            if s.startup && cmd.action == "breakpoints" {
+                if deferred.len() < 128 { deferred.push(cmd.clone()) }
+            } else { dap_control(mut s, mut child, cmd, start, updates)? }
+        }
+        if !s.startup && !deferred.is_empty() {
+            for cmd in deferred { dap_control(mut s, mut child, cmd, start, updates)? }
+            deferred.clear()
+        }
+        if rpc_poll(mut child, mut pending)? is .Some(packet) {
+            let .Some(msg) = dap_message(packet) else { fail std.sys.IoError { kind: .Invalid, path: "Invalid debug adapter message." } }
+            if !dap_dispatch(mut s, mut child, msg, start, setup, updates)? { return }
+        } else {
+            if child.try_wait()?.is_some() {
+                if s.startup && setup.kind == "debugpy" {
+                    fail std.sys.IoError { kind: .UnexpectedEof, path: "The Python debug adapter exited during initialization." }
+                }
+                fail std.sys.IoError { kind: .Invalid, path: "The debug adapter exited before ending the session." }
+            }
+            std.sys.Clock.sleep(std.time.millis(15))
+        }
+        if s.startup {
+            if std.sys.Clock.now() >= s.deadline { fail std.sys.IoError { kind: .TimedOut, path: "The debug adapter did not finish launching within 30 seconds." } }
+        } else if !s.pending.is_empty() {
+            if outstanding == 0 || s.pending.len() < outstanding { s.deadline = std.sys.Clock.now() + 30000000000 }
+            if std.sys.Clock.now() >= s.deadline { fail std.sys.IoError { kind: .TimedOut, path: "The debug adapter did not answer a request within 30 seconds." } }
+        }
+    }
+}
+
+priv fn dap_session(start: DapCommand, commands: std.sync.Channel<DapCommand>, updates: std.sync.Channel<DapUpdate>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let s = DapSession { state: DapUpdate { session: start.session, phase: "starting" }, deadline: std.sys.Clock.now() + 30000000000 }
+    dap_publish(s, updates)
+    let setup = dap_setup(start)?
+    let child = rpc_start(setup.adapter)?
+    let pending = std.bytes.Bytes.new()
+    let result = try dap_exchange(mut s, mut child, mut pending, start, setup, commands, updates)
+    let disconnect = s.seq + 1
+    if (try rpc_send(mut child, dap_request(disconnect, "disconnect", "{\"terminateDebuggee\":true}"))).is_ok() {
+        let until = std.sys.Clock.now() + 2000000000
+        while std.sys.Clock.now() < until {
+            let .Ok(packet) = try rpc_read(mut child, mut pending, until) else { break }
+            if dap_message(packet) is .Some(msg) && msg.kind == "response" && msg.request_seq == disconnect { break }
+        }
+    }
+    std.sys.IoChild.abort(move child)
+    if result is .Err(err) {
+        if setup.kind == "debugpy" && s.startup && (err.kind == .UnexpectedEof || err.kind == .BrokenPipe) {
+            fail std.sys.IoError { kind: err.kind, path: "Python debugger startup failed. Check that debugpy is installed in ${setup.adapter.program}." }
+        }
+        fail err
+    }
+}
+
+priv fn dap_worker(commands: std.sync.Channel<DapCommand>, updates: std.sync.Channel<DapUpdate>)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } {
+    loop {
+        let .Ok(start) = try commands.recv() else { return }
+        if start.action != "start" { continue }
+        let end = DapUpdate { session: start.session, phase: "ended", detail: "Debug session ended." }
+        if (try dap_session(start, commands, updates)) is .Err(err) {
+            end.phase = "error"
+            end.detail = if err.path.is_empty() { "Debug adapter I/O failed (${std.text.show(err.kind)})." } else { err.path.clone() }
+        }
+        let _ = updates.try_send(move end)
+    }
+}

@@ -1,0 +1,155 @@
+namespace pulse
+
+// Rules retain their language constraint after import and profile reload.
+@derive(std.Json)
+pub struct ThemeRule {
+    slot: u64, language: str = "", foreground: str = "", font: str = ""
+    semantic: bool = false
+    context: str = ""
+}
+
+@derive(std.Json)
+pub struct ThemeItem {
+    name: str
+    author: str
+    background: str
+    foreground: str
+    accent: str
+    sidebar: str = ""
+    panel: str = ""
+    extension_slug: str = ""
+    variant_slug: str = ""
+    pack_size: u64 = 0
+    syntax: Vec<str> = []
+    rules: Vec<ThemeRule> = []
+    semantic_styles: Vec<ProviderThemeRule> = []
+    semantic_enabled: bool = true
+    match_background: str = ""
+    match_foreground: str = ""
+}
+
+// Search results contain two preview colors. The detail route adds the editor,
+// activity bar and tab colors for the selected variant.
+@derive(std.Json)
+priv struct FeedVariant {
+    name: str
+    displayName: str
+    editorBackground: Option<str> = .None
+    editorForeground: Option<str> = .None
+    activityBarBadgeBackground: Option<str> = .None
+    activityBarBackground: Option<str> = .None
+    tabsContainerBackground: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct FeedPack {
+    name: str
+    publisherName: str
+    publisherDisplayName: str
+    totalThemes: u64
+    themes: Vec<FeedVariant>
+    theme: Option<FeedVariant> = .None
+}
+
+@derive(std.Json)
+priv struct FeedResults { extensions: Vec<FeedPack> }
+@derive(std.Json)
+priv struct ThemeFeed { results: FeedResults }
+
+priv fn feed_hex_digit(c: u8) -> u64 {
+    if c >= 48 && c <= 57 { return c.to_u64() - 48 }
+    if c >= 65 && c <= 70 { return c.to_u64() - 55 }
+    if c >= 97 && c <= 102 { return c.to_u64() - 87 }
+    16
+}
+
+priv fn feed_color(value: Option<str>, fallback: str) -> str {
+    let .Some(s) = value else { return fallback.clone() }
+    if !s.starts_with("#") || (s.len() != 7 && s.len() != 9) { return fallback.clone() }
+    for i in 1..s.len() { if feed_hex_digit(s.byte(i)) >= 16 { return fallback.clone() } }
+    s[0..7].clone()
+}
+
+priv fn preview_ink(bg: str) -> str {
+    let red = 16 * feed_hex_digit(bg.byte(1)) + feed_hex_digit(bg.byte(2))
+    let green = 16 * feed_hex_digit(bg.byte(3)) + feed_hex_digit(bg.byte(4))
+    let blue = 16 * feed_hex_digit(bg.byte(5)) + feed_hex_digit(bg.byte(6))
+    if red * 299 + green * 587 + blue * 114 >= 145000 { "#202020" } else { "#f4f4f4" }
+}
+
+priv fn feed_item(pack: FeedPack, variant: FeedVariant) -> ThemeItem {
+    let bg = feed_color(variant.editorBackground, "#1e1e1e")
+    let fg = feed_color(variant.editorForeground, preview_ink(bg))
+    ThemeItem {
+        name: variant.displayName.clone(), author: pack.publisherDisplayName.clone(),
+        background: bg.clone(), foreground: fg.clone(), accent: feed_color(variant.activityBarBadgeBackground, fg),
+        sidebar: feed_color(variant.activityBarBackground, ""), panel: feed_color(variant.tabsContainerBackground, ""),
+        extension_slug: "${pack.publisherName}.${pack.name}", variant_slug: variant.name.clone(), pack_size: pack.totalThemes
+    }
+}
+
+priv fn feed_items(raw: str) -> Vec<ThemeItem> {
+    let items: Vec<ThemeItem> = []
+    let .Ok(feed) = try std.json.decode<ThemeFeed>(raw) else { return items }
+    for pack in feed.results.extensions {
+        for variant in pack.themes { items.push(feed_item(pack, variant)) }
+    }
+    items
+}
+
+priv fn theme_page(query: str, page: u64) -> Vec<ThemeItem> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if page == 0 { return [] }
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return [] }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q", "--silent", "--fail", "--max-time", "7", "--get", "--data-urlencode", "q=${query}",
+        "https://vscodethemes.com/?_data=routes%2F_index&page=${page}"]
+    feed_items(catalog_read(move cmd))
+}
+
+priv fn theme_path_segment(value: str) -> str {
+    let out = ""
+    let digits = "0123456789ABCDEF"
+    for i in 0..value.len() {
+        let c = value.byte(i)
+        if c >= 48 && c <= 57 || c >= 65 && c <= 90 || c >= 97 && c <= 122 || c == 45 || c == 46 || c == 95 || c == 126 {
+            out.push(value[i..i+1])
+        } else {
+            let hi = c.to_u64() / 16
+            let lo = c.to_u64() % 16
+            out.push("%")
+            out.push(digits[hi..hi+1])
+            out.push(digits[lo..lo+1])
+        }
+    }
+    out
+}
+
+priv fn theme_pack_raw(item: ThemeItem, page: u64) -> str needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    if page == 0 || item.extension_slug.is_empty() || item.variant_slug.is_empty()
+        || item.variant_slug == "." || item.variant_slug == ".." || item.extension_slug == "." || item.extension_slug == ".." { return "" }
+    let pack = theme_path_segment(item.extension_slug)
+    let variant = theme_path_segment(item.variant_slug)
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return "" }
+    let cmd = std.sys.command(curl)
+    cmd.args = ["-q", "--silent", "--fail", "--max-time", "7",
+        "https://vscodethemes.com/e/${pack}/${variant}?page=${page}&_data=routes%2Fe.%24slug.%24theme"]
+    catalog_read(move cmd)
+}
+
+priv fn theme_pack_page(item: ThemeItem, page: u64) -> Vec<ThemeItem> needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    feed_items(theme_pack_raw(item, page))
+}
+
+priv fn theme_details(item: ThemeItem) -> ThemeItem needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let raw = theme_pack_raw(item, 1)
+    let .Ok(feed) = try std.json.decode<ThemeFeed>(raw) else { return item.clone() }
+    for pack in feed.results.extensions {
+        let .Some(variant) = pack.theme else { continue }
+        if "${pack.publisherName}.${pack.name}" == item.extension_slug && variant.name == item.variant_slug {
+            return feed_item(pack, variant)
+        }
+    }
+    item.clone()
+}

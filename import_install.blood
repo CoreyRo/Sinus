@@ -1,0 +1,36 @@
+namespace pulse
+
+priv fn install_converted(folder: str, pkg: PlasmaPackage) -> str needs { std.sys.Fs, std.sys.Random } {
+    let raw = std.json.encode(pkg)
+    if raw.len() > 65536 { return "Converted plasma.json exceeds 65,536 bytes." }
+    if plasma_manifest(raw).is_none() { return "Converted extension failed Serum validation." }
+
+    let root = project_path(folder)
+    if !project_allowed(root, root, true) || (try std.sys.Fs.list(root)).is_err() {
+        return "Choose an accessible local extensions folder without linked paths."
+    }
+    let packages = plasma_packages(root)
+    let name = std.text.ascii_lower_str(pkg.name)
+    for item in packages {
+        if std.text.ascii_lower_str(item.name) == name {
+            return "An extension with this name is already installed."
+        }
+    }
+    if packages.len() >= 64 { return "Serum already has 64 extensions. Remove one before importing." }
+
+    // Manifest labels are display text. Reserve a fresh directory independent of the source name.
+    let .Ok(bytes) = try std.sys.Random.bytes(12) else { return "Could not choose an extension folder." }
+    let dir = project_path(std.path.join(root, "import-${std.enc.hex_str(bytes)}"))
+    if (try std.sys.Fs.create_dir_mode(dir, 448)).is_err() || !project_allowed(root, dir, true) {
+        return "Could not create a new extension folder."
+    }
+    let path = "$dir/plasma.json"
+    let .Ok(fd) = try std.sys.Fs.open(path, .CreateNew) else { return "Could not create plasma.json." }
+    let written = try std.sys.Fs.write_all(fd, raw)
+    let closed = try std.sys.Fs.close(move fd)
+    if written.is_err() || closed.is_err() {
+        let _ = (try std.sys.Fs.remove(path)).ok()
+        return "Could not save plasma.json."
+    }
+    ""
+}

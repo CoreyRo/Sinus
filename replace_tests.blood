@@ -1,0 +1,40 @@
+namespace pulse
+
+test "replace all respects case, literal characters, edits and CRLF" {
+    let b = source_buffer("file.txt", "a.A.\r\nold\r\n")
+    b.lines[1].value = "a.a."
+    b.dirty = true
+    assert replace_matches(mut b, "a.", "界") == "Replaced 3 matches."
+    assert buffer_text(b) == "界A.\r\n界界\r\n"
+    assert b.dirty && b.original == "a.A.\r\nold\r\n"
+}
+
+test "replace all skips overlaps, permits deletion and restores clean state" {
+    let b = source_buffer("file.txt", "a\n")
+    assert replace_matches(mut b, "a", "aaa") == "Replaced 1 match."
+    assert b.dirty && buffer_text(b) == "aaa\n"
+    assert replace_matches(mut b, "aa", "") == "Replaced 1 match."
+    assert !b.dirty && buffer_text(b) == b.original
+}
+
+test "replace all leaves fields intact for invalid and empty operations" {
+    let b = source_buffer("file.txt", "abc")
+    b.lines[0].select(1, 2)
+    assert replace_matches(mut b, "", "x").starts_with("Enter")
+    assert replace_matches(mut b, "abc", "abc").contains("identical")
+    assert replace_matches(mut b, "ABC", "") == "No matches."
+    assert replace_matches(mut b, "a", "\n").contains("single")
+    assert buffer_text(b) == "abc" && !b.dirty && b.lines[0].selection.caret == 2
+}
+
+test "replace all checks UTF-8 bytes and separators before changing earlier matches" {
+    let b = source_buffer("file.txt", "x\r\nx")
+    let chunk = "界"
+    for i in 0..17 { chunk = "$chunk$chunk" }
+    // Two half-MiB replacements fit only if the CRLF is overlooked.
+    chunk = "$chunk${chunk[0..131070]}ab"
+    assert replace_matches(mut b, "x", chunk).contains("exceed")
+    assert !b.dirty && buffer_text(b) == b.original
+    assert replace_matches(mut b, "x", chunk[0..524287]) == "Replaced 2 matches."
+    assert buffer_text(b).len() == 1048576
+}

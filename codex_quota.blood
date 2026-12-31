@@ -1,0 +1,158 @@
+namespace pulse
+
+priv const CODEX_QUOTA_LIMIT: u64 = 262144
+
+priv fn codex_quota_label(value: str) -> str {
+    if value.len() > 48 { return "" }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if !(b >= 65 && b <= 90 || b >= 97 && b <= 122 || b >= 48 && b <= 57 || b == 32 || b == 45 || b == 95) { return "" }
+    }
+    value.trim()
+}
+
+priv fn codex_quota_bucket(bucket: std.json.Cursor, prefix: str, mut quota: AccountQuota, fallback: Option<std.json.Cursor> = .None) {
+    for key in ["primary", "secondary"] {
+        if quota.windows.len() >= 32 { return }
+        let selected = bucket.opt_field(key) ?? .None
+        if selected.is_none() && fallback is .Some(compat) { selected = compat.opt_field(key) ?? .None }
+        let .Some(window) = selected else { continue }
+        let used = window.u64_or("usedPercent", 101) ?? 101
+        if used > 100 { continue }
+        let mins = window.u64_or("windowDurationMins", 0) ?? 0
+        let period = if mins == 0 { key.clone() }
+            else if mins % 1440 == 0 { "${mins / 1440}d" }
+            else if mins % 60 == 0 { "${mins / 60}h" } else { "${mins}m" }
+        let label = if prefix.is_empty() { period.clone() } else { "$prefix $period" }
+        quota.windows.push(QuotaWindow { label: move label, used, resets: window.u64_or("resetsAt", 0) ?? 0 })
+    }
+}
+
+priv fn codex_quota_credit(bucket: std.json.Cursor) -> str {
+    let .Ok(credits) = try bucket.field("credits") else { return "" }
+    if credits.bool_or("unlimited", false) ?? false { return "Unlimited credits" }
+    let balance = vscode_field(credits, "balance")
+    let decimal = false
+    let digits = false
+    if balance.len() > 0 && balance.len() <= 24 {
+        for i in 0..balance.len() {
+            let b = balance.byte(i)
+            if b >= 48 && b <= 57 { digits = true }
+            else if b == 46 && !decimal { decimal = true } else { digits = false; break }
+        }
+        if digits { return "$balance credits" }
+    }
+    if (try credits.field("hasCredits")) is .Ok(value) && (try value.as_bool()) is .Ok(has) {
+        return if has { "Credits available" } else { "No credits available" }
+    }
+    ""
+}
+
+priv fn codex_quota_details(bucket: std.json.Cursor, mut details: Vec<str>, fallback: Option<std.json.Cursor> = .None) {
+    let plan = codex_quota_label(vscode_field(bucket, "planType"))
+    let credit = codex_quota_credit(bucket)
+    if fallback is .Some(other) {
+        if plan.is_empty() { plan = codex_quota_label(vscode_field(other, "planType")) }
+        if credit.is_empty() { credit = codex_quota_credit(other) }
+    }
+    if !plan.is_empty() { details.push("Plan $plan") }
+    if !credit.is_empty() { details.push(move credit) }
+}
+
+priv fn codex_quota_parse(body: str) -> AccountQuota {
+    let quota = AccountQuota {}
+    let message = std.json.Cursor.new(body)
+    let .Ok(result) = try message.field("result") else {
+        return AccountQuota { note: "Codex could not report account limits. Check CLI sign-in and try again." }
+    }
+    let details: Vec<str> = []
+    let compatibility = result.opt_field("rateLimits") ?? .None
+    let default_id = "codex"
+    if compatibility is .Some(bucket) {
+        let id = codex_quota_label(vscode_field(bucket, "limitId"))
+        if !id.is_empty() { default_id = move id }
+    }
+    let named = result.opt_field("rateLimitsByLimitId") ?? .None
+    let primary: Option<std.json.Cursor> = .None
+    if named is .Some(map) { primary = map.opt_field(default_id) ?? .None }
+    if primary is .Some(bucket) {
+        let label = codex_quota_label(vscode_field(bucket, "limitName"))
+        let prefix = if default_id == "codex" { "" } else if label.is_empty() { default_id.clone() } else { label }
+        codex_quota_bucket(bucket, prefix, mut quota, compatibility)
+        codex_quota_details(bucket, mut details, compatibility)
+    } else if compatibility is .Some(bucket) {
+        codex_quota_bucket(bucket, if default_id == "codex" { "" } else { default_id.clone() }, mut quota)
+        codex_quota_details(bucket, mut details)
+    }
+    if named is .Some(map) && (map.kind() ?? .Null) == .Object {
+        let buckets = map
+        while quota.windows.len() < 32 {
+            let .Ok(next) = try buckets.next_field() else { break }
+            let .Some(field) = next else { break }
+            let id = codex_quota_label(field.key_str() ?? "")
+            if id == default_id { continue }
+            let label = codex_quota_label(vscode_field(field.value, "limitName"))
+            let prefix = if id == "codex" { "" } else if !label.is_empty() { label.clone() } else { id.clone() }
+            codex_quota_bucket(field.value, prefix, mut quota)
+        }
+    }
+    if (try result.field("rateLimitResetCredits")) is .Ok(credits) && (try credits.field("availableCount")) is .Ok(count) && (try count.as_u64()) is .Ok(n) {
+        details.push("Available resets: $n")
+    }
+    if quota.windows.is_empty() { details.push("Codex reported no quota windows.") }
+    quota.note = std.text.join(details, " · ")
+    quota
+}
+
+// Codex uses JSON lines, unlike the Content-Length framing used by LSP.
+priv fn codex_quota_response(mut child: std.sys.IoChild, mut pending: std.bytes.Bytes, mut received: u64, expected: u64, deadline: u64) -> str
+    needs { std.sys.Clock } fails { std.sys.IoError } {
+    let offset: u64 = 0
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline { fail std.sys.IoError { kind: .TimedOut, path: "Codex limits" } }
+        while offset < pending.len() {
+            if pending.byte(offset) != 10 { offset += 1; continue }
+            let .Ok(line) = try pending.to_str_range(0, offset) else { fail rpc_invalid() }
+            pending.consume(offset + 1)
+            offset = 0
+            let msg = std.json.Cursor.new(line)
+            if (try msg.field("method")).is_err() && (msg.u64_or("id", 0) ?? 0) == expected { return line }
+        }
+        let count = child.read_stdout_within(mut pending, deadline - now)?
+        received += count
+        if count == 0 || received > CODEX_QUOTA_LIMIT { fail rpc_invalid() }
+    }
+}
+
+priv fn codex_quota_exchange(mut child: std.sys.IoChild) -> AccountQuota needs { std.sys.Clock } fails { std.sys.IoError } {
+    let pending = std.bytes.Bytes.new()
+    let received: u64 = 0
+    let deadline = std.sys.Clock.now() + 8000000000
+    child.write_all("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"sinus\",\"title\":\"Sinus\",\"version\":\"0.2.0\"}}}\n")?
+    let init = codex_quota_response(mut child, mut pending, mut received, 1, deadline)?
+    let .Ok(result) = try std.json.Cursor.new(init).field("result") else { fail rpc_invalid() }
+    if (result.kind() ?? .Null) != .Object { fail rpc_invalid() }
+    child.write_all("{\"method\":\"initialized\",\"params\":{}}\n{\"method\":\"account/rateLimits/read\",\"id\":2}\n")?
+    codex_quota_parse(codex_quota_response(mut child, mut pending, mut received, 2, deadline)?)
+}
+
+priv fn codex_quota() -> AccountQuota needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let checked = pulse_seconds()
+    let .Some(program) = std.sys.which(pulse_program("codex"), .BinaryOnly) else {
+        return AccountQuota { note: "Codex CLI was not found.", checked }
+    }
+    let .Ok(temp) = try std.r#test.TempDir.with_prefix("sinus-codex-limits") else {
+        return AccountQuota { note: "Could not prepare a temporary folder for Codex.", checked }
+    }
+    defer temp.close_quiet()
+    let cmd = std.sys.command(program)
+    cmd.cwd = temp.path()
+    cmd.args = ["app-server", "--listen", "stdio://"]
+    cmd.timeout_ns = 8000000000
+    let .Ok(child) = try rpc_start(cmd) else { return AccountQuota { note: "Could not start Codex CLI.", checked } }
+    defer child.abort()
+    let quota = codex_quota_exchange(mut child) ?? AccountQuota { note: "Codex account limits are unavailable. Try refreshing again." }
+    quota.checked = checked
+    quota
+}

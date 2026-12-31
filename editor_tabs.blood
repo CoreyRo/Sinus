@@ -1,0 +1,124 @@
+namespace pulse
+
+priv struct EditorTabPicker {
+    open: bool = false
+    query: str = ""
+    selected: u64 = 0
+    scope: ui.Id = ui.Id.none()
+}
+
+priv enum EditorTabAction { Open(ui.Id), Filter(str), Move(bool, u64), Choose(str), Cancel }
+
+priv fn editor_tab_path(ed: Studio, tab: Buffer) -> str {
+    let path = project_path(tab.path)
+    let relative = context_relative(project_path(ed.root), path)
+    if relative.is_empty() { path } else { relative }
+}
+
+priv fn editor_tab_matches(ed: Studio) -> Vec<u64> {
+    let matches: Vec<u64> = []
+    let query = std.text.ascii_lower_str(ed.tab_picker.query.trim().replace("\\", "/"))
+    for i in 0..ed.tabs.len() {
+        if query.is_empty() || std.text.ascii_lower_str(editor_tab_path(ed, ed.tabs[i])).contains(query) {
+            matches.push(i)
+        }
+    }
+    matches
+}
+
+priv fn editor_tab_label(path: str, dirty: bool, active: bool, width: f32) -> str {
+    let prefix = if dirty { "● " } else { "" }
+    let suffix = if active { "  ·  Active" } else { "" }
+    let name = serum_label(path, width - (prefix.len() + suffix.len()).to_f32() * 8.0 - 22.0)
+    "$prefix$name$suffix"
+}
+
+priv fn editor_tab_action(mut ed: Studio, move action: EditorTabAction, mut cmds: ui.Cmds<Event>) {
+    if action is .Open(scope) {
+        if ed.tabs.is_empty() { return }
+        if ed.discard || ed.replace_confirm { ed.status = "" }
+        ed.discard = false
+        ed.replace_confirm = false
+        ed.tab_picker = EditorTabPicker { open: true, selected: ed.active, scope }
+        cmds.focus(scope.child("tab-picker").child("query"))
+        return
+    }
+    if !ed.tab_picker.open { return }
+    let scope = ed.tab_picker.scope
+    match move action {
+        .Filter(q) => { ed.tab_picker.query = move q; ed.tab_picker.selected = 0; return }
+        .Move(back, count) => {
+            let matches = editor_tab_matches(ed)
+            if matches.is_empty() { return }
+            let current = std.num.min(ed.tab_picker.selected, matches.len() - 1)
+            ed.tab_picker.selected = if back { current - std.num.min(current, count) }
+                else { current + std.num.min(count, matches.len() - 1 - current) }
+            cmds.focus(scope.child("tab-picker").child("query"))
+            return
+        }
+        .Choose(path) => {
+            for i in editor_tab_matches(ed) {
+                if ed.tabs[i].path == path { select_editor_tab(mut ed, i); break }
+            } else { return }
+        }
+        .Cancel => ()
+        .Open(_) => return
+    }
+    ed.tab_picker = EditorTabPicker {}
+    if ed.active >= ed.tabs.len() || ed.preview || ed.changes { return }
+    let area = scope
+    if split_peer_index(ed).is_some() { area = scope.child("split").child(split_pane_key(ed.split_right)) }
+    let b = ed.tabs[ed.active]
+    let (first, end) = code_range(b)
+    let line = if b.caret >= first && b.caret < end { b.caret } else { first }
+    if line > first {
+        ed.tabs[ed.active].anchor = line
+        ed.tabs[ed.active].located = true
+    }
+    cmds.focus(source_field_id(area.child("source-area"), ed.tabs[ed.active], line))
+}
+
+priv fn editor_tab_picker(pa: Palette, ed: Studio, width: f32, mut v: ui.View<Event>) {
+    let matches = editor_tab_matches(ed)
+    v.col("tab-picker", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+        v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+            caption(pa, mut v, "title", "Open tabs", 18.0, pa.title)
+            button(pa, mut v, "back", "Back", pa.surface, pa.text, .Edit(.PickTab(.Cancel)))
+        }
+        let style = button_style(pa, mut v, pa.control, pa.text)
+        v.field("query", "Search by filename or path", ed.tab_picker.query, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } },
+            { move value => Event.Edit(.PickTab(.Filter(move value))) })
+        v.on_key(.Escape, ui.Mods {}, .Edit(.PickTab(.Cancel)))
+        if matches.is_empty() {
+            caption(pa, mut v, "empty", "No matching open tabs", 14.0, pa.muted)
+        } else {
+            let selected = std.num.min(ed.tab_picker.selected, matches.len() - 1)
+            let first = selected / 6 * 6
+            let end = std.num.min(first + 6, matches.len())
+            v.on_key(.Enter, ui.Mods {}, .Edit(.PickTab(.Choose(ed.tabs[matches[selected]].path.clone()))))
+            v.on_key(.Up, ui.Mods {}, .Edit(.PickTab(.Move(true, 1))))
+            v.on_key(.Down, ui.Mods {}, .Edit(.PickTab(.Move(false, 1))))
+            v.on_key(.PageUp, ui.Mods {}, .Edit(.PickTab(.Move(true, 6))))
+            v.on_key(.PageDown, ui.Mods {}, .Edit(.PickTab(.Move(false, 6))))
+            v.row("pages", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                if first > 0 { action_icon(pa, mut v, "previous", "\u{e76b}", "Previous results", false, .Edit(.PickTab(.Move(true, 6)))) }
+                caption(pa, mut v, "range", "${first + 1}–$end of ${matches.len()}", 13.0, pa.muted)
+                if end < matches.len() { action_icon(pa, mut v, "next", "\u{e76c}", "Next results", false, .Edit(.PickTab(.Move(false, 6)))) }
+            }
+            v.scroll("results", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+                for pos in first..end {
+                    let i = matches[pos]
+                    let tab = ed.tabs[i]
+                    let path = editor_tab_path(ed, tab)
+                    let label = editor_tab_label(path, tab.dirty, i == ed.active, width)
+                    button(pa, mut v, "file-$i", label, if pos == selected { pa.selected } else { pa.surface }, pa.title, .Edit(.PickTab(.Choose(tab.path.clone()))))
+                    let full = if tab.dirty { "$path · Unsaved changes" } else { path.clone() }
+                    if i == ed.active { full.push(" · Active") }
+                    v.describe_label(full)
+                    v.describe_click_label("Open tab")
+                    hover_help(mut v, full, false)
+                }
+            }
+        }
+    }
+}
