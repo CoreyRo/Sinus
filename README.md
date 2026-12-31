@@ -14,7 +14,7 @@
   <a href="#build-on-windows"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-22252c?style=flat-square"></a>
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
   <a href="LICENSE"><img alt="AGPL-3.0-only license" src="https://img.shields.io/badge/License-AGPL--3.0--only-22252c?style=flat-square"></a>
-  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.17.0 · complete local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.17.0-complete-238636?style=flat-square"></a>
+  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.17.0 · 92/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.17.0-92%2F100%20(A)-238636?style=flat-square"></a>
   <a href="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml"><img alt="Blood scan on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml/badge.svg?branch=main"></a>
 </p>
 
@@ -326,7 +326,7 @@ Use one Sinus instance per profile. Trusted language servers, build commands and
 
 ## Build and verify
 
-GitHub Actions builds and tests Sinus on GitHub-hosted [Windows](.github/workflows/build.yml) and [Ubuntu](.github/workflows/linux.yml) runners for pull requests and pushes to `main`.
+GitHub Actions builds and tests Sinus on GitHub-hosted [Windows](.github/workflows/build.yml) and [Ubuntu](.github/workflows/linux.yml) runners for pushes to `main` and pull requests targeting `main`.
 
 [main.blood](main.blood) starts Sinus. The [feature folders](src/) share the `pulse` namespace and keep each implementation beside its `*_tests.blood` files. Add new application code under `src/<feature>/` so the native host includes it on both platforms. The [Serum core](docs/serum-core.md) remains a separate package.
 

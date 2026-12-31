@@ -1,18 +1,18 @@
 # Sinus source scan
 
-[Blood Scanner 0.17.0](https://github.com/hashgraph-online/blood-scanner/releases/tag/v0.17.0) gave [this Sinus revision](https://github.com/CoreyRo/Sinus/commit/73a66fad3fcf63c947a136f3f4ec4f9421a6521d) **86/100 (B)** with a **clear** gate. This local scan used the default profile and ruleset 2.7.0. The README badge records this scan. A hosted catalog scan may use different rules or release history.
+[Blood Scanner 0.17.0](https://github.com/hashgraph-online/blood-scanner/releases/tag/v0.17.0) gave [Sinus commit 3564e111](https://github.com/CoreyRo/Sinus/commit/3564e1111bfce27cfb377eb687abbab1e5811608) **92/100 (A)** with a **clear** gate and medium confidence. The README grade records this local scan. The adjacent [GitHub Actions badge](https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml) tracks the scan on `main`.
 
-The scanner completed all required checks. It inspected 566 of 586 files (96%) and skipped 14 binary files, five non-text files and one large image. None of those skips affected required coverage.
+The scanner completed all required checks. It inspected 570 of 590 files (96%) and skipped 14 binary files, five non-text files and one large file. The scan used the default profile and ruleset 2.7.0. Its tree digest was `sha256:0d884c3fa9dfa86de4e8ef403763206324a213914ae1daf9b7529acddf68d7a4`.
 
 | Severity | Findings |
 | --- | ---: |
 | Critical | 0 |
 | High | 0 |
-| Medium | 48 |
-| Low | 8 |
+| Medium | 42 |
+| Low | 5 |
 | Informational | 0 |
 
-The findings cover process execution, native calls and dependencies, and cryptography use. Eight low-severity findings came from tests. The scanner rated confidence as medium because native code can operate outside Blood’s permission checks. Review the [security guidance](../SECURITY.md) before using Sinus with a project or a provider.
+The scanner flagged 36 places that start processes, three dependencies with native permissions and three uses of cryptography. All five low-severity findings came from tests. Native code can operate outside Blood’s permission checks. Review the [security guidance](../SECURITY.md) before using Sinus with a project or a provider.
 
 ## Repeat the scan
 
@@ -22,7 +22,7 @@ On Linux x86-64, run these commands from the Sinus repository with GitHub CLI in
 set -euo pipefail
 work=$(mktemp -d)
 mkdir "$work/source"
-git archive 73a66fad3fcf63c947a136f3f4ec4f9421a6521d | tar -x -C "$work/source"
+git archive 3564e1111bfce27cfb377eb687abbab1e5811608 | tar -x -C "$work/source"
 cd "$work"
 gh release download v0.17.0 --repo hashgraph-online/blood-scanner \
   --pattern blood-scanner-linux-x86_64 --output blood-scanner

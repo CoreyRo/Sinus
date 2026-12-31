@@ -1,6 +1,8 @@
 # Sinus build prerequisites
 
-GitHub hosts all three workflows. On pull requests and pushes to `main`, the [Windows build](../.github/workflows/build.yml) runs on `windows-2022`. The [Linux build](../.github/workflows/linux.yml) and [Blood scan](../.github/workflows/blood-scan.yml) run on `ubuntu-24.04`. Use the steps below to reproduce the builds locally.
+GitHub hosts all three workflows. The [build workflow](../.github/workflows/build.yml) runs on pushes to `main` and pull requests targeting `main`. It uses `windows-2022` for Windows and calls the [Linux workflow](../.github/workflows/linux.yml) on `ubuntu-24.04`. The [Blood scan](../.github/workflows/blood-scan.yml) runs on `ubuntu-24.04` for every pull request and push to `main`.
+
+To prepare a draft release, a maintainer runs the build workflow manually on `main` with `draft_release` enabled. Both platform builds must pass before the release jobs run. Use the steps below to reproduce the builds locally.
 
 ## Windows provisioning
 
