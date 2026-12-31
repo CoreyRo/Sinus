@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { treeHash, stageApplication } = require('../vendor/blood-host/build.cjs');
+const { treeHash, stageApplication, compilerArgs } = require('../vendor/blood-host/build.cjs');
 const pins = require('../vendor/blood-host/sources.json');
 
 test('native host series contains every shipped patch with its reviewed bytes', () => {
@@ -44,4 +44,10 @@ test('host stages nested application sources and tests without importing other p
   for (const name of ['src/chat/readme.md', 'vendor', 'dist']) assert.ok(!fs.existsSync(path.join(checkout, name)));
   fs.writeFileSync(path.join(root, 'src/chat/package.blood'), '');
   assert.throws(() => stageApplication(root, checkout), /Nested package/);
+});
+
+test('Blood 0.0.28 lint uses frozen resolution while check, test and build remain offline', () => {
+  assert.deepEqual(compilerArgs('lint'), ['lint', '--frozen']);
+  assert.deepEqual(compilerArgs('lint', ['--dead']), ['lint', '--frozen', '--dead']);
+  for (const verb of ['check', 'test', 'build']) assert.deepEqual(compilerArgs(verb), [verb, '--offline']);
 });

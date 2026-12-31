@@ -115,6 +115,11 @@ function prepare(base) {
   return options;
 }
 
+// Blood 0.0.28 lint accepts the global lockfile flag but has no --offline option.
+function compilerArgs(verb, args = []) {
+  return [verb, verb === 'lint' ? '--frozen' : '--offline', ...args];
+}
+
 function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!['prepare', 'finish', 'verify', 'build', 'test', 'check', 'lint'].includes(action)) throw Error('Use prepare DIRECTORY, verify, build, test, check or lint');
@@ -135,7 +140,7 @@ function main() {
       if (args.length !== 1 || !path.isAbsolute(args[0])) throw Error('Pass the absolute Aorta executable');
       execFileSync(args[0], ['finish'], options);
     } else if (action === 'verify') {
-      for (const verb of ['check', 'lint', 'test']) execFileSync(blood, [verb, '--offline'], options);
+      for (const verb of ['check', 'lint', 'test']) execFileSync(blood, compilerArgs(verb), options);
     } else {
       let output;
       if (action === 'build') {
@@ -144,7 +149,7 @@ function main() {
         output = path.resolve(index < 0 ? (process.platform === 'win32' ? 'Sinus.exe' : 'sinus') : args[index + 1]);
         if (index < 0) args.push('-o', output); else args[index + 1] = output;
       }
-      execFileSync(blood, [action, '--offline', ...args], options);
+      execFileSync(blood, compilerArgs(action, args), options);
       if (action === 'build' && process.platform === 'linux') {
         const helper = path.join(__dirname, 'atspi/build.sh');
         execFileSync('bash', [helper, path.join(options.cwd, 'vendor/ui'), path.join(path.dirname(output), 'lib')], options);
@@ -158,4 +163,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (err) { console.error(err.message); process.exitCode = 1; }
 }
-module.exports = { treeHash, stageApplication };
+module.exports = { treeHash, stageApplication, compilerArgs };
