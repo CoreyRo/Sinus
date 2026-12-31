@@ -16,7 +16,7 @@ test "Aorta PTY recognizes only prompts at the live cursor" {
 }
 
 test "Aorta PTY exits installed chat from an isolated Blood package" {
-    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
         if (std.sys.Env.var_non_empty("PULSE_AORTA_PTY") ?? "") != "1" { return }
         let temp = std.r#test.TempDir.with_prefix("pulse-aorta-pty")?
         defer std.r#test.TempDir.close_quiet(move temp)

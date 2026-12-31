@@ -58,7 +58,7 @@ priv fn side_shell_stop(move job: SideShellJob) needs { std.tasks.Tasks } {
 }
 
 priv fn side_shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>)
-    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, pty.PtySys, std.os.Libc } {
+    needs { std.tasks.Tasks, std.sys.Fs, std.sys.Env, pty.PtySys } {
     let ready = std.sync.Channel.unbounded<std.sync.Sink<ShellRequest>>()
     defer std.sync.Channel.close_drain(move ready, |move input: std.sync.Sink<ShellRequest>| { std.sync.Sink.release(move input) })
     scope {

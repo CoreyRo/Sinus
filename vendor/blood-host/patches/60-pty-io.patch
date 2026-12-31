@@ -1,0 +1,359 @@
+diff --git a/package.blood b/package.blood
+index 4890a89..658ef25 100644
+--- a/package.blood
++++ b/package.blood
+@@ -2,7 +2,7 @@
+ /// On macOS and Linux, `pty.c` handles async-signal-safe PTY allocation, `fork`/`exec`,
+ /// `TIOCSWINSZ`, session signaling, non-blocking waits, and bounded session reaping while
+ /// `pty.blood` owns the linear `Pty` handle, typed options/status/signal API, validation, and
+-/// blocking/timed I/O over `std.os.Libc`. On Windows, `win_conpty.blood` drives ConPTY
++/// blocking/timed I/O through private PtySys operations. On Windows, `win_conpty.blood` drives ConPTY
+ /// (`CreatePseudoConsole` / `ResizePseudoConsole` / `ClosePseudoConsole`) and Job Objects directly
+ /// through `kernel32` in pure Blood (no C source compiled). Wasm fails with `ENOSYS`.
+ Package {
+diff --git a/pty.blood b/pty.blood
+index 942dd77..ecab85d 100644
+--- a/pty.blood
++++ b/pty.blood
+@@ -2,7 +2,7 @@
+ ///
+ /// `Pty` is structurally linear via its private `PtyGuard`, so every spawned handle must be
+ /// consumed by `Pty.close(move p)` or `Pty.kill_and_close(move p)` while still allowing in-place
+-/// `eof` and cached `ExitStatus` updates. Linux and macOS use `pty.c` plus `std.os.Libc`; Windows
++/// `eof` and cached `ExitStatus` updates. Linux and macOS use private PTY operations in pty.c; Windows
+ /// uses the pure-Blood ConPTY backend in `win_conpty.blood` over `kernel32`; Wasm fails cleanly
+ /// with `std.os.ENOSYS`.
+ namespace pty
+@@ -179,7 +179,7 @@ pub fn SpawnOptions.new(size: WinSize) -> SpawnOptions {
+ }
+ 
+ /// Foreign operations backing `Pty`: `pty.c` on Linux/macOS and `kernel32.dll` ConPTY on Windows.
+-/// Wire `PtySys` (alongside `std.os.Libc` for I/O and closing) at the program root or test.
++/// Wire `PtySys` at the program root or test.
+ /// Marked `shareable` so `Pty.close`, `Pty.kill_and_close`, I/O, control, and `EnvPolicy.Clear`
+ /// spawns can run on `PoolTasks` worker threads: `pty.c` holds no mutable globals, uses
+ /// `ptsname_r`, private `DIR *` / `pgrp_set` storage, strictly async-signal-safe calls between
+@@ -201,6 +201,12 @@ pub shareable extern service PtySys {
+         mut out_pid: i32,
+     ) -> i32 = "blood_pty_spawn";
+     @target(os: "linux", os: "macos")
++    priv fn read_master(fd: i32, mut buf: [u8], timeout_ns: u64, timed: i32, mut count: u64) -> i32 = "blood_pty_read";
++    @target(os: "linux", os: "macos")
++    priv fn write_master(fd: i32, buf: [u8], mut count: u64) -> i32 = "blood_pty_write";
++    @target(os: "linux", os: "macos")
++    priv fn close_master(fd: i32) = "blood_pty_close";
++    @target(os: "linux", os: "macos")
+     priv fn resize(fd: i32, size_cells: u32, size_pixels: u32) -> i32 = "blood_pty_resize";
+     @target(os: "linux", os: "macos")
+     priv fn line_mode(fd: i32) -> i32 = "blood_pty_line_mode";
+@@ -619,32 +625,23 @@ pub fn Pty.spawn(
+     }
+ }
+ 
+-priv fn posix_read_some(raw_fd: i32, program: str, mut into: std.bytes.Bytes, mut eof: bool) -> u64 needs { std.os.Libc } fails { std.sys.IoError } {
+-    if raw_fd < 0i32 {
+-        eof = true
+-        return 0u64
++priv fn posix_read(fd: i32, program: str, mut into: std.bytes.Bytes, timeout_ns: u64, timed: bool) -> u64 needs { PtySys } fails { std.sys.IoError } {
++    if std.os.target() is .Windows | .Wasm { fail std.sys.io_of(std.os.ENOSYS, program) }
++    if fd < 0i32 { return 0u64 }
++    let start = into.len()
++    let end = start + std.sys.READ_SPARE
++    into.resize(end, 0u8)
++    let n = 0u64
++    let err = {
++        let tail = into.slice_mut(start, end)
++        PtySys.read_master(fd, mut tail, timeout_ns, if timed { 1i32 } else { 0i32 }, mut n)
+     }
+-    let fd: std.os.Fd = std.os.from_raw(raw_fd)
+-    defer { let _ = std.os.into_raw(move fd) }
+-    let got: std.Result<u64, i32> = try {
+-        .Ok(into.read_from_fd(fd, std.sys.READ_SPARE)?)
+-    } catch {
+-        std.os.Errno { code } => .Err(code),
+-    }
+-    match got {
+-        .Ok(n) => {
+-            if n == 0u64 { eof = true }
+-            n
+-        },
+-        .Err(code) => {
+-            if code == std.os.EIO {
+-                eof = true
+-                0u64
+-            } else {
+-                fail std.sys.io_of(code, program)
+-            }
+-        },
++    if err != 0i32 {
++        into.truncate(start)
++        fail std.sys.io_of(err, program)
+     }
++    into.truncate(start + n)
++    n
+ }
+ 
+ /// Appends one read from the PTY into `into`, retrying `EINTR` and returning the byte count.
+@@ -652,7 +649,7 @@ priv fn posix_read_some(raw_fd: i32, program: str, mut into: std.bytes.Bytes, mu
+ /// `ERROR_PIPE_NOT_CONNECTED`, or on Windows after the child exits and a brief post-exit drain
+ /// flush finds no remaining bytes) and marks `Pty.is_eof` true. On Windows, buffered output
+ /// drained during earlier `write_all` calls is served first.
+-pub fn Pty.read_some(mut p: Pty, mut into: std.bytes.Bytes) -> u64 needs { PtySys, std.os.Libc } fails { std.sys.IoError } {
++pub fn Pty.read_some(mut p: Pty, mut into: std.bytes.Bytes) -> u64 needs { PtySys } fails { std.sys.IoError } {
+     if p.eof { return 0u64 }
+     let eof_flag: bool = false
+     let n: u64 = match p.backend {
+@@ -660,7 +657,7 @@ pub fn Pty.read_some(mut p: Pty, mut into: std.bytes.Bytes) -> u64 needs { PtySy
+             if std.os.target() is .Windows | .Wasm {
+                 fail std.sys.io_of(std.os.ENOSYS, p.program)
+             }
+-            posix_read_some(fd, p.program, mut into, mut eof_flag)?
++            posix_read(fd, p.program, mut into, 0u64, false)?
+         },
+         .Windows { state } => {
+             if !(std.os.target() is .Windows) {
+@@ -669,7 +666,7 @@ pub fn Pty.read_some(mut p: Pty, mut into: std.bytes.Bytes) -> u64 needs { PtySy
+             win_read_some(state, p.program, mut p.pending_out, mut p.pending_off, mut p.exit_drain, mut into, mut eof_flag)?
+         },
+     }
+-    if eof_flag { p.eof = true }
++    if eof_flag || n == 0u64 { p.eof = true }
+     n
+ }
+ 
+@@ -678,7 +675,7 @@ pub fn Pty.read_some(mut p: Pty, mut into: std.bytes.Bytes) -> u64 needs { PtySy
+ /// returns `0` on EOF and marks `Pty.is_eof` true. On Windows, buffered output drained during
+ /// earlier `write_all` calls is served first, and the post-exit drain deadline persists across
+ /// repeated short or zero-timeout calls (returning `0` once elapsed before raising `TimedOut`).
+-pub fn Pty.read_within(mut p: Pty, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 needs { PtySys, std.os.Libc } fails { std.sys.IoError } {
++pub fn Pty.read_within(mut p: Pty, mut into: std.bytes.Bytes, timeout: std.time.Duration) -> u64 needs { PtySys } fails { std.sys.IoError } {
+     if p.eof { return 0u64 }
+     let timeout_ns: u64 = duration_to_ns(timeout)
+     match p.backend {
+@@ -690,7 +687,7 @@ pub fn Pty.read_within(mut p: Pty, mut into: std.bytes.Bytes, timeout: std.time.
+                 p.eof = true
+                 return 0u64
+             }
+-            let n: u64 = std.sys.read_fd_within(fd, p.program, mut into, timeout_ns, true)?
++            let n: u64 = posix_read(fd, p.program, mut into, timeout_ns, true)?
+             if n == 0u64 { p.eof = true }
+             n
+         },
+@@ -706,7 +703,7 @@ pub fn Pty.read_within(mut p: Pty, mut into: std.bytes.Bytes, timeout: std.time.
+     }
+ }
+ 
+-priv fn posix_write_some(raw_fd: i32, program: str, bytes: [u8]) -> u64 needs { std.os.Libc } fails { std.sys.IoError } {
++priv fn posix_write_some(raw_fd: i32, program: str, bytes: [u8]) -> u64 needs { PtySys } fails { std.sys.IoError } {
+     if std.os.target() is .Windows | .Wasm {
+         fail std.sys.io_of(std.os.ENOSYS, program)
+     }
+@@ -717,22 +714,10 @@ priv fn posix_write_some(raw_fd: i32, program: str, bytes: [u8]) -> u64 needs {
+         return 0u64
+     }
+     let chunk: [u8] = bytes[0u64..std.os.io_end(0u64, bytes.len())]
+-    loop {
+-        let res: std.Result<u64, i32> = try {
+-            let rc: i64 = std.os.Libc.write(raw_fd, chunk)?
+-            if rc <= 0i64 { .Err(std.os.EPIPE) } else { .Ok(rc.to_u64()) }
+-        } catch {
+-            std.os.Errno { code } => .Err(code),
+-        }
+-        match res {
+-            .Ok(step) => break step,
+-            .Err(code) => if code == std.os.EINTR {
+-                continue
+-            } else {
+-                fail std.sys.io_of(code, program)
+-            },
+-        }
+-    }
++    let n = 0u64
++    let err = PtySys.write_master(raw_fd, chunk, mut n)
++    if err != 0i32 { fail std.sys.io_of(err, program) }
++    n
+ }
+ 
+ /// Performs one write attempt of `bytes` to the PTY input, returning the exact byte count accepted
+@@ -744,7 +729,7 @@ priv fn posix_write_some(raw_fd: i32, program: str, bytes: [u8]) -> u64 needs {
+ /// if the pipe cannot accept the chunk within one poll slice — returning any bytes transferred
+ /// before cancellation instead of discarding progress, or failing `IoKind.WouldBlock` (or
+ /// `IoKind.BrokenPipe` if the child exited) when zero bytes were accepted.
+-pub fn Pty.write_some(mut p: Pty, bytes: [u8]) -> u64 needs { PtySys, std.os.Libc } fails { std.sys.IoError } {
++pub fn Pty.write_some(mut p: Pty, bytes: [u8]) -> u64 needs { PtySys } fails { std.sys.IoError } {
+     match p.backend {
+         .Posix { fd, .. } => {
+             if std.os.target() is .Windows | .Wasm {
+@@ -770,7 +755,7 @@ pub fn Pty.write_some(mut p: Pty, bytes: [u8]) -> u64 needs { PtySys, std.os.Lib
+ /// pending, the pending write is cancelled and drained via `CancelIoEx` + `GetOverlappedResult`
+ /// and the call fails with `IoKind.WouldBlock` (or `IoKind.BrokenPipe` if the child exits while
+ /// pending), preventing bidirectional deadlock without unbounded buffering.
+-pub fn Pty.write_all(mut p: Pty, bytes: [u8]) needs { PtySys, std.os.Libc } fails { std.sys.IoError } {
++pub fn Pty.write_all(mut p: Pty, bytes: [u8]) needs { PtySys } fails { std.sys.IoError } {
+     match p.backend {
+         .Posix { fd, .. } => {
+             if std.os.target() is .Windows | .Wasm {
+@@ -779,14 +764,9 @@ pub fn Pty.write_all(mut p: Pty, bytes: [u8]) needs { PtySys, std.os.Libc } fail
+             if fd < 0i32 {
+                 fail std.sys.io_of(std.os.EBADF, p.program)
+             }
+-            let err: i32 = try {
+-                std.os.write_raw_all(fd, bytes)?
+-                0i32
+-            } catch {
+-                std.os.Errno { code } => code,
+-            }
+-            if err != 0i32 {
+-                fail std.sys.io_of(err, p.program)
++            let offset = 0u64
++            while offset < bytes.len() {
++                offset += posix_write_some(fd, p.program, bytes[offset..bytes.len()])?
+             }
+         },
+         .Windows { state } => {
+@@ -981,7 +961,7 @@ priv fn posix_reap(child_pid: i32, mode: CloseMode) -> ExitStatus needs { PtySys
+     if err == 0i32 { decode_status_parts(kind, val) } else { .Unknown }
+ }
+ 
+-priv fn close_and_reap(move p: Pty, mode: CloseMode) -> ExitStatus needs { PtySys, std.os.Libc } {
++priv fn close_and_reap(move p: Pty, mode: CloseMode) -> ExitStatus needs { PtySys } {
+     match p {
+         Pty { guard, backend, reaped, .. } => {
+             PtyGuard.close(move guard)
+@@ -991,7 +971,7 @@ priv fn close_and_reap(move p: Pty, mode: CloseMode) -> ExitStatus needs { PtySy
+                         reaped ?? .Unknown
+                     } else if reaped is .Some(status) {
+                         if fd >= 0i32 {
+-                            std.os.close_quiet(move std.os.from_raw(fd))
++                            PtySys.close_master(fd)
+                         }
+                         status
+                     } else {
+@@ -1006,7 +986,7 @@ priv fn close_and_reap(move p: Pty, mode: CloseMode) -> ExitStatus needs { PtySy
+                                     let val: u32 = 0u32
+                                     let _ = PtySys.signal(child_pid, signal_tag(.Kill), mut exited, mut kind, mut val)
+                                     if fd >= 0i32 {
+-                                        std.os.close_quiet(move std.os.from_raw(fd))
++                                        PtySys.close_master(fd)
+                                     }
+                                     if exited != 0i32 {
+                                         decode_status_parts(kind, val)
+@@ -1015,14 +995,14 @@ priv fn close_and_reap(move p: Pty, mode: CloseMode) -> ExitStatus needs { PtySy
+                                     }
+                                 } else {
+                                     if fd >= 0i32 {
+-                                        std.os.close_quiet(move std.os.from_raw(fd))
++                                        PtySys.close_master(fd)
+                                     }
+                                     .Unknown
+                                 }
+                             },
+                             .Graceful => {
+                                 if fd >= 0i32 {
+-                                    std.os.close_quiet(move std.os.from_raw(fd))
++                                    PtySys.close_master(fd)
+                                 }
+                                 posix_reap(child_pid, .Graceful)
+                             },
+@@ -1061,7 +1041,7 @@ priv fn close_and_reap(move p: Pty, mode: CloseMode) -> ExitStatus needs { PtySy
+ /// exiting an enclosing task `scope` on the UI thread, since those wait for completion and
+ /// `PoolTasks` may also run the work inline). Single-window callers already exiting `main` may wait
+ /// inline after closing their window to run the bounded teardown and reap the child when possible.
+-pub fn Pty.close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc } {
++pub fn Pty.close(move p: Pty) -> ExitStatus needs { PtySys } {
+     close_and_reap(move p, .Graceful)
+ }
+ 
+@@ -1083,6 +1063,6 @@ pub fn Pty.close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc } {
+ /// exiting an enclosing task `scope` on the UI thread, since those wait for completion and
+ /// `PoolTasks` may also run the work inline). Single-window callers already exiting `main` may wait
+ /// inline after closing their window to run the bounded teardown and reap the child when possible.
+-pub fn Pty.kill_and_close(move p: Pty) -> ExitStatus needs { PtySys, std.os.Libc } {
++pub fn Pty.kill_and_close(move p: Pty) -> ExitStatus needs { PtySys } {
+     close_and_reap(move p, .Force)
+ }
+diff --git a/pty.c b/pty.c
+index 5f8b0af..9a355e9 100644
+--- a/pty.c
++++ b/pty.c
+@@ -11,6 +11,7 @@
+ 
+ #include <errno.h>
+ #include <fcntl.h>
++#include <poll.h>
+ #include <signal.h>
+ #include <stddef.h>
+ #include <stdint.h>
+@@ -859,6 +860,72 @@ fail:
+     return err > 0 ? (int32_t)err : EIO;
+ }
+ 
++/* Only private PtySys methods can reach these operations. The linear Pty owns
++ * the master and the Blood side supplies bounded slices, never a user path. */
++static int pty_monotonic_ns(uint64_t *result) {
++    struct timespec now;
++    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) return errno;
++    *result = (uint64_t)now.tv_sec * 1000000000ULL + (uint64_t)now.tv_nsec;
++    return 0;
++}
++
++int32_t blood_pty_read(int32_t fd, uint8_t *buf, uint64_t len,
++                       uint64_t timeout_ns, int32_t timed, uint64_t *count) {
++    *count = 0;
++    if (fd < 0) return EBADF;
++    if (!len) return 0;
++    uint64_t start = 0, remaining = timeout_ns;
++    if (timed) {
++        int err = pty_monotonic_ns(&start);
++        if (err) return err;
++    }
++    for (;;) {
++        if (timed) {
++            /* Poll once even for a zero timeout. Saturate long waits and
++             * recompute the remaining budget after signals or partial waits. */
++            uint64_t ms = remaining / 1000000ULL + (remaining % 1000000ULL != 0);
++            struct pollfd pfd = { .fd = fd, .events = POLLIN };
++            int ready = poll(&pfd, 1, ms > INT32_MAX ? INT32_MAX : (int)ms);
++            if (ready < 0 && errno != EINTR) return errno;
++            if (ready <= 0) goto retry;
++            if (pfd.revents & POLLNVAL) return EBADF;
++        }
++        ssize_t n = read(fd, buf, (size_t)len);
++        if (n >= 0) {
++            *count = (uint64_t)n;
++            return 0;
++        }
++        if (errno == EIO) return 0; /* Linux PTY hangup */
++        if (errno != EINTR && !(timed && (errno == EAGAIN || errno == EWOULDBLOCK))) return errno;
++    retry:
++        if (timed) {
++            uint64_t now;
++            int err = pty_monotonic_ns(&now);
++            if (err) return err;
++            uint64_t elapsed = now - start;
++            if (elapsed >= timeout_ns) return ETIMEDOUT;
++            remaining = timeout_ns - elapsed;
++        }
++    }
++}
++
++int32_t blood_pty_write(int32_t fd, const uint8_t *buf, uint64_t len, uint64_t *count) {
++    *count = 0;
++    if (fd < 0) return EBADF;
++    if (!len) return 0;
++    ssize_t n;
++    do { n = write(fd, buf, (size_t)len); } while (n < 0 && errno == EINTR);
++    if (n < 0) return errno;
++    if (!n) return EPIPE;
++    *count = (uint64_t)n;
++    return 0;
++}
++
++void blood_pty_close(int32_t fd) {
++    /* Retrying close after EINTR can close another thread's recycled fd. */
++    if (fd >= 0) (void)close(fd);
++}
++
+ int32_t blood_pty_resize(int32_t fd, uint32_t size_cells, uint32_t size_pixels) {
+     if (fd < 0) return EBADF;
+     struct winsize ws = unpack_winsize(size_cells, size_pixels);

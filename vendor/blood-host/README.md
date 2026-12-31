@@ -9,3 +9,11 @@ The source release also supports a fully offline build. Extract the Sinus and Bl
 The native packages become workspace members in the temporary checkout because Blood 0.0.28 resolves local paths through workspace membership. The host copies `main.blood`, `package.blood` and the `.blood` files under `src/`, preserving feature subdirectories. It generates a workspace manifest for the patched dependencies. The stage retains all Sinus and vendored Serum application tests. It omits the original native dependencies' separate test files and their test-only dependencies. New host-only regression tests can live alongside the patch that adds them. All compilation uses the private cache and the local workspace lock.
 
 Use `node vendor/blood-host/build.cjs test -k "test text"` for focused tests. For an inspectable checkout run `node vendor/blood-host/build.cjs prepare NEW_DIRECTORY` and follow its printed workspace and cache paths. Regular build and verification commands remove their temporary workspace on exit. On Linux the AT-SPI companion uses the system ATK bridge development packages. Release packaging requires the compiled companion.
+
+## Terminal permissions
+
+The application supplies the first-party `pty.PtySys` service. It no longer requests general `std.os.Libc` access or declares its own native symbols. [The PTY patch](patches/60-pty-io.patch) keeps POSIX read, write and close operations private to that service. Callers can operate on a live linear `Pty` handle, without a public API for passing arbitrary file descriptors. Windows still uses the upstream ConPTY backend.
+
+The POSIX implementation retries interrupted I/O, uses a monotonic deadline for timed reads and drains output on hangup. The terminal worker uses a 30 ms read timeout so it can process resize, input and shutdown requests between reads. The PTY and UI dependencies still execute native code with the user's operating system permissions. Review these dependencies and their patches as part of the build.
+
+Run `node vendor/blood-host/build.cjs test -k "shell engine"` to exercise terminal sessions. On Linux, use a process supervisor that reaps exited children, such as Docker with `--init`.

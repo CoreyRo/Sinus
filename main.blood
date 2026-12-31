@@ -1239,7 +1239,7 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
 }
 
 pub fn main() -> u8 {
-    provide { ui.WindowHost, ui.FileDropHost, std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+    provide { ui.WindowHost, ui.FileDropHost, std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
         if agent_cli(std.os.args()) is .Some(exit_code) { return exit_code }
         let dap_requests = std.sync.Channel.new<DapCommand>(32)
         defer std.sync.Channel.release(move dap_requests)

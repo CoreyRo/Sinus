@@ -17,7 +17,7 @@ test "shell engine preserves cursor edits and split UTF-8 sequences on the termi
 }
 
 test "shell engine keeps a live command prompt in the project directory" {
-    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
         let windows = pulse_windows()
         let temp = std.r#test.TempDir.with_prefix("pulse-shell-session")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -93,7 +93,7 @@ test "shell engine delivers close status when an unread screen fills the queue" 
 }
 
 test "shell engine runs independent side terminal processes until each exits" {
-    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
         let dir = std.r#test.TempDir.with_prefix("sinus-side-shells")?
         defer std.r#test.TempDir.close_quiet(move dir)
         let input = std.sync.Channel.unbounded<ShellRequest>()
@@ -126,7 +126,7 @@ test "shell engine runs independent side terminal processes until each exits" {
 }
 
 test "shell engine isolates resize and interrupt while closing live foreground children" {
-    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys, std.os.Libc } {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
         let temp = std.r#test.TempDir.with_prefix("sinus-pty-isolation")?
         defer std.r#test.TempDir.close_quiet(move temp)
         std.sys.Fs.write_atomic(temp.join("fixture.js")?, """
@@ -231,5 +231,29 @@ test "shell engine resolves Git installation beside its launcher on Windows" {
         assert shell_git_program(launch) == fallback
         std.sys.Fs.write_atomic(bin, "")?
         assert shell_git_program(launch) == bin
+    }
+}
+
+test "shell engine PTY timeout preserves buffered bytes and drains the final output" {
+    if pulse_windows() { return }
+    provide { pty.PtySys } {
+        let child = pty.Pty.spawn("/bin/sh", ["-c", "read line; printf 'done:%s' \"$$line\""], pty.SpawnOptions {})?
+        defer child.kill_and_close()
+        let buf = std.bytes.Bytes.new()
+        buf.push_str("prefix:")
+        for wait in [0i64, 10i64] {
+            let timeout = try {
+                let _ = child.read_within(mut buf, std.time.millis(wait))?
+                false
+            } catch {
+                std.sys.IoError { kind, .. } => kind is std.sys.IoKind.TimedOut
+            }
+            assert timeout && buf.to_str()? == "prefix:" && !child.is_eof()
+        }
+        child.write_all(b"hello\n")?
+        while child.read_within(mut buf, std.time.seconds(5))? > 0 { () }
+        let text = buf.to_str()?
+        assert text.starts_with("prefix:") && text.ends_with("done:hello")
+        assert child.is_eof() && child.read_within(mut buf, std.time.millis(0))? == 0
     }
 }

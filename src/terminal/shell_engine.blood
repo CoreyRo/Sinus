@@ -89,7 +89,7 @@ priv fn shell_screen(term: vt.Terminal) -> str {
 }
 
 priv fn shell_session(move child: pty.Pty, opening: ShellRequest, artery: bool, requests: std.sync.Channel<ShellRequest>,
-    replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { pty.PtySys, std.os.Libc } {
+    replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { pty.PtySys } {
     // Reap the PTY on every session exit before the worker accepts another session.
     defer child.kill_and_close()
     let id = opening.id
@@ -177,7 +177,7 @@ priv fn shell_session(move child: pty.Pty, opening: ShellRequest, artery: bool, 
     .None
 }
 
-priv fn shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs, std.sys.Env, pty.PtySys, std.os.Libc } {
+priv fn shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs, std.sys.Env, pty.PtySys } {
     let next: Option<ShellRequest> = .None
     while !requests.is_closed() && !replies.is_closed() {
         let request = if next is .Some(pending) { pending.clone() } else {
