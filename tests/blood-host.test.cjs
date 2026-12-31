@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { treeHash, stageApplication, compilerArgs } = require('../vendor/blood-host/build.cjs');
+const { treeHash, stageApplication, compilerArgs, stripTestDependencies } = require('../vendor/blood-host/build.cjs');
 const pins = require('../vendor/blood-host/sources.json');
 
 test('native host series contains every shipped patch with its reviewed bytes', () => {
@@ -50,4 +50,34 @@ test('Blood 0.0.28 lint uses frozen resolution while check, test and build remai
   assert.deepEqual(compilerArgs('lint'), ['lint', '--frozen']);
   assert.deepEqual(compilerArgs('lint', ['--dead']), ['lint', '--frozen', '--dead']);
   for (const verb of ['check', 'test', 'build']) assert.deepEqual(compilerArgs(verb), [verb, '--offline']);
+});
+
+test('native staging edits only the private copy of a read-only dependency manifest', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sinus-readonly-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cache = path.join(root, 'cache');
+  const stage = path.join(root, 'stage');
+  fs.mkdirSync(cache);
+  const original = 'Package {\n    name: "tool"\n    test_deps: [Dep { name: "verify" }]\n}\n';
+  const source = path.join(cache, 'package.blood');
+  const copy = path.join(stage, 'package.blood');
+  fs.writeFileSync(source, original);
+  fs.chmodSync(source, 0o444);
+  fs.cpSync(cache, stage, { recursive: true });
+  const permissions = file => fs.statSync(file).mode & 0o777;
+  const before = permissions(source);
+  stripTestDependencies(stage);
+  assert.equal(fs.readFileSync(copy, 'utf8'), 'Package {\n    name: "tool"\n}\n');
+  assert.equal(fs.readFileSync(source, 'utf8'), original);
+  assert.equal(permissions(source), before);
+  if (process.platform !== 'win32') assert.equal(permissions(copy), before | 0o200);
+  fs.chmodSync(copy, 0o444);
+  stripTestDependencies(stage);
+  assert.equal(permissions(copy), before);
+  const linked = path.join(root, 'linked');
+  fs.mkdirSync(linked);
+  fs.linkSync(source, path.join(linked, 'package.blood'));
+  assert.throws(() => stripTestDependencies(linked), /independent staged manifest/);
+  assert.equal(fs.readFileSync(source, 'utf8'), original);
+  assert.equal(permissions(source), before);
 });

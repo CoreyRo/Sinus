@@ -57,6 +57,20 @@ function stageApplication(source, checkout) {
   }
 }
 
+// Blood's cache may be read-only. Only change the verified private copy, and
+// only when the native workspace must remove a test-only dependency.
+function stripTestDependencies(stagedPackage) {
+  const manifest = path.join(stagedPackage, 'package.blood');
+  const stat = fs.lstatSync(manifest);
+  if (!stat.isFile() || stat.nlink !== 1) throw Error('Expected an independent staged manifest');
+  const original = text(manifest);
+  const updated = original.replace(/^ +test_deps: \[Dep \{[^\n]*\}\]\n/gm, '');
+  if (updated === original) return;
+  const mode = stat.mode & 0o777;
+  if (!(mode & 0o200)) fs.chmodSync(manifest, mode | 0o200);
+  write(manifest, updated);
+}
+
 function prepare(base) {
   const checkout = path.join(base, 'project');
   fs.mkdirSync(checkout);
@@ -97,8 +111,7 @@ function prepare(base) {
   for (const item of lock.packages) {
     const dest = path.join(deps, item.name);
     for (const file of pristineTests.get(item.name)) fs.unlinkSync(path.join(dest, file));
-    const manifest = path.join(dest, 'package.blood');
-    write(manifest, text(manifest).replace(/^ +test_deps: \[Dep \{[^\n]*\}\]\n/gm, ''));
+    stripTestDependencies(dest);
   }
   stageApplication(root, checkout);
   for (const file of ['LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(root, file), path.join(checkout, file));
@@ -163,4 +176,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (err) { console.error(err.message); process.exitCode = 1; }
 }
-module.exports = { treeHash, stageApplication, compilerArgs };
+module.exports = { treeHash, stageApplication, compilerArgs, stripTestDependencies };
