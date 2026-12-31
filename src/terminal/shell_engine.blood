@@ -90,8 +90,21 @@ priv fn shell_screen(term: vt.Terminal) -> str {
 
 priv fn shell_session(move child: pty.Pty, opening: ShellRequest, artery: bool, requests: std.sync.Channel<ShellRequest>,
     replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { pty.PtySys } {
-    // Reap the PTY on every session exit before the worker accepts another session.
-    defer child.kill_and_close()
+    let next = shell_exchange(mut child, opening, artery, requests, replies)
+    if child.is_eof() {
+        // The master can hang up before waitpid sees the exit. Drain first, then
+        // use the PTY service's bounded graceful reap on this worker.
+        let status = child.close()
+        let message = if status is .Exited(code) { "Shell exited with code ${code}." } else { "Shell exited." }
+        shell_closed(replies, opening.id, message)
+    } else {
+        let _ = child.kill_and_close()
+    }
+    next
+}
+
+priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, artery: bool, requests: std.sync.Channel<ShellRequest>,
+    replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { pty.PtySys } {
     let id = opening.id
     let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(opening.rows, opening.cols), scrollback: .Lines(72) })
     let buf = std.bytes.Bytes.new()
@@ -153,12 +166,7 @@ priv fn shell_session(move child: pty.Pty, opening: ShellRequest, artery: bool, 
                 return .None
             }
         }
-        if n == 0 {
-            let status = child.try_wait()
-            let message = if status is .Some(.Exited(code)) { "Shell exited with code ${code}." } else { "Shell exited." }
-            shell_closed(replies, id, message)
-            return .None
-        }
+        if n == 0 { return .None }
         term.feed(buf.view_of())
         if artery { submitted = false }
         let events: Vec<vt.Event> = []
