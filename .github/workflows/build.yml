@@ -119,9 +119,36 @@ jobs:
           Write-Output $doctor.version
           & $doctor.executable pkg fetch
           $env:BLOOD_BIN = $doctor.executable
-          $finish = node vendor/blood-host/build.cjs finish $H | ConvertFrom-Json -ErrorAction Stop
-          $finish | ConvertTo-Json -Depth 8
-          if ($LASTEXITCODE -ne 0 -or $finish.ok -isnot [bool] -or !$finish.ok -or
+          # Aorta returns the stage report on stdout even when its child exits nonzero.
+          $PSNativeCommandUseErrorActionPreference = $false
+          try {
+              $output = node vendor/blood-host/build.cjs finish $H
+              $finishStatus = $LASTEXITCODE
+          } finally { $PSNativeCommandUseErrorActionPreference = $true }
+          try { $finish = ($output -join [Environment]::NewLine) | ConvertFrom-Json -ErrorAction Stop }
+          catch { throw "Aorta returned an unreadable stage report (exit $finishStatus)." }
+          Write-Output "Aorta finish exit $finishStatus"
+          foreach ($stage in $finish.stages) {
+              if ($stage.name -cnotin 'check','lint','test') { throw 'Unexpected Aorta stage.' }
+              $counts = foreach ($key in 'diagnostics','errors','warnings','picked','executed','cached','passed','failed','skipped','refused','omitted') {
+                  $count = $stage.counts.$key
+                  if ($count -is [long] -or $count -is [int]) { "$key=$count" }
+              }
+              Write-Output "Stage $($stage.name), exit $([int]$stage.status), $($counts -join ' ')"
+              if ($stage.ok -eq $true) { continue }
+              # Print only test names declared in the public source and fixed diagnostic categories.
+              $tests = Get-ChildItem -Path src,vendor/serum,vendor/sinus-webview -Recurse -Filter '*tests.blood' -File |
+                  Select-String '^\s*test\s+"([A-Za-z0-9][A-Za-z0-9 ,._/()''-]{0,140})"' |
+                  ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+              foreach ($message in @($stage.diagnostics | Select-Object -First 8)) {
+                  $test = $tests | Where-Object { $message.Contains($_, [StringComparison]::Ordinal) } | Select-Object -First 1
+                  if ($test) { Write-Output "Failing test: $test" }
+                  foreach ($reason in 'timed out','exceeded the output limit','malformed JSON','No tests matched','Assertion','Panic','Budget','AccessDenied','NotFound','linker','permission denied') {
+                      if ($message.Contains($reason, [StringComparison]::OrdinalIgnoreCase)) { Write-Output "Diagnostic category: $reason" }
+                  }
+              }
+          }
+          if ($finishStatus -ne 0 -or $finish.ok -isnot [bool] -or !$finish.ok -or
               ($finish.stages.name -join ',') -cne 'check,lint,test' -or
               @($finish.stages | Where-Object { $_.ok -isnot [bool] -or !$_.ok -or $_.status -ne 0 }).Count -gt 0 -or
               $finish.stages[-1].counts.passed -lt 1) { throw 'Aorta verification failed.' }
