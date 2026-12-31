@@ -143,6 +143,9 @@ jobs:
               foreach ($message in @($stage.diagnostics | Select-Object -First 8)) {
                   $test = $tests | Where-Object { $message.Contains($_, [StringComparison]::Ordinal) } | Select-Object -First 1
                   if ($test) { Write-Output "Failing test: $test" }
+                  if ($message -cmatch 'src/terminal/shell_engine_tests\.blood:([0-9]{1,5})\)') {
+                      Write-Output "Shell test assertion at line $($Matches[1])"
+                  }
                   foreach ($reason in 'timed out','exceeded the output limit','malformed JSON','No tests matched','Assertion','Panic','Budget','AccessDenied','NotFound','linker','permission denied') {
                       if ($message.Contains($reason, [StringComparison]::OrdinalIgnoreCase)) { Write-Output "Diagnostic category: $reason" }
                   }

@@ -27,6 +27,7 @@ test "shell engine keeps a live command prompt in the project directory" {
               const [cols, rows] = process.stdout.getWindowSize();
               console.log('GRID-' + rows + 'x' + cols);
             } else {
+              process.once('SIGINT', () => process.stdout.write('INT-ACK\\n', () => process.exit(0)));
               console.log('INT-READY');
               setTimeout(() => process.exit(98), 30000);
             }
@@ -36,10 +37,9 @@ test "shell engine keeps a live command prompt in the project directory" {
         let replies = std.sync.Channel.unbounded<ShellUpdate>()
         defer std.sync.Channel.release(move replies)
         let _ = requests.try_send(ShellRequest { id: 1, action: "open", preference: "System", folder: temp.path().clone() })
-        let _ = requests.try_send(ShellRequest { id: 1, action: "resize", rows: 16, cols: 101 })
         let prompt = if windows { r"prompt SINUS-TEST$G" } else { "PS1='SINUS-TEST>'" }
         let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: prompt })
-        let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: "node terminal-probe.cjs grid" })
+        let ready = false
         let state_retained = false
         let cwd_ok = false
         let size_ok = false
@@ -56,7 +56,14 @@ test "shell engine keeps a live command prompt in the project directory" {
                 if !update.closed { last_output = update.text.clone() }
                 if update.text.contains("RESULT-121-OK") { state_retained = true }
                 if update.text.contains("project-marker-content") { cwd_ok = true }
-                if !size_ok && update.text.contains("GRID-16x101") {
+                // Wait for each foreground process to return the console before sending more input.
+                let at_prompt = update.text.ends_with("SINUS-TEST>")
+                if !ready && at_prompt {
+                    ready = true
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "resize", rows: 16, cols: 101 })
+                    let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: "node terminal-probe.cjs grid" })
+                }
+                if !size_ok && at_prompt && update.text.contains("GRID-16x101") {
                     size_ok = true
                     let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: "node terminal-probe.cjs wait" })
                 }
@@ -65,7 +72,7 @@ test "shell engine keeps a live command prompt in the project directory" {
                     let _ = requests.try_send(ShellRequest { id: 1, action: "interrupt" })
                 }
                 // Console input still belongs to the foreground command until the shell reprints its prompt.
-                if interrupted && !resumed && update.text.contains("INT-READY") && update.text.ends_with("SINUS-TEST>") {
+                if interrupted && !resumed && update.text.contains("INT-ACK") && at_prompt {
                     resumed = true
                     let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: if windows { "set PULSE_SESSION_NUMBER=121" } else { "PULSE_SESSION_NUMBER=121" } })
                     let _ = requests.try_send(ShellRequest { id: 1, action: "line", input: if windows { "echo RESULT-%PULSE_SESSION_NUMBER%-OK" } else { r"echo RESULT-${PULSE_SESSION_NUMBER}-OK" } })
@@ -79,7 +86,13 @@ test "shell engine keeps a live command prompt in the project directory" {
             std.tasks.Task.join_ok(move job)
         }
         if !state_retained || !cwd_ok || !exit_ok || !size_ok { std.sys.Stdio.write_out("Last screen: ${last_output}\nExit: ${last_status}\n")? }
-        assert state_retained && cwd_ok && exit_ok && size_ok
+        assert ready
+        assert size_ok
+        assert interrupted
+        assert resumed
+        assert state_retained
+        assert cwd_ok
+        assert exit_ok
     }
 }
 
