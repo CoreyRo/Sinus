@@ -14,7 +14,7 @@
   <a href="#build-on-windows"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-22252c?style=flat-square"></a>
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
   <a href="LICENSE"><img alt="AGPL-3.0-only license" src="https://img.shields.io/badge/License-AGPL--3.0--only-22252c?style=flat-square"></a>
-  <a href="https://github.com/CoreyRo/Sinus/actions/workflows/build.yml"><img alt="Blood scans and build on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/build.yml/badge.svg?branch=main"></a>
+  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.17.0 · complete local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.17.0-complete-238636?style=flat-square"></a>
 </p>
 
 [Get Sinus](#install-sinus) · [Try the demo](#start) · [Connect a CLI](#install-agents) · [Run a local model](#pick-a-model) · [Explore Serum](#serum-ide) · [Build from source](#build-and-verify)
@@ -398,13 +398,15 @@ Package a verified build from the repository root. The scripts write their outpu
 bash scripts/package-linux.sh && bash scripts/package-deb.sh
 ~~~
 
-When the release is available, download `Sinus-0.2.0-source.zip`, `Blood-0.0.28-source.zip` and `wgpu-native-29.0.1.1-source.tar.gz` with `SHA256SUMS.txt` from the same release. Verify the digests before extraction. The Sinus archive contains both platform builds and installer sources. The Blood archive includes its package sources. Follow `SINUS-SOURCE.md` and compare `SINUS-package.lock` with `package.lock`. The graphics archive includes Rust dependencies and `SINUS-BUILD.txt`.
+From the [v0.2.0 release](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0), download `Sinus-0.2.0-source.zip`, `Blood-0.0.28-source.zip` and `wgpu-native-29.0.1.1-source.tar.gz` with `SHA256SUMS.txt` from the same release. Verify the digests before extraction. The Sinus archive contains both platform builds and installer sources. The Blood archive includes its package sources. Follow `SINUS-SOURCE.md` and compare `SINUS-package.lock` with `package.lock`. The graphics archive includes Rust dependencies and `SINUS-BUILD.txt`.
 
 [Release audit](scripts/verify-release.ps1) · [Build setup](docs/runners.md)
 
 ### Local Blood security scan
 
-Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
+See the [Blood Scanner 0.17.0 report](docs/blood-scan.md) for the local catalog scan and reproduction steps.
+
+The build scripts separately pin Blood Scanner 0.16.1. Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
 
 ## Current limits
 
