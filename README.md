@@ -15,6 +15,7 @@
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
   <a href="LICENSE"><img alt="AGPL-3.0-only license" src="https://img.shields.io/badge/License-AGPL--3.0--only-22252c?style=flat-square"></a>
   <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.17.0 · complete local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.17.0-complete-238636?style=flat-square"></a>
+  <a href="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml"><img alt="Blood scan on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml/badge.svg?branch=main"></a>
 </p>
 
 [Get Sinus](#install-sinus) · [Try the demo](#start) · [Connect a CLI](#install-agents) · [Run a local model](#pick-a-model) · [Explore Serum](#serum-ide) · [Build from source](#build-and-verify)
@@ -325,6 +326,8 @@ Use one Sinus instance per profile. Trusted language servers, build commands and
 
 ## Build and verify
 
+GitHub Actions builds and tests Sinus on GitHub-hosted [Windows](.github/workflows/build.yml) and [Ubuntu](.github/workflows/linux.yml) runners for pull requests and pushes to `main`.
+
 [main.blood](main.blood) starts Sinus. The [feature folders](src/) share the `pulse` namespace and keep each implementation beside its `*_tests.blood` files. Add new application code under `src/<feature>/` so the native host includes it on both platforms. The [Serum core](docs/serum-core.md) remains a separate package.
 
 Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md)
@@ -383,7 +386,7 @@ bash Build-Linux.sh
 ./sinus
 ~~~
 
-[Linux build script](Build-Linux.sh) · [Windows and Linux CI](.github/workflows/build.yml)
+[Linux build script](Build-Linux.sh) · [Linux CI](.github/workflows/linux.yml) · [Windows CI](.github/workflows/build.yml)
 
 ### Package a release
 
@@ -402,9 +405,9 @@ From the [v0.2.0 release](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0),
 
 [Release audit](scripts/verify-release.ps1) · [Build setup](docs/runners.md)
 
-### Local Blood security scan
+### Blood security scans
 
-See the [Blood Scanner 0.17.0 report](docs/blood-scan.md) for the local catalog scan and reproduction steps.
+The [Blood scan workflow](https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml) runs Blood Scanner 0.17.0 on pull requests and pushes to `main`. The live badge shows the latest result on `main`. See the [local report](docs/blood-scan.md) for the recorded scan and reproduction steps.
 
 The build scripts separately pin Blood Scanner 0.16.1. Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
 

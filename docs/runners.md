@@ -1,15 +1,17 @@
 # Sinus build prerequisites
 
+GitHub hosts all three workflows. On pull requests and pushes to `main`, the [Windows build](../.github/workflows/build.yml) runs on `windows-2022`. The [Linux build](../.github/workflows/linux.yml) and [Blood scan](../.github/workflows/blood-scan.yml) run on `ubuntu-24.04`. Use the steps below to reproduce the builds locally.
+
 ## Windows provisioning
 
-1. Install Git, PowerShell 7.4 or newer, Node.js 22, LLVM under `C:\Program Files\LLVM`, Visual Studio C++ x64 build tools and Windows SDK, and Inno Setup 6.3 or newer. Make `ISCC.exe` available to the build account. Install the [Microsoft Visual C++ v14 Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) on the runner for the installation smoke test. Windows packages use the system runtime and exclude `VCRUNTIME140.dll`.
-2. Download the full Blood Windows archive from the upstream release in the table below. Compare `Get-FileHash -Algorithm SHA256` with the pinned digest, extract the complete distribution and put its `bin` directory on the runner account's PATH. Keep the bundled standard store and guides.
-3. Under the **runner's user account**, install Aorta 0.3.0 using its verified user installer. Verify the official ZIP against the checksum manifest from the same release before running `Install-User.ps1`. The workflow checks the user installation, the migrated `%LOCALAPPDATA%\Programs\Artery\aorta.exe` and the runner account’s PATH, in that order. [Aorta installation guide](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md)
-4. From a fresh PowerShell session under that account, use the executable discovery and doctor checks in the [Windows workflow](../.github/workflows/build.yml). Confirm Aorta reports version 0.3.0, Blood reports 0.0.28, and the compiler path matches the runner’s PATH. CI sets `AORTA_NO_UPDATE_CHECK=1`. It enters the x64 Visual Studio environment, fetches dependencies, verifies all three Aorta finish stages, then runs Node tests and both packagers.
+1. Install Git, PowerShell 7.4 or newer, Node.js 22, LLVM under `C:\Program Files\LLVM`, Visual Studio C++ x64 build tools and Windows SDK, and Inno Setup 6.3 or newer. Make `ISCC.exe` available to the build account. Install the [Microsoft Visual C++ v14 Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe) locally for the installation smoke test. Windows packages use the system runtime and exclude `VCRUNTIME140.dll`.
+2. Download the full Blood Windows archive from the upstream release in the table below. Compare `Get-FileHash -Algorithm SHA256` with the pinned digest, extract the complete distribution and put its `bin` directory on your PATH. Keep the bundled standard store and guides.
+3. Install Aorta 0.3.0 for your user account. Verify the official ZIP against the checksum manifest from the same release before running `Install-User.ps1`. [Aorta installation guide](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md)
+4. Open a fresh PowerShell session and run the [Windows discovery and doctor checks](../README.md#build-on-windows). Confirm that Aorta reports version 0.3.0, Blood reports 0.0.28 and the compiler path matches your installation.
 
 ## Linux provisioning
 
-Install Git, GitHub CLI (`gh`), Node.js 22, PowerShell 7.4 or newer (`pwsh`), Cargo 1.91.1, curl, GNU tar and gzip on Ubuntu 24.04 x86_64. The draft job uses PowerShell to build and verify the source archives and Cargo to vendor the locked Rust dependencies. Run these checks under the runner account. The build job runs without sudo.
+Install Git, GitHub CLI (`gh`), Node.js 22, PowerShell 7.4 or newer (`pwsh`), Cargo 1.91.1, curl, GNU tar and gzip on Ubuntu 24.04 x86_64. The draft job uses PowerShell to build and verify the source archives and Cargo to vendor the locked Rust dependencies.
 
 ~~~bash
 pwsh -NoProfile -Command 'if ($PSVersionTable.PSVersion -lt [version]"7.4") { exit 1 }'
@@ -28,7 +30,7 @@ sudo apt-get install -y curl tar gzip clang-19 lld-19 libwayland-dev libxcb1-dev
   mesa-vulkan-drivers libvulkan1 xvfb xauth xdotool dpkg-dev file unzip
 ~~~
 
-Use an empty staging directory. Download and verify the Linux archives from the table, then extract Blood into a directory on the runner account's PATH. Keep the full distribution together. Set `WGPU_PREFIX` in the runner service environment to the absolute path of the unpacked wgpu-native directory. Include both upstream license files there. Install the matching headers once as an administrator. [Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28) · [wgpu-native release](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1)
+Use an empty staging directory. Download and verify the Linux archives from the table, then extract Blood into a directory on your PATH. Keep the full distribution together. Set `WGPU_PREFIX` in your shell to the absolute path of the unpacked wgpu-native directory. Include both upstream license files there. Install the matching headers once as an administrator. [Blood release](https://github.com/anomalyco/blood/releases/tag/v0.0.28) · [wgpu-native release](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1)
 
 ~~~bash
 for license in LICENSE.MIT LICENSE.APACHE; do
@@ -47,7 +49,7 @@ blood --version
 
 ### Blood Scanner
 
-Both platform workflows scan the checkout before building. Windows runs the native offline CLI. Linux uses the upstream Linux binary.
+The [hosted scan](../.github/workflows/blood-scan.yml) uses Blood Scanner 0.17.0. The instructions below reproduce the separate 0.16.1 checks in the local scripts.
 
 #### Windows x64
 
@@ -88,15 +90,15 @@ try {
 Get-FileHash ./blood-scanner-windows-x86_64.exe -Algorithm SHA256
 ~~~
 
-Provision the verified executable outside the product checkout and set `BLOOD_SCANNER_WINDOWS_BIN` to its absolute path in the runner service environment. The launcher also accepts `blood-scanner.exe` on PATH when no explicit path is set. The reference build SHA-256 is `765b71f6bef4821a3bad644831fe7f7ba9dc49f9ee367cb81a811d0ee69059d9`. Two builds of the same source produced different executable hashes. For a separately verified build of the pinned source, the runner administrator can set `BLOOD_SCANNER_WINDOWS_SHA256` to its approved digest. Record that digest during provisioning. The job compares a private copy against the pin before running it.
+Provision the verified executable outside the product checkout and set `BLOOD_SCANNER_WINDOWS_BIN` to its absolute path in PowerShell. The launcher also accepts `blood-scanner.exe` on PATH when no explicit path is set. The reference build SHA-256 is `765b71f6bef4821a3bad644831fe7f7ba9dc49f9ee367cb81a811d0ee69059d9`. Two builds of the same source produced different executable hashes. For a separately verified build of the pinned source, set `BLOOD_SCANNER_WINDOWS_SHA256` to its approved digest. Record that digest during provisioning. The launcher compares a private copy against the pin before running it.
 
-Run `./scripts/scan-blood.ps1` in the Sinus checkout. The script runs the native CLI with redirected output and a clean process environment. It checks the exit code, report version, required coverage and high/critical counts before printing a status line. Run `./scripts/test-scan-blood.ps1` against the same executable to verify six disposable fixtures, including a real high-severity finding and incomplete coverage. The Windows job needs only the provisioned scanner at run time.
+Run `./scripts/scan-blood.ps1` in the Sinus checkout. The script runs the native CLI with redirected output and a clean process environment. It checks the exit code, report version, required coverage and high/critical counts before printing a status line. Run `./scripts/test-scan-blood.ps1` against the same executable to verify six disposable fixtures, including a real high-severity finding and incomplete coverage.
 
 #### Linux x86_64
 
-After checkout, the Linux job scans the repository locally before building. The gate uses Blood Scanner v0.16.1 for Linux x86_64, SHA-256 `3a20a30f96744bc61da290b8e9665ee694dbdd0e43f1fa9f4bfe1564fabf1670`. [Upstream release manifest](https://github.com/hashgraph-online/blood-scanner/blob/action-v0.16.1/scanner-release.json)
+The local gate uses Blood Scanner v0.16.1 for Linux x86_64, SHA-256 `3a20a30f96744bc61da290b8e9665ee694dbdd0e43f1fa9f4bfe1564fabf1670`. [Upstream release manifest](https://github.com/hashgraph-online/blood-scanner/blob/action-v0.16.1/scanner-release.json)
 
-For a network-isolated runner, provision the [pinned executable](https://github.com/hashgraph-online/blood-scanner/releases/download/v0.16.1/blood-scanner-linux-x86_64) and set `BLOOD_SCANNER_BIN` to its absolute path in the runner service environment. The gate verifies the digest on each run. Without that variable it looks for `blood-scanner` on PATH, then downloads the pinned public asset if needed. A configured file that is missing or has the wrong digest fails the job.
+For an offline scan, provision the [pinned executable](https://github.com/hashgraph-online/blood-scanner/releases/download/v0.16.1/blood-scanner-linux-x86_64) and set `BLOOD_SCANNER_BIN` to its absolute path in your shell. The gate verifies the digest on each run. Without that variable it looks for `blood-scanner` on PATH, then downloads the pinned public asset if needed. A configured file that is missing or has the wrong digest fails the scan.
 
 ~~~bash
 BLOOD_SCANNER_BIN=/opt/blood-scanner/0.16.1/blood-scanner bash scripts/scan-blood.sh
@@ -104,7 +106,7 @@ BLOOD_SCANNER_BIN=/opt/blood-scanner/0.16.1/blood-scanner bash scripts/scan-bloo
 
 Run `BLOOD_SCANNER_BIN=/opt/blood-scanner/0.16.1/blood-scanner bash scripts/test-scan-blood.sh` to check the gate against six disposable fixtures without downloading anything.
 
-The CLI scans in a temporary environment and the job records only the outcome. Exit 1 blocks the gate, exit 3 indicates incomplete required coverage, and other nonzero exits indicate an error. To inspect private findings, run the verified executable locally with `scan . --profile default --fail-on-severity high --format json` and keep its output in a private location.
+The CLI scans in a temporary environment and the script records only the outcome. Exit 1 blocks the gate, exit 3 indicates incomplete required coverage, and other nonzero exits indicate an error. To inspect private findings, run the verified executable locally with `scan . --profile default --fail-on-severity high --format json` and keep its output in a private location.
 
 ## Verify a public Windows installer
 
