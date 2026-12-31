@@ -13,9 +13,8 @@ env:
 
 jobs:
   linux:
-    if: github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, Linux, X64, pulse]
-    timeout-minutes: 60
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
     env:
       BLOOD_CC: clang-19
     defaults:
@@ -25,6 +24,36 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.21.1'
+      - name: Install Linux build dependencies and verified graphics runtime
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-19 lld-19 lldb-19 libwayland-dev libxcb1-dev \
+            libxcb-randr0-dev libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev \
+            libdbus-1-dev libatk-bridge2.0-dev libatk1.0-dev pkg-config fonts-dejavu-core \
+            mesa-vulkan-drivers libvulkan1 xvfb xauth xdotool dpkg-dev file unzip
+          cd "$RUNNER_TEMP"
+          fetch() {
+            curl --disable --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' "$1" -o "$2"
+            printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
+          }
+          fetch https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz blood.tar.gz 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          fetch https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip wgpu.zip 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+          mkdir blood wgpu
+          tar -xzf blood.tar.gz -C blood
+          unzip -q wgpu.zip -d wgpu
+          licenses=https://raw.githubusercontent.com/gfx-rs/wgpu-native/6aed50955d934ac36049ba8d002034841633ae02
+          fetch "$licenses/LICENSE.MIT" wgpu/LICENSE.MIT c7fea58d1cfe49634cd92e54fc10a9d871f4b275321a4cd8c09e449122caaeb4
+          fetch "$licenses/LICENSE.APACHE" wgpu/LICENSE.APACHE a6cba85bc92e0cff7a450b1d873c0eaa2e9fc96bf472df0247a26bec77bf3ff9
+          sudo install -Dm644 -t /usr/local/include/webgpu wgpu/include/webgpu/{webgpu,wgpu}.h
+          echo "$PWD/wgpu/lib" | sudo tee /etc/ld.so.conf.d/blood-wgpu.conf
+          sudo ldconfig
+          echo "$PWD/blood" >> "$GITHUB_PATH"
+          echo "WGPU_PREFIX=$PWD/wgpu" >> "$GITHUB_ENV"
+          echo "LIBRARY_PATH=$PWD/wgpu/lib" >> "$GITHUB_ENV"
       - name: Test the Linux scanner gate and scan Blood sources locally
         run: bash scripts/scan-blood.sh --test-gate
       - name: Verify and build
@@ -36,8 +65,10 @@ jobs:
           bash Build-Linux.sh
           bash scripts/package-linux.sh
           bash scripts/package-deb.sh
-          dpkg-deb --info dist/sinus_0.2.0_amd64.deb
-          test "$(dpkg-deb -f dist/sinus_0.2.0_amd64.deb Package)" = sinus
+          deb=(dist/sinus_*_amd64.deb)
+          test "${#deb[@]}" -eq 1
+          dpkg-deb --info "${deb[0]}"
+          test "$(dpkg-deb -f "${deb[0]}" Package)" = sinus
       - name: Smoke-test the portable installer
         run: |
           (cd dist && sha256sum Sinus-linux-x86_64.tar.gz > SHA256SUMS.txt)
@@ -72,5 +103,5 @@ jobs:
           name: sinus-linux
           path: |
             dist/Sinus-linux-x86_64.tar.gz
-            dist/sinus_0.2.0_amd64.deb
+            dist/sinus_*_amd64.deb
           if-no-files-found: error

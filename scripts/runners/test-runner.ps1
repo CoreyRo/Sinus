@@ -14,67 +14,22 @@ Assert-True ('pulse-release' -cnotin $dockerPlan.labels -and 'pulse-release' -ci
 Assert-True ('pulse' -cnotin $releasePlan.labels) 'A draft runner can accept a regular build.'
 $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/build.yml') -Raw
 $linuxWorkflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '../../.github/workflows/linux.yml') -Raw
-Assert-True ($linuxWorkflow.Contains("github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'") -and
-    $linuxWorkflow.Contains('  workflow_dispatch:') -and $linuxWorkflow.Contains('  workflow_call:') -and
-    $linuxWorkflow.Contains('  contents: read') -and $linuxWorkflow -cnotmatch 'contents: write|secrets:|draft_release|gh release|pulse-release') 'Linux verification must stay private and read-only.'
-$routing = @{}
-foreach ($job in @('windows','linux','draft-release')) {
-    $definition = [regex]::Match($workflow,"(?ms)^  ${job}:\r?\n(.*?)(?=^  [a-z-]+:|\z)").Groups[1].Value
-    if ($job -eq 'linux') {
-        Assert-True ($definition.Contains('needs: windows') -and $definition.Contains('uses: ./.github/workflows/linux.yml') -and
-            !$definition.Contains('secrets:')) 'The full build must run the same Linux checks after Windows without inherited secrets.'
-        $definition = $linuxWorkflow
-    }
-    $required = [regex]::Match($definition,'(?m)^    runs-on: \[([^\]]+)\]').Groups[1].Value -split ',\s*'
-    $routing[$job] = $required
-    $plan = switch ($job) { 'windows' { $start } 'linux' { $dockerPlan } 'draft-release' { $releasePlan } }
-    Assert-True (($required -join ',') -ceq ($plan.labels -join ',')) "Listener labels disagree with workflow job $job."
-    if ($job -eq 'draft-release') {
-        $draftGuard = [regex]::Match($definition,'(?m)^    if: (.+)$').Groups[1].Value.Trim()
-        $draftNeeds = [regex]::Match($definition,'(?m)^    needs: \[([^\]]+)\]').Groups[1].Value -split ',\s*'
-        Assert-True (($draftNeeds -join ',') -ceq 'windows,linux' -and $definition.Contains('--draft --target "$GITHUB_SHA"')) 'Draft must require both builds and target the tested SHA.'
-    }
-}
-
-# Match the checked-in conjunction explicitly. Never evaluate workflow text as code.
+Assert-True ($linuxWorkflow.Contains('  workflow_dispatch:') -and $linuxWorkflow.Contains('  workflow_call:') -and
+    $linuxWorkflow.Contains('  contents: read') -and $linuxWorkflow.Contains('runs-on: ubuntu-24.04') -and
+    $linuxWorkflow -cnotmatch 'self-hosted|contents: write|secrets:|gh release') 'Linux verification must use a read-only hosted runner.'
+Assert-True ($workflow.Contains('  pull_request:') -and $workflow.Contains('  push:') -and
+    $workflow.Contains('runs-on: windows-2022') -and $workflow -cnotmatch 'self-hosted|pull_request_target|secrets:') 'Expected hosted read-only push and PR builds.'
+$draftGuard = "github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'"
+$builds, $release = $workflow -csplit '(?m)^  release-assets:', 2
+$prepare, $draft = $release -csplit '(?m)^  draft-release:', 2
 Assert-True ($workflow -cmatch '(?m)^      draft_release:\r?\n        description: [^\r\n]+\r?\n        type: boolean\r?\n        default: false\r?$') 'Draft input must default to false.'
-$rules = $draftGuard -split ' && '
-$cases = @(
-    @{case='private manual request'; expect=$true}
-    @{case='push'; event='push'}
-    @{case='draft unchecked'; requested=$false}
-    @{case='foreign repository'; repo='other/Sinus'}
-    @{case='public repository'; visibility=$false}
-    @{case='other branch'; ref='refs/heads/feature'}
-    @{case='tag'; ref='refs/tags/v0.2.0'}
-    @{case='pending Windows'; windows='queued'}
-    @{case='pending Linux'; linux='in_progress'}
-    @{case='failed Windows'; windows='failure'}
-    @{case='skipped Linux'; linux='skipped'}
-    @{case='cancelled Linux'; linux='cancelled'}
-    @{case='ordinary Linux runner'; plan=$dockerPlan}
-    @{case='ordinary Windows runner'; plan=$start}
-)
-foreach ($case in $cases) {
-    $inputData = @{event='workflow_dispatch'; requested=$true; repo='CoreyRo/Sinus'; visibility=$true
-        ref='refs/heads/main'; windows='success'; linux='success'; plan=$releasePlan; expect=$false}
-    foreach ($key in $case.Keys) { $inputData[$key] = $case[$key] }
-    $checks = @{
-        "github.event_name == 'workflow_dispatch'" = $inputData.event -ceq 'workflow_dispatch'
-        'inputs.draft_release' = $inputData.requested
-        "github.repository == 'CoreyRo/Sinus'" = $inputData.repo -ceq 'CoreyRo/Sinus'
-        'github.event.repository.private == true' = $inputData.visibility
-        "github.ref == 'refs/heads/main'" = $inputData.ref -ceq 'refs/heads/main'
-    }
-    Assert-True ($rules.Count -eq $checks.Count -and @($rules | Sort-Object -Unique).Count -eq $checks.Count) 'Unexpected draft eligibility terms.'
-    foreach ($rule in $rules) { Assert-True ($checks.ContainsKey($rule)) 'Unknown draft eligibility condition.' }
-    $ineligible = @($rules | Where-Object { !$checks[$_] })
-    $unfinished = @($draftNeeds | Where-Object { $inputData[$_] -cne 'success' })
-    $missing = @($routing['draft-release'] | Where-Object { $_ -cnotin $inputData.plan.labels })
-    $eligible = !$ineligible.Count -and !$unfinished.Count -and !$missing.Count
-    Assert-True ($eligible -eq $inputData.expect) "Unexpected draft eligibility for $($case.case)."
-}
-Write-Output "Passed $($cases.Count) offline draft routing cases."
+Assert-True ($builds.Contains('uses: ./.github/workflows/linux.yml') -and $builds.Contains('contents: read') -and
+    $builds -cnotmatch 'contents: write') 'Builds require read-only permissions.'
+Assert-True ($prepare.Contains("if: $draftGuard") -and $prepare.Contains('needs: [windows, linux]') -and
+    $prepare.Contains('runs-on: ubuntu-24.04') -and $prepare -cnotmatch 'contents: write') 'Preparing assets requires successful builds and a manual request.'
+Assert-True ($draft.Contains("if: $draftGuard") -and $draft.Contains('needs: release-assets') -and $draft.Contains('runs-on: ubuntu-24.04') -and
+    $draft.Contains('contents: write') -and $draft.Contains('--draft --target "$GITHUB_SHA"') -and
+    $draft -cnotmatch 'actions/checkout|gh release (edit|upload|delete)') 'Only an explicit draft request may create a new draft from verified assets.'
 Assert-Rejected { & "$PSScriptRoot/runner.ps1" -Platform Windows -ReleaseRunner } 'Native Windows requested a Linux release registration.'
 $stop = & "$PSScriptRoot/runner.ps1" -Action Stop -SessionId $start.session
 Assert-True (!$start.execute -and !$dockerPlan.execute -and !$stop.execute) 'Commands must default to a plan.'

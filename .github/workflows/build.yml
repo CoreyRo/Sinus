@@ -3,10 +3,12 @@ name: Build and package Sinus
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
     inputs:
       draft_release:
-        description: Create a private draft release for v0.2.0 after both builds pass
+        description: Prepare a draft for the tested package version after both builds pass
         type: boolean
         default: false
 
@@ -19,9 +21,8 @@ env:
 
 jobs:
   windows:
-    if: github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'
-    runs-on: [self-hosted, Windows, X64, pulse]
-    timeout-minutes: 60
+    runs-on: windows-2022
+    timeout-minutes: 120
     defaults:
       run:
         shell: pwsh
@@ -29,6 +30,59 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22.21.1'
+      - name: Provision pinned Windows compilers and native scanner
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $tools = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/blood-tools"
+          Set-Location -LiteralPath $tools.FullName
+          function Get-VerifiedFile($Url, $File, $Sha256) {
+              curl.exe --disable --fail --location --retry 3 --proto '=https' --proto-redir '=https' --output $File $Url
+              if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Sha256) { throw "Unexpected digest for $File" }
+          }
+          $bloodUrl = 'https://github.com/anomalyco/blood/releases/download'
+          Get-VerifiedFile "$bloodUrl/v0.0.28/blood-0.0.28-windows-x86_64.zip" blood.zip '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
+          Expand-Archive -LiteralPath blood.zip -DestinationPath blood
+          "$tools/blood/bin" >> $env:GITHUB_PATH
+          Get-VerifiedFile 'https://github.com/CoreyRo/Aorta/releases/download/v0.3.0/aorta-windows-x64.exe' aorta.exe '51eb521073082a094476466901f5237b70bb71deee9466f8b4ccadbd70134b70'
+          $tools.FullName >> $env:GITHUB_PATH
+          Get-VerifiedFile 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' inno.exe 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b'
+          $innoDir = Join-Path $tools.FullName 'inno'
+          $installer = Start-Process ./inno.exe -ArgumentList "/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$innoDir`"" -Wait -PassThru
+          if ($installer.ExitCode -ne 0 -or !(Test-Path "$innoDir/ISCC.exe")) { throw 'Inno Setup installation failed.' }
+          $innoDir >> $env:GITHUB_PATH
+          # The native scanner uses its own locked compiler and dependency cache.
+          Get-VerifiedFile "$bloodUrl/v0.0.26/blood-0.0.26-windows-x86_64.zip" scanner-compiler.zip '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb'
+          Expand-Archive -LiteralPath scanner-compiler.zip -DestinationPath scanner-compiler
+          $revision = 'f24dd127c9592539a07bbc48955a4d04eae55b37'
+          git init -q scanner-src
+          git -C scanner-src config core.autocrlf false
+          git -C scanner-src fetch --depth 1 https://github.com/hashgraph-online/blood-scanner.git $revision
+          git -C scanner-src checkout --quiet --detach FETCH_HEAD
+          Set-Location scanner-src
+          if ((git rev-parse HEAD) -cne $revision) { throw 'Unexpected scanner source revision.' }
+          $lock = '25e6e42e4e008ff1f78a6561fc7b4b5d899936e405104d44f4c3c3bc96c4570f'
+          if ((Get-FileHash package.lock).Hash -ne $lock) { throw 'Unexpected scanner lock.' }
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
+          $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
+          $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          $env:BLOOD_BIN = "$tools/scanner-compiler/bin/blood.exe"
+          $env:BLOOD_CACHE_DIR = "$tools/scanner-cache"
+          $env:BLOOD_TOOLCHAIN = 'local'
+          $env:BLOOD_TOOLCHAIN_AUTO = '0'
+          & $env:BLOOD_BIN pkg fetch
+          if ((Get-FileHash package.lock).Hash -ne $lock) { throw 'Scanner lock changed during fetch.' }
+          $env:BLOOD_OFFLINE = '1'
+          $scanner = "$tools/blood-scanner.exe"
+          & $env:BLOOD_BIN build blood_scanner_cli.main --release --frozen --offline -o $scanner
+          "BLOOD_SCANNER_WINDOWS_BIN=$scanner" >> $env:GITHUB_ENV
+          "BLOOD_SCANNER_WINDOWS_SHA256=$((Get-FileHash $scanner).Hash)" >> $env:GITHUB_ENV
       - name: Scan Blood sources locally on Windows
         run: ./scripts/scan-blood.ps1
       - name: Test the Windows scanner gate with disposable fixtures
@@ -72,7 +126,8 @@ jobs:
           $nodeTests = (Get-ChildItem tests\*.test.cjs).FullName
           node --test @nodeTests
           ./scripts/package-windows.ps1
-          ./scripts/package-inno.ps1 -Version v0.2.0
+          $version = [regex]::Match((Get-Content -Raw package.blood), '(?m)^\s*version:\s*"(\d+\.\d+\.\d+)"\s*$').Groups[1].Value
+          ./scripts/package-inno.ps1 -Version $version
           if (!(Test-Path dist/Sinus-Setup-windows-x86_64.exe -PathType Leaf)) { throw 'Missing Inno Setup installer.' }
       - name: Smoke-test the portable installer
         run: |
@@ -92,21 +147,15 @@ jobs:
           if-no-files-found: error
 
   linux:
-    needs: windows
     uses: ./.github/workflows/linux.yml
 
-  draft-release:
-    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.event.repository.private == true && github.ref == 'refs/heads/main'
+  release-assets:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'
     needs: [windows, linux]
-    runs-on: [self-hosted, Linux, X64, pulse-release]
-    timeout-minutes: 15
-    permissions:
-      contents: write
-    env:
-      RELEASE_ASSETS: >-
-        Sinus-linux-x86_64.tar.gz sinus_0.2.0_amd64.deb Sinus-windows-x86_64.zip
-        Sinus-Setup-windows-x86_64.exe install.sh install.ps1 Sinus-0.2.0-source.zip
-        Blood-0.0.28-source.zip wgpu-native-29.0.1.1-source.tar.gz
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         shell: bash
@@ -114,6 +163,13 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Read the version from the tested package
+        id: version
+        run: |
+          version=$(sed -n 's/^ *version: "\([0-9]*\.[0-9]*\.[0-9]*\)" *$/\1/p' package.blood)
+          [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           pattern: sinus-*
@@ -123,34 +179,70 @@ jobs:
         shell: pwsh
         run: |
           if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected source revision.' }
-          ./scripts/package-source.ps1
+          ./scripts/package-source.ps1 -Version $env:VERSION
       - name: Package the pinned Blood source
         env:
           GH_TOKEN: ${{ github.token }}
         run: pwsh -NoProfile -File scripts/package-blood-source.ps1
       - name: Package the pinned wgpu-native source
-        run: bash scripts/package-wgpu-source.sh dist
+        run: |
+          rustup toolchain install 1.91.1 --profile minimal
+          RUSTUP_TOOLCHAIN=1.91.1 bash scripts/package-wgpu-source.sh dist
       - name: Verify all nine release assets
         working-directory: dist
         run: |
           cp ../install.ps1 ../install.sh .
-          read -ra assets <<< "$RELEASE_ASSETS"
+          assets=(Sinus-linux-x86_64.tar.gz "sinus_${VERSION}_amd64.deb" Sinus-windows-x86_64.zip
+            Sinus-Setup-windows-x86_64.exe install.sh install.ps1 "Sinus-${VERSION}-source.zip"
+            Blood-0.0.28-source.zip wgpu-native-29.0.1.1-source.tar.gz)
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
-          pwsh -NoProfile -File ../scripts/verify-release.ps1 -Dist "$PWD"
-      - name: Create a private draft
-        working-directory: dist
+          pwsh -NoProfile -File ../scripts/verify-release.ps1 -Dist "$PWD" -Version "$VERSION"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: checked-release
+          path: dist/
+          if-no-files-found: error
+
+  draft-release:
+    if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'
+    needs: release-assets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: sinus-draft-${{ needs.release-assets.outputs.version }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: checked-release
+          path: dist
+      - name: Create a draft for the tested commit
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.release-assets.outputs.version }}
+        working-directory: dist
         run: |
-          tag=v0.2.0
-          read -ra assets <<< "$RELEASE_ASSETS"
-          test "$(gh repo view "$GITHUB_REPOSITORY" --json visibility --jq .visibility)" = PRIVATE
+          set -euo pipefail
+          [[ $VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$VERSION"
+          sha256sum --check --strict SHA256SUMS.txt
+          releases=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq '.[].tag_name')
+          if grep -Fxq "$tag" <<< "$releases"; then
+            echo "A draft or published release already uses $tag." >&2
+            exit 1
+          fi
           refs=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')
           if grep -Fxq "refs/tags/$tag" <<< "$refs"; then
-            test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
+            echo "Tag $tag already exists." >&2
+            exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "Sinus $tag" --generate-notes \
-            --notes '**Corresponding source for Windows and Linux** Download `Sinus-0.2.0-source.zip`, `Blood-0.0.28-source.zip` and `wgpu-native-29.0.1.1-source.tar.gz` from this release’s Assets. Verify each download against `SHA256SUMS.txt`. See the Sinus README.md for build instructions.' \
-            "${assets[@]}" SHA256SUMS.txt
+            --notes "Corresponding Sinus, Blood and wgpu-native sources are included. Verify downloads with SHA256SUMS.txt." \
+            Sinus-linux-x86_64.tar.gz "sinus_${VERSION}_amd64.deb" Sinus-windows-x86_64.zip \
+            Sinus-Setup-windows-x86_64.exe install.sh install.ps1 "Sinus-${VERSION}-source.zip" \
+            Blood-0.0.28-source.zip wgpu-native-29.0.1.1-source.tar.gz SHA256SUMS.txt
