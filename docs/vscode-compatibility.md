@@ -30,7 +30,7 @@ The Windows checks inspected installed manifests without activating third-party 
 
 | Installed package | What the package declares | What Serum supports |
 | --- | --- | --- |
-| Microsoft C# 11.10.7 | All 42 snippet entries passed the importer individually. Importing the complete contribution returned the first 32, the per-contribution limit. | Numbered stops, mirrors, matching repeated filename defaults, choices and editor variables work in the [snippet fixtures](../vscode_snippets_tests.blood). Nested numbered placeholders and arbitrary regex transforms are skipped. The supported whole-value transforms are ASCII upcase, downcase and capitalize. |
+| Microsoft C# 11.10.7 | All 42 snippet entries passed the importer individually. Importing the complete contribution returned the first 32, the per-contribution limit. | Numbered stops, mirrors, matching repeated filename defaults, choices and editor variables work in the [snippet fixtures](../src/extensions/vscode_snippets_tests.blood). Nested numbered placeholders and arbitrary regex transforms are skipped. The supported whole-value transforms are ASCII upcase, downcase and capitalize. |
 | CSharpier 11.0.1 | One command and a Node extension entry point. | Serum can discover the command. The CSharpier formatter process was not run. |
 | Prettier 12.4.0 | Two commands and separate Node and browser entries. | Serum reads the Node command declarations. The [formatter fixture](../examples/vscode-formatter) exercises formatting through a Node provider. The Prettier package itself was not activated. |
 
@@ -191,5 +191,5 @@ Trust applies to the Node.js process. The workspace filesystem API enforces its 
 
 1. Find the first missing member used by the extension. Add a focused case in [tests/compat.test.cjs](../tests/compat.test.cjs) that calls it through `require('vscode')` and checks the observable result.
 2. Implement the member in [api.cjs](../assets/compat/api.cjs). Reuse the existing document, edit builder and position conversions. For activation context or module loading, update [host.cjs](../assets/compat/host.cjs).
-3. If the feature needs new editor data or a new result field, update [compat.blood](../compat.blood) and the host together. Sinus sends UTF-8 byte offsets for the caret and anchor. Keep that conversion at the bridge boundary.
+3. If the feature needs new editor data or a new result field, update [compat.blood](../src/extensions/compat.blood) and the host together. Sinus sends UTF-8 byte offsets for the caret and anchor. Keep that conversion at the bridge boundary.
 4. From the Sinus repository root, run `node --test` on Node.js 22.5 or later. This includes the [API expansion tests](../tests/api-expansion.test.cjs). Repeat the example in Serum to check the editor integration. For Blood changes, follow the local Aorta verification steps in [AGENTS.md](../AGENTS.md).

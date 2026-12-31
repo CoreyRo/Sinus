@@ -151,6 +151,10 @@ $sourceFiles += @('vendor/blood-host/README.md', 'vendor/blood-host/build.cjs', 
     'vendor/blood-host/atspi/bridge.c', 'vendor/blood-host/atspi/build.sh')
 $sourceFiles += $overlay.patches | ForEach-Object { "vendor/blood-host/patches/$($_.file)" }
 $sourceFiles += $serumFiles.Keys | ForEach-Object { "vendor/serum/$_" }
+$appRoot = (Get-Item -LiteralPath "$PSScriptRoot/../src").FullName
+$sourceFiles += Get-ChildItem -LiteralPath $appRoot -Recurse -File -Filter '*.blood' | ForEach-Object {
+    'src/' + [IO.Path]::GetRelativePath($appRoot, $_.FullName).Replace('\', '/')
+}
 $helperRoot = (Get-Item -LiteralPath "$PSScriptRoot/../vendor/sinus-webview").FullName
 $sourceFiles += Get-ChildItem -LiteralPath $helperRoot -Recurse -File -Filter '*.blood' | ForEach-Object {
     'vendor/sinus-webview/' + [IO.Path]::GetRelativePath($helperRoot, $_.FullName).Replace('\', '/')

@@ -39,6 +39,24 @@ function packageDirectory() {
   return path.resolve(cache, 'v1/pkgs');
 }
 
+// Stage the application only. Dependencies and their tests have separate policies.
+function stageApplication(source, checkout) {
+  for (const name of ['package.blood', 'main.blood']) {
+    fs.copyFileSync(path.join(source, name), path.join(checkout, name));
+  }
+  const src = path.join(source, 'src');
+  if (!fs.lstatSync(src).isDirectory()) throw Error('Expected an application source directory');
+  for (const name of files(src)) {
+    if (!name.endsWith('.blood')) continue;
+    if (['package.blood', 'workspace.blood'].includes(path.basename(name))) {
+      throw Error('Nested package in application sources: ' + name);
+    }
+    const target = path.join(checkout, 'src', name);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.copyFileSync(path.join(src, name), target);
+  }
+}
+
 function prepare(base) {
   const checkout = path.join(base, 'project');
   fs.mkdirSync(checkout);
@@ -82,9 +100,7 @@ function prepare(base) {
     const manifest = path.join(dest, 'package.blood');
     write(manifest, text(manifest).replace(/^ +test_deps: \[Dep \{[^\n]*\}\]\n/gm, ''));
   }
-  for (const file of fs.readdirSync(root)) {
-    if (file.endsWith('.blood') && fs.lstatSync(path.join(root, file)).isFile()) fs.copyFileSync(path.join(root, file), path.join(checkout, file));
-  }
+  stageApplication(root, checkout);
   for (const file of ['LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(root, file), path.join(checkout, file));
   fs.cpSync(path.join(root, 'vendor/serum'), path.join(deps, 'serum'), { recursive: true });
   for (const dir of ['assets', 'docs', 'examples', 'fonts', 'licenses']) fs.cpSync(path.join(root, dir), path.join(checkout, dir), { recursive: true });
@@ -142,4 +158,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (err) { console.error(err.message); process.exitCode = 1; }
 }
-module.exports = { treeHash };
+module.exports = { treeHash, stageApplication };

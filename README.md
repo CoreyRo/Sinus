@@ -103,7 +103,7 @@ Serum opens up to 64 tabs. Each text file can contain up to 1 MiB and 30,000 lin
 
 ## Why Blood?
 
-Sinus uses the [Blood programming language](https://github.com/anomalyco/blood) for the desktop interface, agent processes and editor. One feature shows why that matters. When you stop a run, the conversation has to distinguish a late reply from the previous attempt and the answer to your retry. Follow that decision from the [run controls](run_control.blood) to the [worker code](main.blood) and [offline tests](run_control_tests.blood) in the same language.
+Sinus uses the [Blood programming language](https://github.com/anomalyco/blood) for the desktop interface, agent processes and editor. One feature shows why that matters. When you stop a run, the conversation has to distinguish a late reply from the previous attempt and the answer to your retry. Follow that decision from the [run controls](src/chat/run_control.blood) to the [worker code](main.blood) and [offline tests](src/chat/run_control_tests.blood) in the same language.
 
 The [package manifest](package.blood) declares Blood packages for drawing the interface, running a shell, reading terminal output and handling images. The [package lock](package.lock) pins the dependency set. Packaged Sinus includes the runtime components needed to open a project and use Serum. Install the compiler when you want to build Blood projects.
 
@@ -324,6 +324,8 @@ Close Sinus before copying the profile. Keep the Pulse folder name during upgrad
 Use one Sinus instance per profile. Trusted language servers, build commands and extensions run with your permissions. Prompts can appear in process arguments and providers can receive project context or bill your account. Check pinned files and drafts for secrets before sending.
 
 ## Build and verify
+
+[main.blood](main.blood) starts Sinus. The [feature folders](src/) share the `pulse` namespace and keep each implementation beside its `*_tests.blood` files. Add new application code under `src/<feature>/` so the native host includes it on both platforms. The [Serum core](docs/serum-core.md) remains a separate package.
 
 Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md)
 
