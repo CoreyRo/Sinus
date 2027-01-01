@@ -107,7 +107,9 @@ try {
     assert.equal(attempt.status, 0, attempt.stdout + attempt.stderr);
     assert.equal(attempt.stderr, '');
   }
+  assert.equal(snapshot().center.widgets[0].cards.length, 5);
   verifyAgent(root, env, target, invoke, snapshot);
+  assert.equal(snapshot().center.widgets[0].cards.length, 6);
   const revision = snapshot().center.revision;
   const denied = invoke(runner, ['--report-to', profile, ...command], { env: { ...env, SINUS_CENTER_TOKEN: 'invalid' } });
   assert.match(denied.stderr, /not acknowledged/);
