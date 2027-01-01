@@ -1,5 +1,55 @@
 namespace pulse
 
+test "widget marketplace selects a separate local package and installs only the reviewed snapshot" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-local-widget")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.join("packages")?
+        std.sys.Fs.create_dir(folder)?
+        let file = project_path(std.path.join(folder, "build report.json"))
+        let raw = r#"{"schema":1,"id":"local.score","version":"1.0.0","title":"Test score","permissions":["display"],"visualization":{"id":"local.score","fields":[{"name":"score","kind":"number"}],"components":[{"kind":"metric","field":"score","text":"Score"}]},"content":"{\"score\":72}"}"#
+        std.sys.Fs.write_atomic(file, raw)?
+        std.sys.Fs.write_atomic(std.path.join(folder, "ignore.txt"), raw)?
+        let s = layout_fixture()
+        s.path = ""
+        s.panel = "Marketplace"
+        s.center.base = temp.join("store")?
+        center_create_record(mut s, center_new("sample", "Sample"))
+        widget_market_update(mut s, .Open)
+        widget_market_update(mut s, .Input(folder.clone()))
+        widget_market_update(mut s, .Browse)
+        assert s.market.widgets.files.len() == 1 && s.market.widgets.files[0] == file
+        let area = ui.key("workspace").child("screen").child("panel").child("marketplace").child("widgets")
+        let scene = layout_scene(s, 480.0)
+        assert inside_frame(scene, area.child("file-0"), 480.0)
+        widget_market_update(mut s, .Choose(file.clone()))
+        assert s.market.widgets.review.is_some() && s.market.widgets.origin == file
+        assert s.center.workspaces[s.center.selected].widgets.is_empty()
+        let key = widget_market_review_key(s.market.widgets)
+        let newer = raw.replace("1.0.0", "1.2.0")
+        std.sys.Fs.write_atomic(file, newer)?
+        widget_market_update(mut s, .Confirm(move key))
+        let first = s.center.workspaces[s.center.selected]
+        assert first.widgets.len() == 1 && first.widgets[0].package_version == "1.0.0" && first.grants.is_empty()
+        widget_market_update(mut s, .Input(file.clone()))
+        widget_market_update(mut s, .Choose(file.clone()))
+        let upgrade = widget_market_review_key(s.market.widgets)
+        widget_market_update(mut s, .Confirm(move upgrade))
+        assert s.center.workspaces[s.center.selected].widgets[0].package_version == "1.2.0"
+        std.sys.Fs.write_atomic(file, newer.replace("display", "filesystem"))?
+        widget_market_update(mut s, .Input(file.clone()))
+        widget_market_update(mut s, .Choose(file.clone()))
+        assert s.market.widgets.review.is_none() && s.market.status.contains("permissions")
+        widget_market_update(mut s, .Remove("local.score"))
+        let removal = widget_market_review_key(s.market.widgets)
+        widget_market_update(mut s, .Confirm(move removal))
+        let saved = center_store_get(s.center.base, "", "sample")
+        let current = std.json.decode<Center>(saved.data)?
+        assert current.widgets.is_empty() && current.grants.is_empty()
+        assert std.sys.Fs.read_regular_bounded_nofollow(file, 65536)?.len() > 0
+    }
+}
+
 test "widget marketplace exposes catalog and permission review at compact and desktop widths" {
     let s = layout_fixture()
     s.panel = "Marketplace"
@@ -10,9 +60,12 @@ test "widget marketplace exposes catalog and permission review at compact and de
     for width in [480.0f32, 800.0f32, 1280.0f32] {
         s.market.widgets.review = .None
         let catalog = layout_scene(s, width)
+        let assert .Some(sample) = catalog.rect_of(area.child("sample-0"))
+        assert sample.w < 290.0
         assert inside_frame(catalog, root.child("header").child("widgets"), width)
         assert inside_frame(catalog, area.child("sample-0"), width)
-        assert inside_frame(catalog, area.child("review"), width)
+        assert inside_frame(catalog, area.child("local-actions").child("review"), width)
+        assert inside_frame(catalog, area.child("local-actions").child("browse"), width)
         let samples = widget_package_samples()
         s.market.widgets.review = widget_package_decode(samples[0])
         let review = layout_scene(s, width)
@@ -23,6 +76,19 @@ test "widget marketplace exposes catalog and permission review at compact and de
         let assert .Some(confirm) = review.rect_of(area.child("decision").child("confirm"))
         assert back.w < 150.0 && confirm.w < 150.0 && back.x + back.w <= confirm.x
         assert review.rect_of(area.child("sample-0")).is_none()
+        s.market.widgets.review = .None
+        s.market.widgets.files = ["/sample/a-long-build-report-package-name.json"]
+        let .Some(package) = widget_package_decode(samples[0]) else { assert false; return }
+        s.center.workspaces[0].widgets = [move package]
+        let installed = layout_scene(s, width)
+        assert installed.rect_of(area.child("local-actions").child("review")).is_none()
+        let assert .Some(file) = installed.rect_of(area.child("file-0"))
+        let assert .Some(remove) = installed.rect_of(area.child("installed-sinus.build").child("remove"))
+        assert file.w < 320.0 && remove.w < 150.0
+        assert inside_frame(installed, area.child("file-0"), width)
+        assert inside_frame(installed, area.child("installed-sinus.build").child("remove"), width)
+        s.market.widgets.files.clear()
+        s.center.workspaces[0].widgets.clear()
     }
 }
 

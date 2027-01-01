@@ -2,7 +2,11 @@
 
 Use the [version 1 package schema](widget-package.schema.json) and [visualization schema](custom-widget.schema.json) for authoring and validation.
 
-Open the target Command Center workspace, then open **Extension marketplace → Widgets**. Choose a bundled release or paste a local JSON package into **Local package**. Review the workspace, package ID, version, data, definition and permissions. Select **Install** or **Update** to save. The dashboard store persists the installed widget in that workspace. No network connection is required.
+Open the target Command Center workspace, then open **Extension marketplace → Widgets**. Choose a bundled release or use **Local package** to select your own widget.
+
+1. Enter a full local folder path, choose **Browse folder** and select a JSON file. The picker lists up to 32 JSON files in that folder. You can also enter a full file path or paste JSON and choose **Review package**.
+2. Check the workspace, file name, package ID, version, preview and permissions. Local files must be regular UTF-8 JSON files without links in the path. Sinus reads only the selected package.
+3. Choose **Install** or **Update** to save the reviewed copy on that dashboard. To publish a local revision there, select the file again with a higher version and review the update. The workflow runs offline.
 
 A package declares schema version 1. Use a unique ASCII dashboard ID (letters, digits, dots, underscores and hyphens, up to 64 bytes), a three-part numeric version and a title. The package encodes its widget content as a **string**. The full package is limited to 65,536 bytes.
 

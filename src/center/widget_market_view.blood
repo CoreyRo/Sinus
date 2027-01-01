@@ -3,12 +3,29 @@ namespace pulse
 priv struct WidgetMarketState {
     open: bool = false
     raw: str = ""
+    files: Vec<str> = []
+    origin: str = ""
     review: Option<CenterWidget> = .None
     remove: bool = false
     target: CenterScope = CenterScope { project: "", workspace: "", revision: 0 }
 }
 
-priv enum WidgetMarketAction { Open, Input(str), Review(str), Remove(str), Confirm(str), Cancel }
+priv enum WidgetMarketAction { Open, Input(str), Browse, Choose(str), Review(str), Remove(str), Confirm(str), Cancel }
+
+priv fn widget_market_folder(input: str) -> str needs { std.sys.Fs } {
+    let root = project_path(input.trim())
+    if !std.path.OsPath.from_str(root).is_absolute() || !project_allowed(root, root, true) { return "" }
+    root
+}
+
+priv fn widget_market_read(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !std.text.ascii_lower_str(path).ends_with(".json") { return .None }
+    let root = widget_market_folder(std.path.parent(path) ?? "")
+    if root.is_empty() || !project_allowed(root, path, false) { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) else { return .None }
+    let .Ok(text) = try bytes.to_str() else { return .None }
+    .Some(move text)
+}
 
 priv fn widget_market_review_key(m: WidgetMarketState) -> str {
     let .Some(w) = m.review else { return "" }
@@ -30,16 +47,49 @@ priv fn widget_market_update(mut s: State, action: WidgetMarketAction) needs { s
     }
     if action is .Input(raw) {
         s.market.widgets.raw = raw.clone()
+        s.market.widgets.files.clear()
         s.market.widgets.review = .None
         return
+    }
+    if action is .Browse {
+        s.market.widgets.review = .None
+        s.market.widgets.files.clear()
+        let root = widget_market_folder(s.market.widgets.raw)
+        if root.is_empty() {
+            s.market.status = "Enter the full path to a local folder without links."
+            return
+        }
+        for entry in project_list(root, root) {
+            if entry.dir || !std.text.ascii_lower_str(entry.name).ends_with(".json") { continue }
+            if s.market.widgets.files.len() == 32 {
+                s.market.status = "Showing the first 32 JSON files. Enter a full file path to review another."
+                break
+            }
+            s.market.widgets.files.push(entry.path.clone())
+        }
+        if s.market.widgets.files.is_empty() { s.market.status = "No JSON files found in that folder." }
+        return
+    }
+    let request = action.clone()
+    let origin = ""
+    if action is .Choose(path) {
+        s.market.widgets.review = .None
+        if !s.market.widgets.files.contains(path) && path != project_path(s.market.widgets.raw.trim()) { return }
+        let .Some(text) = widget_market_read(path) else {
+            s.market.status = "Choose a readable local UTF-8 JSON file up to 64 KiB without links."
+            return
+        }
+        request = .Review(move text)
+        origin = path.clone()
     }
     if !designer_writable(s) || s.center.base.is_empty() {
         s.market.status = "Select an unlocked dashboard and close any layout preview first."
         return
     }
     let c = s.center.workspaces[s.center.selected]
-    match action {
+    match request {
         .Review(raw) => {
+            s.market.widgets.origin = move origin
             s.market.widgets.review = .None
             let .Some(w) = widget_package_decode(raw) else {
                 s.market.status = "Invalid widget package, data or permissions."
@@ -85,6 +135,8 @@ priv fn widget_market_update(mut s: State, action: WidgetMarketAction) needs { s
             if !saved.ok { s.market.status = saved.error.clone(); return }
             designer_reset(mut s)
             s.market.widgets.raw = ""
+            s.market.widgets.files.clear()
+            s.market.widgets.origin = ""
             s.market.status = if m.remove { "Removed ${w.title}." } else { "Installed ${w.title} v${w.package_version}." }
         }
         _ => return
@@ -109,6 +161,9 @@ priv fn widget_market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 label = "Confirm removal"
                 caption(pa, mut v, "loss", "Remove this widget, its data and its agent grants from this dashboard?", 14.0, pa.warning)
             } else {
+                if !m.origin.is_empty() {
+                    caption(pa, mut v, "origin", "Local file · ${std.path.file_name(m.origin) ?? m.origin.clone()}", 14.0, pa.muted)
+                }
                 if center_widget_index(c, w.id) is .Some(i) {
                     label = "Update"
                     caption(pa, mut v, "prior", "Replaces v${c.widgets[i].package_version} in the same position.", 14.0, pa.text)
@@ -152,12 +207,35 @@ priv fn widget_market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             for i in 0..samples.len() {
                 let .Some(w) = widget_package_decode(samples[i]) else { continue }
                 if widget_package_plan(c, w).is_none() { continue }
-                button(pa, mut v, "sample-$i", "Review ${w.title} v${w.package_version}", pa.control, pa.text, .Market(.Widgets(.Review(samples[i].clone()))))
+                button(pa, mut v, "sample-$i", "Review ${w.title} v${w.package_version}", pa.control, pa.text, .Market(.Widgets(.Review(samples[i].clone()))), .Hug)
             }
             caption(pa, mut v, "local", "Local package", 16.0, pa.title)
-            v.field("package", "Paste widget package JSON", m.raw, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } },
+            v.field("package", "Full file or folder path, or paste JSON", m.raw, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } },
                 { move t => Event.Market(.Widgets(.Input(move t))) })
-            button(pa, mut v, "review", "Review package", pa.selected, pa.accent, .Market(.Widgets(.Review(m.raw.clone()))))
+            v.row("local-actions", ui.Box.row(8.0)) { mut v =>
+                let chip = button_style(pa, mut v, pa.control, pa.text)
+                let review = button_style(pa, mut v, pa.selected, pa.accent)
+                v.button_box("browse", "Browse folder", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Widgets(.Browse)))
+                if m.files.is_empty() {
+                    let action: WidgetMarketAction = if m.raw.trim().starts_with("{") { .Review(m.raw.clone()) }
+                        else { .Choose(project_path(m.raw.trim())) }
+                    v.button_box("review", "Review package", .Hug, .Fixed { pt: 32.0 }, review, .Market(.Widgets(move action)))
+                }
+            }
+            if !m.files.is_empty() { caption(pa, mut v, "choose", "Choose a file to review", 14.0, pa.text) }
+            for i in 0..m.files.len() {
+                let file = m.files[i]
+                let name = std.path.file_name(file) ?? file.clone()
+                let label = name.clone()
+                if name.len() > 28 {
+                    let end: u64 = 22
+                    while !name.is_char_boundary(end) { end -= 1 }
+                    label = "${name[0..end]}….json"
+                }
+                let style = button_style(pa, mut v, pa.control, pa.text)
+                v.button_box("file-$i", label, .Hug, .Fixed { pt: 32.0 }, style, .Market(.Widgets(.Choose(file.clone()))))
+                hover_help(mut v, file, false)
+            }
             caption(pa, mut v, "installed", "Installed on this dashboard", 16.0, pa.title)
             let empty = true
             for w in c.widgets {
@@ -165,7 +243,7 @@ priv fn widget_market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 empty = false
                 v.col("installed-${w.id}", ui.Box { gap: 4.0 }) { mut v =>
                     caption(pa, mut v, "name", "${w.title} · ${w.package_id} v${w.package_version}", 14.0, pa.text)
-                    button(pa, mut v, "remove", "Remove…", pa.control, pa.text, .Market(.Widgets(.Remove(w.id.clone()))))
+                    button(pa, mut v, "remove", "Remove…", pa.control, pa.text, .Market(.Widgets(.Remove(w.id.clone()))), .Hug)
                 }
             }
             if empty { caption(pa, mut v, "empty", "No widgets installed.", 14.0, pa.muted) }
