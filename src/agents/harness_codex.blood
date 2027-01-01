@@ -1,0 +1,171 @@
+namespace pulse
+
+// One local app-server, one authenticated account check, one fresh thread,
+// one turn. No user text enters the pipe until the isolation handshake succeeds.
+priv struct HarnessCodex {
+    expected: u64 = 1
+    thread: str = ""
+    turn: str = ""
+    output: str = ""
+    finished: bool = false
+}
+
+priv fn harness_codex_thread_request(model: str) -> str {
+    let name = std.json.encode(model)
+    "{\"id\":3,\"method\":\"thread/start\",\"params\":{\"model\":$name,\"modelProvider\":\"openai\",\"ephemeral\":true,\"isolatedDynamicTools\":true,\"environments\":[],\"dynamicTools\":[],\"baseInstructions\":\"Return a text answer to the supplied task. You have no tools.\",\"developerInstructions\":\"Use only the supplied text. No external actions or tool requests.\"}}\n"
+}
+
+// Cursor lookups use the first occurrence. Reject duplicate envelope or
+// isolation keys so the client never infers consent from ambiguous JSON.
+priv fn harness_codex_unique(object: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let fields = object
+    let seen = Set.new<str>()
+    loop {
+        let .Some(field) = fields.next_field()? else { break }
+        let key = field.key_str()?
+        if seen.contains(key) || seen.len() >= 128 { return false }
+        let _ = seen.insert(move key)
+    }
+    true
+}
+
+priv fn harness_codex_empty(field: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let items = field
+    items.next_elem()?.is_none()
+}
+
+priv fn harness_codex_isolated(result: std.json.Cursor, model: str) -> str fails { std.json.Bad } {
+    // As in the official isolated_tools SDK, verify wire fields explicitly.
+    // Older CLIs may silently ignore experimental request fields.
+    if !result.field("isolatedDynamicTools")?.as_bool()? || result.field("modelProvider")?.as_str()? != "openai" ||
+        result.field("model")?.as_str()? != model || !harness_codex_empty(result.field("instructionSources")?)? { return "" }
+    let thread = result.field("thread")?
+    if !harness_codex_unique(thread)? || !thread.field("ephemeral")?.as_bool()? || !harness_codex_empty(thread.field("environments")?)? ||
+        !harness_codex_empty(thread.field("turns")?)? || thread.field("status")?.field("type")?.as_str()? != "idle" { return "" }
+    for key in ["path", "forkedFromId", "parentThreadId"] {
+        if thread.opt_field(key)?.is_some() { return "" }
+    }
+    thread.field("id")?.as_str()?
+}
+
+priv fn harness_codex_notify(mut state: HarnessCodex, method: str, data: std.json.Cursor) -> bool fails { std.json.Bad } {
+    if !harness_codex_unique(data)? { return false }
+    if method == "account/updated" { return data.field("authMode")?.as_str()? == "chatgpt" }
+    if method == "thread/started" || method == "account/rateLimits/updated" || method == "thread/status/changed" ||
+        method == "thread/tokenUsage/updated" || method == "turn/started" { return true }
+    if state.expected != 5 || data.field("threadId")?.as_str()? != state.thread { return false }
+    if method == "turn/completed" {
+        let response = data.field("turn")?
+        if !harness_codex_unique(response)? || response.field("id")?.as_str()? != state.turn || response.field("status")?.as_str()? != "completed" ||
+            !response.opt_field("error")?.is_none() || state.output.trim().is_empty() { return false }
+        state.finished = true
+        return true
+    }
+    if data.field("turnId")?.as_str()? != state.turn { return false }
+    if method == "item/agentMessage/delta" || method == "item/reasoning/summaryTextDelta" ||
+        method == "item/reasoning/summaryPartAdded" || method == "item/reasoning/textDelta" { return true }
+    if method != "item/completed" && method != "item/started" { return false }
+    let item = data.field("item")?
+    let kind = item.field("type")?.as_str()?
+    if !harness_codex_unique(item)? { return false }
+    if kind == "reasoning" || kind == "userMessage" { return true }
+    if kind != "agentMessage" { return false }
+    if method == "item/started" { return true }
+    let phase = item.str_or("phase","")?
+    if phase == "commentary" { return true }
+    if !phase.is_empty() && phase != "final_answer" { return false }
+    let answer = item.field("text")?.as_str()?
+    if answer.len() > 1048576 { return false }
+    state.output = move answer
+    true
+}
+
+// An empty action means a notification consumed no outgoing frame. A rejection
+// is terminal. IDs with a method are server requests, never RPC responses.
+priv fn harness_codex_step(mut state: HarnessCodex, turn: Turn, line: str) -> Option<str> fails { std.json.Bad } {
+    let docs = std.json.Cursor.new(line)
+    let .Some(msg) = docs.next_doc()? else { return .None }
+    if !docs.at_end() || !harness_codex_unique(msg)? || state.finished || msg.get_field("error")?.is_some() { return .None }
+    if msg.get_field("method")? is .Some(method) {
+        if msg.get_field("id")?.is_some() || !harness_codex_notify(mut state, method.as_str()?, msg.field("params")?)? { return .None }
+        return .Some("")
+    }
+    if msg.field("id")?.as_u64()? != state.expected { return .None }
+    let result = msg.field("result")?
+    if !harness_codex_unique(result)? { return .None }
+    state.expected += 1
+    if state.expected == 2 {
+        let ready = r#"{"method":"initialized","params":{}}"#
+        let account = r#"{"id":2,"method":"account/read","params":{"refreshToken":false}}"#
+        return .Some("$ready\n$account\n")
+    }
+    if state.expected == 3 {
+        let account = result.field("account")?
+        if !harness_codex_unique(account)? || account.field("type")?.as_str()? != "chatgpt" { return .None }
+        return .Some(harness_codex_thread_request(turn.model))
+    }
+    if state.expected == 4 {
+        state.thread = harness_codex_isolated(result, turn.model)?
+        if state.thread.trim().is_empty() || state.thread.len() > 256 { return .None }
+        let thread = std.json.encode(state.thread)
+        let input = std.json.encode(turn.prompt)
+        let effort = if turn.effort.is_empty() { "" } else { ",\"effort\":${std.json.encode(turn.effort)}" }
+        return .Some("{\"id\":4,\"method\":\"turn/start\",\"params\":{\"threadId\":$thread,\"input\":[{\"type\":\"text\",\"text\":$input}]$effort}}\n")
+    }
+    if state.expected == 5 {
+        let active = result.field("turn")?
+        if !harness_codex_unique(active)? || active.field("status")?.as_str()? != "inProgress" { return .None }
+        state.turn = active.field("id")?.as_str()?
+        if state.turn.trim().is_empty() || state.turn.len() > 256 { return .None }
+        return .Some("")
+    }
+    .None
+}
+
+priv fn harness_codex_exchange(mut child: std.sys.IoChild, turn: Turn, deadline: u64) -> str
+    needs { std.sys.Clock } fails { std.sys.IoError } {
+    let state = HarnessCodex {}
+    let pending = std.bytes.Bytes.new()
+    let total: u64 = 0
+    let offset: u64 = 0
+    let hello = r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"sinus","title":"Sinus","version":"0.2.0"},"capabilities":{"experimentalApi":true}}}"#
+    child.write_all("$hello\n")?
+    while !state.finished {
+        let now = std.sys.Clock.now()
+        if now >= deadline { return "" }
+        while offset < pending.len() && pending.byte(offset) != 10 { offset += 1 }
+        if offset == pending.len() {
+            let size = child.read_stdout_within(mut pending, deadline - now)?
+            total += size
+            if size == 0 || total > 8388608 { return "" }
+            continue
+        }
+        let .Ok(line) = try pending.to_str_range(0,offset) else { return "" }
+        pending.consume(offset + 1)
+        offset = 0
+        let .Some(action) = harness_codex_step(mut state, turn, line) ?? .None else { return "" }
+        if !action.is_empty() { child.write_all(action)? }
+    }
+    move state.output
+}
+
+priv fn harness_codex_login(program: str, turn: Turn) -> str needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock } {
+    if turn.agent != "Codex" || turn.auth_route != "login" || !turn.session.is_empty() ||
+        !std.path.OsPath.from_str(program).is_absolute() || turn.prompt.trim().is_empty() || turn.prompt.len() > 1048576 ||
+        !harness.graph_provider_supported("Codex","login",turn.model,turn.effort) { return "" }
+    let cmd = std.sys.command(program)
+    for name in ["CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_ACCESS_TOKEN","CODEX_EXEC_SERVER_URL",
+        "OPENAI_FEDERATION_RULE_ID","OPENAI_IDENTITY_TOKEN","OPENAI_IDENTITY_TOKEN_FILE"] {
+        if agent_auth_env_present(cmd,name) { return "" }
+    }
+    let .Ok(temp) = try std.r#test.TempDir.with_prefix("sinus-isolated-codex") else { return "" }
+    defer temp.close_quiet()
+    cmd.cwd = temp.path().clone()
+    cmd.args = ["app-server", "--listen", "stdio://"]
+    cmd.timeout_ns = 3600000000000
+    // The supervising host owns the deadline and the entire descendant group.
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return "" }
+    defer child.abort()
+    harness_codex_exchange(mut child, turn, std.sys.Clock.now() + cmd.timeout_ns) ?? ""
+}
