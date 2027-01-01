@@ -1,0 +1,36 @@
+namespace pulse
+
+// These two application slots follow the interface family on every live window.
+priv const SETTINGS_SEMIBOLD_FACE: u8 = 24
+priv const SETTINGS_BOLD_FACE: u8 = 25
+
+priv fn settings_semibold(pa: Palette) -> u8 {
+    if pa.face == 19 { SETTINGS_SEMIBOLD_FACE } else { ui.FACE_SEMIBOLD }
+}
+
+priv fn settings_bold(pa: Palette) -> u8 {
+    if pa.face == 19 { SETTINGS_BOLD_FACE } else { ui.FACE_BOLD }
+}
+
+priv fn settings_weight_path(s: State, bold: bool) -> str needs { std.sys.Fs } {
+    let selected = s.history.appearance.font
+    let family = face_family(selected)
+    let style = face_style(selected)
+    if style == "Bold" || style == "Bold Italic" { return s.font_path.clone() }
+    if family == "Google:Montserrat" && style == "Regular" {
+        let dir = font_directory(s.gallery.bundled, "google", "Montserrat", false)
+        if !dir.is_empty() {
+            let file = std.path.join(dir, if bold { "Bold.ttf" } else { "SemiBold.ttf" })
+            if (try std.sys.Fs.lstat(file)) is .Ok(info) && info.kind == .File && info.len > 0 { return file }
+        }
+    }
+    let wanted = if style == "Italic" { "Bold Italic" } else { "Bold" }
+    let heavy = private_face(s.gallery.folder, face_id(family, wanted))
+    if heavy.is_empty() { s.font_path.clone() } else { heavy }
+}
+
+priv fn register_settings_weights(mut runner: ui.app.Runner<PulseWindow, Event>, s: State) needs { std.sys.Fs, ui.WindowHost } {
+    if s.font_path.is_empty() { return }
+    runner.font(SETTINGS_SEMIBOLD_FACE, settings_weight_path(s, false), ui.FACE_SEMIBOLD)
+    runner.font(SETTINGS_BOLD_FACE, settings_weight_path(s, true), ui.FACE_BOLD)
+}

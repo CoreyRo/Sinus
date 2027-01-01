@@ -58,6 +58,8 @@ int main(int argc, char **argv) {
     register_file(text, 23, argv[1], "FiraCode/Regular.ttf");
     register_file(text, 24, argv[1], "Kripa/Regular.ttf");
     register_file(text, 25, argv[1], "Montserrat/Regular.ttf");
+    register_file(text, 30, argv[1], "Montserrat/SemiBold.ttf");
+    register_file(text, 31, argv[1], "Montserrat/Bold.ttf");
     if (argc == 3) {
         const char *styles[] = {"Roboto-Regular.ttf", "Roboto-Bold.ttf", "Roboto-Italic.ttf", "Roboto-BoldItalic.ttf"};
         for (unsigned i = 0; i < 4; ++i) register_file(text, 26+i, argv[2], styles[i]);
@@ -114,6 +116,9 @@ int main(int argc, char **argv) {
         Mask regular = sample(text, text->slots[24].face, pixels);
         Mask other = sample(text, text->slots[25].face, pixels);
         assert(!same_mask(regular, other));
+        Mask semibold = sample(text, text->slots[30].face, pixels);
+        Mask bold = sample(text, text->slots[31].face, pixels);
+        assert(other.ink < semibold.ink && semibold.ink < bold.ink);
         IDWriteFontFace *thin = create_variable_axis_face(text->slots[24].face, DWRITE_FONT_AXIS_TAG_WEIGHT, 100, 0.5f);
         IDWriteFontFace *heavy = create_variable_axis_face(text->slots[24].face, DWRITE_FONT_AXIS_TAG_WEIGHT, 900, 0.5f);
         assert(thin && heavy);
@@ -121,8 +126,8 @@ int main(int argc, char **argv) {
         assert(light_mask.ink < regular.ink && regular.ink < heavy_mask.ink);
         DW_RELEASE(thin);
         DW_RELEASE(heavy);
-        printf("%.2fx Powerline ink %llu; Kripa wght 100/400/900 ink %llu/%llu/%llu; Montserrat %llu",
-            scale, donor_ink, light_mask.ink, regular.ink, heavy_mask.ink, other.ink);
+        printf("%.2fx Powerline ink %llu; Kripa wght 100/400/900 ink %llu/%llu/%llu; Montserrat 400/600/700 ink %llu/%llu/%llu",
+            scale, donor_ink, light_mask.ink, regular.ink, heavy_mask.ink, other.ink, semibold.ink, bold.ink);
         if (argc == 3) {
             Mask styles[4];
             for (unsigned i = 0; i < 4; ++i) {
