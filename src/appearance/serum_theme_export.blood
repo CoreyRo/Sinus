@@ -10,11 +10,17 @@ priv struct SerumThemes {
     theme: str, author: str, saved: Vec<SerumThemeColors>
 }
 
+priv fn shared_theme_colors(t: ThemeItem) -> SerumThemeColors {
+    SerumThemeColors { name: t.name.clone(), author: t.author.clone(), background: t.background.clone(),
+        foreground: t.foreground.clone(), accent: t.accent.clone(), sidebar: t.sidebar.clone(), panel: t.panel.clone(), syntax: t.syntax.clone() }
+}
+
 priv fn serum_theme_json(appearance: Appearance) -> str {
     let colors: Vec<SerumThemeColors> = []
-    for t in appearance.saved {
-        colors.push(SerumThemeColors { name: t.name.clone(), author: t.author.clone(), background: t.background.clone(),
-            foreground: t.foreground.clone(), accent: t.accent.clone(), sidebar: t.sidebar.clone(), panel: t.panel.clone(), syntax: t.syntax.clone() })
+    for t in appearance.saved { colors.push(shared_theme_colors(t)) }
+    // Standalone Serum only ships Blood and One Dark Pro.
+    if appearance.author == "Sinus" && (appearance.theme == "Graphite" || appearance.theme == "Paper") {
+        colors.push(shared_theme_colors(active_theme(appearance)))
     }
     std.json.encode(SerumThemes { theme: appearance.theme.clone(), author: appearance.author.clone(), saved: move colors })
 }

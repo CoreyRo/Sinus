@@ -56,6 +56,7 @@ pub struct History {
 }
 
 pub struct State {
+    settings_tab: str = "Appearance", settings_query: str = "", settings_dropdown: str = "", settings_menu: bool = false
     conflicts: ConflictMonitor = ConflictMonitor {},
     recovery_saved: bool = false
     recovery_due: bool = false
@@ -154,7 +155,7 @@ pub struct State {
     path: str
 }
 
-priv enum Event { OpenImagePoint(ImagePoint), RemoveImagePoint(u64), Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
+priv enum Event { OpenImagePoint(ImagePoint), RemoveImagePoint(u64), SettingsTab(str), SettingsQuery(str), SettingsDropdown(str), SettingsCatalog(str), SettingsMenu, Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
 pub struct SetupPaths { compiler: str = "", curl: str = "", tar: str = "" }
 priv struct Job { conflict_check: bool = false, browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
 pub struct ResultMessage { conflict: Option<ConflictSnapshot> = .None, browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
@@ -442,6 +443,7 @@ pub fn load(path: str) -> State needs { std.sys.Fs } {
         if !data.rooms.is_empty() {
             s.current = std.num.min(data.selected, data.rooms.len() - 1)
             s.history = move data
+            sanitize_preferences(mut s.history.preferences)
             custom_snapshot_migrate(mut s.history)
             let version = s.history.appearance.font_version
             if (version == 0 && s.history.appearance.font == "EnvyCodeR")
@@ -841,7 +843,38 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             return
         }
         .Voice(action) => { voice_update(mut s, action, voice_jobs); return }
+        .SettingsTab(tab) => { settings_choose(mut s, tab); return }
+        .SettingsQuery(query) => { settings_search(mut s, move query); return }
+        .SettingsDropdown(key) => {
+            s.settings_dropdown = if key == s.settings_dropdown { "" } else { move key }
+            return
+        }
+        .SettingsMenu => {
+            s.settings_menu = !s.settings_menu
+            s.settings_dropdown = ""
+            if s.settings_menu { focus_settings(mut cmds) }
+            return
+        }
+        .SettingsCatalog(kind) => {
+            s.lib.kind = move kind
+            s.lib.page = 0
+            s.lib.query = ""
+            s.lib.detail = ""
+            s.lib.browse = false
+            s.panel = "Marketplace"
+            return
+        }
         .Panel(name) => {
+            if s.panel == "Preferences" && name.is_empty() {
+                if nav_can(s, false) { nav_go(mut s, false) } else { s.panel = "" }
+                return
+            }
+            if name == "Preferences" {
+                s.settings_query = ""
+                s.settings_menu = false
+                s.settings_dropdown = ""
+                focus_settings(mut cmds)
+            }
             s.voice.prompt = 0
             if s.panel == "Import" && name != "Import" { browser_reset(mut s) }
             if name == "ThreadSearch" {
@@ -888,6 +921,7 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .AgentMode => { s.agent_mode = !s.agent_mode; s.help_query = ""; return }
         .HelpQuery(q) => { s.help_query = move q; return }
         .Preference(action) => {
+            s.settings_dropdown = ""
             let old = s.history.preferences
             let p = old.clone()
             set_preference(mut p, action)
@@ -907,7 +941,9 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             let tokens_changed = old.semantic_root != p.semantic_root || old.language_services != p.language_services
             if tokens_changed { intel_clear_tokens(mut s.studio) }
             let restart = tokens_changed || old.auto_suggest != p.auto_suggest
+            let resize_grid = old.font_size != p.font_size
             s.history.preferences = move p
+            if resize_grid { shell_resize_layout(mut s, shell_requests) }
             if restart { intel_changed(mut s, false, false) }
         }
         .Sidebar => s.history.preferences.sidebar = !s.history.preferences.sidebar
@@ -1040,6 +1076,7 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             }
         }
         .Look(task) => {
+            s.settings_dropdown = ""
             if s.scanning.contains("Appearance") { return }
             let fetch = true
             if task is .Font(family) {
@@ -1051,7 +1088,7 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
                     fetch = false
                 }
             }
-            if task is .Install(theme) && !s.lib.browse {
+            if task is .Install(theme) && (!s.lib.browse || built_in_theme(theme.name, theme.author).is_some()) {
                 s.gallery.status = "Applied ${theme.name}"
                 apply_serum_theme(mut s, theme)
                 fetch = false
@@ -1073,6 +1110,13 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .Skills => { s.picker = ""; s.skills_open = !s.skills_open; s.settings = false }
         .Skill(name) => { s.history.rooms[index].local_skill = ThreadSkill {}; s.history.rooms[index].skill = move name; s.skills_open = false }
         .Settings => {
+            if s.panel == "Preferences" {
+                s.panel = ""
+                s.settings = true
+                s.picker = ""
+                s.skills_open = false
+                return
+            }
             if s.history.rooms[index].enabled == ["Ollama"] {
                 s.panel = "Models"
                 models_update(mut s, .Run("local"), jobs)
@@ -1415,6 +1459,7 @@ pub fn main() -> u8 {
             runner.font(16, if pulse_windows() { "Bahnschrift" } else { "DejaVu Sans" }, 2)
             runner.font(17, if pulse_windows() { "Segoe MDL2 Assets" } else { "DejaVu Sans" })
             let ligatures = state.history.preferences.ligatures
+            let editor_font = state.history.preferences.editor_font.clone()
             let donor_dir = font_directory(state.gallery.bundled, "google", "FiraCode", false)
             if !donor_dir.is_empty() {
                 let donor = std.path.join(donor_dir, "Regular.ttf")
@@ -1422,7 +1467,7 @@ pub fn main() -> u8 {
                     runner.font(23, donor)
                 }
             }
-            runner.font(18, editor_face(state.gallery.bundled, ligatures))
+            runner.font(18, settings_editor_face(state))
             let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:/Windows"
             let windows_faces = ["consolab.ttf", "consolai.ttf", "consolaz.ttf"]
             let linux_faces = ["Bold", "Oblique", "BoldOblique"]
@@ -1575,10 +1620,11 @@ pub fn main() -> u8 {
                         runner.invalidate(.Sidebar)
                     }
                 }
-                if ligatures != state.history.preferences.ligatures {
+                if ligatures != state.history.preferences.ligatures || editor_font != state.history.preferences.editor_font {
+                    editor_font = state.history.preferences.editor_font.clone()
                     ligatures = state.history.preferences.ligatures
-                    runner.font(18, editor_face(state.gallery.bundled, ligatures))
-                    runner.invalidate(.Main)
+                    runner.font(18, settings_editor_face(state))
+                    runner.invalidate_all()
                 }
                 if registered != state.font_path {
                     registered = state.font_path.clone()

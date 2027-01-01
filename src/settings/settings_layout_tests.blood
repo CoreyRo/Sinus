@@ -1,0 +1,65 @@
+namespace pulse
+
+priv fn settings_layout_test_view(s: State, mut v: ui.View<Event>) {
+    let width = v.width()
+    settings_layout(palette(blood_theme(), false), s, mut v, width)
+}
+
+priv fn settings_layout_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match move event {
+        .Preference(action) => {
+            set_preference(mut s.history.preferences, action)
+            s.settings_dropdown = ""
+        }
+        .SettingsDropdown(key) => { s.settings_dropdown = if key == s.settings_dropdown { "" } else { key.clone() } }
+        _ => ()
+    }
+    move cmds
+}
+
+test "settings layout controls expose their labels and change the selected preferences" {
+    let s = layout_fixture()
+    let scene = ui.Scene.open<Event>(128, 753.0, 470.0)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
+    let layout = ui.key("layout")
+    let select = layout.child("panel").child("panel-position").child("action")
+    assert scene.a11y.speak(select).contains("Right")
+    scene.input_with(mut s, .Activate { id: select }, settings_layout_test_view, settings_layout_test_event)
+    assert s.settings_dropdown == "panel-position"
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
+    let left = layout.child("choices").child("positions").child("Left")
+    scene.input_with(mut s, .Activate { id: left }, settings_layout_test_view, settings_layout_test_event)
+    assert s.history.preferences.panel_left && s.settings_dropdown.is_empty()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
+    assert scene.a11y.speak(select).contains("Left") && scene.control(left).is_none()
+    for (name, label) in [("sidebar", "Show project sidebar"), ("chat", "Show chat beside the editor"), ("compact", "Use compact spacing")] {
+        let id = layout.child(name).child("action")
+        assert scene.a11y.speak(id).contains(label)
+        assert scene.a11y.speak(id).contains(", checked") == (name != "compact")
+        scene.input_with(mut s, .Activate { id }, settings_layout_test_view, settings_layout_test_event)
+    }
+    assert !s.history.preferences.sidebar && !s.history.preferences.chat && s.history.preferences.compact
+    for visible in [false, true] {
+        s.history.preferences.chat = visible
+        s.history.preferences.chat_popout = true
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
+        scene.input_with(mut s, .Activate { id: layout.child("chat").child("action") }, settings_layout_test_view, settings_layout_test_event)
+        assert s.history.preferences.chat && !s.history.preferences.chat_popout
+    }
+}
+
+test "settings layout places the tools panel on the selected side of the conversation" {
+    let s = layout_fixture()
+    s.side.open = true
+    let root = ui.key("workspace").child("screen").child("root")
+    for left in [false, true] {
+        s.history.preferences.panel_left = left
+        let scene = layout_scene(s, 1200.0)
+        let assert .Some(chat) = scene.rect_of(root.child("chat"))
+        let assert .Some(tools) = scene.rect_of(root.child("side-panel"))
+        let assert .Some(divider) = scene.rect_of(root.child("inspector-divider"))
+        if left { assert tools.x + tools.w == divider.x && divider.x + divider.w == chat.x }
+        else { assert chat.x + chat.w == divider.x && divider.x + divider.w == tools.x }
+    }
+}

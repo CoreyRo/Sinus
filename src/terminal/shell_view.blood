@@ -26,7 +26,7 @@ pub struct ShellState {
     detached_height: f32 = 460.0
 }
 
-priv enum ShellAction { Open(str, str), Input(str), History(bool), Page(bool), Select(ui.DragEvent, f32), Copy, Deselect, WindowSize(bool, f32, f32), Run, Clear, External, Close, Interrupt, Restart }
+priv enum ShellAction { Open(str, str), Input(str), History(bool), Page(bool), Select(ui.DragEvent, f32, f32), Copy, Deselect, WindowSize(bool, f32, f32), Run, Clear, External, Close, Interrupt, Restart }
 
 priv fn shell_can_run(shell: ShellState) -> bool {
     shell.open && shell.active && (shell.preference != "Aorta" || (!shell.input.contains("\r") && !shell.input.contains("\n")))
@@ -63,7 +63,7 @@ priv fn shell_page_rows(transcript: str, offset: u64, page_rows: u64) -> str {
 
 priv fn shell_update(mut shell: ShellState, action: ShellAction) {
     match action {
-        .Select(drag, cell) => shell_select(mut shell, drag, cell)
+        .Select(drag, cell, line_height) => shell_select(mut shell, drag, cell, line_height)
         .Copy => shell.copy_requested = shell.selection_end > shell.selection_start
         .Deselect => {
             shell_deselect(mut shell)
@@ -110,9 +110,9 @@ priv fn shell_dock_height(height: f32) -> f32 { std.num.clamp(height * 0.34, 165
 priv fn shell_surface(pa: Palette, s: State, shell: ShellState, mut v: ui.View<Event>, side: bool) {
     let artery = shell.preference == "Aorta"
     let rail = panel(pa, mut v, pa.rail, 0.0)
-    let output = v.style(ui.Style { font: ui.Font.sized(13.0, 18), color: .Some(ink(pa.text)) })
+    let output = v.style(ui.Style { font: ui.Font.sized(s.history.preferences.font_size.to_f32(), 18), color: .Some(ink(pa.text)) })
     let prompt = v.style(ui.Style {
-        font: ui.Font.sized(14.0, 18), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+        font: ui.Font.sized(s.history.preferences.font_size.to_f32(), 18), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
         radius: 6.0, pad: ui.Insets.xy(10.0, 7.0)
     })
     let dock_height = shell_dock_height(v.height())
@@ -133,7 +133,7 @@ priv fn shell_surface(pa: Palette, s: State, shell: ShellState, mut v: ui.View<E
         }
         if !shell.status.is_empty() { caption(pa, mut v, "status", shell.status, 13.0, pa.warning) }
         v.scroll("scrollback-${shell.offset}", ui.Box { h: .Fill }) { mut v =>
-            shell_output(pa, shell, output, mut v)
+            shell_output(pa, shell, output, s.history.preferences.font_size.to_f32() + 4.0, mut v)
         }
         v.row("command", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             v.field("input", if artery { "Reply to Aorta" } else { "Enter a command" }, shell.input, ui.FieldSpec { style: prompt, h: .Fixed { pt: 36.0 } }, { move value => Event.Shell(.Input(move value)) })

@@ -10,7 +10,7 @@ priv fn content(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.col("screen", ui.Box { style: base, h: .Fill }) { mut v =>
         menu_bar(pa, s, bar, mut v)
         shell_divider(pa, mut v, "menu-divider")
-        if !s.panel.is_empty() {
+        if !s.panel.is_empty() && s.panel != "Preferences" {
             v.col("panel", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(28.0, 16.0) }) { mut v =>
                 match s.panel {
                     "Threads" | "Context" | "Custom" | "Scheduled" | "Space" | "Activity" => hub_view(pa, s, mut v)
@@ -26,12 +26,7 @@ priv fn content(pa: Palette, s: State, mut v: ui.View<Event>) {
                     "GitHub" => github_view(pa, s, mut v)
                     "Window" => window_view(pa, s, mut v)
                     "Help" => help_view(pa, s, mut v)
-                    _ => {
-                        let language = if s.studio.open && s.studio.active < s.studio.tabs.len() {
-                            language_for(s.studio.tabs[s.studio.active].path).name.clone()
-                        } else { "" }
-                        preferences_view(pa, s.history.preferences, mut v, if s.studio.open { s.studio.root.clone() } else { "" }, repository_root(s), language)
-                    }
+                    _ => caption(pa, mut v, "missing", "This page is unavailable.", 16.0, pa.muted)
                 }
             }
         } else if s.studio.open {
@@ -39,6 +34,7 @@ priv fn content(pa: Palette, s: State, mut v: ui.View<Event>) {
 
         } else { workspace(pa, s, mut v) }
     }
+    if s.panel == "Preferences" { return }
     if s.studio.open && s.panel.is_empty() {
         v.key(.F { n: 2 }, ui.Mods {}, .Refactor(.Open))
         v.key(.Char { ch: 96 }, ui.Mods { cmd: true }, .Edit(.Terminal))
