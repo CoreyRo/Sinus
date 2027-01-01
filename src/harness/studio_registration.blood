@@ -33,6 +33,19 @@ priv fn studio_agent_name_key(name: str) -> str {
     "agent-${std.enc.hex_32(std.crypto.sha256(std.text.ascii_lower_str(name)))}.json"
 }
 
+// The artwork bundle may fall back to the working directory. Executables
+// must be regular siblings of the application identified at startup.
+priv fn studio_agent_helper(exe: str) -> Option<str> needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(exe).is_absolute() { return .None }
+    let .Ok(root) = try std.path.parent_in(std.path.host_flavor(), exe) else { return .None }
+    if !std.path.OsPath.from_str(root).is_absolute() { return .None }
+    let helper = std.path.join(root, if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })
+    if !harness_executable(helper, pulse_windows()) { return .None }
+    let .Ok(info) = try std.sys.Fs.lstat(helper) else { return .None }
+    if info.kind != .File { return .None }
+    .Some(move helper)
+}
+
 priv fn studio_agent_attach(mut s: State, record: StudioAgentRecord, dir: str) -> bool needs { std.sys.Fs } {
     if !harness_name(record.name) || record.digest.len() != 64 { return false }
     for i in 0..record.digest.len() {
@@ -43,9 +56,9 @@ priv fn studio_agent_attach(mut s: State, record: StudioAgentRecord, dir: str) -
     let file = std.path.join(dir, "${record.digest}.harness.json")
     let .Some(raw) = studio_agent_text(file, 2097152) else { return false }
     if std.enc.hex_32(std.crypto.sha256(raw)) != record.digest || !harness.harness_parse(raw).ok { return false }
-    let helper = std.path.join(s.gallery.bundled, if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })
-    let adapter = Harness { name: record.name.clone(), executable: helper, args: ["agent-run", file, "--sha256", record.digest.clone(), "--input", "{prompt}"] }
-    if !harness_executable(adapter.executable, pulse_windows()) || !harness_args_ok(adapter) { return false }
+    let .Some(helper) = studio_agent_helper(s.studio_executable) else { return false }
+    let adapter = Harness { name: record.name.clone(), executable: helper, args: ["agent-run", file, "--sha256", record.digest.clone(), "--input-stdin"] }
+    if !studio_agent_pipe(adapter) || !harness_command_fits(adapter.executable, adapter.args, pulse_windows()) { return false }
     s.custom.push(move adapter)
     true
 }
@@ -70,9 +83,7 @@ priv fn studio_register_agent(mut s: State) needs { std.sys.Fs } {
     for h in s.custom { if harness_equal(h.name, name) { return } }
     let raw = studio_graph_json(s.harness.graph)
     if !harness.harness_parse(raw).ok { return }
-    let helper = std.path.join(s.gallery.bundled, if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })
-    let .Ok(bin) = try std.sys.Fs.lstat(helper) else { s.harness.error = "Install sinus-harness beside Sinus first."; return }
-    if !harness_executable(helper, pulse_windows()) || bin.kind != .File { return }
+    if studio_agent_helper(s.studio_executable).is_none() { s.harness.error = "Install sinus-harness beside Sinus first."; return }
     let digest = std.enc.hex_32(std.crypto.sha256(raw))
     let record = StudioAgentRecord { name: name.clone(), digest: digest.clone() }
     let dir = std.path.join(s.gallery.folder, "studio-agents")

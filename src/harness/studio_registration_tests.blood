@@ -11,18 +11,37 @@ test "Studio registered agents persist pinned snapshots and reject duplicate nam
         std.sys.Fs.write_atomic(bin,"test binary marker")?
         studio_graph_open(mut s.harness)
         s.harness.registration.name = "Local Reviewer"
+        // Even a plausible helper in the artwork fallback must never be used.
+        for unavailable in ["", "Sinus.exe", "local/Sinus"] {
+            s.studio_executable = unavailable.clone()
+            studio_register_agent(mut s)
+            assert !s.harness.error.is_empty() && s.custom.is_empty()
+        }
+        s.studio_executable = temp.join(if pulse_windows() { "Sinus.exe" } else { "Sinus" })?
         studio_register_agent(mut s)
         assert s.harness.error.is_empty()
         let saved = s.custom[s.custom.len()-1].clone()
         assert saved.name == "Local Reviewer" && saved.args[0] == "agent-run" && saved.args[2] == "--sha256"
         let raw = std.sys.Fs.read_text(saved.args[1])?
         assert harness.harness_parse(raw).ok && saved.args[3] == std.enc.hex_32(std.crypto.sha256(raw))
-        assert saved.args[4] == "--input" && saved.args[5] == "{prompt}"
+        assert saved.executable == std.path.join(temp.path(), if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" }) && saved.args.len() == 5 && saved.args[4] == "--input-stdin"
+        let turn = Turn { agent: saved.name.clone(), workspace: temp.path().clone(), session: "",
+            prompt: "--private\r\n雪\n".repeat(12000), custom: .Some(saved.clone()) }
+        assert custom_turn_issue(saved, turn).is_empty()
+        let cmd = custom_command(saved, turn)
+        assert cmd.args == saved.args && custom_stdin(turn) == turn.prompt
+        turn.prompt = "x".repeat(1048577)
+        assert !custom_turn_issue(saved, turn).is_empty()
         let count = s.custom.len()
         s.harness.registration.name = "local reviewer"
         studio_register_agent(mut s)
         assert !s.harness.error.is_empty() && s.custom.len() == count
         s.custom.clear()
+        let exe = s.studio_executable.clone()
+        s.studio_executable = ""
+        studio_load_agents(mut s)
+        assert s.custom.is_empty()
+        s.studio_executable = exe.clone()
         studio_load_agents(mut s)
         assert s.custom.len() == 1 && s.custom[0].name == "Local Reviewer"
         std.sys.Fs.write_atomic(saved.args[1], "tampered")?
