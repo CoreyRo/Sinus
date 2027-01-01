@@ -72,6 +72,9 @@ test "desktop picker recovers a stale catalog and saves effort on the selected p
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
     assert usage_offline_click(mut scene, mut s, keys.child("models"))
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert s.picker == "Recipients" && s.history.rooms[0].target == "OpenCode"
+    assert usage_offline_click(mut scene, mut s, picker.child("browse"))
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
     let load_button = picker.child("lookup").child("refresh").child("load")
     assert usage_offline_click(mut scene, mut s, load_button)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)

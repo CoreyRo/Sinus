@@ -272,7 +272,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                 let inset: f32 = if chat_width > 934.0 { (chat_width - 864.0) / 2.0 } else if chat_width >= 640.0 { 32.0 } else { 2.0 }
                 let available = chat_width - inset * 2.0 - 20.0
                 v.col("center", ui.Box { pad: ui.Insets.xy(inset, 3.0), h: .Fill, gap: 12.0 }) { mut v =>
-                    if !s.picker.is_empty() { model_picker(pa, s, room, mut v) } else if room.log.is_empty() { pulse_welcome(pa, room, s.art.heartbeat, mut v) } else { pulse_transcript(pa, room, s.history.preferences.compact, mut v) }
+                    if room.log.is_empty() { pulse_welcome(pa, room, s.art.heartbeat, mut v) } else { pulse_transcript(pa, room, s.history.preferences.compact, mut v) }
                     if busy {
                         for preview in s.live {
                             if preview.id == room.id && (room.target == "All agents" || room.target == preview.agent) {
@@ -285,6 +285,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     }
                     let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 12.0, clip_children: true,
                         shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.22, border_w: 1.0, border: .Some(ink(mix(pa.control, pa.line, 0.64))) })
+                    if !s.picker.is_empty() { model_picker(pa, s, room, mut v) }
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
                             v.row("attachment", ui.Box { gap: 6.0 }) { mut v =>
@@ -295,7 +296,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         if !room.image_points.is_empty() { image_point_links(pa, room.image_points, true, mut v) }
                         voice_notice(pa, s, room.id, mut v)
                         let blocked = composer_block(s, room)
-                        field(pa, mut v, "draft-${room.id}", "Ask ${room.target}…", room.draft, false, blocked)
+                        field(pa, mut v, "draft-${room.id}", "Write a message…", room.draft, false, blocked)
                         shell_divider(pa, mut v, "divider")
                         v.row("tools", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                             let compact = available < 398.0
