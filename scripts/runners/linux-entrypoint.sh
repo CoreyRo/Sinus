@@ -6,11 +6,11 @@ test "$(uname -m)" = x86_64
 test "$ID" = ubuntu
 test "$VERSION_ID" = 24.04
 for tool in blood clang-19 ld.lld-19 git node xvfb-run xdotool; do command -v "$tool" >/dev/null; done
-blood --version | grep -Eq '^blood 0\.0\.28([[:space:]]|$)'
+blood --version | grep -Eq '^blood 0\.0\.29([[:space:]]|$)'
 node --version | grep -Eq '^v22\.'
 test -r "$WGPU_PREFIX/include/webgpu/webgpu.h"
 test -x "$BLOOD_SCANNER_BIN"
-printf '%s  %s\n' 3a20a30f96744bc61da290b8e9665ee694dbdd0e43f1fa9f4bfe1564fabf1670 "$BLOOD_SCANNER_BIN" | sha256sum --check --status
+printf '%s  %s\n' d9bc2eb4d8fe52df0425fff0ac9dee65c7c9a5022612ac961c61a0935d8ef31e "$BLOOD_SCANNER_BIN" | sha256sum --check --status
 role=${1:-build}
 case "$role" in
     build) ;;

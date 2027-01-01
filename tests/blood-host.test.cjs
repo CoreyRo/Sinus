@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { treeHash, stageApplication, compilerArgs, stripTestDependencies } = require('../vendor/blood-host/build.cjs');
+const { treeHash, stageApplication, compilerArgs, stripTestDependencies, verifyWorkspace } = require('../vendor/blood-host/build.cjs');
 const pins = require('../vendor/blood-host/sources.json');
 
 test('native host series contains every shipped patch with its reviewed bytes', () => {
@@ -46,10 +46,31 @@ test('host stages nested application sources and tests without importing other p
   assert.throws(() => stageApplication(root, checkout), /Nested package/);
 });
 
-test('Blood 0.0.28 lint uses frozen resolution while check, test and build remain offline', () => {
-  assert.deepEqual(compilerArgs('lint'), ['lint', '--frozen']);
-  assert.deepEqual(compilerArgs('lint', ['--dead']), ['lint', '--frozen', '--dead']);
+test('Blood 0.0.29 runs every compiler gate offline and preserves the frozen lint lock', () => {
+  assert.deepEqual(compilerArgs('lint'), ['lint', '--offline', '--frozen']);
+  assert.deepEqual(compilerArgs('lint', ['--dead']), ['lint', '--offline', '--frozen', '--dead']);
   for (const verb of ['check', 'test', 'build']) assert.deepEqual(compilerArgs(verb), [verb, '--offline']);
+});
+
+test('both verification paths load the patched workspace before checking it', () => {
+  const options = { cwd: path.join(os.tmpdir(), 'host-stage', 'project') };
+  const commands = [];
+  function record(executable, args, actualOptions) {
+    assert.equal(actualOptions.cwd, options.cwd);
+    if (args[0] === 'load') assert.deepEqual(actualOptions.stdio, ['ignore', 'ignore', 'inherit']);
+    else assert.equal(actualOptions, options);
+    commands.push([executable, ...args]);
+  }
+  verifyWorkspace('blood', options, 'aorta', record);
+  assert.deepEqual(commands, [['blood', 'load', '.'], ['aorta', 'finish']]);
+  commands.length = 0;
+  verifyWorkspace('blood', options, undefined, record);
+  assert.deepEqual(commands, [
+    ['blood', 'load', '.'],
+    ['blood', 'check', '--offline'],
+    ['blood', 'lint', '--offline', '--frozen'],
+    ['blood', 'test', '--offline'],
+  ]);
 });
 
 test('native staging edits only the private copy of a read-only dependency manifest', t => {

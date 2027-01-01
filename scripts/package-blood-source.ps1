@@ -7,16 +7,21 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$version = '0.0.28'
-$commit = 'c3b7430d145ebedb7248e0b92a86780d14c8c211'
-$sha256 = '750d52fa3c48b1154b3a7447a8b04148acb41a951adb3f4a729ca03afca16fe6'
+$version = '0.0.29'
+$commit = 'e81cbcb1b714fe58b5f7105029795fb684385674'
+$sha256 = '4a6d2afe1e857ec39046b5ba4aff8f5d64259a4e5eec26981bb34a67a1e84a4a'
 $endpoint = "repos/anomalyco/blood/tarball/$commit"
 $lock = (Get-Content -LiteralPath "$PSScriptRoot/../package.lock" -Raw).Replace("`r`n", "`n")
 $lockHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($lock)))
-if ($lockHash -ne 'e9047ce091576a6bd79259d0925221aa2b3fb7d04324c6965ed38337e548e4e2') {
+$overlay = Get-Content -LiteralPath "$PSScriptRoot/../vendor/blood-host/sources.json" -Raw | ConvertFrom-Json
+if ($lockHash -ne $overlay.lockSha256) {
     throw 'package.lock changed. Review the Blood source pins and package list before bundling.'
 }
 $packages = [regex]::Matches($lock, 'path: "(pkg/[^"]+)"') | ForEach-Object { $_.Groups[1].Value }
+$commits = @([regex]::Matches($lock, 'commit: "([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
+if (!$packages -or $commits.Count -ne $packages.Count -or @($commits -cne $commit).Count) {
+    throw "Expected every locked Blood package to use upstream commit $commit."
+}
 $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt', 'std/package.blood', 'std/rt/arena.blood')
 $required += $packages | ForEach-Object { "$_/package.blood" }
 $instructions = @"

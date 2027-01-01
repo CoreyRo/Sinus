@@ -7,7 +7,7 @@ retain their own licenses. Keep their notices with copies of the software.
 
 ## Runtime and build tools
 
-* [Blood 0.0.28](https://github.com/anomalyco/blood/tree/v0.0.28) supplies the
+* [Blood 0.0.29](https://github.com/anomalyco/blood/tree/v0.0.29) supplies the
   runtime, standard library and packages pinned in package.lock. See the
   [Blood MIT license](licenses/blood/LICENSE), [component notices](licenses/blood/THIRD-PARTY-NOTICES.md)
   and [Unicode License V3](licenses/blood/UNICODE-LICENSE.txt). Some notices

@@ -1,25 +1,26 @@
 diff --git a/gpu/encode.blood b/gpu/encode.blood
+index b365a4c..8538bbf 100644
 --- a/gpu/encode.blood
 +++ b/gpu/encode.blood
-@@ -313,7 +313,7 @@
-         if i < shown.style.len() && has_gradient_shadow(shown.style[i]) { grad_shadows += 1 }
+@@ -314,7 +314,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+         if i < shown.style.len() && needs_companion_shadow(shown.style[i], 1.0) { companion_shadows += 1 }
      }
      // +2 for active/fading focus rings, +MAX_CARDS for optional rotation/stretch card markers.
--    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + grad_shadows + decl.paints.len() + shown.field_paints.len() + decl.field_inks.len() + 2u64 + MAX_CARDS)
-+    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + grad_shadows + decl.paints.len() + shown.field_paints.len() + decl.field_inks.len() + shown.wrapped_inks.len() + 2u64 + MAX_CARDS)
+-    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + companion_shadows + decl.paints.len() + shown.field_paints.len() + decl.field_inks.len() + 2u64 + MAX_CARDS)
++    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + companion_shadows + decl.paints.len() + shown.field_paints.len() + decl.field_inks.len() + shown.wrapped_inks.len() + 2u64 + MAX_CARDS)
      ui.engine.grow_vec(mut fb.live_targets, decl.live_boxes.len())
      let gt_from = shown.ghost_texts_from.to_u64()
      let gi_from = shown.ghost_icons_from.to_u64()
-@@ -333,7 +333,7 @@
+@@ -334,7 +334,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
      }
      if decl.bytes.len() > 0 || shown.field_text.len() > 0 || ghost_runs > 0 || decl.paint_texts.len() > 0 {
          let base_runs = std.u64.saturating_add(std.u64.saturating_add(decl.len(), decl.paint_texts.len()), ghost_runs)
--        ui.engine.grow_vec(mut fb.runs, std.u64.saturating_add(base_runs, locale_marks + decl.field_inks.len()))
-+        ui.engine.grow_vec(mut fb.runs, std.u64.saturating_add(base_runs, locale_marks + decl.field_inks.len() + shown.wrapped_inks.len()))
+-        let with_loc = std.u64.saturating_add(base_runs, locale_marks + decl.field_inks.len())
++        let with_loc = std.u64.saturating_add(base_runs, locale_marks + decl.field_inks.len() + shown.wrapped_inks.len())
+         let editor_extra = editor_extra_runs(decl, shown)
+         ui.engine.grow_vec(mut fb.runs, std.u64.saturating_add(with_loc, editor_extra))
      }
-     if shown.field_text.len() > 0 || ghost_bytes > 0 {
-         ui.engine.grow_vec(mut fb.text, std.u64.saturating_add(std.u64.saturating_add(decl.bytes.len(), shown.field_text.len()), ghost_bytes))
-@@ -355,7 +355,7 @@
+@@ -358,7 +358,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
      for ck in 0u64..cards.len() {
          if cards[ck].is_stretch() { stretch_clip_n += 1u64 }
      }
@@ -28,7 +29,7 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
      fb.clip_index.ensure()
  }
  
-@@ -1585,7 +1585,8 @@
+@@ -1588,7 +1588,8 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
          }
          let has_surface = !(k is ui.engine.Kind.Text | ui.engine.Kind.Spacer | ui.engine.Kind.Icon | ui.engine.Kind.Surface { slot: _ })
          let has_preedit = live && shown.field_preedit_node.to_u64() == i && shown.field_text.len() > 0u64
@@ -38,7 +39,7 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
          let ghost_ft = FadeText {}
          let has_ghost_run = false
          if !live && gctx.can_splice && (k is ui.engine.Kind.Text || is_btn) && i >= gctx.exiting_from {
-@@ -1625,7 +1626,7 @@
+@@ -1628,7 +1629,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
          } else if live && ui.trace_active(trace) {
              ui.trace_quad(mut trace, i, band_current(bands, shown.style[i].overlay))
          }
@@ -47,7 +48,7 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
              field_paint = emit_field_paints_at(
                  decl, shown, theme, i, field_paint, mut bands, mut fb,
              )
-@@ -1801,8 +1802,8 @@
+@@ -1804,8 +1805,8 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                  }
                  if !snapped { run.loose = 1.0 }
              }
@@ -58,21 +59,22 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
                  field_paint = emit_field_paints_at(decl, shown, theme, i, field_paint, mut bands, mut fb)
              }
              let run_band: u32 = if rgba[3u64] > 0u8 && shifted_tr.w > 0.0 && shifted_tr.h > 0.0 {
-@@ -1836,8 +1837,8 @@
+@@ -1871,8 +1872,8 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 if loc_len > 0u32 {
                      fb.runs.push(locale_marker_run(run_at, run_len, loc_at, loc_len))
                  }
-             }
--            if ink_start < decl.field_inks.len() {
--                field_ink_runs(decl, i, ink_start, run, run_clip, run_r, run_band, zoom, zoom_y, alpha, mut fb)
-+            if ink_start < inks.len() {
-+                field_ink_runs(inks, i, ink_start, run, run_clip, run_r, run_band, zoom, zoom_y, alpha, mut fb)
-             } else {
-                 fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
-             }
+-                if ink_start < decl.field_inks.len() {
+-                    field_ink_runs(decl, i, ink_start, run, run_clip, run_r, run_band, zoom, zoom_y, alpha, mut fb)
++                if ink_start < inks.len() {
++                    field_ink_runs(inks, i, ink_start, run, run_clip, run_r, run_band, zoom, zoom_y, alpha, mut fb)
+                 } else {
+                     fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
+                 }
 diff --git a/gpu/field_inks.blood b/gpu/field_inks.blood
+index 3ecfc38..264fc32 100644
 --- a/gpu/field_inks.blood
 +++ b/gpu/field_inks.blood
-@@ -2,29 +2,29 @@
+@@ -2,29 +2,29 @@ namespace ui.engine
  
  @derive(Copy)
  pub struct FieldInkAt {
@@ -111,7 +113,7 @@ diff --git a/gpu/field_inks.blood b/gpu/field_inks.blood
          if !touches_clip(at, clip, 0.0) { continue }
          let flags = quad_band_flags(mut bands, shown.style[node].overlay, at, clip, true)
          let q = quad(at, clip, QUAD_RECT, flags, 0.0, 0.0, bg, ui.Color.clear(), 0.0, 0.0, 0.0, shown.alpha[node])
-@@ -33,20 +33,53 @@
+@@ -33,20 +33,53 @@ fn field_ink_backgrounds(decl: Decl, shown: Shown, node: u64, start: u64, text_r
  }
  
  @budget(max_heap_allocs: 0)
@@ -170,21 +172,11 @@ diff --git a/gpu/field_inks.blood b/gpu/field_inks.blood
 +        last_index = index
 +    }
 +}
-diff --git a/slab/slab.blood b/slab/slab.blood
---- a/slab/slab.blood
-+++ b/slab/slab.blood
-@@ -709,6 +709,7 @@
-     tri_nodes: Vec<u32> = []
-     field_slides: Vec<ui.engine.TextSlide> = []
-     wrap_points: Vec<ui.engine.WrapPoint> = []
-+    wrapped_inks: Vec<ui.engine.FieldInkAt> = []
-     field_paints: Vec<ui.engine.PaintAt> = []
-     field_text: Vec<u8> = []
-     field_preedit_node: u32 = ui.NO_NODE
 diff --git a/slab/field.blood b/slab/field.blood
+index c9c107d..e62ba72 100644
 --- a/slab/field.blood
 +++ b/slab/field.blood
-@@ -304,6 +304,7 @@
+@@ -351,6 +351,7 @@ fn paint_unwrapped_chrome<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fields:
  fn paint_field_chrome<T: ui.engine.TextSystem>(decl: ui.engine.Decl, fields: [ui.engine.FieldBinding], stops: [ui.authority.GlyphStop], laid: Laid, text: T, mut shown: ui.engine.Shown, eph: ui.engine.Ephemera) needs { HostTextOps } {
      shown.field_slides.clear()
      shown.wrap_points.clear()
@@ -192,10 +184,23 @@ diff --git a/slab/field.blood b/slab/field.blood
      shown.field_paints.clear()
      shown.field_text.clear()
      shown.field_preedit_node = ui.NO_NODE
+diff --git a/slab/slab.blood b/slab/slab.blood
+index 3d3fc62..29c1840 100644
+--- a/slab/slab.blood
++++ b/slab/slab.blood
+@@ -814,6 +814,7 @@ pub struct Shown {
+     pub tri_nodes: Vec<u32> = []
+     pub field_slides: Vec<ui.engine.TextSlide> = []
+     pub wrap_points: Vec<ui.engine.WrapPoint> = []
++    pub wrapped_inks: Vec<ui.engine.FieldInkAt> = []
+     pub field_paints: Vec<ui.engine.PaintAt> = []
+     pub field_text: Vec<u8> = []
+     pub field_preedit_node: u32 = ui.NO_NODE
 diff --git a/slab/wrapped_field.blood b/slab/wrapped_field.blood
+index e3e5f1c..7038de7 100644
 --- a/slab/wrapped_field.blood
 +++ b/slab/wrapped_field.blood
-@@ -115,6 +115,7 @@
+@@ -115,6 +115,7 @@ fn wrapped_field_chrome(decl: Decl, f: FieldBinding, st: ui.Style, laid: Laid, i
          for m in mut paints { m.at.y -= scroll }
          cy -= scroll
      }

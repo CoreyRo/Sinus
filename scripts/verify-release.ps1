@@ -13,7 +13,7 @@ $zip = 'Sinus-windows-x86_64.zip'
 $linux = 'Sinus-linux-x86_64.tar.gz'
 $deb = "sinus_${Version}_amd64.deb"
 $source = "Sinus-$Version-source.zip"
-$blood = 'Blood-0.0.28-source.zip'
+$blood = 'Blood-0.0.29-source.zip'
 $wgpu = 'wgpu-native-29.0.1.1-source.tar.gz'
 $assets = @(
     $zip, 'Sinus-Setup-windows-x86_64.exe', $linux, $deb, 'install.ps1', 'install.sh',
@@ -165,7 +165,7 @@ $bloodFiles = @(
     'std/package.blood', 'std/rt/arena.blood'
 )
 $bloodFiles += [regex]::Matches($lock, 'path: "(pkg/[^"]+)"') | ForEach-Object { "$($_.Groups[1].Value)/package.blood" }
-Test-Zip $blood 'Blood-0.0.28/' $bloodFiles 'SINUS-package.lock'
+Test-Zip $blood 'Blood-0.0.29/' $bloodFiles 'SINUS-package.lock'
 
 # Read the vendored tree directly so spaces in upstream paths and tar extension
 # records are handled identically on Windows and Linux.

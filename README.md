@@ -9,12 +9,12 @@
 > **Coming in the next update** · We’re giving the Sinus interface a visual refresh.
 
 <p align="center">
-  <a href="https://blood-lang.org/"><img alt="Blood 0.0.28" src="https://img.shields.io/badge/Blood-0.0.28-ff6156?style=flat-square"></a>
+  <a href="https://blood-lang.org/"><img alt="Blood 0.0.29" src="https://img.shields.io/badge/Blood-0.0.29-ff6156?style=flat-square"></a>
   <a href="https://github.com/anomalyco/blood"><img alt="Canonical Blood repository" src="https://img.shields.io/badge/Canonical-anomalyco%2Fblood-dc1f3a"></a>
   <a href="#build-on-windows"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-22252c?style=flat-square"></a>
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
   <a href="LICENSE"><img alt="AGPL-3.0-only license" src="https://img.shields.io/badge/License-AGPL--3.0--only-22252c?style=flat-square"></a>
-  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.17.0 · 92/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.17.0-92%2F100%20(A)-238636?style=flat-square"></a>
+  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.19.0 · 93/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.19.0-93%2F100%20(A)-238636?style=flat-square"></a>
   <a href="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml"><img alt="Blood scan on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml/badge.svg?branch=main"></a>
 </p>
 
@@ -110,11 +110,11 @@ The [package manifest](package.blood) declares Blood packages for drawing the in
 
 ### Set up Blood
 
-In a Blood project, choose **Set up Blood** in the sidebar. Sinus checks for a compiler and guide. If needed, it downloads the pinned Blood 0.0.28 archive, verifies its digest and installs it in the Sinus profile. The thread can then include the compiler and guide paths in agent requests. Select **Blood enabled** to stop sending guidance. **Enable Blood** adds it to another thread. Your system PATH stays under your control.
+In a Blood project, choose **Set up Blood** in the sidebar. Sinus checks for a compiler and guide. If needed, it downloads the pinned Blood 0.0.29 archive, verifies its digest and installs it in the Sinus profile. The thread can then include the compiler and guide paths in agent requests. Select **Blood enabled** to stop sending guidance. **Enable Blood** adds it to another thread. Your system PATH stays under your control.
 
 ### Use Aorta for a Blood project
 
-On Windows x64, [install Aorta 0.3.0](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md). Open a trusted Blood project in **Local** mode. Choose **Agents → Aorta → Start chat** and type one line at the current prompt. Review each proposed edit and choose **Apply edit** or **Decline edit**. The interactive tab uses your configured provider and ends when you change threads or projects. Broadcasts, scheduled sends and worktrees exclude this session.
+On Windows x64, [set up Aorta 0.3.1](docs/harnesses.md#use-the-aorta-tab). Open a trusted Blood project in **Local** mode. Choose **Agents → Aorta → Start chat** and type one line at the current prompt. Review each proposed edit and choose **Apply edit** or **Decline edit**. The interactive tab uses your configured provider and ends when you change threads or projects. Broadcasts, scheduled sends and worktrees exclude this session.
 
 [Using Aorta in Sinus](docs/harnesses.md#use-the-aorta-tab) · [Migrating from Artery](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md#migrate-from-artery)
 
@@ -330,11 +330,11 @@ GitHub Actions builds and tests Sinus on GitHub-hosted [Windows](.github/workflo
 
 [main.blood](main.blood) starts Sinus. The [feature folders](src/) share the `pulse` namespace and keep each implementation beside its `*_tests.blood` files. Add new application code under `src/<feature>/` so the native host includes it on both platforms. The [Serum core](docs/serum-core.md) remains a separate package.
 
-Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md)
+Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md) [Blood 0.0.29 migration and platform checks](docs/blood-compatibility.md)
 
 ### Build on Windows
 
-Use PowerShell 7 in an x64 Visual Studio developer environment with the C++ build tools, Windows SDK and LLVM available. Follow the [Windows bootstrap guide for Blood](https://github.com/anomalyco/blood/blob/v0.0.28/docs/windows-bootstrap.md) and [Aorta installation instructions](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md). Run these commands at the repository root. They locate Aorta in the checkout, the user installation, the migrated Artery folder or PATH. The checks require Aorta 0.3.0 and the same Blood compiler on PATH.
+Use PowerShell 7 in an x64 Visual Studio developer environment with the C++ build tools, Windows SDK and LLVM available. Follow the [Windows bootstrap guide for Blood](https://github.com/anomalyco/blood/blob/v0.0.29/docs/windows-bootstrap.md) and [Aorta build instructions](docs/runners.md#windows-provisioning). Run these commands at the repository root. They locate Aorta in the checkout, the user installation, the migrated Artery folder or PATH. The checks require Aorta 0.3.1 and the same Blood compiler on PATH.
 
 ~~~powershell
 $env:AORTA_NO_UPDATE_CHECK = '1'
@@ -345,11 +345,11 @@ $candidates = @(
     (Get-Command aorta.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
 )
 $H = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-if (!$H) { throw 'Install Aorta 0.3.0 for this account or add its verified installation to PATH.' }
+if (!$H) { throw 'Install Aorta 0.3.1 for this account or add its verified installation to PATH.' }
 $H = (Resolve-Path -LiteralPath $H).Path
 $doctor = & $H doctor | ConvertFrom-Json -ErrorAction Stop
-if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.0' -or
-    $doctor.version -cnotmatch '^blood 0\.0\.28(?:\s|$)') { throw 'Expected Aorta 0.3.0 with Blood 0.0.28.' }
+if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.1' -or
+    $doctor.version -cnotmatch '^blood 0\.0\.29(?:\s|$)') { throw 'Expected Aorta 0.3.1 with Blood 0.0.29.' }
 if ((Get-Command blood.exe -CommandType Application -ErrorAction Stop).Source -ne $doctor.executable) {
     throw 'Aorta and PATH must select the same Blood compiler.'
 }
@@ -401,15 +401,15 @@ Package a verified build from the repository root. The scripts write their outpu
 bash scripts/package-linux.sh && bash scripts/package-deb.sh
 ~~~
 
-From the [v0.2.0 release](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0), download `Sinus-0.2.0-source.zip`, `Blood-0.0.28-source.zip` and `wgpu-native-29.0.1.1-source.tar.gz` with `SHA256SUMS.txt` from the same release. Verify the digests before extraction. The Sinus archive contains both platform builds and installer sources. The Blood archive includes its package sources. Follow `SINUS-SOURCE.md` and compare `SINUS-package.lock` with `package.lock`. The graphics archive includes Rust dependencies and `SINUS-BUILD.txt`.
+From the [v0.2.0 release](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0), download `Sinus-0.2.0-source.zip`, `Blood-0.0.28-source.zip` and `wgpu-native-29.0.1.1-source.tar.gz` with `SHA256SUMS.txt` from the same release. Verify the digests before extraction. The Sinus archive contains both platform builds and installer sources. The Blood archive includes its package sources. Follow `SINUS-SOURCE.md` and compare `SINUS-package.lock` with `package.lock`. The graphics archive includes Rust dependencies and `SINUS-BUILD.txt`. Use Blood 0.0.28 for that release archive.
 
 [Release audit](scripts/verify-release.ps1) · [Build setup](docs/runners.md)
 
 ### Blood security scans
 
-The [Blood scan workflow](https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml) runs Blood Scanner 0.17.0 on pull requests and pushes to `main`. The live badge shows the latest result on `main`. See the [local report](docs/blood-scan.md) for the recorded scan and reproduction steps.
+The [Blood scan workflow](https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml) runs Blood Scanner 0.19.0 on pull requests and pushes to `main`. The live badge shows the latest result on `main`. See the [local report](docs/blood-scan.md) for the recorded scan and reproduction steps.
 
-The build scripts separately pin Blood Scanner 0.16.1. Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
+The build scripts also pin Blood Scanner 0.19.0. Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
 
 ## Current limits
 

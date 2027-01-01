@@ -121,7 +121,7 @@ function prepare(base) {
   // grants only on external dependencies. Every promoted source was verified.
   const manifest = path.join(checkout, 'package.blood');
   write(manifest, text(manifest).replaceAll(', source: .Blood', '').replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', ''));
-  write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.28", members: ' + JSON.stringify(members) + ' }\n');
+  write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.29", members: ' + JSON.stringify(members) + ' }\n');
   const env = { ...process.env, BLOOD_CACHE_DIR: path.join(base, 'cache'), AORTA_NO_UPDATE_CHECK: '1' };
   if (process.platform === 'win32') {
     // GetTempPath can return a short profile alias. Keep Blood and Node on
@@ -135,16 +135,28 @@ function prepare(base) {
   return options;
 }
 
-// Blood 0.0.28 lint accepts the global lockfile flag but has no --offline option.
+// Every compiler gate uses the staged workspace without network resolution.
 function compilerArgs(verb, args = []) {
-  return [verb, verb === 'lint' ? '--frozen' : '--offline', ...args];
+  const resolution = verb === 'lint' ? ['--offline', '--frozen'] : ['--offline'];
+  return [verb, ...resolution, ...args];
+}
+
+function verifyWorkspace(compiler, options, aorta, run = execFileSync) {
+  // Application imports resolve only after the UI and PTY patches are applied.
+  // Keep stdout available for Aorta's JSON report. Preserve load diagnostics on stderr.
+  run(compiler, ['load', '.'], { ...options, stdio: ['ignore', 'ignore', 'inherit'] });
+  if (aorta) {
+    run(aorta, ['finish'], options);
+  } else {
+    for (const verb of ['check', 'lint', 'test']) run(compiler, compilerArgs(verb), options);
+  }
 }
 
 function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!['prepare', 'finish', 'verify', 'build', 'test', 'check', 'lint'].includes(action)) throw Error('Use prepare DIRECTORY, verify, build, test, check or lint');
   const version = execFileSync(blood, ['--version'], { encoding: 'utf8' }).trim();
-  if (!/^blood 0\.0\.28\b/.test(version)) throw Error('Expected Blood 0.0.28, got ' + version);
+  if (!/^blood 0\.0\.29\b/.test(version)) throw Error('Expected Blood 0.0.29, got ' + version);
   if (action === 'prepare') {
     if (args.length !== 1) throw Error('Pass a new private staging directory');
     const base = path.resolve(args[0]);
@@ -158,9 +170,9 @@ function main() {
     const options = prepare(base);
     if (action === 'finish') {
       if (args.length !== 1 || !path.isAbsolute(args[0])) throw Error('Pass the absolute Aorta executable');
-      execFileSync(args[0], ['finish'], options);
+      verifyWorkspace(blood, options, args[0]);
     } else if (action === 'verify') {
-      for (const verb of ['check', 'lint', 'test']) execFileSync(blood, compilerArgs(verb), options);
+      verifyWorkspace(blood, options);
     } else {
       let output;
       if (action === 'build') {
@@ -183,4 +195,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (err) { console.error(err.message); process.exitCode = 1; }
 }
-module.exports = { treeHash, stageApplication, compilerArgs, stripTestDependencies };
+module.exports = { treeHash, stageApplication, compilerArgs, stripTestDependencies, verifyWorkspace };

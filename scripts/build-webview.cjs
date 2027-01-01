@@ -11,7 +11,7 @@ const name = process.platform === 'win32' ? 'sinus-webview.exe' : 'sinus-webview
 const output = path.resolve(process.argv[2] || path.join(root, name));
 const compiler = process.env.BLOOD_BIN || 'blood';
 const version = execFileSync(compiler, ['--version'], { encoding: 'utf8' }).trim();
-if (!/^blood 0\.0\.28\b/.test(version)) throw Error('Expected Blood 0.0.28. Got ' + version);
+if (!/^blood 0\.0\.29(?:\s|$)/.test(version)) throw Error('Expected Blood 0.0.29. Got ' + version);
 const stage = fs.mkdtempSync(path.join(os.tmpdir(), 'sinus-webview-'));
 const next = path.join(path.dirname(output), '.' + randomUUID() + '-' + name);
 try {

@@ -13,7 +13,7 @@ priv fn setup_version(banner: str) -> bool {
     for i in 0..3 {
         let n: Option<u64> = try std.num.parse_u64_radix(parts[i], 10)
         let .Some(value) = n else { return false }
-        if i == 2 { return value >= 28 }
+        if i == 2 { return value >= 29 }
         if value > 0 { return true }
     }
     false
@@ -39,16 +39,16 @@ priv struct BloodRelease {
 priv fn setup_release(windows: bool) -> BloodRelease {
     if windows {
         return BloodRelease {
-            archive: "blood-0.0.28-windows-x86_64.zip",
-            size: 129425723,
-            digest: "096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b",
+            archive: "blood-0.0.29-windows-x86_64.zip",
+            size: 117224646,
+            digest: "d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb",
             executable: "bin/blood.exe"
         }
     }
     BloodRelease {
-        archive: "blood-0.0.28-linux-x86_64.tar.gz",
-        size: 149681457,
-        digest: "6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b",
+        archive: "blood-0.0.29-linux-x86_64.tar.gz",
+        size: 136750597,
+        digest: "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083",
         executable: "blood"
     }
 }
@@ -101,7 +101,7 @@ priv fn setup_blood(folder: str, paths: SetupPaths) -> SetupResult needs { std.s
 
     let windows = pulse_windows()
     let release = setup_release(windows)
-    let install = std.path.join(folder, "blood-0.0.28")
+    let install = std.path.join(folder, "blood-0.0.29")
     let private_exe = std.path.join(install, release.executable)
     let candidates: Vec<str> = [paths.compiler.clone()]
     if windows { candidates.push(std.path.join(std.path.parent(folder) ?? "", "Programs/Blood/bin/blood.exe")) }
@@ -122,9 +122,9 @@ priv fn setup_blood(folder: str, paths: SetupPaths) -> SetupResult needs { std.s
     defer temp.close_quiet()
     let archive = std.path.join(stage, release.archive)
     let payload = std.path.join(stage, "payload")
-    let url = "https://github.com/anomalyco/blood/releases/download/v0.0.28/${release.archive}"
+    let url = "https://github.com/anomalyco/blood/releases/download/v0.0.29/${release.archive}"
     if nerd_run(paths.curl, ["--disable", "--fail", "--silent", "--show-error", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-filesize", std.text.show(release.size), "--output", archive.clone(), url], stage).is_none() {
-        return SetupResult { status: "Could not download Blood 0.0.28. Check your connection and retry." }
+        return SetupResult { status: "Could not download Blood 0.0.29. Check your connection and retry." }
     }
     if !setup_archive_matches(archive, release) { return SetupResult { status: "Blood download failed SHA-256 verification." } }
     if (try std.sys.Fs.create_dir_mode(payload, 448)).is_err() { return folder_error }

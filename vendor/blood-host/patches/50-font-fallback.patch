@@ -1,5 +1,5 @@
 diff --git a/linux/text_linux.c b/linux/text_linux.c
-index 5d30c10..dbd03e8 100644
+index 0044fe7..934a5d4 100644
 --- a/linux/text_linux.c
 +++ b/linux/text_linux.c
 @@ -6,6 +6,7 @@
@@ -10,15 +10,23 @@ index 5d30c10..dbd03e8 100644
  #include "../ui_clips.h"
  #if UI_LINUX_HAS_TEXT
  UI_LINUX_DEP_LIB("harfbuzz");
-@@ -79,6 +80,7 @@ typedef struct {
+@@ -84,6 +85,7 @@ typedef struct {
      uint32_t cluster;
      float    adv, dx, dy;
      bool     fb;
 +    bool     powerline;
+     bool     emoji;
      bool     blank;
  } Shaped;
- 
-@@ -423,7 +425,7 @@ static uint32_t ensure_shaped(UiText *t, uint32_t need) {
+@@ -95,6 +97,7 @@ typedef struct {
+     uint64_t last_use;
+     uint32_t font_key;
+     uint32_t fb_key;
++    bool     has_powerline;
+     uint32_t byte_len;
+     uint32_t glyph_count;
+     float    width_px;
+@@ -608,7 +611,7 @@ static uint32_t ensure_shaped(UiText *t, uint32_t need) {
  
  // Shapes 'len' bytes; a glyph 'f' lacks comes from the fallback face. Answers the glyph count
  // and, through width_px, their whole advance, and returns the glyphs in *out_glyphs.
@@ -27,29 +35,40 @@ index 5d30c10..dbd03e8 100644
      if (!s || len == 0u) {
          *width_px = 0.0f;
          *out_glyphs = t->shaped;
-@@ -479,10 +481,17 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
-                 if (sg != 0) adv = (float)hb_font_get_glyph_h_advance(shb, sg) / 64.0f;
+@@ -623,7 +626,7 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+         ShapeEntry *set = &t->shapes[(key_hash & (SHAPE_CACHE_SETS - 1u)) * SHAPE_CACHE_WAYS];
+         for (uint32_t way = 0; way < SHAPE_CACHE_WAYS; way++) {
+             if (set[way].used && set[way].hash == key_hash && set[way].font_key == f->key &&
+-                set[way].fb_key == fb_key && set[way].byte_len == len &&
++                set[way].fb_key == fb_key && set[way].has_powerline == (pl != NULL) && set[way].byte_len == len &&
+                 memcmp(shape_entry_bytes(&set[way]), s, (size_t)len) == 0) {
+                 set[way].last_use = ++t->clock;
+                 *width_px = set[way].width_px;
+@@ -716,8 +719,14 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
              }
-             g = (Shaped){ .cluster = g.cluster, .adv = adv, .blank = true };
--        } else if (g.gid == 0 && fb) {
--            FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(s, len, g.cluster));
--            if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
--                g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
-+        } else if (g.gid == 0) {
-+            uint32_t scalar = ui_utf8_scalar_at(s, len, g.cluster);
-+            hb_codepoint_t donor_gid;
-+            if (pl && pulse_powerline_scalar(scalar) && hb_font_get_nominal_glyph(pl->hb, scalar, &donor_gid)) {
-+                g = (Shaped){ .gid = donor_gid, .cluster = g.cluster,
-+                    .adv = (float)hb_font_get_glyph_h_advance(pl->hb, donor_gid) / 64.0f, .powerline = true };
-+            } else if (fb) {
-+                FT_UInt fg = FT_Get_Char_Index(fb->ft, scalar);
-+                if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
-+                    g = (Shaped){ .gid = fg, .cluster = g.cluster, .adv = (float)fb->ft->glyph->advance.x / 64.0f, .fb = true };
-+                }
-             }
-         }
-         t->shaped[i] = g;
-@@ -552,21 +561,21 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
+             if (g.gid == 0u) {
+                 uint32_t cp = ui_utf8_scalar_at(s, len, g.cluster);
++                hb_codepoint_t donor_gid;
+                 if (ui_is_emoji_ignorable(cp)) {
+                     g = (Shaped){ .cluster = g.cluster, .adv = 0.0f, .blank = true };
++                } else if (pl && pulse_powerline_scalar(cp) && hb_font_get_nominal_glyph(pl->hb, cp, &donor_gid)) {
++                    g = (Shaped){
++                        .gid = donor_gid, .cluster = g.cluster, .powerline = true,
++                        .adv = ((float)hb_font_get_glyph_h_advance(pl->hb, donor_gid) / 64.0f) * pl->bitmap_scale,
++                    };
+                 } else if (fb) {
+                     FT_UInt fg = FT_Get_Char_Index(fb->ft, cp);
+                     if (fg && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+@@ -749,7 +758,7 @@ static uint32_t shape(UiText *t, SizedFont *f, SizedFont *fb, const uint8_t *s,
+             free(victim->buf);
+             *victim = (ShapeEntry){
+                 .hash = key_hash, .last_use = ++t->clock,
+-                .font_key = f->key, .fb_key = fb_key,
++                .font_key = f->key, .fb_key = fb_key, .has_powerline = pl != NULL,
+                 .byte_len = len, .glyph_count = n, .width_px = w,
+                 .buf = raw, .used = true,
+             };
+@@ -818,24 +827,24 @@ static void emit_glyph(UiText *t, Emit *em, SizedFont *f, uint32_t gid, float gx
  }
  
  // Shaped glyphs [i0, i1) from pen x_px on the baseline base_px.
@@ -58,8 +77,11 @@ index 5d30c10..dbd03e8 100644
      float pen = x_px;
      for (uint32_t i = i0; i < i1; i++) {
          const Shaped *g = &shaped[i];
--        if (!g->blank) emit_glyph(t, em, g->fb ? fb : f, g->gid, pen + g->dx, base_px, g->dy);
-+        if (!g->blank) emit_glyph(t, em, g->powerline ? pl : (g->fb ? fb : f), g->gid, pen + g->dx, base_px, g->dy);
+         if (!g->blank) {
+-            SizedFont *gf = g->emoji ? get_emoji_font(t, f, fb) : (g->fb ? fb : f);
++            SizedFont *gf = g->emoji ? get_emoji_font(t, f, fb) : (g->powerline ? pl : (g->fb ? fb : f));
+             if (gf) emit_glyph(t, em, gf, g->gid, pen + g->dx, base_px, g->dy);
+         }
          pen += g->adv;
      }
  }
@@ -75,7 +97,7 @@ index 5d30c10..dbd03e8 100644
      uint32_t keep = n;
      uint32_t ell = 0;
      if (tw > (tr->rect[2] + 1.0f) * sc && tr->rect[2] > 20.0f) {
-@@ -582,7 +591,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+@@ -851,7 +860,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
      float ox = box_x + ui_align_offset(tr->align, box_w, tw);
      float base = ui_single_line_baseline(
          tr, sc, f->ascent_px, f->descent_px, f->line_px, f->cap_px);
@@ -84,7 +106,7 @@ index 5d30c10..dbd03e8 100644
      if (keep < n && ell) {
          float pen = ox;
          for (uint32_t i = 0; i < keep; i++) pen += shaped[i].adv;
-@@ -592,7 +601,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
+@@ -861,7 +870,7 @@ static void emit_line(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, const ui
  
  // A run taller than 2.2 lines: each paragraph wrapped greedily at its spaces.
  // Returns the number of lines visited; when em is NULL, counts lines without rasterizing.
@@ -93,7 +115,7 @@ index 5d30c10..dbd03e8 100644
      float sc = t->scale;
      float box_x = tr->rect[0] * sc, box_w = tr->rect[2] * sc;
      float top = tr->rect[1] * sc;
-@@ -617,7 +626,7 @@ static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, c
+@@ -886,7 +895,7 @@ static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, c
          while (p1 < len && s[p1] != '\n' && s[p1] != '\r') p1++;
          float pw = 0.0f;
          const Shaped *shaped = NULL;
@@ -102,7 +124,7 @@ index 5d30c10..dbd03e8 100644
          uint32_t start = 0;
          do {
              if (line_idx == UINT32_MAX || (em && em->n >= em->cap)) return line_idx;
-@@ -669,7 +678,7 @@ static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, c
+@@ -938,7 +947,7 @@ static uint32_t emit_wrapped(UiText *t, Emit *em, SizedFont *f, SizedFont *fb, c
                      ox += ui_align_offset(al, box_w, lw);
                      if (trim_start < end && isfinite(lead_w)) ox -= lead_w;
                  }
@@ -111,7 +133,7 @@ index 5d30c10..dbd03e8 100644
              }
              if (!explicit_pitch) base += pitch;
              line_idx++;
-@@ -776,6 +785,11 @@ uint32_t ui_text_shape_band(
+@@ -1045,6 +1054,11 @@ uint32_t ui_text_shape_band(
          if (fb && !fb->used) fb = get_font(t, FALLBACK_SLOT, tr->size_milli);
          if (fb == f) fb = NULL;
          const uint8_t *s = text_bytes + tr->byte_off;
@@ -123,7 +145,7 @@ index 5d30c10..dbd03e8 100644
          em.zoom = ui_run_scale(tr);
          em.zoom_y = ui_run_scale_y(tr, em.zoom);
          TextRun natural;
-@@ -800,7 +814,7 @@ uint32_t ui_text_shape_band(
+@@ -1069,7 +1083,7 @@ uint32_t ui_text_shape_band(
                  f->ascent_px, f->descent_px, f->line_px, f->cap_px);
              if (st == UI_VCLIP_DROP) continue;
              if (st == UI_VCLIP_COUNT && !ui_vclip_apply_count(
@@ -132,8 +154,8 @@ index 5d30c10..dbd03e8 100644
          }
          ClipRect want_clip;
          if (!ui_vclip_make_clip(&vp, &want_clip)) continue;
-@@ -819,8 +833,8 @@ uint32_t ui_text_shape_band(
-         };
+@@ -1092,8 +1106,8 @@ uint32_t ui_text_shape_band(
+         em.glyph_y1_px = -INFINITY;
          uint32_t g_start = em.n;
          uint32_t drawn = 0u;
 -        if (wrapped) drawn = emit_wrapped(t, &em, f, fb, s, tr->byte_len, tr);
@@ -144,7 +166,7 @@ index 5d30c10..dbd03e8 100644
              em.n = g_start;
              continue;
 diff --git a/linux/wgpu_linux.c b/linux/wgpu_linux.c
-index 414cadd..a9af56e 100644
+index 4c58f3c..40e6eb4 100644
 --- a/linux/wgpu_linux.c
 +++ b/linux/wgpu_linux.c
 @@ -6,6 +6,7 @@
@@ -155,7 +177,7 @@ index 414cadd..a9af56e 100644
  
  // Direct single-pass HarfBuzz/FreeType/Fontconfig measurement whenever those headers are in the
  // include path (every real desktop Linux build), unless -DUI_LINUX_MEASURE_DIRECT_HB=0 is set.
-@@ -2444,6 +2445,10 @@ static void ui_measure_clear_widths_for_locked(MeasureWidthEntry *widths, uint64
+@@ -2568,6 +2569,10 @@ static void ui_measure_clear_widths_for_locked(MeasureWidthEntry *widths, uint64
  static void ui_measure_note_face(const UiText *t, uint32_t face, const uint8_t *spec, uint64_t spec_len, uint32_t weight, bool registered) {
      if (!t || face < UI_FACE_USER || face >= UI_FACE_SLOTS) return;
      pthread_mutex_lock(&g_measure_mu);
@@ -166,7 +188,7 @@ index 414cadd..a9af56e 100644
      uint32_t slot = MEASURE_REG_CAP;
      uint32_t free_ix = MEASURE_REG_CAP;
      for (uint32_t i = 0; i < MEASURE_REG_CAP; i++) {
-@@ -2573,6 +2578,12 @@ float ui_text_measure(
+@@ -2697,6 +2702,12 @@ float ui_text_measure(
          fb = NULL;
      }
      if (fb == f) fb = NULL;
@@ -179,21 +201,19 @@ index 414cadd..a9af56e 100644
  
      ui_hb_shape_utf8(f->hb, f->ft, g_measure.buf, text, (uint32_t)text_len);
      unsigned int count = 0;
-@@ -2594,6 +2605,14 @@ float ui_text_measure(
+@@ -2766,6 +2777,12 @@ float ui_text_measure(
+                 i++;
+                 continue;
              }
-             continue;
-         }
-+        if (info[i].codepoint == 0u && pl) {
-+            uint32_t scalar = ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster);
-+            hb_codepoint_t gid;
-+            if (pulse_powerline_scalar(scalar) && hb_font_get_nominal_glyph(pl->hb, scalar, &gid)) {
-+                w_px += (double)hb_font_get_glyph_h_advance(pl->hb, gid) / 64.0;
++            hb_codepoint_t donor_gid;
++            if (pl && pulse_powerline_scalar(cp) && hb_font_get_nominal_glyph(pl->hb, cp, &donor_gid)) {
++                w_px += ((double)hb_font_get_glyph_h_advance(pl->hb, donor_gid) / 64.0) * (double)pl->bitmap_scale;
++                i++;
 +                continue;
 +            }
-+        }
-         if (info[i].codepoint == 0u && fb && fb->used) {
-             FT_UInt fg = FT_Get_Char_Index(fb->ft, ui_utf8_scalar_at(text, (uint32_t)text_len, info[i].cluster));
-             if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
+             if (fb && fb->used) {
+                 FT_UInt fg = FT_Get_Char_Index(fb->ft, cp);
+                 if (fg != 0u && FT_Load_Glyph(fb->ft, fg, FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT) == 0) {
 diff --git a/powerline_fallback.h b/powerline_fallback.h
 new file mode 100644
 index 0000000..1830991

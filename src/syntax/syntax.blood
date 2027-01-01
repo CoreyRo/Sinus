@@ -321,7 +321,7 @@ priv fn syntax_legible(surface: f32, color: f32, ratio: f32) -> bool {
     (surface + 0.05) >= ratio * (color + 0.05) || (color + 0.05) >= ratio * (surface + 0.05)
 }
 
-// Blood UI 0.0.28 paints a 32% blue selection over the field (slab/field.blood).
+// Blood UI paints a 32% blue selection over the field (slab/field.blood).
 // Keep the same ink when selecting, even while the native field owns a drag.
 priv fn syntax_field_ink(bg: u32, requested: u32) -> u32 {
     let surface = luma(bg)

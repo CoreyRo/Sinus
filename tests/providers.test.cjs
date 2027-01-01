@@ -1,9 +1,12 @@
 const assert = require('node:assert/strict');
+const path = require('node:path');
 const test = require('node:test');
 const { createApi } = require('../assets/compat/api.cjs');
 
 function setup() {
-  const { api } = createApi({ file: 'src/main.js', text: '🚀  \r\nend', language: 'javascript', caret: 4 }, __dirname);
+  // Globs see the full document path. Give this in-memory workspace a stable root.
+  const root = path.join(path.parse(__dirname).root, 'provider-fixture');
+  const { api } = createApi({ file: 'src/main.js', text: '🚀  \r\nend', language: 'javascript', caret: 4 }, root);
   const editor = api.window.activeTextEditor;
   return { api, editor, document: editor.document, execute: api.commands.executeCommand };
 }

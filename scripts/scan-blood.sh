@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 
-version=0.16.1
-digest=3a20a30f96744bc61da290b8e9665ee694dbdd0e43f1fa9f4bfe1564fabf1670
+version=0.19.0
+digest=d9bc2eb4d8fe52df0425fff0ac9dee65c7c9a5022612ac961c61a0935d8ef31e
 asset=blood-scanner-linux-x86_64
 release="https://github.com/hashgraph-online/blood-scanner/releases/download/v$version/$asset"
 
@@ -46,10 +46,10 @@ status=0
     cd -- "$scratch"
     exec env -i PATH=/usr/bin:/bin HOME="$scratch" LC_ALL=C \
         timeout --kill-after=5s 10m "$scanner" scan "$project" \
-        --profile default --fail-on-severity high --format json
+        --profile default --min-score 90 --fail-on-severity high --format json
 ) >/dev/null 2>&1 || status=$?
 case $status in
-    0) echo "Blood Scanner $version: complete, no high or critical findings." ;;
+    0) echo "Blood Scanner $version: score at least 90, complete, no high or critical findings." ;;
     1) echo "Blood Scanner $version: gate blocked. Review findings locally." >&2 ;;
     3) echo "Blood Scanner $version: required coverage is incomplete." >&2 ;;
     *) echo "Blood Scanner $version: scan could not complete (exit $status)." >&2 ;;

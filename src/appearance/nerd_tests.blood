@@ -58,6 +58,40 @@ test "Nerd ZIP install publishes one face and notices without unpacking other pa
     }
 }
 
+test "Nerd ZIP install and Open VSX reject unsafe metadata before any writes" {
+    provide { std.sys.MemFs } {
+        let dir = nerd_directory("/app", "FiraCode", true)
+        let item = MarketItem { publisher: "pub", name: "tool", id: "pub.tool", version: "1" }
+        std.sys.Fs.make_dir_all("/stage")?
+        // Both installers have valid content. The unsafe entry is outside either output tree.
+        let archive = zip.Archive.new()
+        archive.put("FiraCodeNerdFontMono-Regular.ttf", b"face", .Deflated)?
+        archive.put("extension/package.json", r#"{"publisher":"pub","name":"tool","version":"1"}"#, .Stored)?
+        for path in ["../escape", "/absolute", "nested/C:/file", "nested\\file", "nested/link"] {
+            if path == "nested/link" {
+                archive.put_entry(zip.Entry {
+                    path: path.clone(), method: .Stored, crc32: std.hash.crc32(b"target"), uncompressed_size: 6,
+                    raw_compressed: std.slice.to_vec(b"target"), version_made_by: 0x0314, external_attrs: 0xa1ff0000
+                })?
+            } else {
+                archive.put(path, b"unsafe", .Stored)?
+            }
+            let bytes = archive.to_bytes()
+            let .Err(error) = try zip.Archive.from_bytes(bytes) else { assert false; return }
+            if path == "nested/link" {
+                assert error == zip.Error.Unsupported { feature: .Symlink }
+            } else {
+                assert error == zip.Error.InvalidName { len: path.len() }
+            }
+            assert nerd_publish(bytes, dir).is_empty()
+            assert !market_extract(bytes, "/stage", item)
+            assert !std.sys.Fs.exists(std.path.join(dir, "FiraCodeNerdFontMono-Regular.ttf"))?
+            assert !std.sys.Fs.exists("/stage/extension")?
+            assert archive.remove(path)
+        }
+    }
+}
+
 test "Nerd ZIP install leaves corrupt and empty releases unpublished" {
     provide { std.sys.MemFs } {
         let dir = nerd_directory("/app", "FiraCode", true)
