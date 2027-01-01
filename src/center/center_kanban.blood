@@ -250,7 +250,7 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
     let editable = widget.source.is_empty() && widget.formula.is_empty() && s.center.designer.preview.is_none()
     let editing = draft.project == s.center.project && draft.workspace == center.id && draft.revision == center.revision
     if widget.lanes.is_empty() { caption(pa, mut v, "empty", "Add a lane to start this board.", 13.0, pa.muted); return }
-    let width = (center_visible_width(s, v.width()) - 2.0 * CENTER_GUTTER) * widget.w.to_f32() / 12.0 - 2.0 * CENTER_TILE_INSET - 6.0
+    let width = (center_visible_width(s, v.width()) - 2.0 * CENTER_GUTTER) * widget.w.to_f32() / 12.0 - 2.0 * CENTER_TILE_INSET - CENTER_TILE_GAP
     let wide = width >= widget.lanes.len().to_f32() * 228.0 * pa.ui_scale
     let columns: Vec<ui.GridTrack> = []
     let tracks = if wide { widget.lanes.len() } else { 1 }
