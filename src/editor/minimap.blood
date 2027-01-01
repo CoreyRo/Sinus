@@ -22,7 +22,8 @@ priv fn sync_map_scene(mut ed: Studio, p: Preferences, scene: ui.Scene<Event>) -
     for inactive in [false, true] {
         if inactive && peer.is_none() || !inactive && ed.changes { continue }
         let b = ed.tabs[if inactive { peer ?? ed.active } else { ed.active }]
-        let (first, end) = split_code_range(ed, b, inactive && ed.active == (peer ?? ed.active))
+        let same_peer = inactive && ed.active == (peer ?? ed.active)
+        let (first, end) = split_code_range(ed, b, same_peer)
         let right = if inactive { !ed.split_right } else { ed.split_right }
         let parent = if peer.is_some() { editor.child("split").child(split_pane_key(right)) } else { editor }
         let prefix = if !inactive && ed.preview { "highlight" } else { "source" }
@@ -32,7 +33,8 @@ priv fn sync_map_scene(mut ed: Studio, p: Preferences, scene: ui.Scene<Event>) -
         let offset = std.num.max(0.0, scene.scroll_of(id))
         let top = std.num.min(end, first + (offset / height).to_u64())
         let bottom = std.num.min(end, first + std.f32.ceil((offset + rect.h) / height).to_u64())
-        if prefix == "source" && scene.control(parent.child("merge-toolbar").child("open-merge")).is_some() {
+        let toolbar_pane = if same_peer && !ed.changes { editor.child("split").child(split_pane_key(ed.split_right)) } else { parent }
+        if prefix == "source" && scene.control(toolbar_pane.child("merge-toolbar").child("open-merge")).is_some() {
             // Conflict action rows add height without adding source line numbers.
             top = end
             bottom = end
