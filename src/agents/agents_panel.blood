@@ -2,11 +2,11 @@ namespace pulse
 
 priv fn provider(name: str) -> str {
     match name {
-        "Codex" => "ChatGPT Plus / Pro"
-        "Claude" => "Claude Pro / Max"
+        "Codex" => "OpenAI"
+        "Claude" => "Claude Code"
         "Grok" => "xAI"
         "Copilot" => "GitHub Copilot"
-        "Cursor" => "Cursor plan"
+        "Cursor" => "Cursor CLI"
         "Devin" => "Devin CLI"
         "OpenCode" => "OpenRouter / API keys"
         "Aorta" => "Blood · Interactive CLI"
@@ -16,10 +16,12 @@ priv fn provider(name: str) -> str {
 }
 
 priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
-    let compact = pulse_chat_width(s, v.width()) < 610.0
+    let width = pulse_chat_width(s, v.width())
+    let compact = width < 610.0
     v.scroll("catalog", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
         caption(pa, mut v, "headline", "Local agents", 27.0, pa.title)
-        caption(pa, mut v, "how", "Choose up to seven agents per thread. Sign in through each CLI.", 14.0, pa.muted)
+        caption(pa, mut v, "how", "Choose up to seven agents per thread. Sign in or configure credentials outside Sinus.", 14.0, pa.muted)
+        caption(pa, mut v, "credentials", "CLI default uses the current configuration. Explicit choices stop on failed checks. Review billing before sending.", 13.0, pa.muted)
         if !s.custom_warning.is_empty() { caption(pa, mut v, "invalid-harnesses", s.custom_warning, 13.0, pa.warning) }
         let names = agents()
         names.push("Aorta")
@@ -28,7 +30,8 @@ priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
         for name in names {
             let enabled = if name == "Aorta" { room.artery_tab } else { room.enabled.contains(name) }
             let ready = if name == "Aorta" { s.artery.installed } else { s.available.contains(name) }
-            let status = if ready { "Detected" } else { "CLI missing" }
+            let direct = enabled && direct_grok_selected(s, room, name)
+            let status = if direct { "Direct API" } else if ready { "Detected" } else { "CLI missing" }
             let limited = name != "Aorta" && !enabled && room.enabled.len() >= 7
             let required = name != "Aorta" && enabled && room.enabled.len() == 1
             let busy = name != "Aorta" && s.pending.contains(room.id)
@@ -44,7 +47,7 @@ priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                     caption(pa, mut v, "name", name, 15.0, tint(pa, name))
                     caption(pa, mut v, "provider", provider(name), 13.0, pa.text)
                     v.col("detection", ui.Box { w: .Fixed { pt: 92.0 } }) { mut v =>
-                        caption(pa, mut v, "status", status, 13.0, if ready { pa.green } else { pa.muted })
+                        caption(pa, mut v, "status", status, 13.0, if ready && !direct { pa.green } else { pa.muted })
                     }
                 }
                 v.col("toggle", ui.Box { w: .Fixed { pt: 100.0 } }) { mut v =>
@@ -59,8 +62,9 @@ priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                     }
                 }
             }
+            if enabled && agent_auth_supported(name) { agent_route_picker(pa, room, name, busy, width, mut v) }
         }
 
-        caption(pa, mut v, "setup", "Restart after installing a CLI. Manage API keys through OpenCode. Custom adapters load from harnesses.json.", 13.0, pa.muted)
+        caption(pa, mut v, "setup", "Restart after installing a CLI. Custom adapters load from harnesses.json.", 13.0, pa.muted)
     }
 }
