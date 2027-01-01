@@ -1,0 +1,156 @@
+namespace pulse
+
+// The viewport is a crop of the decoded bitmap. Only the texture is cropped.
+// Image bytes used for approval and coordinates saved in chat stay full-size.
+priv fn image_crop_axis(extent: u64, center: u64, scale: u64) -> (u64, u64) {
+    let length = std.num.max(1, extent / scale)
+    let middle = std.num.min(center, 10000) * extent / 10000
+    let start = std.num.min(extent - length, std.num.max(middle, length / 2) - length / 2)
+    (start, length)
+}
+
+priv fn refresh_image_crop(mut preview: SpaceImageState, mut runner: ui.app.Runner<PulseWindow, Event>) -> bool needs { ui.WindowHost } {
+    preview.refresh_crop = false
+    let .Ok(bitmap) = try image.png_decode(preview.displayed_png.view_of(), image.Caps { max_pixels: 8_388_608 }, .Libpng) else { return false }
+    let width = bitmap.w.to_u64()
+    let height = bitmap.h.to_u64()
+    let (x, w) = image_crop_axis(width, preview.center_x, preview.zoom)
+    let (y, h) = image_crop_axis(height, preview.center_y, preview.zoom)
+    let .Ok(tile) = try image.crop(bitmap, image.Rect { x: x.to_u32(), y: y.to_u32(), w: w.to_u32(), h: h.to_u32() }) else { return false }
+    let previous = preview.texture
+    if !runner.with_window(.Main, { mut window =>
+        preview.texture = window.replace_image(previous, tile.pixels.view_of(), w, h)
+    }) || preview.texture.is_none() {
+        preview.error = "Could not zoom this image. Reload the PNG."
+        return true
+    }
+    preview.viewport = ReviewRegion { x: x * 10000 / width, y: y * 10000 / height,
+        w: (x + w) * 10000 / width - x * 10000 / width, h: (y + h) * 10000 / height - y * 10000 / height }
+    true
+}
+
+priv fn image_point_cancel(mut preview: SpaceImageState) {
+    preview.pending_point = .None
+    preview.comment = ""
+    preview.point_error = ""
+}
+
+priv fn image_point_release(mut preview: SpaceImageState, ax: u64, ay: u64, x: u64, y: u64) {
+    if std.num.max(ax, x) - std.num.min(ax, x) >= 50 || std.num.max(ay, y) - std.num.min(ay, y) >= 50 {
+        if preview.zoom > 1 {
+            let r = preview.viewport
+            preview.center_x = std.num.clamp(r.x + r.w / 2 + ax, x, x + 10000) - x
+            preview.center_y = std.num.clamp(r.y + r.h / 2 + ay, y, y + 10000) - y
+            preview.refresh_crop = true
+        }
+        return
+    }
+    preview.pending_point = .Some((ax, ay))
+    preview.center_x = ax
+    preview.center_y = ay
+    preview.focus_point = .None
+    preview.point_error = ""
+}
+
+priv fn confirm_image_point(mut s: State) needs { std.sys.Fs } {
+    let .Some((x, y)) = s.space_image.pending_point else { return }
+    if s.current >= s.history.rooms.len() || !s.space_image.commenting || s.space.selected != s.space_image.item ||
+        s.space_doc.page != s.space_image.page || s.panel != "Space" || s.space_doc.editing { return }
+    let preview = s.space_image
+    let point = ImagePoint { item: preview.item, page: preview.page, path: preview.path.clone(), x, y,
+        width: preview.width, height: preview.height, text: preview.comment.trim().clone() }
+    if point.text.is_empty() { s.space_image.point_error = "Enter a comment first."; return }
+    let room = s.history.rooms[s.current]
+    if room.id != preview.editing_room { s.space_image.point_error = "Return to the original chat before adding this comment."; return }
+    let .Some(index) = space_index(s.history.spaces, preview.item) else { return }
+    let item = s.history.spaces.items[index]
+    let .Some((page, path)) = space_doc_image_source(s, item) else { return }
+    let root = if !item.project.is_empty() { project_path(item.project) } else { project_path(room.workspace.trim()) }
+    if root != preview.root || page != preview.page || path != preview.path {
+        s.space_image.point_error = "The image source changed. Reload before commenting."
+        return
+    }
+    if room.image_points.len() >= 32 { s.space_image.point_error = "Send the current comments before adding another."; return }
+    for other in room.image_points {
+        if other.item != point.item || other.page != point.page || other.path != image_point_path(point.path) || other.digest != preview.digest {
+            s.space_image.point_error = "Send or remove the pending comments on the other image first."
+            return
+        }
+    }
+    let .Some((_, bytes)) = space_png_file(preview.root, preview.path) else { s.space_image.point_error = "Could not reopen this PNG."; return }
+    if bytes.into_vec() != preview.displayed_png { s.space_image.point_error = "This image changed. Reload before commenting."; return }
+    if !image_point_add(mut s.history.rooms[s.current], move point, s.space_image.displayed_png) {
+        s.space_image.point_error = "Could not add this comment. Check the project PNG."
+        return
+    }
+    image_point_cancel(mut s.space_image)
+    save(mut s)
+}
+
+priv fn image_marker(pa: Palette, mut v: ui.View<Event>, size: ui.Size, viewport: ReviewRegion, x: u64, y: u64, number: u64, active: bool) {
+    if x < viewport.x || x > viewport.x + viewport.w || y < viewport.y || y > viewport.y + viewport.h { return }
+    let px = size.w * (x - viewport.x).to_f32() / viewport.w.to_f32()
+    let py = size.h * (y - viewport.y).to_f32() / viewport.h.to_f32()
+    let left = std.num.clamp(px - 13.0, 0.0, std.num.max(0.0, size.w - 26.0))
+    let top = std.num.clamp(py - 13.0, 0.0, std.num.max(0.0, size.h - 26.0))
+    let style = v.style(ui.Style { bg: .Some(ink(if active { pa.accent } else { pa.surface })),
+        border: .Some(ink(if active { pa.title } else { pa.accent })), border_w: 2.0, radius: 13.0,
+        font: ui.Font.aligned(13.0, pa.face, .Center), color: .Some(ink(if active { pa.on_accent } else { pa.title })) })
+    v.col("pin-$number", ui.Box { pad: ui.Insets { left, top } }) { mut v =>
+        v.text_box("number", "$number", .Fixed { pt: 26.0 }, .Fixed { pt: 26.0 }, style)
+    }
+}
+
+priv fn image_point_markers(pa: Palette, s: State, size: ui.Size, mut v: ui.View<Event>) {
+    if s.current >= s.history.rooms.len() { return }
+    let room = s.history.rooms[s.current]
+    let preview = s.space_image
+    let viewport = preview.viewport
+    let active = if preview.focus_point is .Some(p) { p.number } else { 0 }
+    for point in room.image_points {
+        if point.item == preview.item && point.page == preview.page && point.digest == preview.digest && point.number != active {
+            image_marker(pa, mut v, size, viewport, point.x, point.y, point.number, false)
+        }
+    }
+    if preview.focus_point is .Some(point) {
+        image_marker(pa, mut v, size, viewport, point.x, point.y, point.number, true)
+    }
+    if preview.pending_point is .Some((x, y)) {
+        image_marker(pa, mut v, size, viewport, x, y, room.next_image_point, true)
+    }
+}
+
+priv fn image_point_controls(pa: Palette, s: State, mut v: ui.View<Event>) {
+    if s.current >= s.history.rooms.len() { return }
+    let preview = s.space_image
+    let room = s.history.rooms[s.current]
+    let chip = button_style(pa, mut v, pa.surface, pa.text)
+    let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+    v.row("image-mode", ui.Box { gap: 6.0, align: .Center }) { mut v =>
+        v.button_box("comments", "Comment", .Hug, .Fixed { pt: 32.0 }, if preview.commenting { primary } else { chip }, .SpaceImage(.Comment(true)))
+        v.button_box("viewport", "Region", .Hug, .Fixed { pt: 32.0 }, if preview.commenting { chip } else { primary }, .SpaceImage(.Comment(false)))
+    }
+    if !preview.commenting { return }
+    v.row("image-zoom", ui.Box { gap: 6.0 }) { mut v =>
+        for scale in [1u64, 2, 4] {
+            let label = if scale == 1 { "Fit" } else { "${scale}×" }
+            v.button_box("zoom-$scale", label, .Hug, .Fixed { pt: 30.0 }, if preview.zoom == scale { primary } else { chip }, .SpaceImage(.Zoom(scale)))
+        }
+    }
+    if preview.pending_point is .Some((x, y)) {
+        caption(pa, mut v, "position", "${room.next_image_point}. (x: ${review_percent(x)}, y: ${review_percent(y)})", 13.0, pa.title)
+        let field = space_field_style(pa, mut v)
+        v.field("point-text", "Add a comment", preview.comment, ui.FieldSpec { style: field }, { move value => Event.SpaceImage(.PointText(move value)) })
+        v.on_key(.Enter, ui.Mods {}, .SpaceImage(.ConfirmPoint))
+        v.on_key(.Escape, ui.Mods {}, .SpaceImage(.CancelPoint))
+        v.row("point-actions", ui.Box { gap: 6.0 }) { mut v =>
+            v.button_box("confirm-point", "✓  Add to draft", .Hug, .Fixed { pt: 32.0 }, primary, .SpaceImage(.ConfirmPoint))
+            v.button_box("cancel-point", "Cancel", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceImage(.CancelPoint))
+        }
+        if !preview.point_error.is_empty() { caption(pa, mut v, "point-error", preview.point_error, 13.0, pa.warning) }
+    } else {
+        if preview.focus_point is .Some(point) { caption(pa, mut v, "focus-point", "${point.number}. ${point.text}", 14.0, pa.title) }
+        button(pa, mut v, "back-to-draft", if room.image_points.is_empty() { "Back to chat" } else { "Review draft (${room.image_points.len()})" },
+            pa.surface, pa.title, .SpaceImage(.BackToDraft))
+    }
+}
