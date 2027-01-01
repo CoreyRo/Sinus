@@ -22,7 +22,7 @@ test "Command Center templates propagate global changes through saved project la
         s.center.project = project.clone()
         center_template_action(mut s, .Refresh)
         s.center.workspaces[0].widgets[0].title = "Local board"
-        let _ = s.center.workspaces[0].widgets.pop()
+        let _ = (try s.center.workspaces[0].widgets.pop()).ok()
         center_template_action(mut s, .Key("team"))
         center_template_action(mut s, .Save)
         let .Some(layout) = center_template_resolve(s.center.base, project, "team") else { assert false; return }
