@@ -132,9 +132,13 @@ priv fn help_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         border_w: 1.0, radius: 9.0, pad: ui.Insets.xy(12.0, 6.0), font: ui.Font.sized(15.0, pa.face) })
     let needle = query.trim()
     v.col("help-center", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        let width = v.width()
+        let available = if s.center.open { width - center_visible_width(s, width) - 5.0 } else { width }
+        let compact = available < 640.0 * pa.ui_scale
         if s.license_mode {
+            if compact { caption(pa, mut v, "title", "License and source", 21.0, pa.title) }
             v.row("legal-heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                caption(pa, mut v, "title", "License and source", 21.0, pa.title)
+                if !compact { caption(pa, mut v, "title", "License and source", 21.0, pa.title) }
                 v.button_box("source", "Release sources", .Hug, .Fixed { pt: 32.0 }, selected, .WebLink("https://github.com/CoreyRo/Sinus/releases/tag/v${sinus_version()}"))
                 v.button_box("back", "User guide", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Help"))
             }
@@ -146,15 +150,17 @@ priv fn help_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             }
             return
         }
+        if compact { caption(pa, mut v, "heading-title", "Help center", 23.0, pa.title) }
         v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            caption(pa, mut v, "heading-title", "Help center", 23.0, pa.title)
+            if !compact { caption(pa, mut v, "heading-title", "Help center", 23.0, pa.title) }
             v.button_box("guide", if s.agent_mode { "User guide" } else { "Agent guide" }, .Hug, .Fixed { pt: 32.0 }, selected, .AgentMode)
             v.button_box("preferences", "Preferences", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Preferences"))
             v.button_box("docs", "Blood docs  ↗", .Hug, .Fixed { pt: 32.0 }, selected, .BloodSite)
         }
         if !s.update_notice.is_empty() {
+            if compact { caption(pa, mut v, "status", s.update_notice, 14.0, pa.title) }
             v.row("updates", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                caption(pa, mut v, "status", s.update_notice, 14.0, pa.title)
+                if !compact { caption(pa, mut v, "status", s.update_notice, 14.0, pa.title) }
                 if !s.scanning.contains("Update check") {
                     v.button_box("retry-update", "Check again", .Hug, .Fixed { pt: 32.0 }, chip, .Panel("Updates"))
                     v.button_box("releases", "Open releases", .Hug, .Fixed { pt: 32.0 }, selected, .WebLink("https://github.com/CoreyRo/Sinus/releases"))
@@ -166,10 +172,17 @@ priv fn help_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             v.field("help-search", "Search commands and shortcuts, e.g. Ctrl+S", query, ui.FieldSpec { style: search, h: .Fixed { pt: 38.0 } }, { move value => Event.HelpQuery(move value) })
             if !query.is_empty() { v.button_box("clear", "Clear", .Hug, .Fixed { pt: 32.0 }, chip, .HelpQuery("")) }
         }
-        v.row("topics", ui.Box.row(6.0)) { mut v =>
-            for name in ["All", "Getting started", "Tools", "Shortcuts", "Troubleshooting", "Privacy"] {
-                let filter = if name == "All" { "" } else { name.clone() }
-                v.button_box(name, name, .Hug, .Fixed { pt: 32.0 }, if needle == filter { selected } else { chip }, .HelpQuery(move filter))
+        let sections = ["All", "Getting started", "Tools", "Shortcuts", "Troubleshooting", "Privacy"]
+        let per_row: u64 = if compact { 3 } else { sections.len() }
+        let rows = (sections.len() + per_row - 1) / per_row
+        for i in 0..rows {
+            v.row(if i == 0 { "topics" } else { "more-topics" }, ui.Box.row(6.0)) { mut v =>
+                let start = i * per_row
+                for j in start..std.num.min(start + per_row, sections.len()) {
+                    let name = sections[j]
+                    let filter = if name == "All" { "" } else { name.clone() }
+                    v.button_box(name, name, .Hug, .Fixed { pt: 32.0 }, if needle == filter { selected } else { chip }, .HelpQuery(move filter))
+                }
             }
         }
         v.scroll("help-results-$needle", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>

@@ -85,3 +85,34 @@ test "Help custom harnesses shows CLI setup and offline Harness Studio workflows
     assert help.rect_of(results.child("group-Harnesses")).is_some()
     assert help.rect_of(results.child("none")).is_none()
 }
+
+test "Help compact title, actions and section filters keep readable widths" {
+    let s = layout_fixture()
+    s.panel = "Help"
+    s.studio.open = false
+    s.side.hidden = true
+    s.help_query = "unmatched-phrase-999"
+    let root = ui.key("workspace").child("screen").child("panel").child("help-center")
+    for width in [480.0f32, 960.0f32] {
+        let scene = layout_scene(s, width)
+        let heading = root.child("heading")
+        let label = if width == 480.0 { root.child("heading-title") } else { heading.child("heading-title") }
+        let .Some(title) = scene.rect_of(label) else { assert false; return }
+        let .Some(guide) = scene.rect_of(heading.child("guide")) else { assert false; return }
+        assert title.w >= 140.0 && title.h < 40.0
+        if width == 480.0 { assert guide.y >= title.y + title.h }
+        else { assert guide.x >= title.x + title.w }
+        for action in ["guide", "preferences", "docs"] {
+            assert inside_frame(scene, heading.child(action), width)
+        }
+        let first = root.child("topics")
+        let last = if width == 480.0 { root.child("more-topics") } else { first }
+        let .Some(start) = scene.rect_of(first.child("Getting started")) else { assert false; return }
+        let .Some(trouble) = scene.rect_of(last.child("Troubleshooting")) else { assert false; return }
+        assert start.w >= 115.0 && trouble.w >= 124.0
+        if width == 480.0 { assert trouble.y >= start.y + start.h }
+        else { assert trouble.y == start.y }
+        assert inside_frame(scene, last.child("Privacy"), width)
+        assert inside_frame(scene, root.child("help-results-unmatched-phrase-999").child("reset"), width)
+    }
+}
