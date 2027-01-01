@@ -1,0 +1,66 @@
+namespace harness_cli
+
+// The v1 files are never removed or rewritten. Capture one bounded, validated
+// prefix, including any interrupted dispatch. Every loose name must be accounted
+// for before provisioning a ledger; an unreadable file is not a missing file.
+priv struct LegacyCheckpoint {
+    names: Vec<str> = []
+    data: Vec<Vec<u8>> = []
+    complete: u64 = 0
+    pending: bool = false
+    finished: bool = false
+}
+
+priv fn checkpoint_legacy(root: scopedfs.OwnerRoot, names: Vec<str>, graph: harness.HarnessGraph,
+    order: Vec<u64>, expected: LiveCheckpoint) -> Option<LegacyCheckpoint>
+    needs { scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.SessionInventory } {
+    if names.len() < 2 || names[0] != "memory.txt" { return .None }
+    // Inventory order is memory, committed snapshots, then exclusive claims.
+    // An odd entry count means the final claim lacks a matching result.
+    let completed = (names.len() - 2) / 2
+    let pending = names.len() % 2 == 1
+    if completed > order.len() || (pending && completed == order.len()) { return .None }
+    let source = LegacyCheckpoint { names: names.clone(), complete: completed, pending, finished: completed == order.len() }
+    for name in names {
+        let .Some(bytes) = scopedfs.session_v1_read(root, name) else { return .None }
+        source.data.push(move bytes)
+    }
+    if (try source.data[0].to_str()).is_err() { return .None }
+    let elapsed: u64 = 0
+    let tokens: u64 = 0
+    for n in 0..=completed {
+        if names[n + 1] != "state-$n.json" { return .None }
+        let .Some(record) = checkpoint_decode(source.data[n + 1], n, graph, order, expected) else { return .None }
+        if record.elapsed_ms < elapsed || record.run.tokens < tokens { return .None }
+        elapsed = record.elapsed_ms
+        tokens = record.run.tokens
+    }
+    for n in 0..(names.len() - completed - 2) {
+        if names[completed + 2 + n] != "claim-$n" { return .None }
+    }
+    if !scopedfs.session_v1_unchanged(root, source.names, source.data, false) { return .None }
+    .Some(move source)
+}
+
+priv fn checkpoint_import(root: scopedfs.OwnerRoot, slots: Vec<scopedfs.CheckpointSlot>, memory: scopedfs.CheckpointMemory,
+    source: LegacyCheckpoint) -> bool needs { scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.SessionInventory, scopedfs.SessionRetirement, scopedfs.CheckpointOps } {
+    // The initial input is the seal. An interrupted import cannot authorize any
+    // external work, even when all subsequent states are already readable.
+    if slots.is_empty() || source.complete >= slots.len() || !scopedfs.checkpoint_claim(slots[0]) ||
+        !scopedfs.checkpoint_memory_replace(memory,source.data[0].view_of()) { return false }
+    for n in 1..=source.complete {
+        if !scopedfs.checkpoint_claim(slots[n]) || !scopedfs.checkpoint_commit(slots[n],source.data[n + 1].view_of()) { return false }
+    }
+    if source.pending && !checkpoint_claim(slots, source.complete) { return false }
+    // A v1 process ignores ledger files. Win the same create-only frontier
+    // that an old dispatcher would need before making the new format usable.
+    let names = source.names.clone()
+    let contents = source.data.clone()
+    if !source.pending && !source.finished {
+        if !scopedfs.session_v1_retire(root, source.complete) { return false }
+        names.push("claim-${source.complete}")
+        contents.push(std.text.into_bytes("claimed\n").into_vec())
+    }
+    if !scopedfs.session_v1_unchanged(root,names,contents,true) { return false }
+    scopedfs.checkpoint_commit(slots[0], source.data[1].view_of())
+}

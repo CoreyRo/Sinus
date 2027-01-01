@@ -19,38 +19,29 @@ priv struct LiveCheckpoint {
 priv const CHECKPOINT_BOUND: u64 = 131072
 priv const SESSION_MEMORY_BOUND: u64 = 65536
 
-priv fn checkpoint_root(directory: str) -> Option<std.os.DirFd> needs { std.sys.Fs, std.os.Libc } {
-    let .Some(dir) = builtin_root(directory) else { return .None }
-    if !(std.os.target() is .Windows) {
-        let .Ok(st) = try dir.fstatat_bytes(std.bytes.of_str(".").view_of(), 0) else { dir.close_quiet(); return .None }
-        if (std.sys.stat_mode(st) & 63) != 0 || std.os.current_euid() != .Some(std.sys.stat_uid(st)) { dir.close_quiet(); return .None }
+// Slot zero contains the initial input. Claim i and the state after
+// completing step i share a single immutable slot i + 1.
+priv fn checkpoint_slots(store: scopedfs.CheckpointOwner, count: u64) -> Vec<scopedfs.CheckpointSlot> needs { scopedfs.Bootstrap } {
+    let grants: Vec<scopedfs.CheckpointSlot> = []
+    for i in 0..=count {
+        let .Some(slot) = scopedfs.grant_checkpoint(store, i) else { return [] }
+        grants.push(move slot)
     }
-    .Some(move dir)
+    move grants
 }
 
-priv fn checkpoint_create(directory: str, name: str, data: str) -> bool needs { std.sys.Fs, std.os.Libc } {
-    let .Some(dir) = checkpoint_root(directory) else { return false }
-    defer dir.close_quiet()
-    let leaf = std.bytes.of_str(name)
-    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
-    let .Ok(fd) = try dir.open_at_bytes(leaf.view_of(), flags, 384) else { return false }
-    let wrote = (try std.sys.Fs.write_all(fd, data)).is_ok() && (try std.sys.Fs.sync(fd, .Stable)).is_ok()
-    let closed = (try std.sys.Fs.close(move fd)).is_ok()
-    wrote && closed && (try dir.sync()).is_ok()
+priv fn checkpoint_claim(slots: Vec<scopedfs.CheckpointSlot>, position: u64) -> bool needs { scopedfs.CheckpointOps } {
+    position + 1 < slots.len() && scopedfs.checkpoint_claim(slots[position + 1])
 }
 
-priv fn checkpoint_claim(session: LiveCheckpoint, position: u64) -> bool needs { std.sys.Fs, std.os.Libc } {
-    session.directory.is_empty() || checkpoint_create(session.directory, "claim-$position", "claimed\n")
-}
-
-priv fn checkpoint_commit(session: LiveCheckpoint, next: u64, run: harness.HarnessRun, values: Map<str,str>, elapsed: u64) -> bool
-    needs { std.sys.Fs, std.os.Libc } {
-    if session.directory.is_empty() { return true }
+priv fn checkpoint_commit(slots: Vec<scopedfs.CheckpointSlot>, session: LiveCheckpoint, next: u64, run: harness.HarnessRun,
+    values: Map<str,str>, elapsed: u64) -> bool needs { scopedfs.CheckpointOps } {
+    if next >= slots.len() { return false }
     let record = LiveCheckpoint { graph_hash: session.graph_hash.clone(), policy_hash: session.policy_hash.clone(),
         next, run: run.clone(), values: values.clone(), elapsed_ms: elapsed,
         input: if next == 0 { session.input.clone() } else { "" } }
     let json = std.json.encode(record)
-    json.len() <= CHECKPOINT_BOUND && checkpoint_create(session.directory, "state-$next.json", json)
+    json.len() <= CHECKPOINT_BOUND && scopedfs.checkpoint_commit(slots[next], json)
 }
 
 priv fn checkpoint_progress(graph: harness.HarnessGraph, order: Vec<u64>, record: LiveCheckpoint) -> bool {
@@ -85,32 +76,33 @@ priv fn checkpoint_progress(graph: harness.HarnessGraph, order: Vec<u64>, record
     true
 }
 
-priv fn checkpoint_restore(directory: str, graph: harness.HarnessGraph, raw: str, policy: LivePolicy) -> Option<LiveCheckpoint>
-    needs { std.sys.Fs, std.os.Libc } {
-    let .Some(dir) = checkpoint_root(directory) else { return .None }
-    defer dir.close_quiet()
-    let order: Vec<u64> = []
-    if !harness.execute_plan(graph, mut order).is_empty() { return .None }
-    let digest = std.enc.hex_32(std.crypto.sha256(raw))
-    let policy_hash = std.enc.hex_32(std.crypto.sha256(std.json.encode(policy)))
-    // The plan bounds all probing, even if the user supplies a large directory.
+priv fn checkpoint_decode(bytes: Vec<u8>, n: u64, graph: harness.HarnessGraph, order: Vec<u64>, expected: LiveCheckpoint) -> Option<LiveCheckpoint> {
+    let .Ok(record) = try std.json.decode_bytes<LiveCheckpoint>(bytes.view_of()) else { return .None }
+    if n > order.len() || record.next != n || record.format != "sinus.session.v1" || record.graph_hash != expected.graph_hash ||
+        record.policy_hash != expected.policy_hash || !record.directory.is_empty() || !record.run.error.is_empty() ||
+        !checkpoint_progress(graph, order, record) || record.run.tokens > graph.limits.max_tokens ||
+        record.elapsed_ms >= graph.limits.timeout_seconds * 1000 || record.run.ok != (n == order.len()) ||
+        (n > 0 && !record.input.is_empty()) || record.input.len() > SESSION_MEMORY_BOUND ||
+        (n != order.len() && !record.run.output.is_empty()) { return .None }
+    record.directory = expected.directory.clone()
+    .Some(move record)
+}
+
+priv fn checkpoint_restore(slots: Vec<scopedfs.CheckpointSlot>, graph: harness.HarnessGraph, order: Vec<u64>,
+    expected: LiveCheckpoint) -> Option<LiveCheckpoint> needs { scopedfs.CheckpointOps } {
+    if slots.len() != order.len() + 1 { return .None }
     let last: Option<LiveCheckpoint> = .None
-    for n in 0..=order.len() {
-        let name = "state-$n.json"
-        let .Some(bytes) = builtin_read_bytes(directory, name, CHECKPOINT_BOUND) else {
-            if (try std.sys.Fs.lstat(std.path.join(directory, name))) is .Err(problem) && problem.kind == .NotFound { break }
-            return .None
-        }
-        let .Ok(record) = try std.json.decode_bytes<LiveCheckpoint>(bytes.view_of()) else { return .None }
-        if record.next != n || record.format != "sinus.session.v1" || record.graph_hash != digest || record.policy_hash != policy_hash ||
-            !record.directory.is_empty() || !record.run.error.is_empty() || !checkpoint_progress(graph,order,record) ||
-            record.run.tokens > graph.limits.max_tokens || record.elapsed_ms >= graph.limits.timeout_seconds * 1000 ||
-            record.run.ok != (n == order.len()) || (n > 0 && !record.input.is_empty()) || record.input.len() > SESSION_MEMORY_BOUND { return .None }
-        if n > 0 {
-            let .Some(claim) = builtin_read_bytes(directory, "claim-${n - 1}", 8) else { return .None }
-            if (try claim.to_str()).ok() != .Some("claimed\n") { return .None }
-        }
-        record.directory = directory.clone()
+    let ended = false
+    for n in 0..slots.len() {
+        let status = scopedfs.checkpoint_state(slots[n])
+        // A claimed slot is a durable tombstone. A hole followed by any record
+        // or an unreadable slot is never interpreted as an unexecuted prefix.
+        if status == 0 { ended = true; continue }
+        if ended || status < 0 || status > 2 { return .None }
+        if status == 1 { ended = true; continue }
+        let .Some(bytes) = scopedfs.checkpoint_read(slots[n]) else { return .None }
+        let .Some(record) = checkpoint_decode(bytes, n, graph, order, expected) else { return .None }
+        if last is .Some(previous) && (record.elapsed_ms < previous.elapsed_ms || record.run.tokens < previous.run.tokens) { return .None }
         last = .Some(move record)
     }
     move last

@@ -1,7 +1,7 @@
 namespace harness_cli
 
 test "Harness checkpoint restore consumes only completed nodes and blocks ambiguous replay" {
-    provide { HarnessHost, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
         let directory = std.os.temp_dir(std.sys.temp_dir(), "harness-checkpoint")?
         defer { let _ = try std.os.remove_all(directory) }
         let raw = cli_test_graph()
@@ -10,38 +10,127 @@ test "Harness checkpoint restore consumes only completed nodes and blocks ambigu
         let policy = LivePolicy { graph:graph.id.clone(), sha256:digest.clone() }
         let session = LiveCheckpoint { directory: directory.clone(), graph_hash: digest,
             policy_hash: std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))), input: "synthetic note" }
-        assert checkpoint_commit(session, 0, session.run, session.values, 0)
-        assert !checkpoint_commit(session, 0, session.run, session.values, 0)
-        assert checkpoint_claim(session, 0)
-        let .Some(interrupted) = checkpoint_restore(directory,graph,raw,policy) else { assert false; return }
-        assert interrupted.next == 0 && !checkpoint_claim(interrupted, 0)
+        let order: Vec<u64> = []
+        assert harness.execute_plan(graph,mut order).is_empty()
+        let .Some(root) = scopedfs.open_owner(directory) else { assert false; return }
+        defer scopedfs.close_owner(root)
+        assert scopedfs.session_reserve_new(root) && !scopedfs.session_reserve_new(root)
+        let .Some(store) = scopedfs.initialize_checkpoints(root) else { assert false; return }
+        defer scopedfs.close_checkpoints(store)
+        assert scopedfs.initialize_checkpoints(root).is_none()
+        let slots = checkpoint_slots(store, order.len())
+        assert slots.len() == 3 && scopedfs.checkpoint_claim(slots[0])
+        assert checkpoint_commit(slots,session, 0, session.run, session.values, 0)
+        assert !checkpoint_commit(slots,session, 0, session.run, session.values, 0)
+        assert checkpoint_claim(slots, 0)
+        let .Some(interrupted) = checkpoint_restore(slots,graph,order,session) else { assert false; return }
+        assert interrupted.next == 0 && !checkpoint_claim(slots, 0)
         let run = harness.HarnessRun { steps:[harness.HarnessStep { node: "in", kind:"input", status:"ok" }] }
         let values = Map.new<str,str>()
         values.insert("in", "synthetic note")
-        assert checkpoint_commit(session,1,run,values,3)
-        let .Some(restored) = checkpoint_restore(directory,graph,raw,policy) else { assert false; return }
+        assert checkpoint_commit(slots,session,1,run,values,3)
+        let .Some(restored) = checkpoint_restore(slots,graph,order,session) else { assert false; return }
         assert restored.next == 1 && restored.input.is_empty() && restored.elapsed_ms == 3 && restored.values == values
-        assert checkpoint_restore(directory,graph,"different",policy).is_none()
-        assert checkpoint_claim(restored,1) && !checkpoint_claim(restored,1)
-        assert checkpoint_create(directory,"memory.txt","")
+        let changed = session.clone()
+        changed.graph_hash = "different"
+        assert checkpoint_restore(slots,graph,order,changed).is_none()
+        assert checkpoint_claim(slots,1) && !checkpoint_claim(slots,1)
+        let scratch = scopedfs.grant_memory(store)
         let args: Vec<str> = ["session-memory","graph","--session-dir",directory.clone()]
         let set = args.clone()
         set.push("--set")
         set.push("remember this")
-        assert checkpoint_memory(directory,set).status == 0
-        assert checkpoint_memory(directory,args).json.contains("remember this")
+        assert checkpoint_memory(scratch,set).status == 0
+        assert checkpoint_memory(scratch,args).json.contains("remember this")
         let reset = args.clone()
         reset.push("--reset")
-        assert checkpoint_memory(directory,reset).status == 0 && !checkpoint_memory(directory,args).json.contains("remember this")
-        assert !checkpoint_claim(restored,1)
+        assert checkpoint_memory(scratch,reset).status == 0 && !checkpoint_memory(scratch,args).json.contains("remember this")
+        assert !checkpoint_claim(slots,1)
         let too_large = args.clone()
         too_large.push("--set")
         let memory = "a"
         for _ in 0..17 { memory = "$memory$memory" }
         too_large.push(move memory)
-        assert checkpoint_memory(directory,too_large).status == 1
-        assert checkpoint_create(directory,"state-2.json","{broken")
-        assert checkpoint_restore(directory,graph,raw,policy).is_none()
+        assert checkpoint_memory(scratch,too_large).status == 1
+        assert scopedfs.checkpoint_commit(slots[2], "{broken")
+        assert checkpoint_restore(slots,graph,order,session).is_none()
+    }
+}
+
+test "Harness checkpoint migration fences old runners, preserves memory and never replays in-flight operations" {
+    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
+        let raw = cli_test_graph()
+        let graph = harness.harness_parse(raw).graph
+        let order: Vec<u64> = []
+        assert harness.execute_plan(graph,mut order).is_empty()
+        let policy = LivePolicy { graph: graph.id.clone(), sha256: std.enc.hex_32(std.crypto.sha256(raw)) }
+        for pending in [false, true] {
+            let dir = std.os.temp_dir(std.sys.temp_dir(), "checkpoint-v1")?
+            defer { let _ = try std.os.remove_all(dir) }
+            let expected = LiveCheckpoint { graph_hash: policy.sha256.clone(),
+                policy_hash: std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))), input:"synthetic input" }
+            let first = LiveCheckpoint { graph_hash: expected.graph_hash.clone(), policy_hash: expected.policy_hash.clone(),
+                next: 1, elapsed_ms: 13, run: harness.HarnessRun { steps: [harness.HarnessStep { node: "in", kind: "input", status: "ok" }] } }
+            first.values.insert("in", "synthetic input")
+            let initial = std.json.encode(expected)
+            let completed = std.json.encode(first)
+            expected.directory = dir.clone()
+            std.sys.Fs.write_atomic(std.path.join(dir,"state-0.json"), initial)?
+            std.sys.Fs.write_atomic(std.path.join(dir,"state-1.json"), completed)?
+            std.sys.Fs.write_atomic(std.path.join(dir,"memory.txt"), "synthetic memory")?
+            let .Some(root) = scopedfs.open_owner(dir) else { assert false; return }
+            defer scopedfs.close_owner(root)
+            let .Some(hole) = scopedfs.session_inventory(root) else { assert false; return }
+            assert checkpoint_legacy(root,hole,graph,order,expected).is_none()
+            std.sys.Fs.write_atomic(std.path.join(dir,"claim-0"), "claimed\n")?
+            if pending { std.sys.Fs.write_atomic(std.path.join(dir,"claim-1"), "claimed\n")? }
+            let .Some(files) = scopedfs.session_inventory(root) else { assert false; return }
+            let wrong = expected.clone()
+            wrong.policy_hash = "foreign"
+            assert checkpoint_legacy(root,files,graph,order,wrong).is_none()
+            let .Some(source) = checkpoint_legacy(root,files,graph,order,expected) else { assert false; return }
+            assert source.complete == 1 && source.pending == pending && !source.finished
+            let .Some(store) = scopedfs.initialize_checkpoints(root) else { assert false; return }
+            defer scopedfs.close_checkpoints(store)
+            let slots = checkpoint_slots(store,order.len())
+            let memory = scopedfs.grant_memory(store)
+            assert checkpoint_import(root,slots,memory,source)
+            assert !scopedfs.session_v1_retire(root,1)
+            assert std.sys.Fs.read_text(std.path.join(dir,"claim-1"))? == "claimed\n"
+            assert std.sys.Fs.read_text(std.path.join(dir,"state-1.json"))? == completed
+            let .Some(saved) = checkpoint_restore(slots,graph,order,expected) else { assert false; return }
+            assert saved.next == 1 && saved.values == first.values && saved.elapsed_ms == 13
+            assert checkpoint_claim(slots,1) == !pending
+            assert !checkpoint_claim(slots,1)
+            let .Some(data) = scopedfs.checkpoint_memory_read(memory) else { assert false; return }
+            assert data.to_str()? == "synthetic memory"
+            assert scopedfs.checkpoint_memory_replace(memory,"updated")
+            assert std.sys.Fs.read_text(std.path.join(dir,"memory.txt"))? == "synthetic memory"
+        }
+    }
+}
+
+test "Harness checkpoint import cannot expose a partial prefix or overwrite a competing v1 claim" {
+    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
+        let dir = std.os.temp_dir(std.sys.temp_dir(), "checkpoint-race")?
+        defer { let _ = try std.os.remove_all(dir) }
+        let graph = harness.harness_parse(cli_test_graph()).graph
+        let expected = LiveCheckpoint { graph_hash: "test-hash", policy_hash: "policy" }
+        std.sys.Fs.write_atomic(std.path.join(dir,"memory.txt"), "")?
+        std.sys.Fs.write_atomic(std.path.join(dir,"state-0.json"), std.json.encode(expected))?
+        let .Some(root) = scopedfs.open_owner(dir) else { assert false; return }
+        defer scopedfs.close_owner(root)
+        let .Some(files) = scopedfs.session_inventory(root) else { assert false; return }
+        let .Some(source) = checkpoint_legacy(root,files,graph,[0,1],expected) else { assert false; return }
+        let .Some(store) = scopedfs.initialize_checkpoints(root) else { assert false; return }
+        defer scopedfs.close_checkpoints(store)
+        let slots = checkpoint_slots(store,2)
+        // Simulate a legacy process winning the last race after validation.
+        std.sys.Fs.write_atomic(std.path.join(dir,"claim-0"), "claimed\n")?
+        assert !checkpoint_import(root,slots,scopedfs.grant_memory(store),source)
+        assert scopedfs.checkpoint_state(slots[0]) == 1
+        assert checkpoint_restore(slots,graph,[0,1],expected).is_none()
+        assert !scopedfs.checkpoint_claim(slots[0]) && scopedfs.initialize_checkpoints(root).is_none()
     }
 }
 

@@ -1,8 +1,8 @@
 namespace harness_cli
 
-priv fn checkpoint_memory(directory: str, args: Vec<str>) -> CliReply needs { std.sys.Fs, std.os.Libc } {
+priv fn checkpoint_memory(memory: scopedfs.CheckpointMemory, args: Vec<str>) -> CliReply needs { scopedfs.CheckpointOps } {
     if args.len() == 4 {
-        let .Some(data) = builtin_read_bytes(directory, "memory.txt", SESSION_MEMORY_BOUND) else { return rejected("Session memory is unavailable.") }
+        let .Some(data) = scopedfs.checkpoint_memory_read(memory) else { return rejected("Session memory is unavailable.") }
         let .Ok(text) = try data.to_str() else { return rejected("Session memory is invalid.") }
         return CliReply { status: 0, json: "{\"ok\":true,\"memory\":${std.json.encode(text)}}" }
     }
@@ -10,23 +10,22 @@ priv fn checkpoint_memory(directory: str, args: Vec<str>) -> CliReply needs { st
         else if args.len() == 6 && args[4] == "--set" { args[5].clone() }
         else { return rejected("Use session-memory with no operation, --set TEXT or --reset.", 2) }
     if text.len() > SESSION_MEMORY_BOUND { return rejected("Session memory must fit in 64 KiB.") }
-    let .Some(dir) = checkpoint_root(directory) else { return rejected("Session directory is unavailable.") }
-    defer dir.close_quiet()
-    // Atomic replacement keeps each concurrent reader on one complete revision.
-    if (try std.sys.Fs.write_durable(std.path.join(directory,"memory.txt"), std.bytes.of_str(text), .Stable)).is_err() {
+    if !scopedfs.checkpoint_memory_replace(memory, text) {
         return rejected("Could not save session memory.")
     }
     CliReply { status: 0, json: "{\"ok\":true}" }
 }
 
 priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec<str>, target: Option<StandaloneReportTarget> = .None) -> CliReply
-    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc,
+        scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.SessionInventory, scopedfs.SessionRetirement, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps } {
     if args.len() < 4 || args[2] != "--session-dir" { return rejected("Expected --session-dir DIRECTORY.", 2) }
     let directory = args[3]
     let .Some(policy) = live_policy(graph, raw) else { return rejected("Missing or invalid session host policy.") }
     let issue = live_validate(graph, policy)
     if !issue.is_empty() { return rejected(issue) }
-    let state = if args[0] == "session-run" {
+    let importing = args[0] == "session-resume" && args.len() == 5 && args[4] == "--import-v1"
+    let fresh = if args[0] == "session-run" {
         if args.len() != 6 { return rejected("Supply --input TEXT or --input-file FILE.", 2) }
         let input = if args[4] == "--input" { args[5].clone() }
             else if args[4] == "--input-file" {
@@ -34,24 +33,51 @@ priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec
                 move text
             } else { return rejected("Supply --input TEXT or --input-file FILE.", 2) }
         if input.len() > SESSION_MEMORY_BOUND { return rejected("Session input must fit in 64 KiB.") }
-        let .Some(dir) = checkpoint_root(directory) else { return rejected("Choose an existing private local session directory.") }
-        defer dir.close_quiet()
-        let .Ok(entries) = try std.sys.Fs.list_lossless(directory) else { return rejected("Session directory is unavailable.") }
-        if !entries.entries.is_empty() || !entries.invalid.is_empty() { return rejected("New sessions require an empty directory.") }
-        let fresh = LiveCheckpoint { directory: directory.clone(), graph_hash: std.enc.hex_32(std.crypto.sha256(raw)),
-            policy_hash: std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))), input: move input }
-        if !checkpoint_create(directory,"memory.txt","") || !checkpoint_commit(fresh,0,fresh.run,fresh.values,0) {
+        move input
+    } else {
+        if !importing && args[0] != "session-memory" && (args[0] != "session-resume" || args.len() != 4) { return rejected("Invalid session operation.", 2) }
+        ""
+    }
+    let order: Vec<u64> = []
+    let error = harness.execute_plan(graph, mut order)
+    if !error.is_empty() { return rejected(error) }
+    let .Some(root) = scopedfs.open_owner(directory) else { return rejected("Choose an existing private local session directory.") }
+    defer scopedfs.close_owner(root)
+    let .Some(files) = scopedfs.session_inventory(root) else { return rejected("Session directory contains unsafe or unexpected entries.") }
+    let expected = LiveCheckpoint { directory: directory.clone(), graph_hash: std.enc.hex_32(std.crypto.sha256(raw)),
+        policy_hash: std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))), input: move fresh }
+    let starting = args[0] == "session-run"
+    if starting && !files.is_empty() { return rejected("New sessions require an empty directory.") }
+    let ledger = files.contains("checkpoints.bin")
+    if importing && ledger { return rejected("A ledger already exists. Resume it without --import-v1.") }
+    if !starting && !ledger && !importing {
+        return rejected("No ledger found. Stop every older runner and inspect the private directory before using session-resume --import-v1.")
+    }
+    // Never fall back to loose files after initialization, even if a ledger
+    // is truncated, unreadable, or only partially imported.
+    let legacy: Option<LegacyCheckpoint> = if starting || ledger { .None } else { checkpoint_legacy(root, files, graph, order, expected) }
+    if !starting && !ledger && legacy.is_none() { return rejected("Legacy session is incomplete, unsafe or bound to another graph or policy.") }
+    // Also compete with a pre-ledger CLI's exclusive, create-only start.
+    if starting && (!scopedfs.session_reserve_new(root) || scopedfs.session_inventory(root) != .Some(["memory.txt"])) {
+        return rejected("Session directory changed or already reserved.")
+    }
+    let owner = if ledger { scopedfs.open_checkpoints(root) } else { scopedfs.initialize_checkpoints(root) }
+    let .Some(store) = owner else { return rejected("Private session ledger unavailable.") }
+    defer scopedfs.close_checkpoints(store)
+    let slots = checkpoint_slots(store, order.len())
+    if slots.len() != order.len() + 1 { return rejected("Cannot authorize session boundaries.") }
+    let memory = scopedfs.grant_memory(store)
+    if starting {
+        if !scopedfs.checkpoint_claim(slots[0]) || !checkpoint_commit(slots,expected,0,expected.run,expected.values,0) {
             return rejected("Could not create the private session.")
         }
-        move fresh
-    } else {
-        if args[0] != "session-memory" && (args[0] != "session-resume" || args.len() != 4) { return rejected("Invalid session operation.", 2) }
-        let .Some(saved) = checkpoint_restore(directory,graph,raw,policy) else { return rejected("Session is invalid or bound to a different graph or policy.") }
-        if args[0] == "session-memory" { return checkpoint_memory(directory, args) }
-        move saved
+    } else if legacy is .Some(source) {
+        if !checkpoint_import(root,slots,memory,source) { return rejected("Legacy import interrupted. Session dispatch is blocked.") }
     }
+    let .Some(state) = checkpoint_restore(slots,graph,order,expected) else { return rejected("Session is invalid or bound to a different graph or policy.") }
+    if args[0] == "session-memory" { return checkpoint_memory(memory, args) }
     let id = standalone_start(target)
-    let run = harness_live_continue(graph,state.input,raw,state)
+    let run = harness_live_continue(graph,state.input,raw,state,false,slots)
     standalone_finish(target,id,run)
     CliReply { status: if run.ok { 0 } else { 1 }, json: std.json.encode(run) }
 }
