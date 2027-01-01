@@ -31,6 +31,11 @@ test "worktree conflict scan reports committed, dirty and untracked overlaps acr
         assert preflight.overlaps.len() == 3 && preflight.overlaps[1].path == "mine" && preflight.overlaps[1].pinned_for == "Codex"
         assert preflight.overlaps[0].pinned_for == "Codex" && preflight.overlaps[0].owners.len() == 2
         assert worktree_conflicts(root, b, "Claude", pins).overlaps.len() == 2
+        let alias = "${project_path(root)}/."
+        let alias_pins: Vec<str> = ["$alias/mine"]
+        let alias_report = worktree_conflicts(alias, a, "Codex", alias_pins)
+        assert alias_report.overlaps.len() == 3 && alias_report.overlaps[1].pinned_for == "Codex"
+        assert worktree_conflicts(alias, "$b/.", "Claude", alias_pins).overlaps.len() == 2
         let peer = worktree_conflicts(a)
         assert peer.overlaps.len() == 2
         assert worktree_conflicts(std.path.join(root,"missing")).incomplete

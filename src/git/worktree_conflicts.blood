@@ -6,7 +6,7 @@ pub struct ConflictLocation { path: str, identity: str = "" }
 pub struct WorktreeOverlap { path: str, owners: Vec<str>, locations: Vec<ConflictLocation> = [], pinned_for: str = "" }
 @derive(std.Json)
 pub struct ConflictReport {
-    version: u64 = 1, project: str, repository: str = "", checked: u64 = 0, overlaps: Vec<WorktreeOverlap> = [],
+    version: u64 = 1, project: str, repository: str = "", project_prefix: str = "", checked: u64 = 0, overlaps: Vec<WorktreeOverlap> = [],
     incomplete: bool = false, advisory: str = ""
 }
 
@@ -95,7 +95,11 @@ priv fn worktree_conflicts(root: str, checkout: str = "", agent: str = "", pins:
     let .Some(records) = conflict_git(top, ["worktree", "list", "--porcelain", "-z"]) else { report.incomplete = true; return report }
     let common_args: Vec<str> = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
     let .Some(common) = conflict_git(top, common_args) else { report.incomplete = true; return report }
+    // Git may spell the checkout differently from the selected folder (for
+    // example an 8.3 Windows path). Map through the project-relative prefix.
+    let .Some(prefix) = conflict_git(root, ["rev-parse", "--show-prefix"]) else { report.incomplete = true; return report }
     report.repository = top.clone()
+    report.project_prefix = prefix.clone()
     let original = top.clone()
     let current_branch = conflict_git(top, ["symbolic-ref", "--short", "HEAD"]) ?? ""
     let parts = current_branch.split("/")
@@ -124,13 +128,14 @@ priv fn worktree_conflicts(root: str, checkout: str = "", agent: str = "", pins:
         tree.identity = context_link_id(tree.path)
         conflict_collect(tree, mut report, mut first, mut positions)
     }
+    let own_identity = if pins.is_empty() || checkout.is_empty() { "" } else { context_link_id(checkout) }
     for i in 0..std.num.min(4, pins.len()) {
         let pin = project_path(pins[i])
-        if context_relative(project_path(root), pin).is_empty() { continue }
-        let relative = context_relative(top, pin)
-        if relative.is_empty() { continue }
+        let local = context_relative(project_path(root), pin)
+        if local.is_empty() { continue }
+        let relative = "${prefix}${local}"
         if positions.get_cloned(relative) is .Some(index) { report.overlaps[index].pinned_for = agent.clone(); continue }
-        if first.get_cloned(relative) is .Some(peer) && peer.path != checkout {
+        if first.get_cloned(relative) is .Some(peer) && peer.path != checkout && (own_identity.is_empty() || peer.identity != own_identity) {
             if report.overlaps.len() >= 256 { report.incomplete = true; break }
             positions.insert(relative.clone(), report.overlaps.len())
             report.overlaps.push(WorktreeOverlap { path: relative.clone(), owners: [peer.owner.clone()], locations: [ConflictLocation { path: peer.path.clone(), identity: peer.identity.clone() }], pinned_for: agent.clone() })

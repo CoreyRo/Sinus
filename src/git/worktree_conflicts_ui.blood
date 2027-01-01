@@ -66,7 +66,8 @@ priv fn conflict_open(mut s: State, file: str, mut cmds: ui.Cmds<Event>) needs {
     let .Some(report) = s.conflicts.report else { return }
     if s.conflicts.selected >= report.overlaps.len() || report.overlaps[s.conflicts.selected].path != file { return }
     let root = project_path(room.workspace)
-    let path = project_path(std.path.join(report.repository, file))
+    if !file.starts_with(report.project_prefix) { s.warning = "This file is outside the selected project folder."; return }
+    let path = project_path(std.path.join(root, file[report.project_prefix.len()..file.len()].clone()))
     if !std.path.is_under_in(std.path.host_flavor(), path, root) { s.warning = "This file is outside the selected project folder."; return }
     if !project_allowed(root, path, false) {
         for location in report.overlaps[s.conflicts.selected].locations {
