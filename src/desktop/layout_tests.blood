@@ -139,12 +139,15 @@ test "layout Preferences exposes sidebar and editor settings" {
     nav_record(mut state)
     state.panel = "Preferences"
     nav_record(mut state)
+    let dialog = ui.key("workspace").child("settings").child("center").child("dialog")
+    let prefs = dialog.child("body").child("content")
+    state.settings_tab = "Chat"
     let scene = layout_scene(state, 960.0)
-    let screen = ui.key("workspace").child("screen")
-    let prefs = screen.child("panel").child("preferences")
-    assert scene.control(screen.child("navigation").child("nav-back")) is .Some(_)
-    assert scene.control(prefs.child("pulse").child("Thread sidebar").child("control").child("toggle")) is .Some(_)
-    let larger = prefs.child("plasma").child("size").child("step").child("larger")
+    assert scene.control(dialog.child("body").child("header").child("close").child("action")) is .Some(_)
+    assert scene.control(prefs.child("Chat").child("Thread sidebar").child("control").child("toggle")) is .Some(_)
+    state.settings_tab = "Appearance"
+    scene = layout_scene(state, 960.0)
+    let larger = prefs.child("Appearance").child("plasma").child("tabs").child("Tab")
     let .Some(viewport) = scene.rect_of(prefs) else { assert false; return }
     let .Some(range) = scene.scroll_range_of(prefs) else { assert false; return }
     let window = ui.Window.headless(.Dark)
@@ -156,7 +159,7 @@ test "layout Preferences exposes sidebar and editor settings" {
     let .Some(rect) = scene.rect_of(larger) else { assert false; return }
     let .Some(control) = scene.control(larger) else { assert false; return }
     assert scene.pick(.Control, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) == .Some(control)
-    assert scene.rect_of(screen.child("root")) is .None
+    assert scene.rect_of(ui.key("workspace").child("screen").child("root")) is .Some(_)
 }
 
 test "layout Window shows compact presets and IDE workspace controls" {

@@ -56,7 +56,7 @@ priv fn settings_themes(pa: Palette, s: State, mut v: ui.View<Event>, width: f32
     let card = (width + gap) / columns.to_f32() - gap
     v.col("themes", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
         v.row("heading", ui.Box { align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
-            caption(pa, mut v, "title", "Color theme", 16.0, pa.title)
+            caption(pa, mut v, "title", "Color theme", 19.0, pa.title)
             let style = button_style(pa, mut v, pa.surface, pa.muted)
             v.button_box("catalog", "More themes", .Hug, .Fixed { pt: 26.0 }, style, .SettingsCatalog("Themes"))
         }

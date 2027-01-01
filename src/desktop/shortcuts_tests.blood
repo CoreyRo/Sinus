@@ -40,7 +40,7 @@ priv fn shortcut_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<
 
 test "profile shortcuts dispatch only the chosen keys in the main window" {
     let s = layout_fixture()
-    s.panel = "Preferences"
+    s.panel = "Window"
     s.history.preferences.shortcuts = Shortcuts { help: "F6", preferences: "F7", sidebar: "F8" }
     let scene = ui.Scene.open<Event>(2048, 1100.0, 740.0)
     scene.prefer(.Instant)
@@ -60,7 +60,7 @@ test "profile shortcuts dispatch only the chosen keys in the main window" {
 
 test "profile shortcuts use host Control and leave the system key alone" {
     let s = layout_fixture()
-    s.panel = "Preferences"
+    s.panel = "Window"
     let scene = ui.Scene.open<Event>(2048, 1100.0, 740.0)
     scene.prefer(.Instant)
     let shell = ui.FakeShell {}
