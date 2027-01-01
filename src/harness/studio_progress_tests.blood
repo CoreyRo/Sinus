@@ -1,0 +1,123 @@
+namespace pulse
+
+test "Studio progress publishes complete metadata before the final reply and drops unrelated text" {
+    let ch = std.sync.Channel.new<ResultMessage>(8)
+    defer std.sync.Channel.release(move ch)
+    let frames = StudioFrames {}
+    let data = std.bytes.Bytes.new()
+    data.push_str(r#"progress {"sequence":1,"node":"draft","kind":"model","status":"running"}"#)
+    studio_frames(mut frames, data, 0, false, 63, ch)
+    assert ch.try_recv().is_err()
+    let before = data.len()
+    data.push_str("\r\n")
+    data.push_str(r#"progress {"sequence":2,"node":"draft","kind":"model","status":"ok","output":"private fixture"}"#)
+    data.push_str("\n")
+    data.push_str(r#"progress {"sequence":3,"node":"draft","kind":"model","status":"arbitrary text"}"#)
+    data.push_str("\n")
+    studio_frames(mut frames, data, before, false, 63, ch)
+    let assert .Ok(msg) = ch.try_recv()
+    let assert .Some(step) = msg.harness_pulse
+    assert msg.ticket == 63 && step.node == "draft" && step.status == "running"
+    assert frames.terminal.is_empty() && msg.entry.text.is_empty() && ch.try_recv().is_err()
+    let offset = data.len()
+    data.push_str(r#"progress {"sequence":4,"node":"draft","kind":"model","status":"denied"}"#)
+    data.push_str("\n")
+    data.push_str(std.json.encode(harness.HarnessRun { error: "Denied by host" }))
+    studio_frames(mut frames, data, offset, true, 63, ch)
+    let assert .Ok(done) = ch.try_recv()
+    let assert .Some(last) = done.harness_pulse
+    assert last.status == "denied" && frames.terminal.contains("Denied by host") && ch.try_recv().is_err()
+}
+
+test "Studio progress isolates stale tickets and draft changes and renders real canvas states" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    s.harness.page = "Run"
+    s.harness.live.busy = true
+    s.harness.live.report = 18
+    let start = StudioPulse { sequence: 1, node: "draft", kind: "model", status: "running" }
+    studio_progress(mut s.harness, 17, start)
+    assert s.harness.live.run.steps.is_empty()
+    studio_progress(mut s.harness, 18, start)
+    let root = ui.key("workspace").child("screen").child("harness-studio").child("workbench")
+    let pin = root.child("design").child("canvas").child("at-draft").child("card").child("heading").child("glyph").child("phase")
+    let active = layout_scene(s, 1480.0)
+    assert active.rect_of(pin).is_some() && active.rect_of(root.child("inspector").child("step-0")).is_some()
+    assert s.harness.live.busy && s.harness.live.run.output.is_empty()
+    studio_progress(mut s.harness, 18, StudioPulse { sequence: 2, node: "draft", kind: "model", status: "denied" })
+    studio_progress(mut s.harness, 18, start)
+    assert s.harness.live.run.steps.len() == 1 && studio_step_status(s.harness, "draft") == "denied"
+    studio_progress(mut s.harness, 18, StudioPulse { sequence: 3, node: "brief", kind: "prompt", status: "running" })
+    studio_receive(mut s.harness, StudioReply { execute: true, value: "", result: harness.HarnessRun { error: "Disconnected" } })
+    assert !s.harness.live.busy && studio_step_status(s.harness, "brief") == "interrupted" && s.harness.error == "Disconnected"
+    studio_progress(mut s.harness, 18, StudioPulse { sequence: 4, node: "brief", kind: "prompt", status: "ok" })
+    assert studio_step_status(s.harness, "brief") == "interrupted"
+    s.harness.live.busy = true
+    provide { std.sys.MemFs } { studio_graph_update(mut s.harness, .Edit("title", "Edited")) }
+    studio_progress(mut s.harness, 18, StudioPulse { sequence: 5, node: "brief", kind: "prompt", status: "running" })
+    assert s.harness.live.run.steps.is_empty() && layout_scene(s, 1480.0).rect_of(pin).is_none()
+}
+
+test "Studio progress uses portable ids for valid long and reserved names" {
+    let longest = "abcdefghijklmnopqrstuvwxyz0123456789_abcdefghijklmnopqrstuvwxyz1"
+    assert longest.len() == 64
+    for id in ["ollama", "you", longest.clone()] {
+        assert studio_event_valid(StudioPulse { sequence: 1, node: id.clone(), kind: "prompt", status: "running" })
+        assert studio_event_valid(StudioPulse { sequence: 512, node: "$id.$id", kind: "agent", status: "ok" })
+    }
+    for invalid in ["1abc","Uppercase","name.0bad","$longest-","a..b","a.b.c","bad label"] {
+        assert !studio_event_valid(StudioPulse { sequence: 1, node: invalid.clone(), kind: "agent", status: "running" })
+    }
+    assert !studio_event_valid(StudioPulse { sequence: 513, node: "note", kind: "input", status: "ok" })
+}
+
+test "Studio progress worker exposes an unfinished step while the local child waits for the UI" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let .Some(node) = std.sys.which("node", .BinaryOnly) else { return }
+        let folder = std.r#test.TempDir.with_prefix("studio-live-progress")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let release = std.path.join(folder.path(), "release")
+        let cmd = std.sys.command(node)
+        cmd.timeout_ns = 12000000000
+        cmd.env = .Some([])
+        // The child cannot emit a result until the parent has seen its running row.
+        cmd.args = ["-e", """
+            const fs = require('node:fs')
+            const metadata = { node: 'brief', kind: 'prompt', status: 'running', sequence: 1 }
+            console.log('progress ' + JSON.stringify(metadata))
+            const gate = setInterval(() => {
+                if (!fs.existsSync(process.argv[1])) return
+                clearInterval(gate)
+                console.log('progress ' + JSON.stringify({ ...metadata, status:'denied', sequence:2 }))
+                console.log(JSON.stringify({ok:false,output:'',error:'fixture rejected',steps:[{node:'brief',kind:'prompt',status:'denied'}],tokens:0}))
+                process.exitCode=1
+            }, 12)
+            """, release.clone()]
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move replies)
+        let req = StudioRequest { graph: "{}", id: "example", execute: true, value: "synthetic", ticket: 4 }
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        hs.live.busy = true
+        hs.live.report = 4
+        hs.live.input = req.value.clone()
+        scope {
+            let task = fork { studio_stream(cmd, req, replies) }
+            let pending = replies.recv_timeout(5000000000)
+            if pending is .Ok(reply) && reply.harness_pulse is .Some(frame) {
+                studio_progress(mut hs, reply.ticket, frame)
+            }
+            let arrived = hs.live.busy && studio_step_status(hs, "brief") == "running" && hs.live.run.output.is_empty()
+            let opened = try std.sys.Fs.write_atomic(release, "resume")
+            let result = std.tasks.Task.join_ok(move task)
+            assert arrived && opened.is_ok()
+            let assert .Ok(done) = replies.try_recv()
+            let assert .Some(step) = done.harness_pulse
+            studio_progress(mut hs, done.ticket, step)
+            assert hs.live.busy && studio_step_status(hs, "brief") == "denied"
+            studio_receive(mut hs, StudioReply { execute: true, value: req.value.clone(), result: move result })
+            assert !hs.live.busy && hs.error == "fixture rejected" && hs.live.run.steps.len() == 1
+        }
+    }
+}

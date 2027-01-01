@@ -163,7 +163,12 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
         }
         .Edit(field, value) => {
             if field == "destination" { hs.live.destination = move value; hs.live.bundle_note = ""; return }
-            if field == "input" { hs.live.input = move value; hs.live.run = harness.HarnessRun {}; return }
+            if field == "input" {
+                if hs.live.busy && hs.live.report != 0 { hs.live.changed = true }
+                hs.live.input = move value
+                hs.live.run = harness.HarnessRun {}
+                return
+            }
             if field == "agent-name" { hs.registration.name = move value; return }
             if field == "proposal-path" { hs.registration = StudioRegistration { name: hs.registration.name.clone(), path: move value }; return }
             if field == "path" { hs.path = move value; hs.confirm = ""; return }

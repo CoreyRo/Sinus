@@ -1,0 +1,145 @@
+namespace pulse
+
+// Only metadata from the installed runner can reach the transient trace. The
+// final JSON is decoded separately and remains authoritative.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StudioPulse {
+    sequence: u64
+    node: str
+    kind: str
+    status: str
+}
+
+priv struct StudioFrames {
+    start: u64 = 0
+    sequence: u64 = 0
+    terminal: str = ""
+}
+
+priv fn studio_event_valid(step: StudioPulse) -> bool {
+    if step.sequence == 0 || step.sequence > 512 || step.node.len() > 129 { return false }
+    match step.status { "running" | "ok" | "denied" | "failed" | "error" | "blocked" | "skipped" => (), _ => return false }
+    match step.kind { "input" | "prompt" | "model" | "approval" | "tool" | "output" | "orchestrate" | "agent" | "aggregate" => (), _ => return false }
+    let ids = step.node.split(".")
+    if ids.len() == 1 { return studio_trace_id(ids[0]) }
+    ids.len() == 2 && (step.kind == "agent" || step.kind == "aggregate") && studio_trace_id(ids[0]) && studio_trace_id(ids[1])
+}
+
+// Same grammar as the portable parser, including the two parts of a flow id.
+priv fn studio_trace_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.byte(0) < 'a' || id.byte(0) > 'z' { return false }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '0' && b <= '9') && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn studio_forward_line(mut frames: StudioFrames, line: str, ticket: u64, replies: std.sync.Channel<ResultMessage>) {
+    if line.is_empty() { return }
+    if !line.starts_with("progress ") {
+        frames.terminal = if frames.terminal.is_empty() { line.clone() } else { "invalid" }
+        return
+    }
+    if line.len() > 1024 || frames.sequence >= 512 || !frames.terminal.is_empty() { return }
+    let .Ok(step) = try std.json.decode<StudioPulse>(line[9..line.len()]) else { return }
+    if !studio_event_valid(step) || step.sequence <= frames.sequence { return }
+    frames.sequence = step.sequence
+    let entry = Entry { author: "Harness Studio", target: "", text: "", demo: false }
+    let _ = replies.try_send(ResultMessage { id: 0, ticket, entry: move entry, harness_pulse: .Some(move step) })
+}
+
+priv fn studio_frames(mut frames: StudioFrames, bytes: std.bytes.Bytes, offset: u64, eof: bool, ticket: u64,
+    replies: std.sync.Channel<ResultMessage>) {
+    for i in offset..bytes.len() {
+        if bytes.byte(i) != 10 { continue }
+        let text = bytes.to_str_range(frames.start, i) ?? ""
+        studio_forward_line(mut frames, text.trim(), ticket, replies)
+        frames.start = i + 1
+    }
+    if eof && frames.start < bytes.len() {
+        let text = bytes.to_str_range(frames.start, bytes.len()) ?? ""
+        studio_forward_line(mut frames, text.trim(), ticket, replies)
+        frames.start = bytes.len()
+    }
+}
+
+priv fn studio_stream(cmd: std.sys.Command, request: StudioRequest, replies: std.sync.Channel<ResultMessage>) -> harness.HarnessRun
+    needs { std.sys.Process, std.sys.Clock } {
+    let opts = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, opts) else { return harness.HarnessRun { error: "Unable to start the Harness runtime." } }
+    defer child.abort()
+    let start = std.sys.Clock.now()
+    let data = std.bytes.Bytes.new()
+    let frames = StudioFrames {}
+    let closed = false
+    let timeout = harness.HarnessRun { error: "The live run timed out." }
+    let broken = harness.HarnessRun { error: "The Harness runtime disconnected before reporting a result." }
+    loop {
+        let elapsed = std.sys.Clock.now() - start
+        if elapsed >= cmd.timeout_ns { return timeout }
+        let slice = std.num.min(50000000u64, cmd.timeout_ns - elapsed)
+        if closed {
+            match try child.wait_within(slice) {
+                .Ok(.Some(status)) => return studio_decode_reply(request, status == (std.sys.Exit.Code { code: 0 }), frames.terminal)
+                .Err(e) => { if e.kind != .TimedOut { return broken } }
+                .Ok(.None) => ()
+            }
+        } else {
+            let offset = data.len()
+            match try child.read_stdout_within(mut data, slice) {
+                .Ok(count) => {
+                    if data.len() > 12582912 { return harness.HarnessRun { error: "Harness response exceeds 12 MiB." } }
+                    closed = count == 0
+                    studio_frames(mut frames, data, offset, closed, request.ticket, replies)
+                }
+                .Err(e) => { if e.kind != .TimedOut { return broken } }
+            }
+        }
+    }
+}
+
+priv fn studio_progress(mut hs: StudioGraph, ticket: u64, step: StudioPulse) {
+    if !hs.live.busy || hs.live.changed || ticket == 0 || hs.live.report != ticket ||
+        step.sequence <= hs.live.sequence || !studio_event_valid(step) { return }
+    let known = for n in hs.graph.nodes {
+        if n.id == step.node && n.kind == step.kind { break true }
+        if n.kind == "orchestrate" && step.node.starts_with("${n.id}.") && hs.graph.flow is .Some(plan) {
+            if plan.steps.any(|sub| "${n.id}.${sub.id}" == step.node) { break true }
+        }
+    } else { false }
+    if !known { return }
+    hs.live.sequence = step.sequence
+    hs.live.activity = "${step.node}  ·  ${step.status}"
+    // A running step becomes terminal in place. Retries get a fresh row.
+    if step.status != "running" {
+        for item in mut hs.live.run.steps {
+            if item.node == step.node && item.status == "running" {
+                item.status = step.status.clone()
+                return
+            }
+        }
+    }
+    if hs.live.run.steps.len() < 256 {
+        hs.live.run.steps.push(harness.HarnessStep { node: step.node.clone(), kind: step.kind.clone(), status: step.status.clone() })
+    }
+}
+
+priv fn studio_step_status(hs: StudioGraph, id: str) -> str {
+    if hs.live.changed { return "" }
+    let i = hs.live.run.steps.len()
+    while i > 0 {
+        i -= 1
+        let step = hs.live.run.steps[i]
+        if step.node == id { return step.status.clone() }
+    }
+    ""
+}
+
+priv fn studio_step_tone(pa: Palette, status: str) -> u32 {
+    if status.starts_with("ok") { pa.green }
+    else if status == "running" { pa.blue }
+    else if status.starts_with("denied") || status.starts_with("blocked") { pa.yellow }
+    else { pa.warning }
+}
