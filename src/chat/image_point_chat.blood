@@ -1,0 +1,57 @@
+namespace pulse
+
+priv fn image_point_label(point: ImagePoint) -> str {
+    "${point.number}. (x: ${review_percent(point.x)}, y: ${review_percent(point.y)})"
+}
+
+priv fn image_point_intro() -> str {
+    "\n\nImage 1: Measure x rightward and y downward from the top left as percentages of the full image."
+}
+
+priv fn image_point_message_fits(text: str, points: Vec<ImagePoint>) -> bool {
+    if points.is_empty() { return text.len() <= 24000 }
+    let size = text.len() + image_point_intro().len()
+    for point in points {
+        size += image_point_label(point).len() + point.text.len() + 2
+        if size > 24000 { return false }
+    }
+    true
+}
+
+// Only the text and position of a submitted comment belong in model context.
+// The file path and Space identifiers are local navigation data.
+priv fn image_point_prompt(entry: Entry) -> str {
+    if entry.author != "You" || entry.image_points.is_empty() { return entry.text.clone() }
+    let prompt = entry.text.clone()
+    prompt.push(image_point_intro())
+    for point in entry.image_points { prompt.push("\n${image_point_label(point)} ${point.text}") }
+    prompt
+}
+
+priv fn image_point_row(pa: Palette, point: ImagePoint, index: u64, draft: bool, mut v: ui.View<Event>) {
+    v.row("pin-$index", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        let label = image_point_label(point)
+        let style = button_style(pa, mut v, pa.surface, pa.accent)
+        v.button_box("open", label, .Hug, .Fixed { pt: 30.0 }, style, .OpenImagePoint(point.clone()))
+        v.describe_click_label("Open image at $label ${point.text}")
+        hover_help(mut v, "Open this point in Space", false)
+        if draft {
+            let remove = button_style(pa, mut v, pa.surface, pa.muted)
+            v.button_box("remove", "×", .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, remove, .RemoveImagePoint(index))
+            v.describe_click_label("Remove image comment ${point.number}")
+            hover_help(mut v, "Remove image comment", false)
+        }
+    }
+    caption(pa, mut v, "comment-$index", point.text, 14.0, pa.text)
+}
+
+priv fn image_point_links(pa: Palette, points: Vec<ImagePoint>, draft: bool, mut v: ui.View<Event>) {
+    if draft {
+        let height = std.num.min(112.0, points.len().to_f32() * 58.0)
+        v.scroll("image-comments", ui.Box { h: .Fixed { pt: height }, gap: 4.0 }) { mut v =>
+            for i in 0..points.len() { image_point_row(pa, points[i], i, true, mut v) }
+        }
+    } else {
+        for i in 0..points.len() { image_point_row(pa, points[i], i, false, mut v) }
+    }
+}

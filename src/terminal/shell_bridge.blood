@@ -20,8 +20,8 @@ priv fn shell_layout_grid(s: State, side: bool, status: str) -> (u64, u64) {
         pane_height = height - 76.0
     }
     let chrome: f32 = if status.is_empty() { 122.0 } else { 146.0 }
-    let rows = std.num.clamp((pane_height - chrome) / 18.0, 1.0, 256.0).to_u64()
-    let cols = std.num.clamp((pane_width - 28.0) / 8.0, 1.0, 512.0).to_u64()
+    let rows = std.num.clamp((pane_height - chrome) / (prefs.font_size.to_f32() + 4.0), 1.0, 256.0).to_u64()
+    let cols = std.num.clamp((pane_width - 28.0) / (8.0 * prefs.font_size.to_f32() / 14.0), 1.0, 512.0).to_u64()
     (rows, cols)
 }
 

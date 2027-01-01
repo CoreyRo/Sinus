@@ -1,0 +1,37 @@
+namespace pulse
+
+// Basis points from the top left of the decoded PNG, independent of zoom.
+// The preview's bytes stay out of history and never grant attachment consent.
+@derive(std.Json)
+pub struct ImagePoint {
+    item: u64 = 0
+    page: u64 = 0
+    path: str = ""
+    digest: str = ""
+    number: u64 = 0
+    x: u64 = 0
+    y: u64 = 0
+    width: u32 = 0
+    height: u32 = 0
+    text: str = ""
+}
+
+priv fn image_point_matches(point: ImagePoint, png: Vec<u8>) -> bool {
+    !png.is_empty() && point.digest == std.enc.hex_str(std.hash.blake3(png.view_of()))
+}
+
+priv fn image_point_add(mut room: Room, move point: ImagePoint, png: Vec<u8>) -> bool {
+    if room.next_image_point == 0 || room.next_image_point == std.u64.MAX ||
+        point.item == 0 || point.x > 10000 || point.y > 10000 || point.width == 0 || point.height == 0 ||
+        png.is_empty() || point.text.trim().is_empty() || point.path.len() > 1024 ||
+        !std.text.ascii_lower_str(point.path).ends_with(".png") { return false }
+    let path = point.path.trim().replace("\\", "/")
+    if path.starts_with("./") { path = path[2..path.len()].clone() }
+    for part in path.split("/") { if !project_file_name(part) { return false } }
+    point.path = move path
+    point.number = room.next_image_point
+    point.digest = std.enc.hex_str(std.hash.blake3(png.view_of()))
+    room.next_image_point += 1
+    room.image_points.push(move point)
+    true
+}

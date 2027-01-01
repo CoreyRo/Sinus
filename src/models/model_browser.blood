@@ -16,14 +16,15 @@ priv fn local_turn(room: Room, prompt: str) -> Turn {
         let i = room.log.len() - 1 - offset
         let item = room.log[i]
         if item.demo || item.failed || !visible(item, "Ollama") { continue }
-        if bytes + item.text.len() > 48000 { break }
-        bytes += item.text.len()
+        let size = image_point_prompt(item).len()
+        if bytes + size > 48000 { break }
+        bytes += size
         first = i
     }
     for i in first..room.log.len() {
         let item = room.log[i]
         if !item.demo && !item.failed && visible(item, "Ollama") {
-            messages.push(OllamaMessage { role: if item.author == "You" { "user" } else { "assistant" }, content: item.text.clone() })
+            messages.push(OllamaMessage { role: if item.author == "You" { "user" } else { "assistant" }, content: image_point_prompt(item) })
         }
     }
     Turn { agent: "Ollama", workspace: "", prompt: prompt.clone(), session: "", model: choice(room, "Ollama").model, messages }

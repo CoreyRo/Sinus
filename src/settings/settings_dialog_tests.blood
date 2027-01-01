@@ -1,0 +1,73 @@
+namespace pulse
+
+priv fn settings_dialog_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match move event {
+        .Panel(name) => {
+            s.panel = move name
+            if s.panel == "Preferences" { focus_settings(mut cmds) }
+        }
+        .SettingsQuery(query) => settings_search(mut s, move query)
+        .SettingsTab(tab) => settings_choose(mut s, tab)
+        .SettingsMenu => {
+            s.settings_menu = !s.settings_menu
+            if s.settings_menu { focus_settings(mut cmds) }
+        }
+        .SettingsDropdown(id) => s.settings_dropdown = move id
+        .Sidebar => s.warning = "workspace shortcut"
+        _ => ()
+    }
+    move cmds
+}
+
+test "settings dialog centers and isolates controls with compact navigation" {
+    let s = layout_fixture()
+    s.panel = "Preferences"
+    let dialog = ui.key("workspace").child("settings").child("center").child("dialog")
+    s.menu = "View"
+    for width in [420.0f32, 960.0, 1600.0] {
+        let scene = layout_scene(s, width)
+        assert scene.rect_of(ui.key("workspace").child("menu-position").child("dropdown")).is_none()
+        let .Some(card) = scene.rect_of(dialog) else { assert false; return }
+        assert card.w <= 1072.0 && card.x >= 11.0 && card.y >= 15.0
+        assert card.x * 2.0 + card.w == width && card.y * 2.0 + card.h == 800.0
+        let header = dialog.child("body").child("header")
+        let close = header.child("close").child("action")
+        assert scene.control(header.child("menu").child("action")).is_some() == (width < 754.0)
+        let .Some(x) = scene.rect_of(close) else { assert false; return }
+        assert x.x + x.w <= card.x + card.w && x.y >= card.y
+        scene.input_with(mut s, .Key { key: .Char { ch: 98 }, mods: ui.Mods { cmd: true } }, draw, settings_dialog_event)
+        assert s.warning.is_empty()
+        scene.input_with(mut s, .Activate { id: close }, draw, settings_dialog_event)
+        assert s.panel.is_empty()
+        s.panel = "Preferences"
+    }
+}
+
+test "settings dialog shortcut focuses search and Escape dismisses a selector before the panel" {
+    let s = layout_fixture()
+    let scene = layout_scene(s, 1200.0)
+    let shell = ui.FakeShell {}
+    scene.input_with(mut s, .Key { key: .Char { ch: 44 }, mods: ui.Mods { cmd: true } }, draw, settings_dialog_event)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let dialog = ui.key("workspace").child("settings").child("center").child("dialog")
+    assert s.panel == "Preferences"
+    assert scene.focused() == dialog.child("rail").child("settings-nav").child("find").child("search")
+    scene.input_with(mut s, .Commit { text: "shortcut" }, draw, settings_dialog_event)
+    assert s.settings_tab == "Keyboard"
+    settings_search(mut s, "no-such-option")
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    let body = dialog.child("body").child("content").child("Keyboard")
+    assert scene.rect_of(body.child("no-results")).is_some()
+    assert scene.control(body.child("restore")).is_none()
+    settings_search(mut s, "")
+    settings_choose(mut s, "Appearance")
+    s.settings_dropdown = "panel-position"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, settings_dialog_event)
+    assert s.settings_dropdown.is_empty() && s.panel == "Preferences"
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, settings_dialog_event)
+    assert s.panel.is_empty()
+}

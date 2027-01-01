@@ -1,0 +1,46 @@
+namespace pulse
+
+test "settings typography fits wide and narrow panes and lists the installed face" {
+    let s = layout_fixture()
+    s.gallery.fonts.push("Google:Montserrat")
+    s.gallery.fonts.push("Google:Kripa|Bold")
+    s.settings_dropdown = "editor-family"
+    for width in [334.0f32, 753.0f32] {
+        let scene = ui.Scene.open<Event>(512, width, 560.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { s, mut v => settings_typography(workspace_palette(s), s, mut v, width) })
+        let root = ui.key("typography")
+        for key in ["interface", "editor"] {
+            let row = root.child(key).child(if width < 560.0 { "controls" } else { "row" })
+            let .Some(family) = scene.rect_of(row.child("family")) else { assert false; return }
+            let .Some(size) = scene.rect_of(row.child("size")) else { assert false; return }
+            assert family.x >= 0.0 && family.x + family.w < size.x && size.x + size.w <= width + 1.0
+            assert scene.control(row.child("family").child("action")).is_some()
+        }
+        let choices = root.child("editor").child("choices")
+        assert scene.control(choices.child("face-Google:Kripa|Bold")).is_some()
+        assert scene.control(choices.child("face-FiraMono")).is_some()
+        assert scene.control(choices.child("face-FiraCode")).is_some()
+        assert scene.control(choices.child("catalog")).is_some()
+        assert scene.control(root.child("ligatures").child("toggle").child("action")).is_some()
+    }
+}
+
+test "settings typography scales interface separately and resolves bundled or custom editor faces" {
+    provide { std.sys.MemFs } {
+        let s = layout_fixture()
+        s.gallery.folder = "/profile"
+        s.gallery.bundled = "/bundle"
+        s.history.preferences.ui_size = 21
+        assert workspace_palette(s).ui_scale == 1.5 && s.history.preferences.font_size == 14
+        let bundled = font_directory("/bundle", "google", "FiraMono", true)
+        std.sys.Fs.write_atomic(std.path.join(bundled, "Regular.ttf"), "font")?
+        s.history.preferences.editor_font = "FiraMono"
+        assert settings_editor_face(s) == std.path.join(bundled, "Regular.ttf")
+        let installed = google_directory("/profile", "Kripa", true)
+        std.sys.Fs.write_atomic(std.path.join(installed, "Regular.ttf"), "font")?
+        s.history.preferences.editor_font = "Google:Kripa"
+        assert settings_editor_face(s) == std.path.join(installed, "Regular.ttf")
+        assert s.history.appearance.font == "Google:Montserrat"
+    }
+}

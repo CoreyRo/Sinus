@@ -34,14 +34,26 @@ priv fn appearance_job(task: LookTask, folder: str) -> ResultMessage needs { std
     result
 }
 
+priv fn graphite_theme() -> ThemeItem {
+    ThemeItem { name: "Graphite", author: "Sinus", background: "#202124", foreground: "#E4E4E7",
+        accent: "#C4C6CF", sidebar: "#292A2E", panel: "#3B3C41" }
+}
+
+priv fn paper_theme() -> ThemeItem {
+    ThemeItem { name: "Paper", author: "Sinus", background: "#FAFAF8", foreground: "#36363A",
+        accent: "#9C253F", sidebar: "#F0F0EF", panel: "#DFDFE1" }
+}
+
 priv fn built_in_theme(name: str, author: str) -> Option<ThemeItem> {
     if name == "Blood" && (author == "Sinus" || author == "Pulse") { return .Some(blood_theme()) }
     if name == "One Dark Pro" && author == "binaryify" { return .Some(one_dark()) }
+    if name == "Graphite" && author == "Sinus" { return .Some(graphite_theme()) }
+    if name == "Paper" && author == "Sinus" { return .Some(paper_theme()) }
     .None
 }
 
 priv fn installed_themes(a: Appearance) -> Vec<ThemeItem> {
-    let items: Vec<ThemeItem> = [blood_theme(), one_dark()]
+    let items: Vec<ThemeItem> = [blood_theme(), one_dark(), graphite_theme(), paper_theme()]
     for item in a.saved {
         if !built_in_theme(item.name, item.author).is_some() { items.push(item.clone()) }
     }

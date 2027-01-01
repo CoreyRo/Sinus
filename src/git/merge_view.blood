@@ -115,7 +115,7 @@ priv fn merge_sources(pa: Palette, m: MergeState, h: serum.MergeHunk, width: f32
 }
 
 priv fn merge_editor_view(s: State, width: f32, mut v: ui.View<Event>) {
-    let pa = palette(active_theme(s.history.appearance), !s.font_path.is_empty())
+    let pa = workspace_palette(s)
     let m = s.merge
     let plan = serum.merge_parse(m.draft)
     let count = plan.hunks.len()
