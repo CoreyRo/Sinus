@@ -1,0 +1,134 @@
+namespace harness_cli
+
+// The binding, including its file name, is selected by the host. Query text is
+// used only to rank passages and is never interpreted as a path or command.
+priv fn retrieval_file(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if root.is_empty() || !std.path.is_abs_in(std.path.host_flavor(), root) ||
+        path.len() > 256 || !std.text.ascii_lower_str(path).ends_with(".md") { return .None }
+    let dir = std.sys.Fs.resolve(root) ?? return .None
+    let parts = path.split("/")
+    let file = dir.clone()
+    for i in 0..parts.len() {
+        let part = parts[i]
+        if part.is_empty() || part == "." || part == ".." || part.starts_with(".") || part.ends_with(".") || part.ends_with(" ") { return .None }
+        for c in part.chars() {
+            if c < 32 || c == 127 || c == '\\' || c == ':' { return .None }
+        }
+        file = std.path.join(file, part)
+        let info = std.sys.Fs.lstat(file) ?? return .None
+        if i+1 < parts.len() && info.kind != .Dir { return .None }
+        if i+1 == parts.len() && info.kind != .File { return .None }
+    }
+    read_utf8(file, 131072)
+}
+
+priv struct RetrievalTerms {
+    counts: Map<str, u64> = Map.new()
+    norm2: u64 = 0
+}
+
+priv fn retrieval_terms(text: str) -> RetrievalTerms {
+    let terms = RetrievalTerms {}
+    let i: u64 = 0
+    while i < text.len() {
+        let start = i
+        while i < text.len() && (std.text.is_ascii_alnum(text.byte(i)) || text.byte(i) >= 128) { i += 1 }
+        if i == start { i += 1; continue }
+        let word = std.text.ascii_lower_str(text[start..i].clone())
+        let previous = terms.counts.lookup(word) ?? 0
+        terms.counts.insert(move word, previous + 1)
+        terms.norm2 += 2 * previous + 1
+    }
+    terms
+}
+
+priv fn retrieval_similarity(query: RetrievalTerms, text: str) -> f64 {
+    if query.norm2 == 0 { return 0.0 }
+    let doc = retrieval_terms(text)
+    if doc.norm2 == 0 { return 0.0 }
+    let dot: u64 = 0
+    for word in query.counts.keys_view() {
+        dot += (query.counts.lookup(word) ?? 0) * (doc.counts.lookup(word) ?? 0)
+    }
+    dot.to_f64() / std.f64.sqrt(query.norm2.to_f64() * doc.norm2.to_f64())
+}
+
+@derive(std.Json)
+priv struct RetrievalPassage {
+    source: str, line: u64, byte_offset: u64 = 0, heading: str, text: str, score: f64
+}
+
+@derive(std.Json)
+priv struct RetrievalContext {
+    query: str
+    passages: Vec<RetrievalPassage> = []
+}
+
+priv fn retrieval_prefix(text: str, budget: u64) -> str {
+    let end = std.num.min(text.len(), budget)
+    while end > 0 && end < text.len() && (text.byte(end) & 192) == 128 { end -= 1 }
+    text[0..end].clone()
+}
+
+priv fn retrieval_search(kind: str, path: str, raw: str, query: str, budget: u64) -> harness.HarnessReply {
+    if query.trim().is_empty() || query.len() > 512 || raw.len() > 131072 || raw.contains("\0") ||
+        !(kind == "markdown.lookup" || kind == "vector.search" || kind == "rag.retrieve") { return harness.HarnessReply {} }
+    let needle = std.text.ascii_lower_str(query.trim())
+    let terms = retrieval_terms(needle)
+    let found: Vec<RetrievalPassage> = []
+    let heading = ""
+    let lines = raw.split("\n")
+    let i: u64 = 0
+    while i < lines.len() {
+        let first = lines[i].trim()
+        if first.is_empty() { i += 1; continue }
+        let level: u64 = 0
+        while level < first.len() && first.byte(level) == '#' { level += 1 }
+        if level > 0 && level <= 6 && level < first.len() && first.byte(level) == ' ' {
+            heading = retrieval_prefix(first[level+1..].trim(), 160)
+            i += 1
+            continue
+        }
+        let line = i+1
+        let body = first.clone()
+        i += 1
+        while i < lines.len() && !lines[i].trim().is_empty() && !lines[i].trim().starts_with("#") && body.len()+lines[i].len()+1 <= 1200 {
+            body.push("\n")
+            body.push(lines[i].trim())
+            i += 1
+        }
+        let offset: u64 = 0
+        while offset < body.len() {
+            let excerpt = retrieval_prefix(body[offset..],1200)
+            let searchable = "$heading\n$excerpt"
+            let score = if kind == "markdown.lookup" {
+                if std.text.ascii_lower_str(searchable).contains(needle) { 1.0 } else { 0.0 }
+            } else { retrieval_similarity(terms, searchable) }
+            if score > 0.0 {
+                found.push(RetrievalPassage { source:path.clone(), line, byte_offset:offset, heading:heading.clone(), text:excerpt.clone(), score })
+            }
+            offset += excerpt.len()
+        }
+    }
+    found.sort_by({ a,b => if a.score > b.score { .Less } else if a.score < b.score { .Greater }
+        else if a.line < b.line { .Less } else if a.line > b.line { .Greater }
+        else if a.byte_offset < b.byte_offset { .Less } else if a.byte_offset > b.byte_offset { .Greater } else { .Equal } })
+    let context = RetrievalContext { query:query.clone() }
+    let limit = std.num.min(budget, 8192)
+    let encode = if kind == "rag.retrieve" { std.json.encode(context) } else { std.json.encode(context.passages) }
+    if encode.len() > limit { return harness.HarnessReply {} }
+    for hit in found {
+        if context.passages.len() == 5 { break }
+        context.passages.push(hit.clone())
+        let next = if kind == "rag.retrieve" { std.json.encode(context) } else { std.json.encode(context.passages) }
+        if next.len() > limit { return if context.passages.len() == 1 { harness.HarnessReply {} } else { harness.HarnessReply {ok:true,output:move encode} } }
+        encode = move next
+    }
+    harness.HarnessReply { ok:true, output:move encode }
+}
+
+priv fn retrieval_catalog_call(kind:str, root:str, path:str, call:harness.HarnessCall) -> harness.HarnessReply needs { std.sys.Fs } {
+    if call.remaining_ms == 0 || call.remaining_tokens == 0 { return harness.HarnessReply {} }
+    let .Some(text) = retrieval_file(root,path) else { return harness.HarnessReply {} }
+    retrieval_search(kind,path,text,call.text,call.remaining_tokens)
+}
