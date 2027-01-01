@@ -31,12 +31,30 @@ test "settings themes keep all four previews clickable across compact and deskto
         })
         let root = ui.key("themes")
         assert scene.control(root.child("heading").child("catalog")).is_some()
+        let .Some(catalog) = scene.slab.v.decl.find(root.child("heading").child("catalog")) else { assert false; return }
+        let link = scene.slab.v.decl.style_of(catalog.to_u64())
+        assert link.border.is_none() && link.bg == .Some(ui.Color.clear())
         let names = ["Blood", "One Dark", "Graphite", "Paper"]
         for i in 0..names.len() {
             let row = if width < 468.0 { i/2 } else { 0 }
             let key = root.child("swatches-$row").child(names[i])
             let .Some(card) = scene.rect_of(key.child("preview")) else { assert false; return }
             assert card.x >= 0.0 && card.x + card.w <= width + 0.1 && card.h == 90.0
+            let preview = key.child("preview")
+            let bar = preview.child("footer").child("bar")
+            let rounded: Vec<ui.Id> = [preview, bar, bar.child("chip")]
+            if names[i] == "Paper" {
+                let badge = preview.child("selection").child("badge")
+                rounded.push(badge)
+                let .Some(mark) = scene.rect_of(badge) else { assert false; return }
+                assert mark.w == 18.0 && mark.h == 18.0 && mark.x >= card.x+card.w-26.0
+                assert mark.y >= card.y+6.0 && mark.y+mark.h <= card.y+26.0
+            }
+            for id in rounded {
+                let .Some(index) = scene.slab.v.decl.find(id) else { assert false; return }
+                let part = scene.slab.v.decl.style_of(index.to_u64())
+                assert part.radius == 2.0 + part.border_w
+            }
             let .Some(action) = scene.control(key) else { assert false; return }
             assert scene.pick(.Control, card.x+card.w/2.0, card.y+45.0) == .Some(action)
         }
