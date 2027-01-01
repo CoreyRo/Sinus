@@ -130,3 +130,39 @@ test "usage view rejects impossible stored token totals without overflowing" {
         usage: TokenUsage { reported: true, input: std.u64.MAX, output: 1 } }] }
     assert thread_usage(room, "Codex") == "Token totals unavailable"
 }
+
+test "provider accounting excludes forked replies across parent edits restart retries and resume" {
+    provide { std.sys.Random.Fixed } {
+        let s = layout_fixture()
+        let parent = Room {id:42, log:[Entry {author:"Claude",session:"parent",target:"",text:"original",demo:false,
+            usage:TokenUsage {reported:true,input:90,output:15}}]}
+        s.history.rooms=[parent.clone()]
+        s.history.next=43
+        fork_thread(mut s,0)
+        assert s.history.rooms[1].fork_prefix == .Some(1)
+        s.history.rooms[0].log.clear()
+        let child:Room=std.json.decode(std.json.encode(s.history.rooms[1]))?
+        let inherited=center_inherited_entries(s.history,child)
+        assert inherited==1 && thread_usage(child,"Claude",inherited)=="No live replies in this thread"
+        let response=Entry {author:"Claude",session:"child",target:"",text:"retry",demo:false,usage:TokenUsage {reported:true,input:5,output:2}}
+        child.log.push(response.clone())
+        response.usage.input=11
+        child.log.push(response.clone())
+        child.log.push(response.clone())
+        assert thread_usage(child,"Claude",inherited)=="Latest session report · 11 in · 2 out"
+        child.fork_prefix=.None
+        s.history.rooms[0]=parent.clone()
+        assert center_inherited_entries(s.history,child)==1
+    }
+}
+
+test "provider accounting hides invalid quota percentages and unverified reset windows" {
+    let window=QuotaWindow {label:"Weekly",used:75,resets:100}
+    assert quota_status(window,0)=="Weekly · Current usage unavailable"
+    assert quota_status(window,100).contains("Reset passed")
+    window.used=101
+    window.resets=0
+    assert quota_status(window,100)=="Weekly · Current usage unavailable"
+    window.used=0
+    assert quota_status(window,100)=="Weekly · 0% used"
+}

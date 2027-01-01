@@ -21,6 +21,8 @@ pub struct Room {
     local_skill: ThreadSkill = ThreadSkill {}
     archived: bool = false
     parent_id: u64 = 0
+    @std.Json(omit_empty)
+    fork_prefix: Option<u64> = .None
     artery_tab: bool = false
     pinned: bool = false
     needs_reply: bool = false

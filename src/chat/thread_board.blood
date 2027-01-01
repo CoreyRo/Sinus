@@ -44,6 +44,7 @@ priv fn fork_thread(mut s: State, index: u64) needs { std.sys.Random } {
     child.context = source.context.clone()
     child.context.linked_root = ""
     child.log = source.log.clone()
+    child.fork_prefix = .Some(child.log.len())
     for entry in mut child.log { entry.session = "" }
     s.history.next = child.id + 1
     s.history.rooms.push(move child)

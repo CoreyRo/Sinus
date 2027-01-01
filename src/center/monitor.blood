@@ -41,7 +41,8 @@ priv fn center_task_lane(history: History, task: ChildTask) -> str {
 // A fork copies its parent's transcript and clears provider session IDs.
 // Ignore the shared prefix so copied work and usage are not counted twice.
 priv fn center_inherited_entries(history: History, room: Room) -> u64 {
-    if room.parent_id == 0 { return 0 }
+    if room.fork_prefix is .Some(count) { return std.num.min(count, room.log.len()) }
+    if room.parent_id == 0 || child_index(history, room.id).is_some() { return 0 }
     let .Some(p) = activity_room(history, room.parent_id) else { return 0 }
     let parent = history.rooms[p]
     let n = std.num.min(room.log.len(), parent.log.len())
