@@ -30,7 +30,7 @@ A custom CLI registered in Sinus starts as a separate executable. The standalone
 
 ## Run the examples offline
 
-Run these commands from `docs/harness-studio/examples` using a `sinus-harness` executable on PATH. You can also use its absolute path. The Windows executable is `sinus-harness.exe`.
+The standalone command is a separate build target. From the Sinus source root with the [platform build prerequisites](../../README.md#build-and-verify), run `node vendor/blood-host/build.cjs build harness_cli.main -o sinus-harness.exe` on Windows or use `-o sinus-harness` on Linux. Run the examples below from `docs/harness-studio/examples`, with that executable on PATH, or substitute its absolute path.
 
 ```sh
 sinus-harness validate starter.harness.json
@@ -50,7 +50,7 @@ This first run should stop at the approval decision. Review the fixture’s prop
 sinus-harness simulate advanced.harness.json --input "Clarify the folder error" --fixture review.fixture.json --approve review
 ```
 
-The approved run should reach the output node and return `Proposal prepared for review.` To simulate a cancellation before the tool, add `--cancel-before proposal`. Use `--input-file FILE` in place of `--input TEXT` to preserve a multiline input. Local simulation needs no provider credentials and leaves the project files intact.
+The approved run should reach the output node and return `Proposal prepared for review.` To simulate a cancellation before the tool, add `--cancel-before proposal`. Use `--input-file FILE` in place of `--input TEXT` to preserve a multiline input. Graph files can contain up to 2 MiB of UTF-8. Input and fixture files can each contain up to 1 MiB. Local simulation needs no provider credentials and leaves the project files intact.
 
 Export a validated copy to a **new** path, then validate that copy:
 
@@ -58,6 +58,10 @@ Export a validated copy to a **new** path, then validate that copy:
 sinus-harness export advanced.harness.json reviewed-copy.harness.json
 sinus-harness validate reviewed-copy.harness.json
 ```
+
+**Give an agent the same acceptance check**
+
+> From the example directory, validate the advanced graph and simulate it with `review.fixture.json` and the input “Clarify the folder error.” Capture the node and status where the unapproved run stops. Repeat with approval for `review`, then cancel before `proposal` on a third run. Report the three outcomes and the final text from the approved run. Use the local simulator for every run.
 
 ## Make your first graph
 
@@ -223,7 +227,7 @@ Compare the starter's `limits` with the advanced graph:
 | `maxTokens` | 2,048 | 4,096 | How does the runtime count input, output and retries? |
 | `timeoutSeconds` | 60 | 120 | What happens to a pending approval when time expires? |
 
-Agree on these rules before using a runtime. The file declares the numbers. It cannot cancel a process, set a provider spending cap or undo an external change.
+The offline simulator counts executed steps and advances virtual time by one second per step. Its `maxTokens` budget uses a conservative UTF-8 byte count for model prompts and responses. Provider billing and wall-clock deadlines belong to the host that performs live calls.
 
 ### Test failure paths
 
@@ -243,7 +247,7 @@ Run `sinus-harness validate` on the file first, then simulate a small input and 
 
 To exercise cancellation, pass `--cancel-before NODE` with the ID of a reachable node. Check the trace to see how far the simulation progressed. Treat result text as project data and inspect it before sharing a trace.
 
-For a live Sinus CLI problem, use [the local agent guide and event log](../diagnostics.md). Those records describe Sinus activity. A separate runtime must provide evidence of individual graph steps.
+The standalone CLI prints JSON. Successful validation and export include the graph ID. Simulation reports `ok`, `output`, `error` and ordered `steps`. A denied advanced example ends on node `review` with a `denied` step and empty output. Exit code 0 indicates success, 1 a rejected document or unsuccessful run, and 2 command usage. For a live agent registration problem, consult [the Sinus event log](../diagnostics.md).
 
 ### Report progress in Command Center
 
@@ -279,4 +283,4 @@ Version 0.1 has six node types and a single text entry and exit. Model capabilit
 | The model gives a different answer after import. | Compare the graph revision, model binding, provider defaults and exact input. Review success criteria instead of testing exact wording. |
 | A tool is blocked. | Inspect the requested operation, local policy and approval record. Correct the request or decline it. |
 
-For live Sinus workflows, see [thread context](../help.md#add-context-to-each-message), [child assignments](../help.md#assign-and-review-child-tasks) and [worktrees](../help.md#projects-and-worktrees). These features remain available independently of the proposed format.
+For live Sinus workflows, see [thread context](../help.md#add-context-to-each-message), [child assignments](../help.md#assign-and-review-child-tasks) and [worktrees](../help.md#projects-and-worktrees).
