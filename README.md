@@ -9,7 +9,7 @@
 > **Coming in the next update** · We’re giving the Sinus interface a visual refresh.
 
 <p align="center">
-  <a href="https://blood-lang.org/"><img alt="Blood 0.0.29" src="https://img.shields.io/badge/Blood-0.0.29-ff6156?style=flat-square"></a>
+  <a href="https://blood-lang.org/"><img alt="Blood 0.0.30" src="https://img.shields.io/badge/Blood-0.0.30-ff6156?style=flat-square"></a>
   <a href="https://github.com/anomalyco/blood"><img alt="Canonical Blood repository" src="https://img.shields.io/badge/Canonical-anomalyco%2Fblood-dc1f3a"></a>
   <a href="#build-on-windows"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-22252c?style=flat-square"></a>
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
@@ -110,7 +110,7 @@ The [package manifest](package.blood) declares Blood packages for drawing the in
 
 ### Set up Blood
 
-In a Blood project, choose **Set up Blood** in the sidebar. Sinus checks for a compiler and guide. If needed, it downloads the pinned Blood 0.0.29 archive, verifies its digest and installs it in the Sinus profile. The thread can then include the compiler and guide paths in agent requests. Select **Blood enabled** to stop sending guidance. **Enable Blood** adds it to another thread. Your system PATH stays under your control.
+In a Blood project, choose **Set up Blood** in the sidebar. Sinus checks for a compiler and guide. If needed, it downloads the pinned Blood 0.0.30 archive, verifies its digest and installs it in the Sinus profile. The thread can then include the compiler and guide paths in agent requests. Select **Blood enabled** to stop sending guidance. **Enable Blood** adds it to another thread. Your system PATH stays under your control.
 
 ### Use Aorta for a Blood project
 
@@ -330,11 +330,11 @@ GitHub Actions builds and tests Sinus on GitHub-hosted [Windows](.github/workflo
 
 [main.blood](main.blood) starts Sinus. The [feature folders](src/) share the `pulse` namespace and keep each implementation beside its `*_tests.blood` files. Add new application code under `src/<feature>/` so the native host includes it on both platforms. The [Serum core](docs/serum-core.md) remains a separate package.
 
-Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md) [Blood 0.0.29 migration and platform checks](docs/blood-compatibility.md)
+Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md) [Blood 0.0.30 migration and platform checks](docs/blood-compatibility.md)
 
 ### Build on Windows
 
-Use PowerShell 7 in an x64 Visual Studio developer environment with the C++ build tools, Windows SDK and LLVM available. Follow the [Windows bootstrap guide for Blood](https://github.com/anomalyco/blood/blob/v0.0.29/docs/windows-bootstrap.md) and [Aorta build instructions](docs/runners.md#windows-provisioning). Run these commands at the repository root. They locate Aorta in the checkout, the user installation, the migrated Artery folder or PATH. The checks require Aorta 0.3.1 and the same Blood compiler on PATH.
+Use PowerShell 7 in an x64 Visual Studio developer environment with the C++ build tools, Windows SDK and LLVM available. Follow the [Windows bootstrap guide for Blood](https://github.com/anomalyco/blood/blob/v0.0.30/docs/windows-bootstrap.md) and [Aorta build instructions](docs/runners.md#windows-provisioning). Run these commands at the repository root. They locate Aorta in the checkout, the user installation, the migrated Artery folder or PATH. The checks require Aorta 0.3.2 and the same Blood compiler on PATH.
 
 ~~~powershell
 $env:AORTA_NO_UPDATE_CHECK = '1'
@@ -345,11 +345,11 @@ $candidates = @(
     (Get-Command aorta.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
 )
 $H = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-if (!$H) { throw 'Install Aorta 0.3.1 for this account or add its verified installation to PATH.' }
+if (!$H) { throw 'Install Aorta 0.3.2 for this account or add its verified installation to PATH.' }
 $H = (Resolve-Path -LiteralPath $H).Path
 $doctor = & $H doctor | ConvertFrom-Json -ErrorAction Stop
-if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.1' -or
-    $doctor.version -cnotmatch '^blood 0\.0\.29(?:\s|$)') { throw 'Expected Aorta 0.3.1 with Blood 0.0.29.' }
+if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.2' -or
+    $doctor.version -cnotmatch '^blood 0\.0\.30(?:\s|$)') { throw 'Expected Aorta 0.3.2 with Blood 0.0.30.' }
 if ((Get-Command blood.exe -CommandType Application -ErrorAction Stop).Source -ne $doctor.executable) {
     throw 'Aorta and PATH must select the same Blood compiler.'
 }
