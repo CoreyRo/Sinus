@@ -6,7 +6,7 @@ priv const GRAPH_RESOURCE: str = "harness://graph/definition"
 @std.Json(deny_unknown_fields)
 priv struct GraphCallInput { input: str }
 
-priv fn harness_mcp_session(graph: harness.HarnessGraph) -> mcp.Session
+priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Session
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { mcp.Error } {
     let empty = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
     let input = mcp.Schema.parse(r#"{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}"#)?
@@ -15,7 +15,7 @@ priv fn harness_mcp_session(graph: harness.HarnessGraph) -> mcp.Session
         mcp.Tool.new("harness.run", "Run this graph with the local account's configured bindings and approvals.", input.clone())
     ]
     for node in graph.nodes {
-        if node.kind == "tool" && harness_live_granted(graph, node.id) {
+        if node.kind == "tool" && harness_live_granted(graph, node.id, raw) {
             tools.push(mcp.Tool.new("node.${node.id}", "Call graph tool ${node.id} with its local grant and approval checks.", input.clone()))
         }
     }
@@ -28,7 +28,7 @@ priv fn harness_mcp_session(graph: harness.HarnessGraph) -> mcp.Session
     mcp.Session.new(move config, move catalog)?
 }
 
-priv fn harness_mcp_call(graph: harness.HarnessGraph, call: mcp.Tool.Call) -> mcp.Tool.Result
+priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.Call) -> mcp.Tool.Result
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { mcp.Error } {
     if call.name == "harness.describe" {
         let .Ok(args) = try std.json.decode<std.json.Value>(call.arguments_raw) else {
@@ -44,12 +44,12 @@ priv fn harness_mcp_call(graph: harness.HarnessGraph, call: mcp.Tool.Call) -> mc
         return mcp.Tool.Result.error("Expected a single string field named input.")
     }
     let run = if call.name == "harness.run" {
-        harness_live_run(graph, args.input)
+        harness_live_run(graph, args.input, raw)
     } else {
         if !call.name.starts_with("node.") { return mcp.Tool.Result.error("Unknown graph tool.") }
         let id = call.name[5..call.name.len()]
-        if !harness_live_granted(graph, id) { return mcp.Tool.Result.error("Graph tool is unavailable.") }
-        harness_live_tool(graph, id, args.input)
+        if !harness_live_granted(graph, id, raw) { return mcp.Tool.Result.error("Graph tool is unavailable.") }
+        harness_live_tool(graph, id, args.input, raw)
     }
     let json = std.json.encode(run)
     let result = if run.ok { mcp.Tool.Result.text(json.clone()) } else { mcp.Tool.Result.error(json.clone()) }
@@ -60,7 +60,7 @@ priv fn harness_mcp_call(graph: harness.HarnessGraph, call: mcp.Tool.Call) -> mc
 priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, move event: mcp.Event)
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { mcp.Error } {
     match move event {
-        .CallTool(call) => { let _ = session.reply_tool(call.id, harness_mcp_call(graph, call)?) }
+        .CallTool(call) => { let _ = session.reply_tool(call.id, harness_mcp_call(graph, raw, call)?) }
         .ReadResource(request) => {
             if request.uri == GRAPH_RESOURCE {
                 let _ = session.reply_resource_contents(request.id, [
@@ -75,7 +75,7 @@ priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph,
 priv fn harness_live_serve(graph: harness.HarnessGraph, raw: str) -> u8
     needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
     try {
-        let session = harness_mcp_session(graph)?
+        let session = harness_mcp_session(graph, raw)?
         let runner = mcp.stdio.Runner.new()
         loop {
             let .Some(event) = runner.next(mut session)? else { break }

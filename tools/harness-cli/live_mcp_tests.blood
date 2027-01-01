@@ -13,7 +13,7 @@ test "Harness MCP negotiates lists declared tools and returns only its checked g
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let raw = "  ${cli_test_graph()}\n"
         let graph = harness.harness_parse(raw).graph
-        let session = harness_mcp_session(graph)?
+        let session = harness_mcp_session(graph, raw)?
         let init = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local","version":"1"}}}"#)?
         assert init.contains("sinus-harness") && init.contains("2025-11-25")
         assert harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?.is_empty()
