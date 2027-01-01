@@ -214,6 +214,16 @@ jobs:
       - name: Enforce the Windows scanner gate on the PR
         if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.restore_scan.outcome == 'success' }}
         run: ./scripts/scan-blood.ps1
+      - name: Stage the verified scopedfs sources for release packaging
+        if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'
+        run: node vendor/blood-host/build.cjs copy-scoped-source "$env:RUNNER_TEMP/scopedfs-verified"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'
+        with:
+          name: verified-scopedfs-source
+          path: ${{ runner.temp }}/scopedfs-verified
+          include-hidden-files: true
+          if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: github.event_name != 'pull_request'
         with:
@@ -252,6 +262,11 @@ jobs:
           pattern: sinus-*
           merge-multiple: true
           path: dist
+      # package-source rechecks the full tree digest and license before including it.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-scopedfs-source
+          path: vendor/upstream/scopedfs
       - name: Package corresponding source for the tested commit
         shell: pwsh
         run: |
