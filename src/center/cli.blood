@@ -88,6 +88,12 @@ priv fn center_cli_parse(args: Vec<str>) -> Option<CenterInvocation> {
     .Some(CenterInvocation { op: move op, raw: "{${std.text.join(fields, ",")}}", shorthand: true })
 }
 
+priv fn center_cli_stdin() -> Option<str> needs { std.sys.Stdio } {
+    let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(262145) else { return .None }
+    if bytes.len() > 262144 { return .None }
+    (try std.text.from_utf8_slice(bytes.view_of())).ok()
+}
+
 priv fn center_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
     if args.is_empty() || !center_cli_namespace(args[0]) { return .None }
     let result = center_command_error("invalid_arguments")
@@ -96,9 +102,7 @@ priv fn center_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Stdio, std.sys.
         else {
             let payload = call.raw.clone()
             if payload == "--stdin" {
-                if (try std.sys.Stdio.read_all_bytes(262144)) is .Ok(bytes) {
-                    payload = std.text.from_utf8_slice(bytes.view_of()) ?? ""
-                } else { payload = "" }
+                payload = center_cli_stdin() ?? ""
             }
             result = center_command_at(center_store_root(), call.op, payload, std.sys.Env.var_non_empty("SINUS_CENTER_TOKEN") ?? "", call.shorthand)
         }

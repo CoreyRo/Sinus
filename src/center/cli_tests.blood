@@ -50,3 +50,16 @@ test "center command headless writes are scoped atomic retriable and omit creden
         assert listing.ok && !listing.data.contains(center_grant_digest(token))
     }
 }
+
+test "center command stdin rejects an oversized padded request before dispatch" {
+    provide { std.sys.Stdio.Capture } {
+        let exact = "{}"
+        exact.push(" ".repeat(262142))
+        std.sys.Stdio.Capture.feed_text(exact)
+        let .Some(accepted) = center_cli_stdin() else { assert false; return }
+        assert accepted.len() == 262144
+        exact.push("x")
+        std.sys.Stdio.Capture.feed_text(exact)
+        assert center_cli_stdin().is_none()
+    }
+}
