@@ -75,3 +75,24 @@ test "local tool catalog confines persistent retrieval and embedding processes t
     let read = harness.HarnessTool { kind: "markdown.lookup", ..tool }
     assert !catalog_host_granted(read,"lookup",grants,[ToolBinding { kind: "markdown.lookup", ..indexed }])
 }
+
+test "local tool catalog renders portable text only inside an exact host grant and byte budget" {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
+        let tool = harness.HarnessTool { id: "note", kind: "text.template", description: "Label one note",
+            template: "A:{input}", transform: "upper" }
+        let call = harness.HarnessCall { node: "label", text: "aç", capability: "tool.note", remaining_ms: 1000, remaining_tokens: 5 }
+        let grants: Vec<str> = ["tool.note"]
+        let result = catalog_host_call(tool,call,grants,[])
+        assert result.ok && result.output == "A:Aç"
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_tokens: 4, ..call.clone() },grants,[]).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_ms: 0, ..call.clone() },grants,[]).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { capability: "tool.other", ..call.clone() },grants,[]).ok
+        assert !catalog_host_call(tool,call,["tool.*"],[]).ok
+        assert !catalog_host_call(tool,call,[],[]).ok
+        let shadow = ToolBinding { id: "local", node: "label", capability: "tool.note", kind: "custom.call" }
+        assert !catalog_host_call(tool,call,grants,[shadow.clone()]).ok
+        assert !catalog_host_granted(tool,"label",grants,[shadow.clone()])
+        assert !catalog_host_granted(harness.HarnessTool { template: "{input}{input}", ..tool.clone() },"label",grants,[])
+        assert !catalog_host_granted(harness.HarnessTool { transform: "exec", ..tool },"label",grants,[])
+    }
+}

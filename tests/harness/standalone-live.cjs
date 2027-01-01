@@ -334,6 +334,7 @@ async function main(runtime, root) {
   const testTool = toolDriver(runtime, root, cwd, env);
   await checkRetrievalAndCommand(root, testTool);
   await require('./standalone-progress.cjs')({ runtime: binary, root, env });
+  await require('./standalone-template.cjs')({ runtime, root, cwd, env, cli, relocateBundle, withServer, listTools, callTool, rejected });
   await require('./standalone-builtins.cjs')({ root, testTool });
   await require('./standalone-database-mcp.cjs')({ root, testTool });
   await require('./standalone-checkpoint.cjs')({ runtime: binary, root, env });
