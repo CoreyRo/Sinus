@@ -39,7 +39,8 @@ priv fn codex_auth_issue(cmd: std.sys.Command, route: str) -> str needs { std.sy
     let unknown = CODEX_AUTH_UNKNOWN
     if route != "api" && route != "login" { return unknown }
     if !std.path.is_abs_in(std.path.host_flavor(), cmd.program) { return unknown }
-    if agent_auth_env_present(cmd, "OPENAI_IDENTITY_TOKEN") || agent_auth_env_present(cmd, "OPENAI_IDENTITY_TOKEN_FILE") {
+    if agent_auth_env_present(cmd, "OPENAI_FEDERATION_RULE_ID") || agent_auth_env_present(cmd, "OPENAI_IDENTITY_TOKEN")
+        || agent_auth_env_present(cmd, "OPENAI_IDENTITY_TOKEN_FILE") {
         return "Codex workload identity is configured. Cannot verify the selected ChatGPT or API key route."
     }
     if agent_auth_env_present(cmd, "CODEX_ACCESS_TOKEN") || agent_auth_env_present(cmd, "CODEX_EXEC_SERVER_URL") {

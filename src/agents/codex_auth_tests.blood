@@ -70,7 +70,7 @@ test "Codex auth route rejects workload identity before probing even alongside a
     provide { std.sys.Host } {
         let exe = if pulse_windows() { "C:/missing/fixture.exe" } else { "/missing/fixture" }
         let cmd = std.sys.command(exe)
-        for variable in ["OPENAI_IDENTITY_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE"] {
+        for variable in ["OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE"] {
             cmd.env = .Some(["CODEX_API_KEY=synthetic", "${variable}=synthetic-override"])
             for route in ["login", "api"] {
                 let issue = codex_auth_issue(cmd, route)
