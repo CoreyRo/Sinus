@@ -1,0 +1,120 @@
+namespace pulse
+
+// Keep lexical results separate from language-server symbol identity. The editor
+// supplies unsaved text, even for a file that also has a cached disk version.
+priv struct WorkspaceSpelling {
+    matches: Vec<IntelLocation> = []
+    changes: Vec<WorkspaceChange> = []
+    count: u64 = 0
+    skipped: u64 = 0
+    bytes: u64 = 0
+    limited: bool = false
+}
+
+priv fn workspace_spelling_file(mut scan: WorkspaceSpelling, file: str, lang: str, original: str,
+        source: str, target: str, open: bool, disk_id: str) -> str {
+    let rows = serum.source_lines(original)
+    let lex = RenameLex {}
+    let prior = scan.count
+    let saved = scan.matches.len()
+    let size = original.len()
+    for row in 0..rows.len() {
+        let line = rows[row].clone()
+        let offsets = rename_offsets(line, lang, source, mut lex)
+        if lex.ambiguous || ((lang == "C" || lang == "C++") && line.ends_with("\\")) {
+            scan.matches.truncate(saved)
+            scan.count = prior
+            scan.skipped += 1
+            return ""
+        }
+        if offsets.is_empty() { continue }
+        if syntax_keyword(source, lang) || (!target.is_empty() && syntax_keyword(target, lang)) {
+            return "Choose names that are identifiers in $lang."
+        }
+        scan.count += offsets.len()
+        let last: u64 = 0
+        let column: u64 = 0
+        let after = ""
+        for at in offsets {
+            if target.is_empty() {
+                if scan.matches.len() == 256 { break }
+                column += std.utf16.utf8_to_utf16(line[last..at].clone()).len()
+                scan.matches.push(IntelLocation { file: file.clone(), line: row, character: column, name: source.clone() })
+                column += source.len()
+            } else {
+                after.push(line[last..at])
+                after.push(target)
+            }
+            last = at + source.len()
+        }
+        if !target.is_empty() {
+            size = size - offsets.len()*source.len() + offsets.len()*target.len()
+            if size > 1048576 { return "Rename would exceed the 1 MiB file limit in $file." }
+            after.push(line[last..line.len()])
+            rows[row] = move after
+        }
+    }
+    if scan.count == prior || target.is_empty() { return "" }
+    if rows.len() > 30000 || scan.changes.len() >= EDITOR_TAB_LIMIT { return "Rename exceeds the 30,000-line or 64-file review limit." }
+    let content = serum.join_lines(rows, serum.source_eol(original), serum.source_endings(original))
+    if !formatter_text(content) { return "Unsupported rename result in $file." }
+    scan.changes.push(WorkspaceChange { file: file.clone(), open_only: open, closed_snapshot: !open, disk_id: disk_id.clone(),
+        edit: FileEdit { original: original.clone(), content: move content } })
+    ""
+}
+
+priv fn workspace_spelling(mut s: State, preview: bool) needs { std.sys.Fs } {
+    rename_clear(mut s.refactor)
+    if !rename_identifier(s.refactor.source) || (preview && !rename_identifier(s.refactor.target)) {
+        s.refactor.message = "Use ASCII identifiers up to 128 characters."
+        return
+    }
+    if preview && s.refactor.source == s.refactor.target { s.refactor.message = "Choose a different new name."; return }
+    let root = project_path(s.studio.root)
+    let index = side_file_index(root)
+    if !index.status.is_empty() { s.refactor.message = index.status.clone(); return }
+    let scan = WorkspaceSpelling { limited: index.limited }
+    let target = if preview { s.refactor.target.clone() } else { "" }
+    for relative in index.paths {
+        let file = project_path(std.path.join(root, relative))
+        let lang = language_for(file).name
+        if !rename_supported(lang) { continue }
+        let tab = semantic_tab(s.studio, file)
+        let id = if preview { resource_disk_id(file) } else { "" }
+        let original = if tab is .Some(i) { buffer_text(s.studio.tabs[i]) } else {
+            let .Some(disk) = project_read(root, file) else { scan.skipped += 1; continue }
+            move disk
+        }
+        scan.bytes += original.len()
+        if scan.bytes > 8388608 { scan.limited = true; break }
+        if !original.contains(s.refactor.source) { continue }
+        if preview && tab is .Some(i) {
+            if project_read(root, file) != .Some(s.studio.tabs[i].original.clone()) {
+                s.refactor.message = "$relative changed on disk. Reopen it before requesting a preview."
+                return
+            }
+        }
+        let error = workspace_spelling_file(mut scan, file, lang, original, s.refactor.source, target, tab.is_some(), id)
+        if !error.is_empty() { s.refactor.message = move error; return }
+    }
+    let note = if scan.limited { " The project scan reached its file, folder or 8 MiB limit." } else { "" }
+    let skipped = if scan.skipped == 0 { "" } else { " Skipped ${scan.skipped} unreadable or ambiguous files." }
+    if !preview {
+        intel_interrupt(mut s.intel)
+        s.panel = "Intelligence"
+        s.intel.action = "projectSpelling"
+        let cap = if scan.count > scan.matches.len() { " Showing the first 256." } else { "" }
+        s.intel.status = "${scan.count} code spelling matches for ${s.refactor.source} in supported project files.$cap$note$skipped"
+        s.intel.locations = move scan.matches
+        return
+    }
+    if scan.limited || scan.skipped > 0 { s.refactor.message = "Incomplete project scan. No rename staged.$note$skipped"; return }
+    if scan.changes.is_empty() { s.refactor.message = "No matching identifiers in supported project files."; return }
+    let tabs = s.studio.tabs.len()
+    for change in scan.changes { if change.closed_snapshot { tabs += 1 } }
+    if tabs > EDITOR_TAB_LIMIT { s.refactor.message = "Close tabs to fit the rename within the 64-tab limit."; return }
+    s.refactor.title = "Project rename · ${scan.count} spelling matches"
+    s.refactor.plan_root = s.studio.root.clone()
+    s.refactor.review = semantic_review(scan.changes[0].edit)
+    s.refactor.plan = move scan.changes
+}
