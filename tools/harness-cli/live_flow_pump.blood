@@ -41,10 +41,11 @@ priv fn flow_poll_process(mut job: FlowProcess) -> Option<harness.HarnessReply> 
     .None
 }
 
-priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u64, budget_ns: u64) -> Vec<harness.HarnessReply>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u64, budget_ns: u64, mut progress: LiveProgress) -> Vec<harness.HarnessReply>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
     let replies = Vec.filled<harness.HarnessReply>(calls.len(), harness.HarnessReply {})
     let pending = Vec.new_linear<FlowProcess>()
+    let started = Vec.filled<bool>(calls.len(), false)
     for i in 0..calls.len() {
         let c = calls[i]
         if c.role.is_none() { replies[i] = harness.HarnessReply { ok: true, output: c.text.clone() }; continue }
@@ -58,8 +59,15 @@ priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u6
         let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
         let .Ok(child) = try std.sys.spawn_io(cmd, options) else { continue }
         if c.text.is_empty() { child.close_stdin() }
+        started[i] = true
         pending.push_linear(FlowProcess { index: i, child: move child, input: std.bytes.of_str(c.text),
             output: std.bytes.Bytes.new(), start, timeout: budget_ns })
+    }
+    // Local aggregates and refused launches have no child to poll. Report them
+    // exactly once, then publish process settlements as they arrive. Results
+    // stay indexed by call so the deterministic join and retries are unchanged.
+    for i in 0..calls.len() {
+        if !started[i] { live_child_result(mut progress, calls[i], replies[i].ok) }
     }
     while !pending.is_empty_linear() {
         let next = Vec.new_linear<FlowProcess>()
@@ -68,6 +76,7 @@ priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u6
             if response is .Some(reply) {
                 replies[job.index] = reply.clone()
                 job.child.abort()
+                live_child_result(mut progress, calls[job.index], reply.ok)
             } else { next.push_linear(move job) }
         }
         pending = move next
@@ -76,9 +85,9 @@ priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u6
     replies
 }
 
-priv fn live_flow_batch(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u64, budget_ns: u64) -> Vec<harness.HarnessReply>
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    if policy.cancel_file.is_empty() { return flow_pump(policy, calls, start, budget_ns) }
+priv fn live_flow_batch(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u64, budget_ns: u64, mut progress: LiveProgress) -> Vec<harness.HarnessReply>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if policy.cancel_file.is_empty() { return flow_pump(policy, calls, start, budget_ns, mut progress) }
     let done = std.sync.Channel.unbounded<bool>()
     defer std.sync.Channel.release(move done)
     scope {
@@ -89,7 +98,7 @@ priv fn live_flow_batch(policy: LivePolicy, calls: Vec<harness.HarnessCall>, sta
                 if done.recv_timeout(20000000).is_ok() { break }
             }
         }
-        let result = flow_pump(policy, calls, start, budget_ns)
+        let result = flow_pump(policy, calls, start, budget_ns, mut progress)
         let _ = done.try_send(true)
         let _ = std.tasks.Task.join(move watcher)
         move result

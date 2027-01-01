@@ -20,15 +20,11 @@ priv fn live_orchestrate(graph: harness.HarnessGraph, policy: LivePolicy, call: 
         let calls = harness.flow_prepare(graph, call, batch, call.remaining_ms - elapsed, mut run)
         if !run.error.is_empty() { return harness.HarnessReply {} }
         for child in calls { live_progress(mut progress, child.node, if child.role.is_some() { "agent" } else { "aggregate" }, "running") }
-        let replies = live_flow_batch(policy, calls, start, call.remaining_ms * 1000000)
+        let replies = live_flow_batch(policy, calls, start, call.remaining_ms * 1000000, mut progress)
         if live_cancelled(policy.cancel_file) { run.error = "Orchestration cancelled."; return harness.HarnessReply {} }
         if live_elapsed(start) >= call.remaining_ms { run.error = "Orchestration timeout."; return harness.HarnessReply {} }
         for i in 0..batch.len() {
-            let recorded = harness.flow_record(mut state, batch[i], calls[i], replies[i], mut run)
-            let child = calls[i]
-            let status = if recorded && replies[i].ok { "ok" } else { "failed" }
-            live_progress(mut progress, child.node, if child.role.is_some() { "agent" } else { "aggregate" }, status)
-            if !recorded { return harness.HarnessReply {} }
+            if !harness.flow_record(mut state, batch[i], calls[i], replies[i], mut run) { return harness.HarnessReply {} }
         }
     }
     if state.failed { run.error = state.error.clone(); return harness.HarnessReply {} }
