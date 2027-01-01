@@ -1,0 +1,118 @@
+{
+  "$schema": "../harness-v0.3.schema.json",
+  "format": "sinus.harness",
+  "version": "0.3",
+  "id": "parallel-review",
+  "title": "Parallel review with bounded recovery",
+  "modelRequirements": [
+    {
+      "id": "writer",
+      "capabilities": [
+        "text-generation"
+      ],
+      "minContextTokens": 4096
+    }
+  ],
+  "limits": {
+    "maxSteps": 32,
+    "maxTokens": 32000,
+    "timeoutSeconds": 60
+  },
+  "nodes": [
+    {
+      "id": "request",
+      "type": "input"
+    },
+    {
+      "id": "workflow",
+      "type": "orchestrate"
+    },
+    {
+      "id": "answer",
+      "type": "output"
+    }
+  ],
+  "edges": [
+    {
+      "id": "enter",
+      "from": {
+        "node": "request",
+        "port": "text"
+      },
+      "to": {
+        "node": "workflow",
+        "port": "text"
+      }
+    },
+    {
+      "id": "leave",
+      "from": {
+        "node": "workflow",
+        "port": "text"
+      },
+      "to": {
+        "node": "answer",
+        "port": "text"
+      }
+    }
+  ],
+  "flow": {
+    "parallelism": 2,
+    "roles": [
+      {
+        "id": "editor",
+        "requirement": "writer",
+        "responsibility": "Check the clarity of the supplied text."
+      },
+      {
+        "id": "reviewer",
+        "requirement": "writer",
+        "responsibility": "Check factual claims and return a concise review."
+      }
+    ],
+    "steps": [
+      {
+        "id": "draft",
+        "role": "editor",
+        "retries": 1
+      },
+      {
+        "id": "review",
+        "role": "reviewer",
+        "repeat": 2,
+        "until": "accepted"
+      },
+      {
+        "id": "fallback",
+        "needs": [
+          "draft"
+        ],
+        "when": {
+          "step": "draft",
+          "status": "failed"
+        },
+        "role": "editor"
+      },
+      {
+        "id": "accepted",
+        "needs": [
+          "review"
+        ],
+        "when": {
+          "step": "review",
+          "equals": "accepted"
+        }
+      },
+      {
+        "id": "summary",
+        "needs": [
+          "draft",
+          "fallback",
+          "review",
+          "accepted"
+        ]
+      }
+    ],
+    "result": "summary"
+  }
+}

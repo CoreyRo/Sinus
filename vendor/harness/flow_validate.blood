@@ -1,0 +1,74 @@
+namespace harness
+
+/// Validate the dependency graph independently of the host or the serialized order.
+pub fn flow_plan_error(p: FlowPlan) -> str {
+    if p.parallelism < 1 || p.parallelism > 8 || p.roles.len() > 32 || p.steps.is_empty() || p.steps.len() > 64 {
+        return "Invalid orchestration size or parallelism."
+    }
+    let roles = Set.new<str>()
+    for role in p.roles {
+        if !harness_id(role.id) || roles.contains(role.id) || !harness_id(role.requirement) || !harness_text(role.responsibility, 2048) {
+            return "Invalid or duplicate orchestration role."
+        }
+        roles.insert(role.id.clone())
+    }
+    let ids = Set.new<str>()
+    for step in p.steps {
+        if !harness_id(step.id) || ids.contains(step.id) || (!step.role.is_empty() && !roles.contains(step.role)) {
+            return "Invalid orchestration step or role."
+        }
+        if step.needs.len() > 16 || step.repeat < 1 || step.repeat > 8 || step.retries > 3 { return "Invalid orchestration step bounds." }
+        if step.until is .Some(text) && (step.repeat < 2 || text.char_count() > 1024) { return "Invalid loop termination predicate." }
+        let seen = Set.new<str>()
+        for id in step.needs {
+            if id == step.id || seen.contains(id) { return "Repeated or self-referential dependency." }
+            seen.insert(id.clone())
+        }
+        if step.when is .Some(w) {
+            if !seen.contains(w.step) || (w.status != "ok" && w.status != "failed" && w.status != "skipped") { return "Invalid branch dependency." }
+            if w.equals is .Some(text) && (w.status != "ok" || text.char_count() > 1024) { return "Invalid branch predicate." }
+        }
+        ids.insert(step.id.clone())
+    }
+    if !ids.contains(p.result) { return "Missing orchestration result." }
+    let used = Set.new<str>()
+    let done = Set.new<str>()
+    for step in p.steps {
+        for dep in step.needs {
+            if !ids.contains(dep) { return "Unknown orchestration dependency." }
+            used.insert(dep.clone())
+        }
+    }
+    for step in p.steps {
+        if (step.id == p.result) == used.contains(step.id) { return "Every step must lead to the single orchestration result." }
+    }
+    for _ in 0..p.steps.len() {
+        let before = done.len()
+        for step in p.steps {
+            if done.contains(step.id) { continue }
+            let ready = for dep in step.needs { if !done.contains(dep) { break false } } else { true }
+            if ready { done.insert(step.id.clone()) }
+        }
+        if done.len() == before { break }
+    }
+    if done.len() == p.steps.len() { "" } else { "Cycle in orchestration dependencies." }
+}
+
+priv fn flow_graph_error(g: HarnessGraph) -> str {
+    if g.version != "0.3" {
+        if g.flow.is_some() { return "Orchestration requires version 0.3." }
+        for n in g.nodes { if n.kind == "orchestrate" { return "Orchestration requires version 0.3." } }
+        return ""
+    }
+    let .Some(plan) = g.flow else { return "Missing orchestration plan." }
+    let count: u64 = 0
+    for n in g.nodes { if n.kind == "orchestrate" { count += 1 } }
+    if count != 1 { return "Expected exactly one orchestration node." }
+    let error = flow_plan_error(plan)
+    if !error.is_empty() { return error }
+    for role in plan.roles {
+        let bound = for m in g.model_requirements { if m.id == role.requirement && m.capabilities.contains("text-generation") { break true } } else { false }
+        if !bound { return "Unbound orchestration model requirement." }
+    }
+    ""
+}

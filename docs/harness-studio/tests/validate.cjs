@@ -7,7 +7,7 @@ const directory = path.resolve(__dirname, '..');
 const load = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
 const schema = load('harness.schema.json');
 const ports = load('ports.json').types;
-let checkV01, checkV02;
+let checkV01, checkV02, checkV03;
 
 function index(items, label) {
   const byId = new Map();
@@ -19,7 +19,7 @@ function index(items, label) {
 }
 
 function validate(document) {
-  const checkShape = document?.version === '0.2' ? checkV02 : checkV01;
+  const checkShape = document?.version === '0.3' ? checkV03 : document?.version === '0.2' ? checkV02 : checkV01;
   if (!checkShape(document)) {
     throw new Error(checkShape.errors.map(e => `${e.instancePath || '/'} ${e.message}`).join('\n'));
   }
@@ -32,6 +32,8 @@ function validate(document) {
   }
   index(document.edges, 'edge');
   const models = index(document.modelRequirements || [], 'model requirement');
+  const portCatalog = document.version === '0.3' ? {...ports, orchestrate: ports.prompt} : ports;
+  if (document.version === '0.3') require('./flow.cjs')(document, models);
   const credentials = index(document.credentialRefs || [], 'credential reference');
   for (const model of models.values()) {
     if (model.credentialRef && !credentials.has(model.credentialRef)) throw new Error('Unresolved credential reference: ' + model.credentialRef);
@@ -56,8 +58,8 @@ function validate(document) {
     const source = nodes.get(from.node);
     const target = nodes.get(to.node);
     if (!source || !target) throw new Error('Unknown edge endpoint: ' + id);
-    const outputs = ports[source.type].outputs;
-    const inputs = ports[target.type].inputs;
+    const outputs = portCatalog[source.type].outputs;
+    const inputs = portCatalog[target.type].inputs;
     if (!Object.hasOwn(outputs, from.port) || !Object.hasOwn(inputs, to.port)) throw new Error('Unknown or reversed port: ' + id);
     if (outputs[from.port] !== inputs[to.port]) throw new Error('Port type mismatch: ' + id);
     if (incoming.get(to.node).has(to.port)) throw new Error('Multiple sources for one input: ' + id);
@@ -69,7 +71,7 @@ function validate(document) {
   }
   for (const node of nodes.values()) {
     const bindings = incoming.get(node.id);
-    for (const port of Object.keys(ports[node.type].inputs)) {
+    for (const port of Object.keys(portCatalog[node.type].inputs)) {
       if (!bindings.has(port)) throw new Error(`Unbound input: ${node.id}.${port}`);
     }
     if (node.type === 'tool' && bindings.get('text').node !== bindings.get('approved').node) {
@@ -165,6 +167,7 @@ function main() {
   const ajv = new Ajv2020({ allErrors: true });
   checkV01 = ajv.compile(schema);
   checkV02 = ajv.compile(load('harness-v0.2.schema.json'));
+  checkV03 = ajv.compile(load('harness-v0.3.schema.json'));
   if (!process.argv[2]) selfTest();
   else {
     for (const filename of process.argv.slice(2)) {

@@ -1,0 +1,66 @@
+namespace harness
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FlowRole { pub id: str, pub requirement: str, pub responsibility: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FlowWhen {
+    pub step: str
+    pub status: str = "ok"
+    pub equals: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FlowStep {
+    pub id: str
+    pub role: str = ""
+    pub needs: Vec<str> = []
+    pub when: Option<FlowWhen> = .None
+    pub repeat: u64 = 1
+    pub retries: u64 = 0
+    pub until: Option<str> = .None
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct FlowPlan {
+    pub roles: Vec<FlowRole>
+    pub steps: Vec<FlowStep>
+    pub result: str
+    pub parallelism: u64
+}
+
+pub struct FlowTask {
+    pub index: u64
+    pub step: str
+    pub role: str = ""
+    pub requirement: str = ""
+    pub responsibility: str = ""
+    pub input: str
+    pub iteration: u64
+    pub attempt: u64
+}
+
+@derive(std.Json)
+pub struct FlowMessage { pub step: str, pub role: str, pub status: str, pub output: str }
+
+pub struct FlowState {
+    pub done: bool = false
+    pub failed: bool = false
+    pub error: str = ""
+    pub output: str = ""
+    pub count: u64 = 0
+    priv plan: FlowPlan
+    priv input: str
+    priv budget: u64
+    priv by_id: Map<str, u64> = Map.new()
+    priv status: Vec<str> = []
+    priv values: Vec<str> = []
+    priv sent: Vec<str> = []
+    priv attempt: Vec<u64> = []
+    priv iteration: Vec<u64> = []
+    priv handled: Vec<bool> = []
+}

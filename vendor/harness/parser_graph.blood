@@ -3,7 +3,7 @@ namespace harness
 priv fn harness_input_port(kind: str, port: str) -> str {
     if kind == "tool" && port == "approved" { return "approval" }
     if kind == "model" && port == "prompt" { return "text" }
-    if port == "text" && (kind == "prompt" || kind == "approval" || kind == "tool" || kind == "output") { return "text" }
+    if port == "text" && (kind == "prompt" || kind == "orchestrate" || kind == "approval" || kind == "tool" || kind == "output") { return "text" }
     ""
 }
 
