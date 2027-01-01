@@ -15,7 +15,7 @@ test "Blood binding fallback keeps provider routes and other languages intact" {
 
 test "Blood binding fallback verifies a cross-file function and proposed drafts" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let .Some(compiler) = std.sys.which("blood", .BinaryOnly) else { return }
+        let assert .Some(compiler) = std.sys.which(pulse_program("blood"), .BinaryOnly)
         let dir = std.r#test.TempDir.with_prefix("pulse-bindings")?
         defer dir.close_quiet()
         let root = project_path(dir.path())
