@@ -8,7 +8,8 @@ test "semantic symbol review rejects obsolete server results without disarming u
         let caller = "$root/caller.py"
         let lib = "$root/library.py"
         let note = "$root/README.md"
-        for path in [caller.clone(), lib.clone(), note.clone()] { std.sys.Fs.write_atomic(path, "old")? }
+        let files = [caller.clone(), lib.clone(), note.clone()]
+        for path in files { std.sys.Fs.write_atomic(path, "old")? }
         let s = State { history: History {}, path: "", panel: "Refactor" }
         s.studio = Studio { open: true, root: root.clone(),
             tabs: [source_buffer(caller, "old"), source_buffer(lib, "old"), source_buffer(note, "old")] }
@@ -28,9 +29,9 @@ test "semantic symbol review rejects obsolete server results without disarming u
                 s.intel.opened[1].text = "old + later"
                 s.intel.opened[1].version += 1
             } else {
-                let path = if stage == "caller" { caller.clone() } else if stage == "file" { lib.clone() } else { note.clone() }
-                std.sys.Fs.rename(path, "$root/$stage.bak")?
-                std.sys.Fs.write_atomic(path, "old")?
+                let index = if stage == "caller" { 0 } else if stage == "file" { 1 } else { 2 }
+                std.sys.Fs.rename(files[index], "$root/$stage.bak")?
+                std.sys.Fs.write_atomic(files[index], "old")?
             }
             semantic_reply(mut s, reply)
             assert !s.refactor.pending && s.refactor.resources.is_empty()

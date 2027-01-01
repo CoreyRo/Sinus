@@ -11,9 +11,9 @@ priv struct PolicyReadSession { roots: Vec<PolicyRoot> = [], reads: PolicyReads 
 // exact, bounded capabilities and cannot mint a read for a different name.
 priv fn policy_root(mut session: PolicyReadSession, root: str) -> Option<scopedfs.OwnerRoot> needs { scopedfs.Bootstrap } {
     if !builtin_absolute(root) || root.len() <= (if std.os.target() is .Windows { 3 } else { 1 }) { return .None }
-    for entry in session.roots { if entry.path == root { return .Some(entry.owner.clone()) } }
+    for entry in session.roots { if entry.path == root { return .Some(entry.owner) } }
     let .Some(owner) = scopedfs.open_owner(root) else { return .None }
-    session.roots.push(PolicyRoot { path: root.clone(), owner: owner.clone() })
+    session.roots.push(PolicyRoot { path: root.clone(), owner: owner })
     .Some(move owner)
 }
 
