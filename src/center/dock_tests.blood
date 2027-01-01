@@ -103,6 +103,8 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
     assert wide.slab.v.decl.style_of(surface.to_u64()).bg == .Some(ink(pa.bg))
     assert wide.rect_of(head.child("scope-track").child("global").child("check")).is_some()
     assert wide.rect_of(head.child("switch").child("chevron")).is_some() && wide.rect_of(head.child("add").child("chevron")).is_some()
+    let assert .Some(add_label) = wide.rect_of(head.child("add").child("label"))
+    assert add_label.w >= 84.0
     assert wide.control(head.child("new")).is_none()
     let last: f32 = 0.0
     for id in ["name","scope-track","switch","add","edit","rules","templates","permissions","refresh","expand","hide"] {
@@ -121,6 +123,10 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
     let small = layout_scene(s,1200.0)
     let dock = ui.key("workspace").child("screen").child("root").child("center-dock")
     let assert .Some(frame) = small.rect_of(dock)
+    let divider = ui.key("workspace").child("screen").child("root").child("center-divider")
+    let assert .Some(target) = small.rect_of(divider)
+    let assert .Some(seam) = small.rect_of(divider.child("seam"))
+    assert target.w == 5.0 && seam.w == 1.0 && seam.x == target.x + 2.0
     let assert .Some(scope) = small.rect_of(dock.child("scope").child("scope-track").child("project"))
     let assert .Some(add) = small.rect_of(dock.child("workspace-actions").child("add"))
     let assert .Some(refresh) = small.rect_of(dock.child("access").child("refresh"))

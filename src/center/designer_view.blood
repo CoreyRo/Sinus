@@ -4,7 +4,7 @@ priv const DESIGN_ROW: f32 = 64.0
 priv const CENTER_TILE_GAP: f32 = 10.0
 
 priv fn design_button(pa: Palette, s: State, mut v: ui.View<Event>, key: str, text: str, move action: DesignAction) {
-    let style = button_style(pa, mut v, pa.control, pa.title)
+    let style = center_control_style(pa,mut v,false)
     v.button_box(key, text, .Hug, .Fixed { pt: 28.0 }, style, .CenterDesignAt(center_scope(s), move action))
 }
 

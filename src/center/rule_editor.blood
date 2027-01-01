@@ -83,7 +83,7 @@ priv fn center_rules_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         return
     }
     let basis = center_scope(s)
-    let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: button_style(pa,mut v,pa.control,pa.title) }
+    let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: center_field_style(pa,mut v) }
     if d.original.is_empty() {
         v.field("rule-id","Rule ID",d.rule.id,field,{ move text => Event.CenterAt(basis.clone(),.Rule(.Id(move text))) })
     } else { caption(pa,mut v,"rule-id",d.original,14.0,pa.title) }

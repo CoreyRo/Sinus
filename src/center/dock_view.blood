@@ -44,13 +44,21 @@ priv fn center_scope_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
     }
 }
 
+priv fn center_picker_width(pa: Palette, mut v: ui.View<Event>, label: str) -> f32 {
+    let text = v.measure_text(label,ui.Font.sized(14.0 * pa.ui_scale,pa.face))
+    // Reserve the composer trigger padding, chevron and a small font fallback allowance.
+    std.num.max(130.0 * pa.ui_scale,text + 46.0)
+}
+
 priv fn center_workspace_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
     if !s.center.workspaces.is_empty() {
-        composer_dropdown(pa,mut v,"switch","Workspaces",125.0 * pa.ui_scale,.CenterAt(center_scope(s),.Page("switch")))
+        let width = center_picker_width(pa,mut v,"Workspaces")
+        composer_dropdown(pa,mut v,"switch","Workspaces",width,.CenterAt(center_scope(s),.Page("switch")))
         if s.center.page == "switch" { v.describe(ui.SELECTED,"") }
     }
     if s.center.selected < s.center.workspaces.len() && designer_writable(s) {
-        composer_dropdown(pa,mut v,"add","Add widget",118.0 * pa.ui_scale,.CenterAt(center_scope(s),.Page("add")))
+        let width = center_picker_width(pa,mut v,"Add widget")
+        composer_dropdown(pa,mut v,"add","Add widget",width,.CenterAt(center_scope(s),.Page("add")))
         if s.center.page == "add" { v.describe(ui.SELECTED,"") }
     }
 }
@@ -70,7 +78,8 @@ priv fn center_secondary_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
 }
 
 priv fn center_tools(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
-    let combined = width >= 411.0 * pa.ui_scale + 2.0 * CENTER_GUTTER + 16.0
+    let pickers = center_picker_width(pa,mut v,"Workspaces") + center_picker_width(pa,mut v,"Add widget") + 4.0
+    let combined = width >= pickers + 156.0 * pa.ui_scale + 2.0 * CENTER_GUTTER + 16.0
     if combined {
         v.row("workspace-actions",ui.Box { w: .Fill,align: .Center,gap: 4.0 }) { mut v =>
             center_scope_tools(pa,s,mut v)
@@ -79,7 +88,7 @@ priv fn center_tools(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
         }
     } else {
         v.row("scope",ui.Box.row(4.0)) { mut v => center_scope_tools(pa,s,mut v) }
-        if width >= 243.0 * pa.ui_scale + 2.0 * CENTER_GUTTER + 4.0 {
+        if width >= pickers + 2.0 * CENTER_GUTTER {
             v.row("workspace-actions",ui.Box.row(4.0)) { mut v => center_workspace_tools(pa,s,mut v) }
         } else {
             v.col("workspace-actions",ui.Box.col(4.0)) { mut v => center_workspace_tools(pa,s,mut v) }
@@ -103,7 +112,7 @@ priv fn center_form_action(pa: Palette, mut v: ui.View<Event>, id: str, label: s
 priv fn center_form(pa:Palette,s:State,width:f32,mut v:ui.View<Event>) {
     let d = s.center
     let basis = center_scope(s)
-    let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: button_style(pa,mut v,pa.control,pa.title) }
+    let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: center_field_style(pa,mut v) }
     match d.page {
         "switch" => {
             for i in 0..d.workspaces.len() {
@@ -174,7 +183,7 @@ priv fn center_popup(pa: Palette, s: State, width: f32, wide: bool, mut v: ui.Vi
     let offset: f32 = if !wide { 0.0 } else if page == "switch" || page == "add" {
         let heading = v.measure_text("Command Center",ui.Font.sized(18.0 * pa.ui_scale,settings_semibold(pa)))
         let first = heading + 36.0 + 156.0 * pa.ui_scale
-        std.num.min(inner-menu_width,if page == "switch" { first } else { first + 125.0 * pa.ui_scale + 4.0 })
+        std.num.min(inner-menu_width,if page == "switch" { first } else { first + center_picker_width(pa,mut v,"Workspaces") + 4.0 })
     } else if page == "widget" { 0.0 } else { inner-menu_width }
     let surface = v.style(ui.Style { bg: .Some(ink(pa.control)),overlay: true,blocks_input: true,radius: 8.0,shadow_blur: 6.0,shadow_dy: 2.0,shadow_alpha: 0.24 })
     v.key(.Escape,ui.Mods {},.CenterAt(center_scope(s),.Page("")))
@@ -194,8 +203,11 @@ priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
     let wide = width >= 500.0 * pa.ui_scale + 460.0
     let expanded = s.center.expanded || viewport < 800.0
     if !expanded {
-        let handle = v.style(ui.Style { bg: .Some(ink(pa.line)),hover_bg: .Some(ink(pa.accent)) })
-        v.col("center-divider",ui.Box { w: .Fixed { pt: 5.0 }, h: .Fill, style: handle }) { mut _v => () }
+        let handle = v.style(ui.Style { hover_bg: .Some(ink(mix(pa.bg,pa.line,0.3))) })
+        let seam = panel(pa,mut v,pa.line,0.0)
+        v.col("center-divider",ui.Box { w: .Fixed { pt: 5.0 },h: .Fill,style: handle,align: .Center }) { mut v =>
+            v.rect("seam",ui.Box { w: .Fixed { pt: 1.0 },h: .Fill,style: seam })
+        }
         v.on_drag({ drag => .Some(Event.Center(.Resize(drag))) })
         v.describe_label("Resize Command Center")
     }
