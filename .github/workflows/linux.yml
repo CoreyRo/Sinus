@@ -60,6 +60,16 @@ jobs:
       - name: Test the Linux scanner gate and scan Blood sources locally
         if: github.event_name != 'pull_request'
         run: bash scripts/scan-blood.sh --test-gate
+      - name: Build the pinned Aorta offline guide adapter
+        run: |
+          set -euo pipefail
+          rev=4f20725f862f2251c149de2a36f73a635f0ef08a
+          src="$RUNNER_TEMP/aorta-src"
+          git init --quiet "$src"
+          git -C "$src" fetch --depth 1 https://github.com/CoreyRo/Aorta.git "$rev"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$rev"
+          BLOOD_BIN="$RUNNER_TEMP/blood/blood" BLOOD_CACHE_DIR="$RUNNER_TEMP/aorta-cache-0.0.30" sh "$src/build.sh"
       - name: Verify and build
         run: |
           blood --version | grep -E '^blood 0\.0\.30([[:space:]]|$)'
@@ -89,8 +99,10 @@ jobs:
           test -x "$app/sinus-harness"
           node tests/harness/acceptance.cjs "$app/sinus-harness"
           node tests/harness/standalone-live.cjs "$app/sinus-harness"
+          node tests/harness/aorta-offline.cjs "$app/sinus-harness" "$RUNNER_TEMP/aorta-src/bin/aorta" "$RUNNER_TEMP/blood/blood"
           node tests/harness/provider-companion.cjs "$app/sinus" "$app/sinus-harness"
           node tests/harness/standalone-reporting.cjs "$app/sinus-harness" "$app/sinus"
+          node tests/command-center/installed-mcp.cjs "$app/sinus"
           desktop="$HOME/.local/share/applications/sinus.desktop"
           grep -Fx 'Name=Sinus' "$desktop"
           grep -Fx "Icon=$app/assets/Orbit.svg" "$desktop"
