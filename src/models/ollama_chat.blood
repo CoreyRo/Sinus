@@ -47,7 +47,7 @@ priv fn ollama_response(turn: Turn, raw: str) -> Entry {
     reply
 }
 
-priv fn ollama_chat(turn: Turn) -> Entry needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+priv fn ollama_chat(turn: Turn, own_group: bool = true) -> Entry needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let body = ollama_body(turn)
     if body.is_empty() { return ollama_chat_failure(turn, "Choose an installed local Ollama model.") }
     let curl = pulse_system_tool("curl")
@@ -57,7 +57,7 @@ priv fn ollama_chat(turn: Turn) -> Entry needs { std.sys.Process, std.sys.Env, s
     cmd.env = .Some(isolated_child_env())
     cmd.cwd = std.path.parent(curl) ?? ""
     let failure = ollama_chat_failure(turn, "Check that Ollama is running locally on port 11434 and the selected model is installed.")
-    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group, reset_sigpipe: true }
     let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return failure }
     if (try child.write_all(body)).is_err() {
         child.abort()

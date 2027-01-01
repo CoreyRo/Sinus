@@ -1,0 +1,123 @@
+'use strict';
+
+// Usage: node tests/harness/provider-companion.cjs /abs/sinus /abs/sinus-harness
+const assert = require('node:assert/strict');
+const { spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const [companion, runner] = process.argv.slice(2).map(p => path.resolve(p));
+assert.ok(companion && runner);
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sinus-provider-fixture-'));
+const source = path.join(dir, 'fixture.c');
+const exe = path.join(dir, process.platform === 'win32' ? 'fixture.exe' : 'fixture');
+const graph = {
+  format: 'sinus.harness', version: '0.1', id: 'isolated', title: 'Synthetic provider',
+  limits: {maxSteps: 4, maxTokens: 2048, timeoutSeconds: 8},
+  modelRequirements: [{id: 'writer', capabilities: ['text-generation'], minContextTokens: 512}],
+  nodes: [{id:'in',type:'input'}, {id:'draft',type:'model',requirement:'writer'}, {id:'out',type:'output'}],
+  edges: [
+    {id:'a',from:{node:'in',port:'text'},to:{node:'draft',port:'prompt'}},
+    {id:'b',from:{node:'draft',port:'text'},to:{node:'out',port:'text'}}
+  ]
+};
+const raw = JSON.stringify(graph);
+const graphPath = path.join(dir, 'graph.json');
+const policyPath = path.join(dir, 'policy.json');
+const binding = {role: 'writer', executable: companion, cwd: dir, args: [exe], provider:'Claude', route:'login',
+  model: 'fixture', effort:'low', capabilities:['text-generation'], context:512};
+const policy = {graph:graph.id,sha256:createHash('sha256').update(raw).digest('hex'),models:[binding]};
+const env = { HOME:dir, USERPROFILE:dir, TEMP:dir, TMP:dir, SINUS_HARNESS_POLICY:policyPath,
+  PRIVATE_SENTINEL:'must not reach the provider' };
+if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
+const input = 'Fixture prompt: $() | "π"';
+function invoke(success) {
+  fs.writeFileSync(policyPath, JSON.stringify(policy));
+  const res = spawnSync(runner,['run',graphPath,'--input',input],{cwd:dir,env,encoding:'utf8',timeout:15000});
+  assert.ifError(res.error);
+  const reply = JSON.parse(res.stdout);
+  assert.equal(res.status,success ? 0 : 1,JSON.stringify(reply));
+  assert.equal(reply.ok,success);
+  assert.equal(reply.output,success ? input : '');
+  assert.ok(!res.stdout.includes('synthetic-api-fixture') && !res.stdout.includes('private diagnostic'));
+}
+try {
+  fs.writeFileSync(source, `#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+int main(int n,char **a) {
+  int api=getenv("ANTHROPIC_API_KEY")!=NULL;
+  if (getenv("PRIVATE_SENTINEL")) return 5;
+  if (n==4 && !strcmp(a[1],"auth") && !strcmp(a[2],"status") && !strcmp(a[3],"--json")) {
+    printf("{\\"loggedIn\\":true,\\"apiProvider\\":\\"firstParty\\",\\"authMethod\\":\\"%s\\",\\"subscriptionType\\":\\"pro\\"}",api?"api_key":"claude.ai");
+    return 0;
+  }
+  if (n==4 && !strcmp(a[1],"--no-auto-update") && !strcmp(a[2],"inspect") && !strcmp(a[3],"--json")) {
+    FILE *conflict=fopen("fixture-extension","r");
+    printf("{\\"hooks\\":[],\\"plugins\\":%s,\\"mcpServers\\":[],\\"lspServers\\":[],\\"loginPolicy\\":{\\"authProviderCommand\\":null}}",conflict?"[1]":"[]");
+    if(conflict) fclose(conflict);
+    return 0;
+  }
+  if (n==4 && !strcmp(a[1],"whoami") && !strcmp(a[2],"--format") && !strcmp(a[3],"json")) {
+    puts("{\\"status\\":\\"authenticated\\",\\"isAuthenticated\\":true,\\"hasAccessToken\\":true,\\"hasRefreshToken\\":true}");
+    return 0;
+  }
+  int no_tools=0,deny_mcp=0,no_resume=0,model=0,effort=0,grok_read=0,grok_deny=0;
+  const char *prompt_path=NULL;
+  for (int i=1;i<n;i++) {
+    if (i+1<n && !strcmp(a[i],"--tools") && !*a[i+1]) no_tools=1;
+    if (i+1<n && !strcmp(a[i],"--disallowedTools") && !strcmp(a[i+1],"mcp__*")) deny_mcp=1;
+    if (!strcmp(a[i],"--no-session-persistence")) no_resume=1;
+    if (i+1<n && !strcmp(a[i],"--prompt-file")) prompt_path=a[i+1];
+    if (i+1<n && !strcmp(a[i],"--tools") && !strcmp(a[i+1],"Read")) grok_read=1;
+    if (i+1<n && !strcmp(a[i],"--deny") && !strcmp(a[i+1],"Read")) grok_deny=1;
+    if (i+1<n && !strcmp(a[i],"--deny") && !strcmp(a[i+1],"MCPTool")) deny_mcp=1;
+    if (i+1<n && !strcmp(a[i],"--model") && !strcmp(a[i+1],"fixture")) model=1;
+    if (i+1<n && !strcmp(a[i],"--effort") && !strcmp(a[i+1],"low")) effort=1;
+  }
+  if (prompt_path) {
+    if (!grok_read||!grok_deny||!deny_mcp||!model) return 7;
+    FILE *f=fopen(prompt_path,"rb"); if(!f) return 8;
+    int c; while((c=fgetc(f))!=EOF) putchar(c); fclose(f); return 0;
+  }
+  if (!no_tools||!deny_mcp||!no_resume||!model||!effort) return 7;
+  puts("{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"tools\\":[],\\"mcp_servers\\":[]}");
+  FILE *rogue=fopen("fixture-unexpected-tool","r");
+  if(rogue) { fclose(rogue); puts("{\\"type\\":\\"control_request\\",\\"request\\":{\\"subtype\\":\\"can_use_tool\\"}}"); }
+  fputs("{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"",stdout);
+  fputs("private diagnostic",stderr);
+  int c; while((c=getchar())!=EOF) { if(c==34||c==92) putchar(92); putchar(c); }
+  puts("\\"}");
+  return 0;
+}`);
+  const compile = spawnSync(process.env.BLOOD_CC || 'cc',[source,'-o',exe],{encoding:'utf8'});
+  assert.ifError(compile.error);
+  assert.equal(compile.status,0,compile.stderr);
+  fs.writeFileSync(graphPath,raw);
+  invoke(true);
+  env.ANTHROPIC_API_KEY = 'synthetic-api-fixture';
+  invoke(false);
+  binding.route = 'api';
+  invoke(true);
+  delete env.ANTHROPIC_API_KEY;
+  invoke(false);
+  binding.context = 511;
+  binding.route = 'login';
+  invoke(false);
+  binding.context = 512;
+  fs.writeFileSync(path.join(dir,'fixture-unexpected-tool'),'');
+  invoke(false);
+  binding.provider = 'Grok';
+  binding.route = 'login-unverified';
+  invoke(true);
+  env.XAI_API_KEY = 'synthetic-grok-key';
+  invoke(false);
+  delete env.XAI_API_KEY;
+  fs.writeFileSync(path.join(dir,'fixture-extension'),'');
+  invoke(false);
+  console.log('9 isolated native provider cases passed');
+} finally {
+  fs.rmSync(dir,{recursive:true,force:true});
+}

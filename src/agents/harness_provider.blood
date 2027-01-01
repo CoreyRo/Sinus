@@ -1,0 +1,68 @@
+namespace pulse
+
+// The graph model is text-only. Native tools, MCP servers and persistent transcripts
+// are disabled for this call. The host never resumes a desktop conversation here.
+priv fn harness_claude_command(program: str, cwd: str, model: str, effort: str) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.args = ["--print","--output-format","stream-json","--verbose","--tools","","--strict-mcp-config","--mcp-config",r#"{"mcpServers":{}}"#,
+        "--disallowedTools","mcp__*","--disable-slash-commands","--no-session-persistence","--max-turns","1",
+        "--settings",r#"{"disableAllHooks":true}"#,"--model",model.clone()]
+    if !effort.is_empty() { cmd.args.push("--effort"); cmd.args.push(effort.clone()) }
+    cmd
+}
+
+priv fn harness_provider_cli(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    if args.len() < 5 || args[0] != "--harness-provider" || !harness.graph_provider_supported(args[1],args[2],args[3],args[4]) { return 2 }
+    let claude = args[1] == "Claude"
+    let grok_login = args[1] == "Grok" && args[2] == "login-unverified"
+    let cli = claude || grok_login || args[1] == "Codex"
+    if (cli && (args.len() != 6 || !std.path.OsPath.from_str(args[5]).is_absolute())) || (!cli && args.len() != 5) { return 2 }
+    let .Ok(cwd) = try std.sys.Fs.resolve(".") else { return 1 }
+    let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(1048576) else { return 1 }
+    let .Ok(prompt) = try bytes.to_str() else { return 1 }
+    let turn = Turn { agent: args[1].clone(), auth_route: args[2].clone(), model: args[3].clone(), effort: args[4].clone(),
+        prompt: move prompt, workspace: cwd.clone(), session: "", configured: true }
+    let stops = std.sync.Channel.unbounded<StopRun>()
+    defer std.sync.Channel.release(move stops)
+    let replies = std.sync.Channel.unbounded<ResultMessage>()
+    defer std.sync.Channel.release(move replies)
+    let output = ""
+    if claude {
+        let cmd = harness_claude_command(args[5],cwd,turn.model,turn.effort)
+        if !claude_auth_issue(cmd,turn.auth_route).is_empty() { return 1 }
+        let result = agent_stream(cmd,"",0,0,stops,replies,turn.prompt,false)
+        if result.failed || result.cancelled || result.timed_out || result.status != (std.sys.Exit.Code { code: 0 }) { return 1 }
+        output = harness_claude_text(result.stdout) ?? ""
+        if turn.auth_route == "api" && std.sys.Env.var_non_empty("ANTHROPIC_API_KEY") is .Some(key) && output.contains(key) { return 1 }
+    } else if grok_login {
+        let inspect = std.sys.command(args[5])
+        inspect.cwd = cwd.clone()
+        inspect.args = ["--no-auto-update","inspect","--json"]
+        inspect.timeout_ns = 8000000000
+        inspect.stderr = .Null
+        let .Ok(probe) = try std.sys.run_bytes(inspect,262144) else { return 1 }
+        if !(harness_grok_clean(catalog_output(probe)) ?? false) { return 1 }
+        let root = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+        if !std.path.OsPath.from_str(root).is_absolute() { return 1 }
+        let .Ok(temp) = try std.r#test.TempDir.new_in(root,"sinus-graph-prompt") else { return 1 }
+        defer temp.close_quiet()
+        let path = std.path.join(temp.path(),"prompt.txt")
+        let cmd = harness_grok_command(args[5],turn,path)
+        if !grok_auth_issue(cmd,turn.auth_route).is_empty() { return 1 }
+        if (try std.sys.Fs.write_atomic(path,turn.prompt)).is_err() { return 1 }
+        let result = agent_stream(cmd,"",0,0,stops,replies,"",false)
+        if result.failed || result.cancelled || result.timed_out || result.status != (std.sys.Exit.Code { code: 0 }) { return 1 }
+        output = result.stdout.clone()
+    } else if turn.agent == "Codex" {
+        output = harness_codex_login(args[5],turn)
+    } else {
+        let reply = if turn.agent == "Ollama" && turn.auth_route == "local" { ollama_chat(turn,false) }
+            else if turn.agent == "Grok" && turn.auth_route == "api" { grok_api_turn(turn,0,0,stops,replies,false) }
+            else { return 2 }
+        if reply.failed { return 1 }
+        output = reply.text.clone()
+    }
+    if output.is_empty() || output.len() > 1048576 { return 1 }
+    if (try std.sys.Stdio.write_out(output)).is_ok() { 0 } else { 1 }
+}

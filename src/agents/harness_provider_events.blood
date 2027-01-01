@@ -1,0 +1,61 @@
+namespace pulse
+
+// A graph role offers zero native tools. Reject the entire transcript if the
+// provider advertises a tool, asks permission, reports a call, or changes format.
+priv fn harness_claude_text(raw: str) -> str fails { std.json.Bad } {
+    let answer = ""
+    let initialized = false
+    for line in raw.split("\n") {
+        if line.trim().is_empty() { continue }
+        if !answer.is_empty() { return "" }
+        let cursor = std.json.Cursor.new(line)
+        let .Some(event) = cursor.next_doc()? else { return "" }
+        if !cursor.at_end() { return "" }
+        let kind = event.str_or("type","")?
+        if !initialized {
+            if kind != "system" || event.str_or("subtype","")? != "init" { return "" }
+            let tools = event.field("tools")?
+            let servers = event.field("mcp_servers")?
+            if tools.next_elem()? is .Some(_) || servers.next_elem()? is .Some(_) { return "" }
+            initialized = true
+        } else if kind == "assistant" {
+            let message = event.field("message")?
+            if message.str_or("role","")? != "assistant" { return "" }
+            let parts = message.field("content")?
+            loop {
+                let .Some(part) = parts.next_elem()? else { break }
+                let k = part.str_or("type","")?
+                if k != "text" && k != "thinking" && k != "redacted_thinking" { return "" }
+            }
+        } else if kind == "result" {
+            if event.str_or("subtype","")? != "success" || event.bool_or("is_error",true)? { return "" }
+            answer = event.str_or("result","")?
+            if answer.is_empty() { return "" }
+        } else if kind != "rate_limit_event" { return "" }
+    }
+    answer
+}
+
+priv fn harness_grok_clean(raw: str) -> bool fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(raw)
+    let .Some(info) = cursor.next_doc()? else { return false }
+    if !cursor.at_end() { return false }
+    for name in ["hooks","plugins","mcpServers","lspServers"] {
+        let items = info.field(name)?
+        if items.next_elem()? is .Some(_) { return false }
+    }
+    let doc = std.json.Value.parse(raw)?
+    let .Some(policy) = doc.get_view("loginPolicy") else { return false }
+    let .Some(command) = policy.get_view("authProviderCommand") else { return false }
+    command.is_null()
+}
+
+priv fn harness_grok_command(program: str, turn: Turn, prompt_file: str) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.cwd = turn.workspace.clone()
+    cmd.args = ["--no-auto-update","--tools","Read","--deny","Read","--deny","MCPTool","--no-subagents",
+        "--disable-web-search","--no-memory","--verbatim","--max-turns","1","--permission-mode","dontAsk",
+        "--output-format","plain","--model",turn.model.clone(),"--prompt-file",prompt_file.clone()]
+    if !turn.effort.is_empty() { cmd.args.push("--reasoning-effort"); cmd.args.push(turn.effort.clone()) }
+    cmd
+}

@@ -16,8 +16,8 @@ function isolatedEnv(home) {
   return env;
 }
 
-function cli(binary, args, cwd, env, success = true) {
-  const run = spawnSync(binary, args, { cwd, env, encoding: 'utf8', timeout: 15000, windowsHide: true });
+function cli(binary, args, cwd, env, success = true, stdin) {
+  const run = spawnSync(binary, args, { cwd, env, input: stdin, encoding: 'utf8', timeout: 15000, windowsHide: true });
   assert.ifError(run.error);
   assert.equal(run.signal, null);
   assert.equal(run.status === 0, success, `${args[0]} exit ${run.status}: ${run.stderr} ${run.stdout}`);
@@ -218,7 +218,7 @@ async function main(runtime, root) {
   const binary = relocateBundle(runtime, root, graph, env);
   const deliveredGraph = path.join(path.dirname(binary), 'graph.harness.json');
   const query = 'nightly orchard';
-  const input = 'Find the orchard release, request ' + randomUUID();
+  const input = 'Find the orchard release.\nPrivate request ' + randomUUID();
   const passage = 'Package evidence ' + randomUUID();
   fs.writeFileSync(path.join(notes, 'release.md'), '# Nightly Orchard\n' + passage + '\n');
   fs.writeFileSync(path.join(notes, 'unrelated.md'), '# Nightly Orchard\nUnselected file\n');
@@ -283,10 +283,14 @@ async function main(runtime, root) {
   });
   checkPassage(JSON.parse(cli(binary, ['run', deliveredGraph, '--input', input], cwd, host)));
   // Launch the same immutable registration in two separate processes.
-  const registration = ['agent-run', deliveredGraph, '--sha256', policy.sha256, '--input', input];
-  checkOutput(cli(binary, registration, cwd, host));
-  checkOutput(cli(binary, registration, cwd, host));
-  assert.equal(cli(binary, ['agent-run', deliveredGraph, '--sha256', '0'.repeat(64), '--input', input],
+  const registration = ['agent-run', deliveredGraph, '--sha256', policy.sha256, '--input-stdin'];
+  checkOutput(cli(binary, registration, cwd, host, true, input));
+  checkOutput(cli(binary, registration, cwd, host, true, input));
+  assert.equal(cli(binary, ['agent-run', deliveredGraph, '--sha256', '0'.repeat(64), '--input-stdin'],
+    cwd, host, false, input), '');
+  assert.equal(cli(binary, registration, cwd, host, false, Buffer.from([0xc0, 0x80])), '');
+  assert.equal(cli(binary, registration, cwd, host, false, Buffer.alloc(1048577, 97)), '');
+  assert.equal(cli(binary, ['agent-run', deliveredGraph, '--sha256', policy.sha256, '--input', 'obsolete form'],
     cwd, host, false), '');
   const expectedPrompt = graph.nodes.find(node => node.type === 'prompt').template + '\n' + input;
   assert.deepEqual(fs.readFileSync(receipt, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)),

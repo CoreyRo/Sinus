@@ -123,7 +123,7 @@ priv fn grok_api_response(turn: Turn, raw: str) -> Entry {
         usage: grok_api_usage(std.json.Cursor.new(body)) ?? TokenUsage {} }
 }
 
-priv fn grok_api_turn(turn: Turn, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> Entry
+priv fn grok_api_turn(turn: Turn, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>, own_group: bool = true) -> Entry
     needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     if turn.agent != "Grok" || turn.custom.is_some() || turn.auth_route != "api" || !turn.image.is_empty() || !turn.review_png.is_empty() {
         return ollama_chat_failure(turn, "The direct xAI API requires a text turn addressed to Grok.")
@@ -134,7 +134,7 @@ priv fn grok_api_turn(turn: Turn, id: u64, run: u64, stops: std.sync.Channel<Sto
     if stdin.is_empty() { return ollama_chat_failure(turn, "Choose an xAI API model and keep the request under 1 MiB.") }
     let curl = pulse_system_tool("curl")
     if !std.path.OsPath.from_str(curl).is_absolute() { return ollama_chat_failure(turn, "System curl is unavailable.") }
-    let out = agent_stream(grok_api_command(curl), "Grok", id, run, stops, replies, stdin)
+    let out = agent_stream(grok_api_command(curl), "Grok", id, run, stops, replies, stdin, own_group)
     if out.cancelled {
         let failed = ollama_chat_failure(turn, cancelled_text(""))
         failed.cancelled_run = run
