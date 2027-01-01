@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sinus Command Center batch.apply arguments",
+  "description": "A batch for one dashboard. Widget capabilities, lane membership, grants and revision are checked against live state.",
+  "type": "object",
+  "required": ["expected_revision", "request_id", "changes"],
+  "additionalProperties": false,
+  "properties": {
+    "project": { "type": "string", "description": "Absolute local project path." },
+    "dashboard": { "$ref": "#/$defs/id" },
+    "expected_revision": { "type": "integer", "minimum": 0 },
+    "request_id": { "type": "string", "minLength": 1, "maxLength": 256, "description": "Up to 256 UTF-8 bytes." },
+    "changes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/mutation" }
+    }
+  },
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,64}$", "not": { "enum": [".", ".."] } },
+    "mutation": {
+      "type": "object",
+      "required": ["op", "widget_id"],
+      "additionalProperties": false,
+      "properties": {
+        "op": { "enum": ["upsert_card", "move_card", "remove_card", "set_value", "append_point", "set_content", "clear"] },
+        "widget_id": { "$ref": "#/$defs/id" },
+        "expected_revision": { "type": "integer", "minimum": 0 },
+        "id": { "$ref": "#/$defs/id" },
+        "lane": { "type": "string" },
+        "title": { "type": "string", "description": "Up to 256 UTF-8 bytes." },
+        "content": { "type": "string", "description": "Up to 4096 UTF-8 bytes for a card and 16384 for widget content." },
+        "value": { "type": "number", "minimum": -1000000000000, "maximum": 1000000000000 },
+        "label": { "type": "string", "description": "Up to 256 UTF-8 bytes." }
+      },
+      "allOf": [
+        { "if": { "properties": { "op": { "const": "upsert_card" } } }, "then": { "required": ["id"], "description": "A new card also requires a title. An omitted lane on a new card uses the board’s first lane." } },
+        { "if": { "properties": { "op": { "const": "move_card" } } }, "then": { "required": ["id", "lane"] } },
+        { "if": { "properties": { "op": { "const": "remove_card" } } }, "then": { "required": ["id"] } },
+        { "if": { "properties": { "op": { "enum": ["set_value", "append_point"] } } }, "then": { "required": ["value"] } },
+        { "if": { "properties": { "op": { "const": "set_content" } } }, "then": { "required": ["content"] } }
+      ]
+    }
+  }
+}

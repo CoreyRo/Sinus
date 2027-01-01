@@ -20,6 +20,7 @@ priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
     v.scroll("catalog", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(12.0) }) { mut v =>
         caption(pa, mut v, "headline", "Local agents", 27.0, pa.title)
         caption(pa, mut v, "how", "Choose up to seven agents per thread. Sign in through each CLI.", 14.0, pa.muted)
+        button(pa, mut v, "harness-help", "Custom harnesses", pa.control, pa.title, .Panel("HarnessHelp"))
         if !s.custom_warning.is_empty() { caption(pa, mut v, "invalid-harnesses", s.custom_warning, 13.0, pa.warning) }
         let names = agents()
         names.push("Aorta")

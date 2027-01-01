@@ -1,0 +1,74 @@
+namespace pulse
+
+priv fn center_mcp_session() -> mcp.Session fails { mcp.Error } {
+    let config = mcp.Session.Config.new("sinus-command-center", "1.0")
+    config.max_message_bytes = 262144
+    mcp.Session.new(move config, center_mcp_catalog()?)?
+}
+
+priv fn center_mcp_message(mut session: mcp.Session, frame: [u8])
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } fails { mcp.Error } {
+    let .Some(event) = session.feed(frame) else { return }
+    match move event {
+        .CallTool(call) => {
+            let operation = if call.name == "event.subscribe" { "history.query" } else { call.name.clone() }
+            let reply = center_command(operation, call.arguments_raw)
+            let json = center_response(reply)
+            let result = if reply.ok { mcp.Tool.Result.text(json.clone()) } else { mcp.Tool.Result.error(json.clone()) }
+            result.structured = .Some(mcp.JsonValue.parse(json)?)
+            let _ = session.reply_tool(call.id, move result)
+        }
+        .ReadResource(request) => {
+            if request.uri == "sinus://command-center/guide" {
+                let _ = session.reply_resource_contents(request.id, [
+                    .Text { uri: request.uri.clone(), mime_type: .Some("text/plain"), text: center_agent_guide() }
+                ])?
+            } else { let _ = session.reply_error(request.id, mcp.resource_not_found(request.uri)) }
+        }
+        _ => ()
+    }
+}
+
+priv fn center_mcp_flush(mut session: mcp.Session) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    for frame in move session.take_outbound() {
+        let line = frame.bytes
+        line.push_byte('\n')
+        std.sys.Stdio.write_out_no_sigpipe(line.view_of())?
+    }
+}
+
+priv fn command_center_mcp_stdio() -> u8
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    try {
+        let session = center_mcp_session()?
+        let framer = mcp.LineFramer.new(session.max_message_bytes())?
+        let chunk = std.bytes.Bytes.new()
+        let line = std.bytes.Bytes.new()
+        loop {
+            chunk.clear()
+            let count = std.sys.Stdio.read_in_max(mut chunk, 8192)?
+            if count == 0 {
+                match framer.finish_into(mut line) {
+                    .Line => center_mcp_message(mut session, line.view_of())?,
+                    .TooLong => session.reject_oversized(),
+                    .Empty => ()
+                }
+                center_mcp_flush(mut session)?
+                break
+            }
+            let offset: u64 = 0
+            while offset < count {
+                match framer.feed(chunk.view_range(offset, count), mut line) {
+                    .Line(used) => { offset += used; center_mcp_message(mut session, line.view_of())? }
+                    .TooLong(used) => { offset += used; session.reject_oversized() }
+                    .NeedMore => { offset = count }
+                }
+                center_mcp_flush(mut session)?
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { kind, .. } => if kind is .BrokenPipe { 0 } else { 1 },
+        mcp.Error { .. } => 1
+    }
+}

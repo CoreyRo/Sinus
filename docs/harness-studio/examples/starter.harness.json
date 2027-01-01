@@ -1,0 +1,76 @@
+{
+  "$schema": "../harness.schema.json",
+  "format": "sinus.harness",
+  "version": "0.1",
+  "id": "summarize",
+  "title": "Summarize a note",
+  "modelRequirements": [
+    {
+      "id": "writer",
+      "capabilities": [
+        "text-generation"
+      ],
+      "minContextTokens": 4096
+    }
+  ],
+  "limits": {
+    "maxSteps": 8,
+    "maxTokens": 2048,
+    "timeoutSeconds": 60
+  },
+  "nodes": [
+    {
+      "id": "note",
+      "type": "input"
+    },
+    {
+      "id": "brief",
+      "type": "prompt",
+      "template": "Summarize the supplied note in two sentences."
+    },
+    {
+      "id": "draft",
+      "type": "model",
+      "requirement": "writer"
+    },
+    {
+      "id": "summary",
+      "type": "output"
+    }
+  ],
+  "edges": [
+    {
+      "id": "note-to-brief",
+      "from": {
+        "node": "note",
+        "port": "text"
+      },
+      "to": {
+        "node": "brief",
+        "port": "text"
+      }
+    },
+    {
+      "id": "brief-to-draft",
+      "from": {
+        "node": "brief",
+        "port": "text"
+      },
+      "to": {
+        "node": "draft",
+        "port": "prompt"
+      }
+    },
+    {
+      "id": "draft-to-summary",
+      "from": {
+        "node": "draft",
+        "port": "text"
+      },
+      "to": {
+        "node": "summary",
+        "port": "text"
+      }
+    }
+  ]
+}

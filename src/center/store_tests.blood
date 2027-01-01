@@ -1,0 +1,83 @@
+namespace pulse
+
+test "center store isolates canonical project scope and enforces atomic revisions" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-store")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("centers")?
+        let proj = temp.join("project")?
+        std.sys.Fs.create_dir_mode(proj, 448)?
+        let c = center_new("one", "First title")
+        assert center_store_create(base, "", c, "user").ok
+        assert !center_store_get(base, proj, "one").ok
+        assert center_store_create(base, proj, c, "user").ok
+        c.title = "Revised"
+        assert center_store_save(base, proj, c, 1, "user").revision == 2
+        assert !center_store_save(base, proj, c, 1, "user").ok
+        assert center_store_get(base, "", "one").revision == 1
+        assert center_store_revision(base, proj, "one", 1).data.contains("First title")
+        let audit = std.json.decode<Vec<CenterAudit>>(center_store_history(base, proj, "one").data)?
+        assert audit.len() == 2 && audit[1].operation == "save" && audit[1].revision == 2
+        assert center_store_list_raw(base, "").ok
+        assert !center_store_create(base, "relative", c, "user").ok
+        let path = center_store_path(center_store_scope(base, proj), "one")
+        let .Some(lock) = std.sys.Fs.try_lock_path(path)? else { assert false; return }
+        assert !center_store_save(base, proj, c, 2, "user").ok
+        std.sys.Fs.Lock.release(move lock)
+        std.sys.Fs.write_atomic(path, "broken")?
+        assert center_store_get(base, proj, "one").revision == 2
+        std.sys.Fs.write_atomic("$path.backup", "broken")?
+        assert !center_store_save(base, proj, c, 2, "user").ok
+        assert !center_store_get(base, proj, "one").ok
+    }
+}
+
+test "center store retries exact batches and preserves revision order across deletion" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-retry")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.path()
+        let c = center_new("board", "Board")
+        c.widgets.push(CenterWidget { id: "progress", title: "Progress", kind: "meter" })
+        assert center_store_create(base, "", c, "user").revision == 1
+        let change = CenterMutation { op: "set_value", widget_id: "progress", value: 10.0 }
+        let reply = center_store_apply(base, "", c.id, 1, [change.clone()], "user", "", "batch")
+        assert reply.ok && reply.revision == 2
+        change.value = 20.0
+        assert center_store_apply(base, "", c.id, 2, [change.clone()], "user").ok
+        assert !center_store_apply(base, "", c.id, 1, [change.clone()], "user", "", "batch").ok
+        change.value = 10.0
+        let repeat = center_store_apply(base, "", c.id, 1, [change.clone()], "user", "", "batch")
+        assert repeat.ok && repeat.revision == 2 && repeat.data == reply.data
+        assert !center_store_delete(base, "", c.id, 3, "agent").ok
+        assert center_store_delete(base, "", c.id, 3, "user").ok
+        assert !center_store_get(base, "", c.id).ok
+        assert center_store_history(base, "", c.id).data.contains("delete")
+        assert center_store_list_raw(base, "").data == "[]"
+        assert center_store_create(base, "", c, "user").revision == 5
+        assert !center_store_apply(base, "", c.id, 1, [change.clone()], "user").ok
+        assert center_store_get(base, "", "development").ok
+    }
+}
+
+test "center store retention advances the audit and revision windows" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-retention")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.path()
+        let c = center_new("release", "Release")
+        assert center_store_create(base, "", c, "user").ok
+        let path = center_store_path(center_store_scope(base, ""), c.id)
+        let .Some(doc) = center_document_load(path) else { assert false; return }
+        for n in 2..129 {
+            doc.audit.push(CenterAudit { revision: n, time_unix_s: 1, actor: "user", operation: "save", widgets: [] })
+        }
+        for n in 120..128 { c.revision = n; doc.history.push(c.clone()) }
+        doc.center.revision = 128
+        std.sys.Fs.write_atomic(path, std.json.encode(doc))?
+        assert center_store_save(base, "", c, 128, "user").revision == 129
+        let .Some(saved) = center_document_load(path) else { assert false; return }
+        assert saved.audit.len() == 128 && saved.audit[0].revision == 2 && saved.audit[127].revision == 129
+        assert saved.history.len() == 8 && saved.history[0].revision == 121 && saved.history[7].revision == 128
+    }
+}
