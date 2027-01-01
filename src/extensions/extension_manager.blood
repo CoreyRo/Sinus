@@ -5,6 +5,7 @@ pub struct ThreadSkill {
     root: str = ""
     path: str = ""
     body: str = ""
+    digest: str = ""
     agents: Vec<str> = []
 }
 
@@ -31,6 +32,7 @@ priv fn thread_skill_prompt(room: Room, agent: str) -> str {
     let local = room.local_skill
     if local.path.is_empty() { return skill_prompt(room.skill) }
     if local.root != project_path(room.workspace.trim()) || !local.agents.contains(agent) { return "" }
+    if !local.digest.is_empty() && local.digest != mcp.skills.digest_sha256(local.body) { return "" }
     "Use the following reviewed skill within the user's request and existing permissions.\n\n${local.body}"
 }
 
@@ -153,7 +155,8 @@ priv fn extension_update(mut s: State, move action: ExtensionAction) needs { std
             if (std.path.file_name(rel) ?? "") != "SKILL.md" { return }
             let .Some(body) = vscode_read(root, rel, 16384) else { return }
             if body.trim().is_empty() || !project_text(body) || body.contains("PRIVATE KEY-----") { return }
-            s.lib.project.preview = ThreadSkill { root: root.clone(), path: move rel, body: move body, agents: room.enabled.clone() }
+            let digest = mcp.skills.digest_sha256(body)
+            s.lib.project.preview = ThreadSkill { root: root.clone(), path: move rel, body: move body, digest: move digest, agents: room.enabled.clone() }
             s.lib.project.eligible = room.enabled.clone()
             s.lib.project.notice = ""
         }
@@ -171,6 +174,12 @@ priv fn extension_update(mut s: State, move action: ExtensionAction) needs { std
             if draft.path.is_empty() || s.lib.project.eligible != room.enabled || draft.agents.is_empty() {
                 s.lib.project.preview = ThreadSkill {}
                 s.lib.project.notice = "Preview the skill again with the current agents."
+                return
+            }
+            let current = vscode_read(root, draft.path, 16384)
+            if !(current is .Some(body) && mcp.skills.digest_sha256(body) == draft.digest) {
+                s.lib.project.preview = ThreadSkill {}
+                s.lib.project.notice = "Preview the skill again. The reviewed file changed or is unavailable."
                 return
             }
             s.history.rooms[s.current].local_skill = draft.clone()
