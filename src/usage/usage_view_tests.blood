@@ -24,6 +24,37 @@ test "usage view exposes account controls even for disabled agents and prevents 
     assert scene.control(refresh).is_none()
 }
 
+test "usage view shares identical billing actions across model routes while keeping distinct provider links" {
+    let s = layout_fixture()
+    let root = ui.key("usage")
+    let codex = root.child("agent-Codex")
+    let pi = root.child("agent-Pi")
+    let hosted = root.child("agent-OpenCode")
+    let scene = ui.Scene.open<Event>(1024, 900.0, 3600.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    for model in ["openai/example", "openrouter/example"] {
+        s.history.rooms[s.current].choices = [Choice { agent: "Pi", model: model.clone() },
+            Choice { agent: "OpenCode", model: model.clone() }]
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, usage_test_view)
+        assert scene.control(codex.child("ChatGPT usage & credits")).is_some()
+        assert scene.control(codex.child("OpenAI API billing")).is_some()
+        for row in [pi, hosted] {
+            assert scene.control(row.child("OpenAI API billing")).is_none()
+            assert scene.rect_of(row.child("totals")).is_some()
+        }
+        if model.starts_with("openai/") {
+            for row in [pi, hosted] { assert scene.a11y.speak(row.child("shared")).contains("Codex") }
+        } else {
+            for action in ["OpenRouter activity", "Add OpenRouter credits"] {
+                assert scene.control(hosted.child(action)).is_some() && scene.control(pi.child(action)).is_none()
+            }
+            assert scene.a11y.speak(pi.child("shared")).contains("OpenCode")
+        }
+    }
+}
+
 test "usage view separates thread reports from cumulative Claude sessions" {
     let room = Room { id: 5 }
     let reply = Entry { author: "Claude", target: "", demo: false, text: "done", requested_model: "opus",
