@@ -1,0 +1,55 @@
+namespace pulse
+
+priv fn chat_content_draw(s: State, mut v: ui.View<Event>) {
+    let pa = palette(blood_theme(), false)
+    let room = s.history.rooms[0]
+    if room.log.is_empty() {
+        pulse_welcome(pa, room, ui.ImageId.none(), mut v)
+    } else {
+        pulse_transcript(pa, room, s.history.preferences.compact, mut v)
+    }
+}
+
+test "chat content welcome identifies the selected recipient and handles an empty team" {
+    let s = layout_fixture()
+    let scene = ui.Scene.open<Event>(512, 480.0, 500.0)
+    let host = ui.Window.headless(.Dark)
+    let welcome = ui.key("welcome")
+    s.history.rooms[0] = Room { id: 1, target: "Claude", enabled: ["Codex", "Claude"] }
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, chat_content_draw)
+    assert scene.a11y.speak(welcome.child("hint")).contains("Claude")
+    for name in ["Codex", "Claude"] {
+        let key = welcome.child("agents").child(name)
+        assert scene.control(key).is_some()
+        let assert .Some(button) = scene.rect_of(key)
+        assert button.h >= 36.0 && button.x >= 0.0 && button.x + button.w <= 480.0
+    }
+    let empty = ui.Scene.open<Event>(512, 480.0, 500.0)
+    s.history.rooms[0] = Room { id: 2, target: "All agents", enabled: [] }
+    let _ = empty.step_with(s, mut host, ui.OutlineText {}, chat_content_draw)
+    assert empty.a11y.speak(welcome.child("hint")).contains("Open Agents")
+    assert empty.rect_of(welcome.child("agents")).is_none()
+}
+
+test "chat content keeps the failed reply label and reduces spacing in compact mode" {
+    let s = layout_fixture()
+    s.history.rooms[0].target = "Codex"
+    s.history.rooms[0].log[1].failed = true
+    let host = ui.Window.headless(.Dark)
+    let log = ui.key("log-1-Codex-2")
+    let regular_gap: f32 = 0.0
+    for compact in [false, true] {
+        s.history.preferences.compact = compact
+        let scene = ui.Scene.open<Event>(512, 480.0, 500.0)
+        let _ = scene.step_with(s, mut host, ui.OutlineText {}, chat_content_draw)
+        let byline = log.child("entry-1").child("body").child("byline")
+        assert scene.a11y.speak(byline.child("source")).contains("Failed")
+        let assert .Some(mark) = scene.rect_of(byline.child("mark"))
+        assert mark.w >= 20.0 && mark.w == mark.h
+        let assert .Some(first) = scene.rect_of(log.child("entry-0"))
+        let assert .Some(second) = scene.rect_of(log.child("entry-1"))
+        let gap = second.y - first.y - first.h
+        assert gap >= 10.0
+        if compact { assert gap < regular_gap } else { regular_gap = gap }
+    }
+}

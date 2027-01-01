@@ -83,7 +83,7 @@ priv fn rail_action_style(pa: Palette, mut v: ui.View<Event>, bg: u32, radius: f
 
 priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
     let rail = panel(pa, mut v, pa.rail, 0.0)
-    v.col("rail", ui.Box { style: rail, w: .Fixed { pt: 250.0 }, h: .Fill, gap: 6.0, pad: ui.Insets.xy(10.0, 5.0) }) { mut v =>
+    v.col("rail", ui.Box { style: rail, w: .Fixed { pt: project_rail_width(v.width()) }, h: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         v.row("workspace-heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             if !s.art.pulse_logo.is_none() { v.image("pulse-brand", ui.Size { w: 96.0, h: 32.0 }, s.art.pulse_logo) }
             v.col("space", ui.Box { w: .Fill }) { mut _v => () }
@@ -137,9 +137,10 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
                     let bg: u32 = if i == s.current { pa.selected } else { pa.rail }
                     let prefix = if room.needs_reply { "?   " } else if s.pending.contains(room.id) { "◌   " } else if room.unread { "●   " } else { "›   " }
                     let tone = if room.unread || room.needs_reply { pa.accent } else { pa.title }
-                    let row = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Left), color: .Some(ink(tone)), bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), radius: 7.0, pad: ui.Insets.xy(9.0, 6.0) })
+                    let row = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Left), color: .Some(ink(tone)), bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), radius: 6.0, pad: ui.Insets.xy(15.0, 6.0) })
                     let text = rail_title(pa, room.title, mut v)
                     v.button_box("room-$i", "$prefix$text", .Fill, .Fixed { pt: 31.0 }, row, .Open(i))
+                    if i == s.current { v.describe(ui.SELECTED, "") }
                     hover_help(mut v, room.title, false)
                     if i == s.current && !room.log.is_empty() {
                         for agent in room.enabled {
@@ -219,9 +220,9 @@ priv fn draw(s: State, mut v: ui.View<Event>) {
 
 priv fn rail_title(pa: Palette, title: str, mut v: ui.View<Event>) -> str {
     let font = ui.Font.sized(13.0, pa.face)
-    if v.measure_text(title, font) <= 185.0 { return title.clone() }
+    if v.measure_text(title, font) <= project_rail_width(v.width()) - 70.0 { return title.clone() }
     let end = title.floor_char_boundary(std.num.min(title.len(), 48))
-    while end > 0 && v.measure_text(title[0..end], font) > 168.0 { end = title.floor_char_boundary(end - 1) }
+    while end > 0 && v.measure_text(title[0..end], font) > project_rail_width(v.width()) - 86.0 { end = title.floor_char_boundary(end - 1) }
     "${title[0..end]}…"
 }
 
@@ -229,10 +230,18 @@ priv fn show_project_rail(s: State, width: f32) -> bool {
     s.history.preferences.sidebar && width >= 780.0 && (!side_visible(s.side, width) || width >= 1160.0)
 }
 
+priv fn project_rail_width(width: f32) -> f32 {
+    if width < 1000.0 { 216.0 } else { 250.0 }
+}
+
+priv fn chat_gutter(width: f32) -> f32 {
+    if width < 780.0 { 10.0 } else { 18.0 }
+}
+
 priv fn pulse_chat_width(s: State, width: f32) -> f32 {
-    let rail: f32 = if show_project_rail(s, width) { 251.0 } else { 0.0 }
+    let rail: f32 = if show_project_rail(s, width) { project_rail_width(width) + 1.0 } else { 0.0 }
     let side: f32 = if side_visible(s.side, width) { 329.0 } else { 0.0 }
-    width - rail - side - 36.0
+    width - rail - side - 2.0 * chat_gutter(width)
 }
 
 priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
@@ -248,9 +257,9 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
             sidebar(pa, s, mut v)
             shell_divider(pa, mut v, "rail-divider", true)
         }
-        v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(18.0, 5.0) }) { mut v =>
+        v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(chat_gutter(viewport), 7.0) }) { mut v =>
             v.row("top", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                caption(pa, mut v, "title", room.title, 14.0, pa.title)
+                caption(pa, mut v, "title", room.title, 19.0, pa.title)
                 action_icon(pa, mut v, "pin", "\u{e718}", if room.pinned { "Unpin thread" } else { "Pin thread" }, room.pinned, .Board(.Pin(room.id)))
                 action_icon(pa, mut v, "side", "\u{e8a0}", "Agents and side tabs", side, .Side(.Toggle(viewport)))
                 v.col("skill-button", ui.Box { w: .Hug }) { mut v =>

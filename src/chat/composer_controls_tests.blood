@@ -1,5 +1,35 @@
 namespace pulse
 
+test "composer controls retain selection on hover and reserve a focus ring for Send" {
+    let s = layout_fixture()
+    s.history.rooms[0].draft = "Review the changes"
+    let tools = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer").child("tools")
+    for theme in [blood_theme(), one_dark()] {
+        use_theme(mut s.history.appearance, theme)
+        let pa = palette(theme, false)
+        s.voice.prompt = s.history.rooms[0].id
+        s.voice.prompt_target = s.history.rooms[0].target.clone()
+        let scene = layout_scene(s, 1200.0)
+        let mic = serum_scene_style(scene, tools.child("mic"))
+        let models = serum_scene_style(scene, tools.child("models"))
+        let send = serum_scene_style(scene, tools.child("send"))
+        assert mic.border == .Some(ink(pa.accent)) && mic.hover_border == mic.border
+        assert mic.hover_bg != models.hover_bg && models.hover_bg != models.bg
+        assert models.pressed_border == .Some(ink(pa.title))
+        assert send.bg == .Some(ink(pa.accent)) && send.hover_bg != send.bg
+        assert send.pressed_border == .Some(ink(pa.title))
+        s.history.rooms[0].draft = ""
+        let compact = layout_scene(s, 420.0)
+        let disabled = serum_scene_style(compact, tools.child("send"))
+        let .Some(button) = compact.rect_of(tools.child("send")) else { assert false; return }
+        let .Some(dictate) = compact.rect_of(tools.child("mic")) else { assert false; return }
+        assert button.w == 44.0 && button.h == dictate.h && button.y == dictate.y
+        assert disabled.bg == disabled.hover_bg && disabled.bg == disabled.pressed_bg
+        assert disabled.border == disabled.pressed_border
+        s.history.rooms[0].draft = "Review the changes"
+    }
+}
+
 test "composer controls use the same trimmed prompt and mention rules as dispatch" {
     let room = Room { id: 1, enabled: ["Codex", "Claude"], target: "Codex" }
     for draft in ["", "   ", "\t ", "-", "@Codex", "@missing explain", "@Claude -"] {
