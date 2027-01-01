@@ -94,7 +94,7 @@ test "Grok explicit route rejects unsupported and missing credentials before a p
 
 test "Grok explicit route delivers its private request to a local synthetic process" {
     provide { std.sys.Host } {
-        let .Some(node) = std.sys.which("node", .BinaryOnly) else { return }
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let stops = std.sync.Channel.unbounded<StopRun>()
         defer std.sync.Channel.release(move stops)
         let replies = std.sync.Channel.unbounded<ResultMessage>()
