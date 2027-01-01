@@ -19,6 +19,26 @@ priv fn settings_dialog_event(mut s: State, move event: Event, move cmds: ui.Cmd
     move cmds
 }
 
+test "settings dialog keeps its rail search and appearance grid aligned at desktop size" {
+    let s = layout_fixture()
+    s.panel = "Preferences"
+    s.settings_tab = "Appearance"
+    let scene = ui.Scene.open<Event>(1024, 1600.0, 950.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    let card = ui.key("workspace").child("settings").child("center").child("dialog")
+    let nav = card.child("rail").child("settings-nav")
+    let .Some(search) = scene.rect_of(nav.child("find")) else { assert false; return }
+    let .Some(active) = scene.rect_of(nav.child("categories").child("Appearance")) else { assert false; return }
+    let .Some(rule) = scene.rect_of(card.child("body").child("top")) else { assert false; return }
+    let .Some(seam) = scene.rect_of(card.child("seam")) else { assert false; return }
+    assert seam.x == 508.0 && seam.w == 1.0
+    assert search.x == 284.0 && search.y == 151.0 && search.w == 205.0 && search.h == 35.0
+    assert active.x == 277.0 && active.y == 236.0 && active.w == 219.0 && active.h == 35.0
+    assert rule.x == 545.0 && rule.y == 153.0 && rule.w == 753.0
+}
+
 test "settings dialog centers and isolates controls with compact navigation" {
     let s = layout_fixture()
     s.panel = "Preferences"
