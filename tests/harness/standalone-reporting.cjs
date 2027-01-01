@@ -101,9 +101,9 @@ try {
   for (const args of [
     ['session-run', graph, '--session-dir', session, '--input', privateText],
     ['session-resume', graph, '--session-dir', session],
-    ['agent-run', graph, '--sha256', sha256, '--input', privateText],
+    ['agent-run', graph, '--sha256', sha256, '--input-stdin'],
   ]) {
-    const attempt = invoke(runner, ['--report-to', profile, ...args]);
+    const attempt = invoke(runner, ['--report-to', profile, ...args], args[0] === 'agent-run' ? { input: privateText } : {});
     assert.equal(attempt.status, 0, attempt.stdout + attempt.stderr);
     assert.equal(attempt.stderr, '');
   }

@@ -131,9 +131,9 @@ priv fn review_remove_png(path: str) -> bool needs { std.sys.Fs } {
 // The stream returns after reaping its child on success, cancellation and
 // failure. Keep the file alive until that point and check removal before reply.
 priv fn review_agent_stream(cmd: std.sys.Command, agent: str, staged: str, id: u64, run: u64,
-    stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> Option<AgentOutput>
+    stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>, stdin: str = "") -> Option<AgentOutput>
     needs { std.sys.Process, std.sys.Clock, std.sys.Fs } {
-    let result = agent_stream(cmd, agent, id, run, stops, replies)
+    let result = agent_stream(cmd, agent, id, run, stops, replies, stdin)
     if !staged.is_empty() && !review_remove_png(staged) { return .None }
     .Some(move result)
 }

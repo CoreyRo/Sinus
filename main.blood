@@ -142,6 +142,7 @@ pub struct State {
     replacement_hover: Option<HoverAnchor> = .None
     explorer: str = ""
     gallery: Gallery = Gallery {}
+    studio_executable: str = ""
     setup_paths: SetupPaths = SetupPaths {}
     setup_status: str = ""
     setup_thread: u64 = 0
@@ -343,7 +344,7 @@ priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: 
     if !sidecar.is_empty() { cmd.args.push("--usage-output-file=$sidecar") }
     let adapter = if turn.custom.is_some() { "" } else { turn.agent.clone() }
     let staged = if turn.review_png.is_empty() { "" } else { local.image.clone() }
-    let .Some(out) = review_agent_stream(cmd, adapter, staged, id, run, stops, replies) else {
+    let .Some(out) = review_agent_stream(cmd, adapter, staged, id, run, stops, replies, custom_stdin(local)) else {
         reply.failed = true
         reply.text = "Could not remove the temporary review PNG."
         return reply
@@ -1521,6 +1522,7 @@ pub fn main() -> u8 {
         state.compat_host = std.path.join(pulse_bundle(), "assets/compat/host.cjs")
         state.gallery.folder = folder.clone()
         state.gallery.bundled = pulse_bundle()
+        state.studio_executable = std.sys.Process.self_path() ?? ""
         let plugins = std.path.join(folder, "extensions")
         std.sys.Fs.make_dir_all(plugins) ?? ()
         plasma_reload(mut state)

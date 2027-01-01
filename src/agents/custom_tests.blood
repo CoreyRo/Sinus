@@ -24,6 +24,8 @@ test "custom configuration validates names, explicit executables and unique subs
     assert !harness_executable("D:/tool.cmd", true) && !harness_executable("C:/Bin/PWSH.EXE", true)
     assert parse_harnesses("invalid", mut warning, mut history).is_empty()
     let turn = Turn { agent: "A_1", prompt: "-x & hello {prompt}", session: "", workspace: "D:/my project" }
+    turn.custom = .Some(entries[0].clone())
+    assert custom_stdin(turn).is_empty()
     let cmd = custom_command(entries[0], turn)
     assert cmd.args.len() == 1 && cmd.args[0] == "--text=-x & hello {prompt}"
     assert cmd.program == binary && cmd.cwd == turn.workspace && cmd.timeout_ns == 300000000000

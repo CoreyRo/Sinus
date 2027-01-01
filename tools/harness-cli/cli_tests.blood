@@ -45,9 +45,10 @@ test "Harness CLI plans a local run and preserves exact checked bytes for bundle
         let .Serve(graph, source) = harness_plan(["serve", "graph"]) else { assert false; return }
         assert graph.id == "test" && source == raw
         let digest = std.enc.hex_32(std.crypto.sha256(raw))
-        let command: Vec<str> = ["agent-run", "graph", "--sha256", digest.clone(), "--input", input.clone()]
+        let command: Vec<str> = ["agent-run", "graph", "--sha256", digest.clone(), "--input-stdin"]
         let .Run(registered, prompt, pinned) = harness_plan(command) else { assert false; return }
-        assert registered.id == "test" && prompt == input && pinned == raw
+        assert registered.id == "test" && prompt.is_empty() && pinned == raw
+        assert harness_rejection(harness_plan(["agent-run", "graph", "--sha256", digest.clone(), "--input", input.clone()])).status == 2
         std.sys.Fs.write_atomic("graph", cli_test_graph())?
         assert harness_rejection(harness_plan(command)).status == 1
         assert harness_rejection(harness_plan(["agent-run", "graph", "--input", input.clone()])).status == 2
@@ -59,6 +60,20 @@ test "Harness CLI plans a local run and preserves exact checked bytes for bundle
         let .Bundle(checked, id, destination) = harness_plan(["bundle", "graph", "new folder"]) else { assert false; return }
         assert checked == raw && id == "test" && destination == "new folder"
         assert !std.sys.Fs.exists(destination)?
+    }
+}
+
+test "Harness CLI private agent input preserves exact UTF-8 and rejects missing or oversized bodies" {
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("")
+        assert harness_agent_input().is_none()
+        let body = "--literal\r\n雪\n"
+        body.push("x".repeat(1048576 - body.len()))
+        std.sys.Stdio.Capture.feed_text(body)
+        assert harness_agent_input() == .Some(body.clone())
+        body.push("x")
+        std.sys.Stdio.Capture.feed_text(body)
+        assert harness_agent_input().is_none()
     }
 }
 
