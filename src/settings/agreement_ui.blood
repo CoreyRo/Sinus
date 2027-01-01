@@ -30,13 +30,13 @@ priv fn agreement_shell(s: AgreementPrompt, mut shell: ui.app.Shell<PulseWindow,
 
 priv fn agreement_view(id: PulseWindow, s: AgreementPrompt, mut v: ui.View<AgreementChoice>) {
     if id != .Main { return }
-    let pa = palette(blood_theme(), false)
+    let pa = palette(material_dark_plus(), false)
     let bg = v.style(ui.Style { bg: .Some(ink(pa.bg)) })
     let card = v.style(ui.Style { bg: .Some(ink(pa.surface)), radius: 10.0 })
-    let logo = v.style(ui.Style { font: ui.Font.sized(17.0, 19), color: .Some(ink(pa.accent)) })
+    let logo = v.style(ui.Style { font: ui.Font.sized(17.0, 19), color: .Some(ink(link_ink(pa))) })
     let title = v.style(ui.Style { font: ui.Font.sized(25.0, 19), color: .Some(ink(pa.title)) })
     let body = v.style(ui.Style { font: ui.Font.sized(14.0, 19), color: .Some(ink(pa.text)) })
-    let accept = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.accent)), hover_bg: .Some(ink(0xff7181)), color: .Some(ink(pa.on_accent)), radius: 8.0 })
+    let accept = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.accent)), hover_bg: .Some(ink(mix(pa.accent, pa.bg, 0.15))), color: .Some(ink(pa.on_accent)), radius: 8.0 })
     let decline = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)), color: .Some(ink(pa.title)), radius: 8.0 })
     v.col("agreement", ui.Box { w: .Fill, h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
         v.text_box("brand", "Sinus   /   Serum IDE", .Fill, .Hug, logo)

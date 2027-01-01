@@ -15,7 +15,7 @@ priv fn tint(pa: Palette, name: str) -> u32 {
 
 priv fn caption(pa: Palette, mut v: ui.View<Event>, key: str, text: str, size: f32, color: u32) {
     let face: u8 = if pa.face == 19 { 19 } else if size >= 19.0 { 16 } else if size <= 12.0 { 18 } else { pa.face }
-    let style = v.style(ui.Style { font: ui.Font.sized(size * pa.ui_scale, face), color: .Some(ink(color)) })
+    let style = v.style(ui.Style { font: ui.Font.sized(size * pa.ui_scale, face), color: .Some(ink(if color == pa.accent { link_ink(pa) } else { color })) })
     v.text_box(key, text, .Fill, .Hug, style)
 }
 
@@ -23,7 +23,7 @@ priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32) -> ui
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 4.0), text_trim: .Cap,
         bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
-        color: .Some(ink(fg)), radius: 2.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center)
+        color: .Some(ink(if fg == pa.accent && bg != pa.accent { link_ink(pa) } else { fg })), radius: 2.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center)
     })
 }
 
@@ -95,7 +95,7 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
         let active = rail_action_style(pa, mut v, pa.surface, 2.0)
         v.row("studio", ui.Box { style: active, align: .Center, h: .Fixed { pt: 42.0 }, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             if !s.art.logo.is_none() { v.image("plasma", ui.Size { w: 87.0, h: 24.0 }, s.art.logo) }
-            let label = v.style(ui.Style { color: .Some(ink(pa.accent)), font: ui.Font.aligned(15.0 * pa.ui_scale, pa.face, .Center) })
+            let label = v.style(ui.Style { color: .Some(ink(link_ink(pa))), font: ui.Font.aligned(15.0 * pa.ui_scale, pa.face, .Center) })
             v.text_box("name", "IDE", .Hug, .Hug, label)
         }
         v.on_click(.Edit(.Toggle))

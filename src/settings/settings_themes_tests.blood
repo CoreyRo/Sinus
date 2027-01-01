@@ -4,7 +4,7 @@ test "settings themes switch palettes without losing custom namesakes and share 
     let custom = ThemeItem { name: "Paper", author: "Studio", background: "#eeeeee", foreground: "#161616", accent: "#664422" }
     let a = Appearance {}
     use_theme(mut a, custom)
-    for item in [graphite_theme(), paper_theme(), one_dark(), blood_theme()] {
+    for item in [material_dark_plus(), graphite_theme(), paper_theme(), one_dark(), blood_theme()] {
         use_theme(mut a, item)
         let current = active_theme(a)
         assert current.name == item.name && current.author == item.author
@@ -34,7 +34,7 @@ test "settings themes keep all four previews clickable across compact and deskto
         let .Some(catalog) = scene.slab.v.decl.find(root.child("heading").child("catalog")) else { assert false; return }
         let link = scene.slab.v.decl.style_of(catalog.to_u64())
         assert link.border.is_none() && link.bg == .Some(ui.Color.clear())
-        let names = ["Blood", "One Dark", "Graphite", "Paper"]
+        let names = ["Material Dark+", "One Dark", "Graphite", "Paper"]
         for i in 0..names.len() {
             let row = if width < 468.0 { i/2 } else { 0 }
             let key = root.child("swatches-$row").child(names[i])

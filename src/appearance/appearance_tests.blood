@@ -5,8 +5,8 @@ test "the default pair survives legacy loads and saved appearance restores" {
         std.sys.Fs.write_atomic("old.json", "{\"rooms\":[{\"id\":1}]}")?
         let s = load("old.json")
         assert s.history.appearance.font == "Google:Montserrat"
-        assert active_theme(s.history.appearance).name == "Blood"
-        assert active_theme(s.history.appearance).author == "Sinus"
+        assert active_theme(s.history.appearance).name == "Material Dark+"
+        assert active_theme(s.history.appearance).author == "SteveSevetS"
         let t = ThemeItem { name: "Light", author: "Test", background: "#ffffff", foreground: "#181818", accent: "#224466" }
         use_theme(mut s.history.appearance, t)
         use_theme(mut s.history.appearance, t)
@@ -24,14 +24,49 @@ test "the default pair survives legacy loads and saved appearance restores" {
     }
 }
 
+test "Material Dark+ starts offline and existing explicit theme choices survive restarts" {
+    provide { std.sys.MemFs } {
+        let fresh = load("new.json")
+        let t = active_theme(fresh.history.appearance)
+        assert t.name == "Material Dark+" && t.author == "SteveSevetS"
+        let pa = palette(t, false)
+        assert pa.bg == 0x1e1e1e && pa.rail == pa.bg && pa.surface == 0x252526
+        assert pa.text == 0xeeffff && pa.control == 0x2b2b2b && pa.accent == 0x007acc
+        assert readable(pa.accent, pa.on_accent, 0) == pa.on_accent
+        assert readable(pa.surface, pa.muted, 0) == pa.muted
+        assert luma(pa.on_accent) + 0.05 >= 4.5 * (luma(pa.accent) + 0.05)
+        for fill in [pa.bg, pa.surface, pa.control, pa.selected] {
+            assert luma(link_ink(pa)) + 0.05 >= 4.5 * (luma(fill) + 0.05)
+        }
+        assert luma(pa.line) + 0.05 >= 3.0 * (luma(pa.control) + 0.05)
+        assert syntax_color(pa, .Keyword) == 0x569cd6 && syntax_color(pa, .Comment) == 0x6a9955
+        assert syntax_color(pa, .Function) == 0xdcdcaa && syntax_color(pa, .TypeName) == 0x4ec9b0
+        assert syntax_color(pa, .String) == 0xce9178 && syntax_color(pa, .Number) == 0xb5cea8
+        std.sys.Fs.write_atomic("pulse.json", r#"{"rooms":[{"id":1}],"appearance":{"theme":"Blood","author":"Pulse"}}"#)?
+        let legacy = active_theme(load("pulse.json").history.appearance)
+        assert legacy.name == "Blood" && legacy.author == "Sinus"
+        let s = layout_fixture()
+        s.path = "saved.json"
+        for item in [blood_theme(), one_dark(), graphite_theme(), paper_theme(), t] {
+            use_theme(mut s.history.appearance, item)
+            save(mut s)
+            let loaded = load("saved.json")
+            let restored = active_theme(loaded.history.appearance)
+            assert restored.name == item.name && restored.author == item.author
+            assert loaded.history.appearance.saved.is_empty()
+        }
+    }
+}
+
 test "built-in themes switch without duplicating or replacing saved themes" {
     let custom = ThemeItem { name: "Blood", author: "Test", background: "#101010", foreground: "#ffffff", accent: "#ff6600" }
     let items = installed_themes(Appearance { saved: [custom.clone(), blood_theme(), one_dark()] })
-    assert items.len() == 5
-    assert items[0].name == "Blood" && items[0].author == "Sinus"
-    assert items[1].name == "One Dark Pro"
-    assert items[2].name == "Graphite" && items[3].name == "Paper"
-    assert items[4].author == "Test"
+    assert items.len() == 6
+    assert items[0].name == "Material Dark+" && items[0].author == "SteveSevetS"
+    assert items[1].name == "Blood" && items[1].author == "Sinus"
+    assert items[2].name == "One Dark Pro"
+    assert items[3].name == "Graphite" && items[4].name == "Paper"
+    assert items[5].author == "Test"
     let a = Appearance {}
     use_theme(mut a, custom)
     assert active_theme(a).author == "Test"
@@ -105,6 +140,6 @@ test "Kripa migrates once and other saved font selections survive the update" {
 test "Sinus keeps legacy Blood theme preferences without shadowing other authors" {
     let old = Appearance { theme: "Blood", author: "Pulse" }
     assert built_in_theme(old.theme, old.author) is .Some(_)
-    assert active_theme(old).author == "Sinus"
+    assert active_theme(old).name == "Blood" && active_theme(old).author == "Sinus"
     assert built_in_theme("Blood", "Example") is .None
 }

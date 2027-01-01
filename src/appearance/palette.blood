@@ -2,11 +2,19 @@ namespace pulse
 
 @derive(std.Json)
 pub struct Appearance {
-    theme: str = "Blood"
-    author: str = "Sinus"
+    theme: str = "Material Dark+"
+    author: str = "SteveSevetS"
     saved: Vec<ThemeItem> = []
     font: str = "Google:Montserrat"
     font_version: u64 = 0
+}
+
+// MaterialDarkPlus 0.0.1. Token colors are ordered by syntax_slot.
+priv fn material_dark_plus() -> ThemeItem {
+    ThemeItem { name: "Material Dark+", author: "SteveSevetS", background: "#1E1E1E", foreground: "#EEFFFF",
+        accent: "#007ACC", sidebar: "#1E1E1E", panel: "#1E1E1E",
+        syntax: ["#EEFFFF", "#569CD6", "#B5CEA8", "#CE9178", "#6A9955", "#4EC9B0",
+            "#DCDCAA", "#9CDCFE", "#D4D4D4", "#569CD6", "#B5CEA8", "#CE9178"] }
 }
 
 priv fn blood_theme() -> ThemeItem {
@@ -22,7 +30,7 @@ priv fn one_dark() -> ThemeItem {
 priv fn active_theme(a: Appearance) -> ThemeItem {
     if built_in_theme(a.theme, a.author) is .Some(t) { return move t }
     for item in a.saved { if item.name == a.theme && item.author == a.author { return item.clone() } }
-    blood_theme()
+    material_dark_plus()
 }
 
 priv fn rgb_value(raw: str, fallback: u32) -> u32 {
@@ -44,6 +52,7 @@ priv fn mix(a: u32, b: u32, t: f32) -> u32 {
 priv struct Palette {
     ui_scale: f32 = 1.0
     blood: bool = false
+    link: Option<u32> = .None
     syntax: Vec<u32> = []
     rules: Vec<ThemeRule> = []
     contextual: bool = false
@@ -57,6 +66,8 @@ priv struct Palette {
     text: u32, title: u32, muted: u32, accent: u32, on_accent: u32, warning: u32,
     violet: u32, orange: u32, green: u32, yellow: u32, blue: u32, face: u8
 }
+
+priv fn link_ink(pa: Palette) -> u32 { pa.link ?? pa.accent }
 
 priv fn luma(rgb: u32) -> f32 {
     let c = ink(rgb)
@@ -95,6 +106,15 @@ priv fn palette(theme: ThemeItem, custom: bool) -> Palette {
     let syntax: Vec<u32> = []
     for color in theme.syntax {
         syntax.push(readable(bg, rgb_value(color, bg), bg))
+    }
+    if theme.name == "Material Dark+" && theme.author == "SteveSevetS" {
+        // Keep the editor and rail neutral. Lift cards above the canvas and
+        // separate link text from the stronger blue used for filled actions.
+        return Palette { bg, rail: sidebar, surface: 0x252526, text, accent, syntax: move syntax,
+            control: 0x2b2b2b, selected: 0x333333, hover: 0x282828, line: 0x747474, link: .Some(0x70c0ff),
+            title: 0xffffff, muted: 0xa5afb0, on_accent: 0xffffff, warning: 0xff5370,
+            violet: 0xc586c0, orange: 0xce9178, green: 0xb5cea8, yellow: 0xffcb6b, blue: 0x9cdcfe,
+            match_bg: accent, match_ink: text, face: if custom { 19 } else { ui.FACE_REGULAR } }
     }
     let contextual = for rule in theme.rules { if !rule.context.is_empty() { break true } } else { false }
     Palette { contextual, semantic_styles: theme.semantic_styles.clone(), semantic_enabled: theme.semantic_enabled,

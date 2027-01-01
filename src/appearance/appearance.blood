@@ -45,6 +45,7 @@ priv fn paper_theme() -> ThemeItem {
 }
 
 priv fn built_in_theme(name: str, author: str) -> Option<ThemeItem> {
+    if name == "Material Dark+" && author == "SteveSevetS" { return .Some(material_dark_plus()) }
     if name == "Blood" && (author == "Sinus" || author == "Pulse") { return .Some(blood_theme()) }
     if name == "One Dark Pro" && author == "binaryify" { return .Some(one_dark()) }
     if name == "Graphite" && author == "Sinus" { return .Some(graphite_theme()) }
@@ -53,7 +54,7 @@ priv fn built_in_theme(name: str, author: str) -> Option<ThemeItem> {
 }
 
 priv fn installed_themes(a: Appearance) -> Vec<ThemeItem> {
-    let items: Vec<ThemeItem> = [blood_theme(), one_dark(), graphite_theme(), paper_theme()]
+    let items: Vec<ThemeItem> = [material_dark_plus(), blood_theme(), one_dark(), graphite_theme(), paper_theme()]
     for item in a.saved {
         if !built_in_theme(item.name, item.author).is_some() { items.push(item.clone()) }
     }

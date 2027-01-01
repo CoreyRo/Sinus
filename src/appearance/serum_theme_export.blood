@@ -18,8 +18,9 @@ priv fn shared_theme_colors(t: ThemeItem) -> SerumThemeColors {
 priv fn serum_theme_json(appearance: Appearance) -> str {
     let colors: Vec<SerumThemeColors> = []
     for t in appearance.saved { colors.push(shared_theme_colors(t)) }
-    // Standalone Serum only ships Blood and One Dark Pro.
-    if appearance.author == "Sinus" && (appearance.theme == "Graphite" || appearance.theme == "Paper") {
+    // Include active colors for older Serum installs without the matching built-in.
+    if (appearance.author == "Sinus" && (appearance.theme == "Graphite" || appearance.theme == "Paper")) ||
+        (appearance.author == "SteveSevetS" && appearance.theme == "Material Dark+") {
         colors.push(shared_theme_colors(active_theme(appearance)))
     }
     std.json.encode(SerumThemes { theme: appearance.theme.clone(), author: appearance.author.clone(), saved: move colors })
