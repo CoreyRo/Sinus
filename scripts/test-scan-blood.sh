@@ -2,7 +2,7 @@
 # Exercise the real gate and pinned scanner using disposable project directories.
 set -euo pipefail
 umask 077
-: "${BLOOD_SCANNER_BIN:?Set an absolute path to the locally provisioned v0.19.0 scanner.}"
+: "${BLOOD_SCANNER_BIN:?Set an absolute path to the locally provisioned v0.20.2 scanner.}"
 gate="$(cd -- "$(dirname -- "$0")" && pwd -P)/scan-blood.sh"
 fixtures=$(mktemp -d)
 trap 'rm -rf -- "$fixtures"' EXIT
@@ -25,7 +25,7 @@ fixture_metadata() {
 }
 
 mkdir -p "$fixtures/good" "$fixtures/high/.github/workflows" "$fixtures/incomplete" "$fixtures/empty"
-printf 'Package { name: "fixture", version: "1.0.0", toolchain: "0.0.29", entry: "fixture.main" }\n' > "$fixtures/good/package.blood"
+printf 'Package { name: "fixture", version: "1.0.0", toolchain: "0.0.30", entry: "fixture.main" }\n' > "$fixtures/good/package.blood"
 printf 'namespace fixture\npub fn main() -> u8 { 0 }\n' > "$fixtures/good/main.blood"
 for folder in good high incomplete; do fixture_metadata "$fixtures/$folder"; done
 cp -- "$fixtures/good/"{package.blood,main.blood} "$fixtures/high/"

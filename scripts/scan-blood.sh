@@ -2,8 +2,8 @@
 set -euo pipefail
 umask 077
 
-version=0.19.0
-digest=d9bc2eb4d8fe52df0425fff0ac9dee65c7c9a5022612ac961c61a0935d8ef31e
+version=0.20.2
+digest=4ed9dc6b03c88496964c24e12078ae9400be73bc483f4da3c7c0b6dd24a9aa89
 asset=blood-scanner-linux-x86_64
 release="https://github.com/hashgraph-online/blood-scanner/releases/download/v$version/$asset"
 

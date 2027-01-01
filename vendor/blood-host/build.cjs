@@ -121,7 +121,7 @@ function prepare(base) {
   // grants only on external dependencies. Every promoted source was verified.
   const manifest = path.join(checkout, 'package.blood');
   write(manifest, text(manifest).replaceAll(', source: .Blood', '').replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', ''));
-  write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.29", members: ' + JSON.stringify(members) + ' }\n');
+  write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.30", members: ' + JSON.stringify(members) + ' }\n');
   const env = { ...process.env, BLOOD_CACHE_DIR: path.join(base, 'cache'), AORTA_NO_UPDATE_CHECK: '1' };
   if (process.platform === 'win32') {
     // GetTempPath can return a short profile alias. Keep Blood and Node on
@@ -156,7 +156,7 @@ function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!['prepare', 'finish', 'verify', 'build', 'test', 'check', 'lint'].includes(action)) throw Error('Use prepare DIRECTORY, verify, build, test, check or lint');
   const version = execFileSync(blood, ['--version'], { encoding: 'utf8' }).trim();
-  if (!/^blood 0\.0\.29\b/.test(version)) throw Error('Expected Blood 0.0.29, got ' + version);
+  if (!/^blood 0\.0\.30\b/.test(version)) throw Error('Expected Blood 0.0.30, got ' + version);
   if (action === 'prepare') {
     if (args.length !== 1) throw Error('Pass a new private staging directory');
     const base = path.resolve(args[0]);

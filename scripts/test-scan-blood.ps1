@@ -13,7 +13,7 @@ $fixtures = [IO.Directory]::CreateTempSubdirectory('sinus-native-scanner-fixture
 function Assert-Scan([string] $Label, [int] $Expected, [string] $Directory) {
     $output = @(& $pwsh -NoProfile -NonInteractive -File $gate -Project $Directory 2>&1)
     if ($LASTEXITCODE -ne $Expected -or $output.Count -ne 1 -or
-        [string]$output[0] -notlike 'Blood Scanner 0.19.0:*' -or
+        [string]$output[0] -notlike 'Blood Scanner 0.20.2:*' -or
         ([string]$output[0]).Contains($fixtures) -or ([string]$output[0]).Contains('private-fixture-marker')) {
         throw "Unexpected status or unredacted output for $Label (expected $Expected, got $LASTEXITCODE)."
     }
@@ -31,7 +31,7 @@ try {
     $good = [IO.Directory]::CreateDirectory((Join-Path $fixtures 'valid project')).FullName
     $empty = [IO.Directory]::CreateDirectory((Join-Path $fixtures 'empty')).FullName
     $source = Join-Path $good 'main.blood'
-    [IO.File]::WriteAllText((Join-Path $good 'package.blood'), 'Package { name: "fixture", version: "1.0.0", toolchain: "0.0.29", entry: "fixture.main" }')
+    [IO.File]::WriteAllText((Join-Path $good 'package.blood'), 'Package { name: "fixture", version: "1.0.0", toolchain: "0.0.30", entry: "fixture.main" }')
     [IO.File]::WriteAllText($source, "namespace fixture`npub fn main() -> u8 { 0 }")
     Add-FixtureMetadata $good
     Assert-Scan 'complete project' 0 $good

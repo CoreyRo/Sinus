@@ -167,7 +167,7 @@ static const gchar *toolkit(void) {
     return "Blood";
 }
 static const gchar *version(void) {
-    return "0.0.29";
+    return "0.0.30";
 }
 
 Bridge *sinus_atspi_open(const char *title, Press press, void *ctx) {
