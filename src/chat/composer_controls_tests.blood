@@ -102,7 +102,11 @@ test "composer controls fit narrow chat and keep model choices compact and Send 
             assert folder.x + folder.w <= label.x && label.x + label.w <= mic.x
             assert folder.y + folder.h / 2.0 == label.y + label.h / 2.0
         }
-        assert models.w <= 231.0 && models.x + models.w <= mic.x
+        // The combined recipient and model label can occupy up to 290 points.
+        assert models.w <= 291.0 && models.x + models.w <= mic.x
+        if scene.rect_of(tools.child("level")) is .Some(level) {
+            assert models.x + models.w <= level.x && level.x + level.w <= mic.x
+        }
         assert mic.w >= 36.0 && mic.x + mic.w <= send.x
         assert send.w >= 44.0 && send.x + send.w <= width
         assert send.x + send.w >= bar.x + bar.w - 2.0
