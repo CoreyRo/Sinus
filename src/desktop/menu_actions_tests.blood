@@ -35,8 +35,84 @@ test "Edit routes language commands to the editor and dismisses the previous pan
     }
 }
 
+priv fn recipient_menu_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    match move event {
+        .MenuIndex(i) => { s.menu_index = i; focus_menu(s, mut cmds) }
+        .MenuAction(label) => {
+            s.menu = ""
+            let action = menu_action(mut s, label)
+            return launch_chat_event(mut s, move action, move cmds)
+        }
+        _ => ()
+    }
+    move cmds
+}
+
+test "View menu and composer avoid duplicate agent rows and size the dropdown to its commands" {
+    let s = layout_fixture()
+    s.history.rooms[0].log.clear()
+    s.history.rooms[0].enabled = ["Codex", "Claude"]
+    s.history.rooms[0].target = "Codex"
+    let center = ui.key("workspace").child("screen").child("root").child("chat").child("center")
+    let popup = ui.key("workspace").child("menu-position").child("dropdown")
+    for width in [640.0f32, 1440.0] {
+        s.menu = ""
+        let welcome = layout_scene(s, width)
+        assert welcome.rect_of(center.child("welcome").child("title")).is_some()
+        assert welcome.rect_of(center.child("welcome").child("agents")).is_none()
+        assert welcome.control(center.child("composer").child("tools").child("models")).is_some()
+        s.menu = "View"
+        let scene = layout_scene(s, width)
+        let .Some(box) = scene.rect_of(popup) else { assert false; return }
+        let .Some(last) = scene.rect_of(popup.child("Window")) else { assert false; return }
+        assert box.w <= 290.0 && box.x >= 0.0 && box.x + box.w <= width
+        assert box.y + box.h <= 800.0 && box.y + box.h - last.y - last.h <= 6.0
+    }
+}
+
+test "View menu switches agent history with the keyboard and requires explicit broadcast" {
+    let s = layout_fixture()
+    s.menu = "View"
+    s.history.rooms[0].enabled = ["Codex", "Claude"]
+    s.history.rooms[0].target = "Codex"
+    s.history.rooms[0].draft = "Keep this draft"
+    let menu = ui.key("workspace").child("menu-position").child("dropdown")
+    let scene = ui.Scene.open<Event>(768, 960.0, 750.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert scene.control(menu.child("View and send to Claude")).is_some()
+    assert scene.control(menu.child("Broadcast to all 2 agents")).is_some()
+    for (label, expected) in [("View and send to Claude", "Claude"), ("Broadcast to all 2 agents", "All agents")] {
+        s.menu = "View"
+        s.menu_index = 0
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let previous = s.history.rooms[0].target.clone()
+        let rows = menu_items(s)
+        for _ in 0..rows.len() {
+            if rows[s.menu_index] == label { break }
+            scene.input_with(mut s, .Key { key: .Down, mods: ui.Mods {} }, draw, recipient_menu_event)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        }
+        assert rows[s.menu_index] == label && s.history.rooms[0].target == previous
+        scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, recipient_menu_event)
+        assert s.menu.is_empty() && s.history.rooms[0].draft == "Keep this draft"
+        assert s.history.rooms[0].target == expected
+    }
+    s.history.rooms[0].enabled = ["Codex"]
+    assert menu_action(mut s, "View and send to Claude") is .LeaveHint
+    assert menu_action(mut s, "Broadcast to all 2 agents") is .LeaveHint
+    assert menu_action(mut s, "View and send to Codex") is .Target("Codex")
+    s.menu = "View"
+    s.history.rooms[0].enabled = ["Codex", "Codex", "Aorta"]
+    s.history.rooms[0].artery_tab = true
+    assert view_recipients(s).len() == 1
+    assert menu_action(mut s, "View and send to Aorta") is .LeaveHint
+}
+
 test "View menu reflects the active workspace and sidebar visibility" {
-    let s = State { history: History {}, path: "", menu: "View", skills_open: true }
+    let s = State { history: History { rooms: [] }, path: "", menu: "View", skills_open: true }
     assert menu_items(s) == ["Serum IDE", "Hide sidebar", "Extensions", "Command Center", "Reset layout",
         "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
     assert menu_action(mut s, "Command Center") is .Center(.Toggle)
