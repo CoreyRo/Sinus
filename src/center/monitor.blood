@@ -89,7 +89,7 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
             center_observe_card(mut data, "pending-${room.id}-$i", "in_flight", "${room.waiting[i]} · ${room.title}", "Awaiting agent result")
         }
     }
-    let anon = false
+    let room_sessions = Set.new<str>()
     for offset in 0..room.log.len()-inherited {
         let i = room.log.len()-1-offset
         let item = room.log[i]
@@ -107,13 +107,11 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
             .New => {}
         }
         if item.author == "Claude" {
-            // A resumed Claude session reports cumulative totals. For named
-            // sessions shared by rooms retain the largest observed snapshot.
+            // Newest per room wins even when a provider resets counters. Only
+            // snapshots from different rooms have no reliable relative order.
             let key = if item.session.is_empty() { "room-${room.id}" } else { "session-${item.session}" }
-            if item.session.is_empty() {
-                if anon { continue }
-                anon = true
-            }
+            if room_sessions.contains(key) { continue }
+            room_sessions.insert(key.clone())
             let checked = TokenUsage {}
             if !add_usage(mut checked, item.usage) { data.usage_valid = false; continue }
             if sessions.lookup(key) is .Some(previous) {
