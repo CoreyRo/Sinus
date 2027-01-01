@@ -1,0 +1,318 @@
+namespace pulse
+
+priv struct CenterObserved {
+    cards: Vec<CenterCard> = []
+    ready: u64 = 0, active: u64 = 0, attention: u64 = 0, done: u64 = 0
+    tokens: TokenUsage = TokenUsage {}, usage_valid: bool = true
+    cost_usd: f64 = 0.0, costs_reported: u64 = 0, cost_valid: bool = true
+    codex_quota: Option<QuotaWindow> = .None, claude_quota: Option<QuotaWindow> = .None
+}
+
+priv fn center_scope_matches(scope: str, workspace: str) -> bool {
+    if scope.is_empty() { return true }
+    if workspace.is_empty() { return false }
+    let left = project_path(std.path.normalize(scope))
+    let right = project_path(std.path.normalize(workspace))
+    if std.path.host_flavor() is .Windows { std.text.eq_ignore_ascii_case(left, right) } else { left == right }
+}
+
+priv fn center_observe_card(mut data: CenterObserved, id: str, lane: str, title: str, content: str) {
+    match lane {
+        "in_flight" => data.active += 1
+        "needs_attention" => data.attention += 1
+        "done" => data.done += 1
+        _ => data.ready += 1
+    }
+    if data.cards.len() < 256 {
+        data.cards.push(CenterCard { id: id.clone(), lane: lane.clone(), title: outline_preview(title, ""), content: outline_preview(content, "") })
+    }
+}
+
+priv fn center_task_lane(history: History, task: ChildTask) -> str {
+    if child_approved(task) { return "done" }
+    match task.status {
+        "Running" => "in_flight"
+        "Ready" => "backlog"
+        "Blocked" if child_ready(history, task) => "backlog"
+        _ => "needs_attention"
+    }
+}
+
+// A fork copies its parent's transcript and clears provider session IDs.
+// Ignore the shared prefix so copied work and usage are not counted twice.
+priv fn center_inherited_entries(history: History, room: Room) -> u64 {
+    if room.parent_id == 0 { return 0 }
+    let .Some(p) = activity_room(history, room.parent_id) else { return 0 }
+    let parent = history.rooms[p]
+    let n = std.num.min(room.log.len(), parent.log.len())
+    for i in 0..n {
+        let a = room.log[i]
+        let b = parent.log[i]
+        if a.author != b.author || a.text != b.text || a.target != b.target || a.demo != b.demo { return i }
+    }
+    n
+}
+
+priv fn center_observe_report(mut data: CenterObserved, report: TokenUsage) {
+    if !add_usage(mut data.tokens, report) { data.usage_valid = false }
+    if report.cost_usd.is_empty() { return }
+    let cost = std.json.decode<f64>(report.cost_usd) ?? -1.0
+    if cost < 0.0 || !center_number_valid(data.cost_usd + cost) { data.cost_valid = false; return }
+    data.cost_usd += cost
+    data.costs_reported += 1
+}
+
+priv fn center_quota(quota: AccountQuota, now: u64) -> Option<QuotaWindow> {
+    let greatest: Option<QuotaWindow> = .None
+    for window in quota.windows {
+        if window.used > 100 || window.resets > 0 && (now == 0 || now >= window.resets) { continue }
+        if greatest is .Some(old) && old.used >= window.used { continue }
+        greatest = .Some(window.clone())
+    }
+    greatest
+}
+
+priv fn center_observe_room(mut data: CenterObserved, history: History, room: Room, names: Vec<str>, is_task: bool, usage: bool, mut sessions: Map<str, TokenUsage>) {
+    let inherited = center_inherited_entries(history, room)
+    let demo = false
+    let user_turn = room.log.len()
+    for offset in 0..room.log.len() {
+        let i = room.log.len()-1-offset
+        if room.log[i].author == "You" { demo = room.log[i].demo; user_turn = i; break }
+    }
+    if !is_task && !demo {
+        for i in 0..room.waiting.len() {
+            center_observe_card(mut data, "pending-${room.id}-$i", "in_flight", "${room.waiting[i]} · ${room.title}", "Awaiting agent result")
+        }
+    }
+    let anon = false
+    for offset in 0..room.log.len()-inherited {
+        let i = room.log.len()-1-offset
+        let item = room.log[i]
+        if item.demo || item.author == "You" || !(names.contains(item.author) || room.enabled.contains(item.author)) { continue }
+        if !is_task {
+            let lane = if item.failed || room.needs_reply && i > user_turn { "needs_attention" } else { "done" }
+            let status = if item.cancelled_run > 0 { "Cancelled" } else if item.failed { "Failed" }
+                else if lane == "needs_attention" { "Awaiting your reply" } else { "Completed" }
+            center_observe_card(mut data, "reply-${room.id}-$i", lane, "${item.author} · ${room.title}", status)
+        }
+        if !usage || !item.usage.reported { continue }
+        if item.author == "Claude" {
+            // A resumed Claude session reports cumulative totals. For named
+            // sessions shared by rooms retain the largest observed snapshot.
+            let key = if item.session.is_empty() { "room-${room.id}" } else { "session-${item.session}" }
+            if item.session.is_empty() {
+                if anon { continue }
+                anon = true
+            }
+            let checked = TokenUsage {}
+            if !add_usage(mut checked, item.usage) { data.usage_valid = false; continue }
+            if sessions.lookup(key) is .Some(previous) {
+                if previous.input + previous.output >= checked.input + checked.output { continue }
+            }
+            let _ = sessions.insert(key, item.usage.clone())
+        } else { center_observe_report(mut data, item.usage) }
+    }
+}
+
+priv fn center_observe(s: State, scope: str, usage: bool) -> CenterObserved {
+    let data = CenterObserved {}
+    data.codex_quota = center_quota(s.codex_limits, s.now)
+    data.claude_quota = center_quota(s.claude_limits, s.now)
+    let names = agents()
+    names.push("Ollama")
+    names.push("Aorta")
+    for tool in s.custom { names.push(tool.name.clone()) }
+    let child_ids = Set.new<u64>()
+    for task in s.history.children {
+        child_ids.insert(task.room)
+        if !center_scope_matches(scope, task.workspace) { continue }
+        let lane = center_task_lane(s.history, task)
+        let title = if task.scope.trim().is_empty() { "Task #${task.room}" } else { task.scope.clone() }
+        let status = if task.status == "Completed" && lane == "needs_attention" { "Awaiting parent review" } else { task.status.clone() }
+        center_observe_card(mut data, "task-${task.room}", lane, title, "${task.owner} · $status")
+    }
+    let sessions = Map.new<str, TokenUsage>()
+    for room in s.history.rooms {
+        if center_scope_matches(scope, room.workspace) {
+            center_observe_room(mut data, s.history, room, names, child_ids.contains(room.id), usage, mut sessions)
+        }
+    }
+    for key in sessions.keys_view() {
+        if sessions.lookup(key) is .Some(report) {
+            center_observe_report(mut data, report)
+        }
+    }
+    move data
+}
+
+priv fn center_bound_source(source: str) -> bool {
+    match source {
+        "tasks" | "burndown" | "in-flight" | "needs-attention" | "completed" | "provider-usage" | "provider-cost" | "codex-quota" | "claude-quota" => true
+        _ => false
+    }
+}
+
+priv fn center_project_widget(mut w: CenterWidget, slot: u64, data: CenterObserved, now: u64) -> bool {
+    let value = w.value
+    let available = true
+    let content = ""
+    if w.source == "tasks" {
+        let lanes: Vec<str> = ["backlog", "in_flight", "needs_attention", "done"]
+        let cards: Vec<CenterCard> = []
+        let changed = w.lanes != lanes || w.cards.len() != data.cards.len()
+        for i in 0..data.cards.len() {
+            let card = data.cards[i].clone()
+            card.id = "bind-$slot-${card.id}"
+            if !changed {
+                let old = w.cards[i]
+                changed = old.id != card.id || old.title != card.title || old.content != card.content || old.lane != card.lane
+            }
+            cards.push(move card)
+        }
+        if changed { w.cards = move cards; w.lanes = move lanes }
+        return changed
+    }
+    match w.source {
+        "in-flight" => { value = data.active.to_f64(); content = "${data.active} in flight" }
+        "needs-attention" => { value = data.attention.to_f64(); content = "${data.attention} need attention" }
+        "completed" => { value = data.done.to_f64(); content = "${data.done} completed" }
+        "provider-usage" => {
+            let total = data.tokens.input + data.tokens.output
+            available = data.tokens.reported && data.usage_valid && center_number_valid(total.to_f64())
+            value = if available { total.to_f64() } else { 0.0 }
+            content = if available { "$total reported tokens · ${usage_line(data.tokens)}" }
+                else if data.tokens.reported || !data.usage_valid { "Reported token totals unavailable" } else { "No reported usage" }
+        }
+        "provider-cost" => {
+            available = data.cost_valid && data.costs_reported > 0
+            value = if available { data.cost_usd } else { 0.0 }
+            content = if available { "USD $value estimated across ${data.costs_reported} cost reports" }
+                else { "Reported cost unavailable" }
+        }
+        "codex-quota" | "claude-quota" => {
+            let quota = if w.source == "codex-quota" { data.codex_quota } else { data.claude_quota }
+            if quota is .Some(window) {
+                value = window.used.to_f64()
+                content = "Account quota · ${quota_status(window, now)}"
+            } else {
+                available = false
+                value = 0.0
+                content = "No current account limit reported"
+            }
+        }
+        "burndown" => {
+            let remaining = data.active + data.attention + data.ready
+            value = remaining.to_f64()
+            content = "$remaining remaining"
+            if now > 0 && now <= 9223372036 && (w.points.is_empty() || w.points[w.points.len()-1].value != value) {
+                if w.points.len() >= 512 { let _ = (try w.points.remove(0)).ok() }
+                w.points.push(CenterPoint { label: schedule_time(now), value })
+                w.content = move content
+                w.value = value
+                w.available = true
+                return true
+            }
+        }
+        _ => return false
+    }
+    if w.value == value && w.content == content && w.available == available { return false }
+    w.value = value
+    w.available = available
+    w.content = move content
+    true
+}
+
+priv fn center_monitor_sources(s: State) -> (bool, bool) {
+    let bound = false
+    let usage = false
+    for space in s.center.workspaces {
+        for w in space.widgets {
+            if center_bound_source(w.source) { bound = true }
+            if w.source == "provider-usage" || w.source == "provider-cost" { usage = true }
+        }
+    }
+    (bound, usage)
+}
+
+priv fn center_project_space(mut space: Center, data: CenterObserved, now: u64) -> bool {
+    let changed = false
+    for i in 0..space.widgets.len() {
+        if center_project_widget(mut space.widgets[i], i, data, now) { changed = true }
+    }
+    changed
+}
+
+priv fn center_monitor_update(mut s: State) -> bool {
+    let (bound, usage) = center_monitor_sources(s)
+    if !bound { return false }
+    let data = center_observe(s, s.center.project, usage)
+    let changed = false
+    for space in mut s.center.workspaces {
+        if center_project_space(mut space, data, s.now) { changed = true }
+    }
+    changed
+}
+
+// Called inside the store's native monitor transaction. Copy only observations
+// onto the stored layout. Grants, workspaces and user-authored content stay
+// under their own update paths.
+priv fn center_accept_observation(mut c: Center, request: CenterStoreRequest) -> str {
+    let .Some(observed) = request.replacement else { return "Missing observations." }
+    if observed.id != c.id || observed.widgets.len() != c.widgets.len() { return "The observed layout has changed." }
+    for i in 0..c.widgets.len() {
+        let w = observed.widgets[i]
+        if w.id != c.widgets[i].id || w.source != c.widgets[i].source { return "The observed binding has changed." }
+        if !center_bound_source(w.source) { continue }
+        if w.source == "tasks" {
+            c.widgets[i].cards = w.cards.clone()
+            c.widgets[i].lanes = w.lanes.clone()
+        } else {
+            c.widgets[i].value = w.value
+            c.widgets[i].available = w.available
+            c.widgets[i].content = w.content.clone()
+            if w.source == "burndown" { c.widgets[i].points = w.points.clone() }
+        }
+    }
+    ""
+}
+
+priv fn center_monitor_sync(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let (bound, usage) = center_monitor_sources(s)
+    if !bound { return false }
+    if s.center.base.is_empty() { return center_monitor_update(mut s) }
+    let data = center_observe(s, s.center.project, usage)
+    let changed = false
+    for i in 0..s.center.workspaces.len() {
+        let space = s.center.workspaces[i].clone()
+        for attempt in 0..2 {
+            if !center_project_space(mut space, data, s.now) {
+                if attempt > 0 { s.center.workspaces[i] = space.clone() }
+                break
+            }
+            if !space.proposals.is_empty() {
+                s.center.workspaces[i] = space.clone()
+                changed = true
+                break
+            }
+            let result = center_store_transaction(s.center.base, s.center.project, space.id, space.revision,
+                CenterStoreRequest { kind: "observe", actor: "monitor", replacement: .Some(space.clone()) })
+            if result.ok {
+                space.revision = result.revision
+                s.center.workspaces[i] = space.clone()
+                changed = true
+                break
+            }
+            if attempt == 0 && result.revision != space.revision {
+                let latest = center_store_get(s.center.base, s.center.project, space.id)
+                if latest.ok && (try std.json.decode<Center>(latest.data)) is .Ok(fresh) {
+                    space = move fresh
+                    continue
+                }
+            }
+            s.center.status = result.error.clone()
+            break
+        }
+    }
+    changed
+}

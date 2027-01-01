@@ -1,0 +1,98 @@
+namespace pulse
+
+priv fn monitor_fixture() -> State {
+    let child = ChildTask { room: 2, parent: 1, parent_turn: 0, owner: "Codex", scope: "Compile", criteria: "Tests pass",
+        workspace: "/project", tree: "", adapter: "codex", model: "", effort: "", status: "Running", run_id: 1 }
+    let widgets: Vec<CenterWidget> = [
+        CenterWidget { id: "board", kind: "kanban", source: "tasks" },
+        CenterWidget { id: "chart", kind: "burndown", source: "burndown" },
+        CenterWidget { id: "tokens", kind: "meter", source: "provider-usage" }
+    ]
+    let state = State { path: "", now: 1700000000, history: History { rooms: [Room { id: 1, workspace: "/project" },
+        Room { id: 2, workspace: "/project", waiting: ["Codex"] }], children: [move child] } }
+    state.center.workspaces = [Center { id: "ops", widgets: move widgets }]
+    state.center.project = "/project"
+    state
+}
+
+test "center monitor binds real task lifecycle while dock closed" {
+    let s = monitor_fixture()
+    assert !s.center.open && center_monitor_update(mut s)
+    let first = s.center.workspaces[0].widgets[0].cards
+    assert first.len() == 1 && first[0].lane == "in_flight"
+    assert s.center.workspaces[0].widgets[1].value == 1.0
+    assert !s.center.workspaces[0].widgets[2].available
+    assert !center_monitor_update(mut s)
+    s.history.children[0].status = "Completed"
+    assert center_monitor_update(mut s)
+    assert s.center.workspaces[0].widgets[0].cards[0].lane == "needs_attention"
+    assert s.center.workspaces[0].widgets[1].points.len() == 1
+    s.history.children[0].reviewed_run = 1
+    s.history.children[0].review_check = "Passed"
+    s.now += 5
+    assert center_monitor_update(mut s)
+    assert s.center.workspaces[0].widgets[0].cards[0].lane == "done"
+    assert s.center.workspaces[0].widgets[1].points.len() == 2 && s.center.workspaces[0].widgets[1].value == 0.0
+}
+
+test "center monitor scopes agent runs and totals only live provider reports" {
+    let s = monitor_fixture()
+    let usage = Entry { author: "Codex", target: "", demo: false, text: "ok", usage: TokenUsage { reported: true, input: 10, output: 5 } }
+    let claude = Entry { author: "Claude", target: "", demo: false, text: "ok", session: "abc", usage: TokenUsage { reported: true, input: 20, output: 2 } }
+    s.history.rooms[0].log = [usage.clone(), claude.clone(), claude.clone()]
+    let fake = usage.clone()
+    fake.demo = true
+    s.history.rooms[0].log.push(move fake)
+    s.history.rooms.push(Room { id: 3, workspace: "/other", log: [usage.clone()] })
+    s.history.rooms.push(Room { id: 4, workspace: "/project", parent_id: 1, log: [usage.clone()] })
+    assert center_monitor_update(mut s)
+    assert s.center.workspaces[0].widgets[2].value == 37.0
+    assert s.center.workspaces[0].widgets[0].cards.len() == 4
+    s.history.rooms[0].log = []
+    s.history.rooms[3].log = []
+    let zero = usage.clone()
+    zero.usage = TokenUsage { reported: true }
+    s.history.rooms[0].log.push(move zero)
+    assert center_monitor_update(mut s)
+    assert s.center.workspaces[0].widgets[2].available && s.center.workspaces[0].widgets[2].value == 0.0
+}
+
+test "center monitor reports actual costs and excludes expired account quota" {
+    let s = monitor_fixture()
+    let cost = CenterWidget { id: "cost", kind: "card", source: "provider-cost" }
+    let quota = CenterWidget { id: "quota", kind: "meter", source: "claude-quota" }
+    s.center.workspaces[0].widgets = [cost, quota]
+    assert center_monitor_update(mut s)
+    assert !s.center.workspaces[0].widgets[0].available && !s.center.workspaces[0].widgets[1].available
+    let report = Entry { author: "Claude", target: "", demo: false, text: "ok", session: "abc", usage: TokenUsage { reported: true, output: 3, cost_usd: "0.75" } }
+    s.history.rooms[0].log = [report.clone(), report.clone()]
+    s.claude_limits.windows = [QuotaWindow { label: "5h", used: 85, resets: s.now + 5 }, QuotaWindow { label: "7d", used: 90, resets: s.now }]
+    assert center_monitor_update(mut s)
+    assert s.center.workspaces[0].widgets[0].value == 0.75 && s.center.workspaces[0].widgets[0].available
+    assert s.center.workspaces[0].widgets[1].value == 85.0 && s.center.workspaces[0].widgets[1].content.contains("5h")
+    s.now += 6
+    assert center_monitor_update(mut s) && !s.center.workspaces[0].widgets[1].available
+}
+
+test "center monitor stores transitions and keeps competing layout edits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-monitor")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = monitor_fixture()
+        s.center.base = temp.join("centers")?
+        s.center.project = ""
+        let create = center_store_create(s.center.base, "", s.center.workspaces[0], "user")
+        assert create.ok
+        s.center.workspaces[0].revision = create.revision
+        let edited = s.center.workspaces[0].clone()
+        edited.title = "Renamed elsewhere"
+        assert center_store_save(s.center.base, "", edited, create.revision, "user").ok
+        assert center_monitor_sync(mut s)
+        assert s.center.workspaces[0].title == "Renamed elsewhere" && s.center.workspaces[0].revision == 3
+        assert !center_monitor_sync(mut s)
+        let stored = std.json.decode<Center>(center_store_get(s.center.base, "", "ops").data)?
+        assert stored.widgets[0].cards.len() == 1 && stored.widgets[1].points.len() == 1
+        let audit = std.json.decode<Vec<CenterAudit>>(center_store_history(s.center.base, "", "ops").data)?
+        assert audit[audit.len()-1].actor == "monitor" && audit[audit.len()-1].operation == "observe"
+    }
+}
