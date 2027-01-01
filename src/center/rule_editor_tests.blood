@@ -1,0 +1,27 @@
+namespace pulse
+
+test "Command Center user alert rule editor persists only valid edits at the original revision" {
+    let s = layout_fixture()
+    s.center.workspaces = [Center { id: "desk", title: "Desk", widgets: [CenterWidget { id: "load", kind: "meter", value: 7.0 }] }]
+    s.center.page = "rules"
+    center_rule_update(mut s, .Begin("desk", 0, ""))
+    center_rule_update(mut s, .Id("high"))
+    center_rule_update(mut s, .Condition("unknown > 1"))
+    center_rule_update(mut s, .Message("High load"))
+    center_rule_update(mut s, .Save)
+    assert s.center.workspaces[0].rules.is_empty() && !s.center.rule_editor.error.is_empty()
+    center_rule_update(mut s, .Condition("load > 5"))
+    center_rule_update(mut s, .Save)
+    assert s.center.workspaces[0].revision == 1 && center_rule_alerts(s.center.workspaces[0])[0].message == "High load"
+    center_rule_update(mut s, .Begin("desk", 1, "high"))
+    center_rule_update(mut s, .Toggle)
+    center_rule_update(mut s, .Save)
+    assert s.center.workspaces[0].revision == 2 && center_rule_alerts(s.center.workspaces[0]).is_empty()
+    center_rule_update(mut s, .Begin("desk", 2, "high"))
+    s.center.workspaces[0].revision += 1
+    center_rule_update(mut s, .Delete)
+    assert s.center.workspaces[0].rules.len() == 1 && !s.center.rule_editor.open
+    center_rule_update(mut s, .Begin("desk", 3, "high"))
+    center_rule_update(mut s, .Delete)
+    assert s.center.workspaces[0].rules.is_empty() && s.center.workspaces[0].revision == 4
+}
