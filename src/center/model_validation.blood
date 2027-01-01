@@ -1,0 +1,80 @@
+namespace pulse
+
+priv fn center_id_valid(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 || id == "." || id == ".." { return false }
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if !(b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '_' || b == '-' || b == '.') {
+            return false
+        }
+    }
+    true
+}
+
+priv fn center_number_valid(value: f64) -> bool {
+    std.f64.is_finite(value) && value >= -1000000000000.0 && value <= 1000000000000.0
+}
+
+priv fn center_card_index(w: CenterWidget, id: str) -> Option<u64> {
+    for i in 0..w.cards.len() {
+        if w.cards[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn center_known_kind(kind: str) -> bool {
+    for item in center_manifest() {
+        if item.kind == kind { return true }
+    }
+    false
+}
+
+priv fn center_parent_valid(c: Center, w: CenterWidget) -> bool {
+    let parent = w.parent.clone()
+    for _ in 0..c.widgets.len() {
+        if parent.is_empty() { return true }
+        let .Some(i) = center_widget_index(c, parent) else { return false }
+        let container = c.widgets[i]
+        if container.id != parent || container.id == w.id || (container.kind != "panel" && container.kind != "accordion") { return false }
+        parent = container.parent.clone()
+    }
+    parent.is_empty()
+}
+
+priv fn center_widget_valid(c: Center, w: CenterWidget, slot: u64, mut tasks: Map<str, bool>) -> bool {
+    if !center_id_valid(w.id) || center_widget_index(c, w.id) != .Some(slot) { return false }
+    if !w.alias.is_empty() && (!center_id_valid(w.alias) || center_widget_index(c, w.alias) != .Some(slot)) { return false }
+    if !center_known_kind(w.kind) || w.title.len() > 256 || w.content.len() > 16384 || w.source.len() > 128 || w.formula.len() > 1024 { return false }
+    if w.x >= 12 || w.y >= 1000 || w.w == 0 || w.w > 12 - w.x || w.h == 0 || w.h > 100 || !center_parent_valid(c, w) { return false }
+    if !center_number_valid(w.value) || !center_number_valid(w.maximum) || w.maximum <= 0.0 { return false }
+    if w.cards.len() > 256 || w.points.len() > 512 || w.lanes.len() > 32 { return false }
+    for i in 0..w.lanes.len() {
+        if !center_id_valid(w.lanes[i]) { return false }
+        for j in 0..i { if w.lanes[i] == w.lanes[j] { return false } }
+    }
+    for card in w.cards {
+        if !center_id_valid(card.id) || card.title.is_empty() || card.title.len() > 256 || card.content.len() > 4096 { return false }
+        if !w.lanes.is_empty() && !w.lanes.contains(card.lane) { return false }
+        if !card.lane.is_empty() && !center_id_valid(card.lane) { return false }
+        if tasks.lookup(card.id) is .Some(_) { return false }
+        let _ = tasks.insert(card.id.clone(), true)
+    }
+    for point in w.points {
+        if point.label.len() > 256 || !center_number_valid(point.value) { return false }
+    }
+    true
+}
+
+pub fn center_valid(c: Center) -> bool {
+    if !center_id_valid(c.id) || c.title.len() > 256 || c.widgets.len() > 64 || c.rules.len() > 32 { return false }
+    let tasks = Map.new<str, bool>()
+    for i in 0..c.widgets.len() {
+        if !center_widget_valid(c, c.widgets[i], i, mut tasks) { return false }
+    }
+    for i in 0..c.rules.len() {
+        let rule = c.rules[i]
+        if !center_id_valid(rule.id) || rule.message.is_empty() || rule.message.len() > 256 || rule.formula.is_empty() || rule.formula.len() > 1024 { return false }
+        for j in 0..i { if rule.id == c.rules[j].id { return false } }
+    }
+    center_proposals_valid(c) && center_formula_issue(c).is_empty()
+}

@@ -1,0 +1,99 @@
+namespace pulse
+
+priv fn center_allows(kind: str, op: str) -> bool {
+    for entry in center_manifest() {
+        if entry.kind == kind { return entry.operations.contains(op) }
+    }
+    false
+}
+
+priv fn center_change_card(mut w: CenterWidget, change: CenterMutation) -> str {
+    if !center_id_valid(change.id) { return "Invalid card ID." }
+    let found = center_card_index(w, change.id)
+    if change.op == "remove_card" {
+        let .Some(i) = found else { return "Card not found." }
+        let _ = (try w.cards.remove(i)).ok()
+        return ""
+    }
+    let lane = change.lane.clone()
+    if change.op == "move_card" {
+        let .Some(i) = found else { return "Card not found." }
+        if lane.is_empty() || !w.lanes.contains(lane) { return "Unknown destination lane." }
+        w.cards[i].lane = move lane
+        return ""
+    }
+    if found is .Some(i) {
+        if !lane.is_empty() { w.cards[i].lane = move lane }
+        if !change.title.is_empty() { w.cards[i].title = change.title.clone() }
+        w.cards[i].content = change.content.clone()
+    } else {
+        if change.title.is_empty() || w.cards.len() >= 256 { return "A new card requires a title and an available slot." }
+        if lane.is_empty() && !w.lanes.is_empty() { lane = w.lanes[0].clone() }
+        w.cards.push(CenterCard { id: change.id.clone(), lane: move lane, title: change.title.clone(), content: change.content.clone() })
+    }
+    ""
+}
+
+priv fn center_change_widget(mut w: CenterWidget, change: CenterMutation) -> str {
+    if !center_allows(w.kind, change.op) { return "Unsupported operation for this widget." }
+    if !w.formula.is_empty() || (!w.source.is_empty() && w.kind != "control") || w.source == "tasks" {
+        return "Bound values are read-only."
+    }
+    if !center_number_valid(change.value) || change.content.len() > 16384 || change.label.len() > 256 || change.title.len() > 256 {
+        return "Value exceeds widget limits."
+    }
+    match change.op {
+        "upsert_card" | "move_card" | "remove_card" => { return center_change_card(mut w, change) }
+        "set_value" => { w.value = change.value; w.available = true }
+        "append_point" => {
+            if w.points.len() >= 512 { let _ = (try w.points.remove(0)).ok() }
+            w.points.push(CenterPoint { label: change.label.clone(), value: change.value })
+            w.available = true
+        }
+        "set_content" => {
+            if w.kind == "control" {
+                if w.source == "toggle" && change.content != "true" && change.content != "false" { return "Expected a boolean." }
+                if w.source == "select" && !w.lanes.contains(change.content) { return "Unknown choice." }
+                if w.source == "number" {
+                    let .Ok(value) = try std.json.decode<f64>(change.content) else { return "Expected a number." }
+                    if !center_number_valid(value) { return "Number is outside the supported range." }
+                }
+            }
+            w.content = change.content.clone()
+            w.available = true
+        }
+        "clear" => {
+            w.points.clear()
+            w.cards.clear()
+            w.content = ""
+            w.available = false
+            w.value = 0.0
+        }
+        _ => { return "Unknown operation." }
+    }
+    ""
+}
+
+// A batch addresses one snapshot. Never publish the working copy until all edits validate.
+pub fn center_apply(mut c: Center, expected_revision: u64, changes: Vec<CenterMutation>) -> str {
+    if c.revision != expected_revision { return "Revision conflict. Inspect the dashboard again." }
+    if c.revision == std.u64.MAX { return "Revision exhausted." }
+    if changes.is_empty() || changes.len() > 64 { return "Expected between 1 and 64 changes." }
+    if !center_valid(c) { return "Invalid dashboard." }
+    let next = c.clone()
+    for change in changes {
+        if change.expected_revision != 0 && change.expected_revision != expected_revision { return "Conflicting batch revision." }
+        let .Some(index) = center_widget_index(next, change.widget_id) else { return "Widget not found." }
+        let error = center_change_widget(mut next.widgets[index], change)
+        if !error.is_empty() { return error.clone() }
+    }
+    if !center_valid(next) { return "Invalid dashboard data. Check card IDs, lanes and limits." }
+    next.proposals.clear()
+    next.revision += 1
+    c = move next
+    ""
+}
+
+pub fn center_mutate(mut c: Center, change: CenterMutation) -> str {
+    center_apply(mut c, change.expected_revision, [change.clone()])
+}

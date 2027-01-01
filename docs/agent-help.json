@@ -24,6 +24,53 @@
       "errors": ["If Windows reports a missing VCRUNTIME140.dll, install or repair the x64 runtime and retry."]
     },
     {
+      "id": "custom-harness",
+      "title": "Register and test a custom agent CLI in Sinus",
+      "tags": ["harness", "harnesses.json", "manual adapter", "local executable", "prompt", "CLI"],
+      "steps": [
+        "Open Help → Custom harnesses. Test a trusted executable with one short question in a terminal. Confirm it prints plain text and exits without prompting for input.",
+        "Use %LOCALAPPDATA%\\Pulse\\harnesses.json on Windows. On Linux use $XDG_DATA_HOME/pulse/harnesses.json if XDG_DATA_HOME is absolute, otherwise ~/.local/share/pulse/harnesses.json.",
+        "Back up existing entries and keep one UTF-8 JSON array. For example, [{\"name\":\"Reviewer\",\"executable\":\"/opt/reviewer\",\"args\":[\"ask\",\"{prompt}\"]}]. Replace the example executable and arguments with the installed CLI’s contract. Use an absolute path to an .exe on Windows, such as C:/Tools/reviewer.exe. Use one {prompt} placeholder across the entire argument list.",
+        "Restart Sinus. In Manage agents, enable the registered name. Select that agent alone, open a trusted project and send a short text question. Each send starts a fresh process with recent context in the project folder."
+      ],
+      "verify": [
+        "Check the response for a live reply from the expected agent. The CLI uses its own account and permissions. Keep credentials out of prompts and arguments.",
+        "See docs/harnesses.md for supported launch templates. Run sinus --agent-help harness on Linux or Sinus.exe --agent-help harness on Windows to find these instructions."
+      ],
+      "errors": [
+        "Skipped entry: check the array syntax, a distinct non-reserved name of up to 32 ASCII letters, digits, spaces, underscores or hyphens, the executable path and the placeholder count. Keep the file at or below 1 MiB.",
+        "CLI missing or Demo: check the executable as the desktop user, restart Sinus and choose a real project. For a rejected send, remove images and model or effort overrides. Shorten large context. Manual adapters cannot resume a native CLI session or handle interactive approvals."
+      ]
+    },
+    {
+      "id": "harness-studio",
+      "title": "Review a portable .harness.json workflow in the Harness Studio design preview",
+      "tags": ["harness", "custom harness", "portable", "JSON Schema", "0.1", "permissions", "approval", "validation", "graph"],
+      "steps": [
+        "Open docs/harness-studio/guide.md in a Sinus source checkout. This is a design preview. Sinus has no shipped graph editor, importer or workflow runtime. Keep portable files separate from the executable registrations in harnesses.json.",
+        "Copy docs/harness-studio/examples/starter.harness.json beside the example. Edit the prompt template. Follow the input, prompt, model and output nodes through edges. Match their named ports to docs/harness-studio/ports.json.",
+        "Inspect examples/advanced.harness.json in the same directory. Review the approval before the workspace.propose_edit tool. Inspect modelRequirements, credentialRefs, permissions and limits. Share aliases only. A compatible runtime would need to bind local credentials, collect approval and enforce limits.",
+        "With Node.js 18+ and Ajv 8 installed as described in the guide, run node docs/harness-studio/tests/validate.cjs path/to/my.harness.json from the repository root."
+      ],
+      "verify": [
+        "Check the document against docs/harness-studio/harness.schema.json and the graph checks. A successful validation leaves the workflow unexecuted."
+      ],
+      "errors": [
+        "Unexpected format: use format sinus.harness and version 0.1, both strings. Check duplicate IDs, missing endpoints and incompatible port types. A profile expecting an array needs the custom-harness instructions instead."
+      ]
+    },
+    {
+      "id": "claude-code-login",
+      "title": "Choose Claude Code login or metered Anthropic API access",
+      "tags": ["Claude Code", "Anthropic API", "local CLI", "harness", "subscription", "billing", "credentials"],
+      "steps": [
+        "Use the built-in Claude agent for the installed Claude Code CLI. Sign in through that CLI and check its active account and billing source before a live request.",
+        "For direct Anthropic API access, configure a separately billed API account through a supported provider. Keep tokens and keys in the provider’s sign-in or local secret store. Never export CLI session credentials to a custom harness."
+      ],
+      "verify": ["Confirm the account, usage limits and extra usage settings before sending a prompt."],
+      "errors": ["If the billing source is unclear, pause and verify the CLI login. A subscription may still allow paid extra usage."]
+    },
+    {
       "id": "conversation",
       "title": "Start a demo or live chat",
       "tags": [
@@ -635,6 +682,19 @@
       ],
       "verify": ["Checks run only on request. Sinus does not install updates automatically."],
       "errors": ["If the check fails, check your connection and retry."]
+    },
+    {
+      "id": "command-center",
+      "title": "Maintain a Command Center dashboard from the CLI or MCP",
+      "tags": ["agent", "dashboard", "widget", "kanban", "burndown", "metric", "MCP", "standing instructions"],
+      "steps": [
+        "Run Sinus.exe --command-center help for operation discovery or Sinus.exe dashboard list to find dashboards. On Linux use sinus with the same arguments.",
+        "Inspect the target dashboard and describe the widget before updating it. Use the stable IDs or supported aliases and check the current revision.",
+        "For an MCP client, launch the installed executable with --command-center-mcp over stdio. Use tools/list for argument schemas and resources/read with sinus://command-center/guide.",
+        "Use Context → Thread instructions to describe which assignments, lanes and measurements to maintain. Find worked examples in docs/command-center.md."
+      ],
+      "verify": ["Read the target after a successful update. Check the revised value, card lane or sample before reporting completion."],
+      "errors": ["If a revision changed, inspect the current state and rebuild only the changes still needed. After a timeout read the target before appending another sample."]
     },
     {
       "id": "diagnostics",

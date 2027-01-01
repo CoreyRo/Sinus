@@ -1,0 +1,139 @@
+namespace pulse
+
+priv fn center_task_valid(s: State, draft: CenterTaskRequest) -> bool {
+    if s.current >= s.history.rooms.len() { return false }
+    let parent = s.history.rooms[s.current]
+    if parent.archived || parent.id != draft.parent || parent.workspace.trim().is_empty() { return false }
+    if !s.center.project.is_empty() && !semantic_same_file(parent.workspace, s.center.project) { return false }
+    if draft.action == "assign" { return parent.log.len() == draft.turn && s.history.next == draft.next }
+    let .Some(i) = child_index(s.history, draft.task) else { return false }
+    let child = s.history.children[i]
+    if child.parent != parent.id || child.run_id != draft.run || child.status != draft.state || child.owner != draft.owner { return false }
+    if draft.action == "stop" { return child.status == "Running" && child.run_id > 0 }
+    draft.action == "approve" && child.status == "Completed" && child_reviewable(s, child)
+}
+
+priv fn center_task_update(mut s: State, t: CenterNativeTarget, move event: CenterNativeAction) -> Option<Event> {
+    if s.current >= s.history.rooms.len() { return .None }
+    let parent = s.history.rooms[s.current]
+    match move event {
+        .Request(_, action, id, run) => {
+            let draft = CenterTaskRequest { action: action.clone(), parent: parent.id, turn: parent.log.len(), next: s.history.next, task: id, run }
+            if action == "assign" {
+                if id != parent.id || run != 0 { return .None }
+                for agent in parent.enabled { if s.available.contains(agent) { draft.owner = agent.clone(); break } }
+            } else {
+                let .Some(i) = child_index(s.history, id) else { return .None }
+                let child = s.history.children[i]
+                draft.state = child.status.clone()
+                draft.owner = child.owner.clone()
+            }
+            if !center_task_valid(s, draft) { return .None }
+            s.center.native.ticket += 1
+            s.center.native.target = t.clone()
+            s.center.native.request = move draft
+            s.center.status = ""
+        }
+        .Input(_, ticket, name, value) => {
+            if s.center.native.target != t || s.center.native.ticket != ticket || value.len() > 4000 { return .None }
+            match name {
+                "owner" => if parent.enabled.contains(value) && s.available.contains(value) { s.center.native.request.owner = move value }
+                "scope" => s.center.native.request.scope = move value
+                "criteria" => s.center.native.request.criteria = move value
+                "evidence" => s.center.native.request.evidence = move value
+                "check" => if value == "Passed" || value == "Not applicable" { s.center.native.request.check = move value }
+                _ => ()
+            }
+        }
+        .Confirm(_, ticket) => {
+            if s.center.native.target != t || s.center.native.ticket != ticket { return .None }
+            let request = s.center.native.request.clone()
+            if !center_task_valid(s, request) {
+                s.center.native.request = CenterTaskRequest {}
+                s.center.status = "The task or thread changed. Review its current state."
+                return .None
+            }
+            let action = match request.action {
+                "assign" => {
+                    if request.scope.trim().is_empty() || request.criteria.trim().is_empty() || !parent.enabled.contains(request.owner) || !s.available.contains(request.owner) {
+                        s.center.status = "Choose an enabled agent and enter the scope and success criteria."
+                        return .None
+                    }
+                    s.child_editor = ChildEditor { parent: parent.id, turn: request.turn, scope: request.scope.clone(), criteria: request.criteria.clone(), owner: request.owner.clone() }
+                    Event.Child(.Assign(parent.id, request.turn, request.next))
+                }
+                "stop" => {
+                    s.child_editor.cancel_room = request.task
+                    s.child_editor.cancel_run = request.run
+                    Event.StopChild(request.task, request.run)
+                }
+                "approve" => {
+                    if request.evidence.trim().is_empty() || (request.check != "Passed" && request.check != "Not applicable") {
+                        s.center.status = "Record a check result and review evidence before approving."
+                        return .None
+                    }
+                    if !child_review_edit(mut s, request.task, request.run) { return .None }
+                    s.child_editor.review_note = request.evidence.clone()
+                    s.child_editor.review_check = request.check.clone()
+                    Event.Child(.Decide(request.task, request.run, true))
+                }
+                _ => return .None
+            }
+            s.center.native.request = CenterTaskRequest {}
+            s.center.native.target = CenterNativeTarget {}
+            s.center.status = ""
+            return .Some(move action)
+        }
+        .Cancel(_, ticket) => if s.center.native.target == t && s.center.native.ticket == ticket {
+            s.center.native.request = CenterTaskRequest {}
+            s.center.native.target = CenterNativeTarget {}
+        }
+        _ => ()
+    }
+    .None
+}
+
+priv fn center_task_view(pa: Palette, s: State, t: CenterNativeTarget, mut v: ui.View<Event>) {
+    if s.current >= s.history.rooms.len() { return }
+    let parent = s.history.rooms[s.current]
+    let draft = s.center.native.request
+    let ticket = s.center.native.ticket
+    if s.center.native.target == t && !draft.action.is_empty() {
+        let label = match draft.action { "approve" => "Approve report", "assign" => "Assign task", _ => "Stop run" }
+        caption(pa, mut v, "review", if draft.action == "assign" { "Assign to an agent in ${parent.title}" } else { "$label · ${draft.owner} · task #${draft.task}, run #${draft.run}" }, 14.0, pa.title)
+        if draft.action == "assign" {
+            for agent in parent.enabled {
+                if s.available.contains(agent) { preference_choice(pa, mut v, agent, agent == draft.owner, .CenterNative(.Input(t.clone(), ticket, "owner", agent.clone()))) }
+            }
+            center_native_field(pa, mut v, "scope", "Scope", draft.scope, { move val => .CenterNative(.Input(t.clone(), ticket, "scope", move val)) })
+            center_native_field(pa, mut v, "criteria", "Success criteria", draft.criteria, { move val => .CenterNative(.Input(t.clone(), ticket, "criteria", move val)) })
+        } else if draft.action == "approve" {
+            let .Some(index) = child_index(s.history, draft.task) else { return }
+            let task = s.history.children[index]
+            caption(pa, mut v, "criteria", task.criteria, 13.0, pa.text)
+            if task.report_entry > 0 && task.report_entry <= parent.log.len() { caption(pa, mut v, "report", parent.log[task.report_entry-1].text, 13.0, pa.text) }
+            for check in ["Passed", "Not applicable"] {
+                preference_choice(pa, mut v, check, draft.check == check, .CenterNative(.Input(t.clone(), ticket, "check", check.clone())))
+            }
+            center_native_field(pa, mut v, "evidence", "Review evidence", draft.evidence, { move val => .CenterNative(.Input(t.clone(), ticket, "evidence", move val)) })
+        }
+        v.row("decision", ui.Box.row(4.0)) { mut v =>
+            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .CenterNative(.Cancel(t.clone(), ticket)))
+            button(pa, mut v, "confirm", label, pa.selected, pa.accent, .CenterNative(.Confirm(t.clone(), ticket)))
+        }
+        return
+    }
+    if parent.archived || parent.workspace.is_empty() { return }
+    for task in s.history.children {
+        if task.parent != parent.id { continue }
+        v.col("child-${task.room}", ui.Box.col(3.0)) { mut v =>
+            caption(pa, mut v, "task", "#${task.room} · ${task.owner} · ${task.status}", 13.0, pa.title)
+            if task.status == "Running" {
+                button(pa, mut v, "stop", "Review stop…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "stop", task.room, task.run_id)))
+            } else if task.status == "Completed" && child_reviewable(s, task) {
+                button(pa, mut v, "approve", "Review report…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "approve", task.room, task.run_id)))
+            }
+        }
+    }
+    button(pa, mut v, "assign", "New assignment…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "assign", parent.id, 0)))
+}

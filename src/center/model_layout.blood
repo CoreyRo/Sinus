@@ -1,0 +1,60 @@
+namespace pulse
+
+priv fn center_add(mut c: Center, kind: str) {
+    if c.locked || c.revision == std.u64.MAX || c.widgets.len() >= 64 || !center_known_kind(kind) { return }
+    let y: u64 = 0
+    for widget in c.widgets {
+        if widget.parent.is_empty() { y = std.num.max(y, widget.y + widget.h) }
+    }
+    if y >= 1000 { return }
+    let id = kind.clone()
+    let n: u64 = 1
+    while center_widget_index(c, id) is .Some(_) {
+        n += 1
+        id = "${kind}_$n"
+    }
+    let widget = CenterWidget { id: move id, kind: kind.clone(), title: kind.clone(), y }
+    if kind == "kanban" { widget.lanes = ["backlog", "in_flight", "needs_attention", "done"] }
+    c.widgets.push(move widget)
+    c.proposals.clear()
+    c.revision += 1
+}
+
+priv fn center_remove(mut c: Center, id: str) {
+    if c.locked || c.revision == std.u64.MAX { return }
+    let .Some(i) = center_widget_index(c, id) else { return }
+    let key = c.widgets[i].id.clone()
+    let next = c.clone()
+    let _ = try next.widgets.remove(i)
+    for j in 0..next.widgets.len() {
+        if next.widgets[j].parent == key { next.widgets[j].parent = "" }
+    }
+    let grants: Vec<CenterGrant> = []
+    for grant in next.grants {
+        if grant.widget_id != key { grants.push(grant.clone()) }
+    }
+    next.grants = move grants
+    next.proposals.clear()
+    if !center_valid(next) { return }
+    next.revision += 1
+    c = move next
+}
+
+priv fn center_edit(mut c: Center, id: str, title: str) {
+    if c.locked || c.revision == std.u64.MAX || title.trim().is_empty() || title.len() > 256 { return }
+    let .Some(i) = center_widget_index(c, id) else { return }
+    c.widgets[i].title = title.clone()
+    c.proposals.clear()
+    c.revision += 1
+}
+
+priv fn center_place(mut c: Center, id: str, x: u64, y: u64, w: u64, h: u64) {
+    if c.locked || c.revision == std.u64.MAX || x >= 12 || y >= 1000 || w == 0 || w > 12 - x || h == 0 || h > 100 { return }
+    let .Some(i) = center_widget_index(c, id) else { return }
+    c.widgets[i].x = x
+    c.widgets[i].y = y
+    c.widgets[i].w = w
+    c.widgets[i].h = h
+    c.proposals.clear()
+    c.revision += 1
+}

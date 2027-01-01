@@ -1,0 +1,112 @@
+namespace pulse
+
+priv fn center_fill(value: f64, maximum: f64) -> f32 {
+    if !std.f64.is_finite(value) || !std.f64.is_finite(maximum) || maximum <= 0.0 { return 0.0 }
+    (std.num.clamp(value, 0.0, maximum) / maximum).to_f32()
+}
+
+// Normalize before subtracting so opposite-signed finite extremes cannot overflow.
+priv fn center_plot_y(value: f64, low: f64, high: f64) -> f32 {
+    if low == high { return 32.0 }
+    let scale = std.num.max(std.f64.abs(low), std.f64.abs(high))
+    let fraction = (value / scale - low / scale) / (high / scale - low / scale)
+    60.0 - fraction.to_f32() * 56.0
+}
+
+priv fn center_plot_line(mut ctx: ui.canvas.Ctx, x: f32, y: f32, end_x: f32, end_y: f32, width: f32, color: u32) {
+    ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(end_x, end_y), ui.canvas.StrokeStyle { width, ink: ink(color) })
+}
+
+priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Palette, width: f32) {
+    let low: f64 = 0.0
+    let high: f64 = 0.0
+    for point in widget.points {
+        if std.f64.is_finite(point.value) {
+            low = std.num.min(low, point.value)
+            high = std.num.max(high, point.value)
+        }
+    }
+    let zero = center_plot_y(0.0, low, high)
+    center_plot_line(mut ctx, 3.0, zero, width - 3.0, zero, 1.0, pa.line)
+    let step = (width - 12.0) / std.num.max(1, widget.points.len()).to_f32()
+    if widget.kind == "burndown" && widget.points.len() >= 2 && std.f64.is_finite(widget.points[0].value) {
+        let first_y = center_plot_y(widget.points[0].value, low, high)
+        let first_x = 6.0 + step * 0.5
+        let span = (widget.points.len() - 1).to_f32() * step
+        // A dashed comparison shows even depletion across recorded samples.
+        for i in 0..8 {
+            let a = i.to_f32() / 8.0
+            let b = (i.to_f32() + 0.5) / 8.0
+            center_plot_line(mut ctx, first_x + span * a, first_y + (zero - first_y) * a,
+                first_x + span * b, first_y + (zero - first_y) * b, 1.0, pa.muted)
+        }
+    }
+    let prev_y: f32 = 0.0
+    let connected = false
+    for i in 0..widget.points.len() {
+        let value = widget.points[i].value
+        if !std.f64.is_finite(value) { connected = false; continue }
+        let x = 6.0 + (i.to_f32() + 0.5) * step
+        let y = center_plot_y(value, low, high)
+        if widget.kind == "bar" {
+            center_plot_line(mut ctx, x, zero, x, y, std.num.clamp(step * 0.6, 1.0, 14.0), pa.blue)
+        } else if connected {
+            center_plot_line(mut ctx, x - step, prev_y, x, y, 2.0, pa.accent)
+        }
+        center_plot_line(mut ctx, x - 1.5, y, x + 1.5, y, 3.0, if widget.kind == "bar" { pa.blue } else { pa.accent })
+        prev_y = y
+        connected = true
+    }
+}
+
+priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mut v: ui.View<Event>) {
+    if widget.kind == "meter" || widget.kind == "progress" {
+        if s.center.selected >= s.center.workspaces.len() { return }
+        let metric = center_metric(s.center.workspaces[s.center.selected], widget.id)
+        let absolute = widget.formula.is_empty() && (widget.source == "provider-usage" || widget.source == "provider-cost")
+        if !metric.available || !std.f64.is_finite(metric.value) || (!absolute && (!std.f64.is_finite(widget.maximum) || widget.maximum <= 0.0)) {
+            caption(pa, mut v, "status", if metric.issue.is_empty() { "Value unavailable" } else { metric.issue.clone() }, 12.0, pa.muted)
+            return
+        }
+        if absolute {
+            caption(pa, mut v, "value", if widget.content.is_empty() { std.text.show(metric.value) } else { widget.content.clone() }, 14.0, pa.text)
+            return
+        }
+        let fill = center_fill(metric.value, widget.maximum)
+        caption(pa, mut v, "value", "${metric.value} / ${widget.maximum}", 14.0, pa.text)
+        v.canvas("measure", ui.Size { w: width, h: 16.0 }) { mut ctx, _ =>
+            if widget.kind == "meter" {
+                for i in 0..10 {
+                    let x = 2.0 + i.to_f32() * (width - 4.0) / 10.0
+                    let end = x + (width - 4.0) / 10.0 - 2.0
+                    center_plot_line(mut ctx, x, 8.0, end, 8.0, 8.0, pa.line)
+                    let part = std.num.clamp(fill * 10.0 - i.to_f32(), 0.0, 1.0)
+                    if part > 0.0 { center_plot_line(mut ctx, x, 8.0, x + part * (end - x), 8.0, 8.0, pa.accent) }
+                }
+            } else {
+                center_plot_line(mut ctx, 2.0, 8.0, width - 2.0, 8.0, 6.0, pa.line)
+                if fill > 0.0 { center_plot_line(mut ctx, 2.0, 8.0, 2.0 + fill * (width - 4.0), 8.0, 6.0, pa.green) }
+            }
+        }
+        return
+    }
+    if !widget.available {
+        caption(pa, mut v, "status", "History unavailable", 12.0, pa.muted)
+        return
+    }
+    let latest: Option<u64> = .None
+    for i in 0..widget.points.len() {
+        if std.f64.is_finite(widget.points[i].value) { latest = .Some(i) }
+    }
+    let .Some(last) = latest else {
+        caption(pa, mut v, "status", if widget.points.is_empty() { "No history yet" } else { "History unavailable" }, 12.0, pa.muted)
+        return
+    }
+    v.canvas("history", ui.Size { w: width, h: 64.0 }) { mut ctx, _ => center_plot_history(mut ctx, widget, pa, width) }
+    let point = widget.points[last]
+    let suffix = if widget.kind == "burndown" { " remaining" } else { "" }
+    if widget.kind == "burndown" && widget.points.len() >= 2 && std.f64.is_finite(widget.points[0].value) {
+        caption(pa, mut v, "reference", "Dashed line · even pace to zero", 11.0, pa.muted)
+    }
+    caption(pa, mut v, "latest", "${point.label}  ${point.value}$suffix", 12.0, pa.text)
+}

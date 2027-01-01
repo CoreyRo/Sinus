@@ -1,0 +1,65 @@
+namespace pulse
+
+priv fn center_agent_guide() -> str {
+    "Use tools/list for the current argument schemas. Start with workspace.list, workspace.inspect and widget.list. Use widget.describe before sending a write. Copy the current revision into expected_revision and use a stable request_id for retries. Inspect the result before retrying a conflict. Writes require local permission. Use history.query or poll event.subscribe with after_revision to see newer events. See docs/command-center.md for worked examples."
+}
+
+priv fn center_mcp_tool(name: str, description: str, required: Vec<str>) -> mcp.Tool fails { mcp.Error } {
+    let properties: Vec<str> = []
+    let operation = if name == "event.subscribe" { "history.query" } else { name.clone() }
+    for field in center_command_fields(operation) {
+        let spec = match field {
+            "project" => r#"{"type":"string","description":"Absolute project path. Omit for the global application-data scope."}"#
+            "dashboard" => r#"{"type":"string","description":"Dashboard ID. Defaults to development."}"#
+            "expected_revision" => r#"{"type":"integer","minimum":0}"#
+            "request_id" => r#"{"type":"string","minLength":1}"#
+            "after_revision" => r#"{"type":"integer","minimum":0}"#
+            "limit" => r#"{"type":"integer","minimum":1,"maximum":256}"#
+            "changes" => r#"{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"expected_revision":{"type":"integer","minimum":0},"op":{"enum":["upsert_card","move_card","remove_card","set_value","append_point","set_content","clear"]},"widget_id":{"type":"string"},"id":{"type":"string"},"lane":{"type":"string"},"title":{"type":"string"},"content":{"type":"string"},"value":{"type":"number"},"label":{"type":"string"}},"required":["op","widget_id"],"additionalProperties":false}}"#
+            "layout" => r#"{"type":"object","description":"Dashboard proposal. For widget fields see docs/command-center-layout.schema.json#/$defs/widget.","properties":{"id":{"type":"string"},"title":{"type":"string"},"widgets":{"type":"array","items":{"type":"object"}}},"required":["id","title","widgets"],"additionalProperties":false}"#
+            "value" => r#"{"type":"number"}"#
+            _ => r#"{"type":"string"}"#
+        }
+        properties.push("${std.json.encode(field)}:${spec}")
+    }
+    let entries = std.text.join(properties, ",")
+    let schema = mcp.Schema.parse("{\"type\":\"object\",\"properties\":{${entries}},\"required\":${std.json.encode(required)},\"additionalProperties\":false}")?
+    mcp.Tool.new(name.clone(), description.clone(), move schema)
+}
+
+priv fn center_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
+    let tools: Vec<mcp.Tool> = []
+    tools.push(center_mcp_tool("workspace.list", "List global dashboards or those in the specified project.",
+        [])?)
+    tools.push(center_mcp_tool("workspace.inspect", "Read one dashboard and its revision.",
+        [])?)
+    tools.push(center_mcp_tool("workspace.propose_layout", "Submit a dashboard layout for user review.",
+        ["expected_revision","request_id","layout"])?)
+    tools.push(center_mcp_tool("widget.list", "List widget IDs, aliases and types on a dashboard.",
+        [])?)
+    tools.push(center_mcp_tool("widget.describe", "Inspect a widget's supported operations and schema.",
+        ["widget"])?)
+    tools.push(center_mcp_tool("widget.read", "Read the current state of one widget.",
+        ["widget"])?)
+    tools.push(center_mcp_tool("widget.query", "Query widget data without editing the dashboard.",
+        ["widget"])?)
+    tools.push(center_mcp_tool("widget.update", "Update an authorized widget at the supplied revision.",
+        ["widget","expected_revision","request_id"])?)
+    tools.push(center_mcp_tool("widget.append", "Append content or a data point to an authorized widget.",
+        ["widget","expected_revision","request_id"])?)
+    tools.push(center_mcp_tool("card.create", "Create a card or row. Kanban cards require a lane.",
+        ["widget","expected_revision","request_id","id","title"])?)
+    tools.push(center_mcp_tool("card.move", "Move a card to a named lane on the board.",
+        ["expected_revision","request_id","id","lane"])?)
+    tools.push(center_mcp_tool("metric.record", "Record a numeric value in the selected widget.",
+        ["widget","expected_revision","request_id","value"])?)
+    tools.push(center_mcp_tool("batch.apply", "Submit mutations together against one dashboard revision.",
+        ["expected_revision","request_id","changes"])?)
+    tools.push(center_mcp_tool("history.query", "Read audit records in ascending order after a revision.",
+        [])?)
+    tools.push(center_mcp_tool("event.subscribe", "Poll once for audit events after a revision. Pass the last revision on the next poll.",
+        [])?)
+    mcp.Catalog.new(tools: move tools, resources: .Static([mcp.Resource {
+        uri: "sinus://command-center/guide", name: "Command Center agent guide", mime_type: .Some("text/plain")
+    }]))?
+}

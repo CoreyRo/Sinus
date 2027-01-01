@@ -1,0 +1,225 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct CenterDockPrefs { open: bool = false, expanded: bool = false, width: u64 = 420, project_scope: bool = false, workspace: str = "" }
+
+priv struct CenterDock {
+    workspaces: Vec<Center> = [], selected: u64 = 0, base: str = "", project: str = ""
+    open: bool = false, expanded: bool = false, width: f32 = 420.0, drag_width: f32 = 420.0
+    editing: bool = false, page: str = "", status: str = "", widget_id: str = "", title: str = "", binding: str = "", content: str = "", lanes: str = "", formula: str = ""
+    board: CenterBoardDraft = CenterBoardDraft {}, rule_editor: CenterRuleEditor = CenterRuleEditor {}
+    designer: DesignState = DesignState {}, permissions: CenterPermissionState = CenterPermissionState {}
+    native: CenterNativeState = CenterNativeState {}, templates: CenterTemplateState = CenterTemplateState {}
+    refreshed: u64 = 0
+}
+
+priv enum CenterAction { Tick, Rule(CenterRuleAction), Content(str), Lanes(str), Toggle, Expand, Page(str), Scope(bool), Switch(u64), Create(str), Add(str), Edit, Widget(str), Title(str), Binding(str), Formula(str), Commit, Remove, Refresh, Resize(ui.DragEvent), Width(bool) }
+
+priv fn center_visible_width(s: State, viewport: f32) -> f32 {
+    if s.center.expanded || viewport < 800.0 { return viewport }
+    std.num.clamp(s.center.width, 300.0, std.num.max(300.0, viewport - 430.0))
+}
+
+priv struct CenterScope { project: str, workspace: str, revision: u64 }
+
+priv fn center_scope(s:State) -> CenterScope {
+    CenterScope { project: s.center.project.clone(), workspace: center_current_id(s), revision: if s.center.selected < s.center.workspaces.len() { s.center.workspaces[s.center.selected].revision } else { 0 } }
+}
+
+priv fn center_action_matches(s:State, scope:CenterScope) -> bool {
+    let current = center_scope(s)
+    current.project == scope.project && current.workspace == scope.workspace && current.revision == scope.revision
+}
+
+priv fn center_current_id(s: State) -> str {
+    if s.center.selected < s.center.workspaces.len() { s.center.workspaces[s.center.selected].id.clone() } else { "" }
+}
+
+priv fn center_select(mut s: State, i: u64) {
+    if i >= s.center.workspaces.len() { return }
+    s.center.selected = i
+    s.center.page = ""
+    s.center.widget_id = ""
+    s.center.editing = false
+    s.center.permissions = CenterPermissionState {}
+    s.center.board = CenterBoardDraft {}
+    s.center.native = CenterNativeState { ticket: s.center.native.ticket }
+    s.center.templates = CenterTemplateState {}
+    s.center.rule_editor = CenterRuleEditor {}
+    designer_reset(mut s)
+}
+
+priv fn center_reload(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if s.center.base.is_empty() { return }
+    let result = center_store_list(s.center.base, s.center.project)
+    if !result.ok { s.center.status = result.error.clone(); return }
+    let .Ok(records) = try std.json.decode<Vec<Center>>(result.data) else { s.center.status = "Could not read workspaces."; return }
+    let old = center_current_id(s)
+    let id = if old.is_empty() { s.history.center_prefs.workspace.clone() } else { old.clone() }
+    let prior_revision = if s.center.selected < s.center.workspaces.len() { s.center.workspaces[s.center.selected].revision } else { 0 }
+    s.center.workspaces = move records
+    let i = for n in 0..s.center.workspaces.len() { if s.center.workspaces[n].id == id { break n } } else { 0 }
+    s.center.selected = i
+    if i < s.center.workspaces.len() {
+        if old != s.center.workspaces[i].id { center_select(mut s, i) }
+        else if prior_revision != s.center.workspaces[i].revision {
+            center_select(mut s, i)
+            s.center.status = "Workspace updated."
+        }
+    }
+    let _ = center_monitor_sync(mut s)
+}
+
+priv fn center_create_record(mut s: State, center: Center) needs { std.sys.Fs, std.sys.Clock } {
+    let result = center_store_create(s.center.base, s.center.project, center, "user")
+    if !result.ok { s.center.status = result.error.clone(); return }
+    center_reload(mut s)
+    for i in 0..s.center.workspaces.len() {
+        if s.center.workspaces[i].id == center.id { center_select(mut s, i); break }
+    }
+    s.center.status = "Workspace created."
+}
+
+priv fn center_save_revision(mut s: State, before: u64) needs { std.sys.Fs, std.sys.Clock } {
+    if s.center.selected >= s.center.workspaces.len() { return }
+    let c = s.center.workspaces[s.center.selected]
+    if c.revision == before { return }
+    let r = center_store_save(s.center.base, s.center.project, c, before, "user")
+    if !r.ok {
+        center_reload(mut s)
+        s.center.status = "Changes were not saved. ${r.error}"
+        return
+    }
+    if (try std.json.decode<Center>(r.data)) is .Ok(saved) { s.center.workspaces[s.center.selected] = move saved }
+    else { center_reload(mut s) }
+    s.center.status = "Saved · revision ${r.revision}"
+}
+
+priv fn center_set_scope(mut s: State, project: bool) needs { std.sys.Fs, std.sys.Clock } {
+    let path = if project { repository_root(s) } else { "" }
+    if project && path.is_empty() { s.center.status = "Choose a project folder first."; return }
+    s.history.center_prefs.project_scope = project
+    s.center.project = project_path(path)
+    s.center.workspaces.clear()
+    s.center.selected = 0
+    s.center.permissions = CenterPermissionState {}
+    s.center.status = ""
+    s.center.page = ""
+    center_reload(mut s)
+}
+
+priv fn center_activate(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    s.center.open = true
+    s.center.expanded = s.history.center_prefs.expanded
+    s.center.width = std.num.clamp(s.history.center_prefs.width.to_f32(), 300.0, 1600.0)
+    center_set_scope(mut s, s.history.center_prefs.project_scope && !repository_root(s).is_empty())
+}
+
+priv fn center_remember(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    s.history.center_prefs.open = s.center.open
+    s.history.center_prefs.expanded = s.center.expanded
+    s.history.center_prefs.width = s.center.width.to_u64()
+    s.history.center_prefs.workspace = center_current_id(s)
+    if !s.path.is_empty() { save(mut s) }
+}
+
+priv fn center_update(mut s: State, action: CenterAction) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    match action {
+        .Toggle => {
+            if s.center.open { s.center.open = false; s.center.permissions = CenterPermissionState {} }
+            else { center_activate(mut s) }
+            center_remember(mut s)
+            return
+        }
+        .Expand => { s.center.expanded = !s.center.expanded; center_remember(mut s); return }
+        .Width(wider) => { s.center.width = std.num.clamp(s.center.width + if wider { 48.0 } else { -48.0 }, 300.0, 1600.0); center_remember(mut s); return }
+        .Resize(drag) => {
+            if drag.kind == .Start { s.center.drag_width = s.center.width }
+            s.center.width = std.num.clamp(s.center.drag_width - drag.dx, 300.0, 1600.0)
+            if drag.kind == .End { center_remember(mut s) }
+            return
+        }
+        .Scope(project) => { center_set_scope(mut s, project); center_remember(mut s); return }
+        .Refresh => { center_reload(mut s); return }
+        .Switch(i) => { center_select(mut s, i); center_remember(mut s); return }
+        .Page(page) => {
+            s.center.page = if page == s.center.page { "" } else { page.clone() }
+            s.center.permissions = CenterPermissionState {}
+            s.center.rule_editor = CenterRuleEditor {}
+            if s.center.page == "templates" || s.center.page == "create" { center_template_action(mut s, .Refresh) }
+            if s.center.page == "create" { s.center.title = "" }
+            return
+        }
+        .Title(text) => { if text.len() <= 256 { s.center.title = text.clone() }; return }
+        .Content(text) => { if text.len() <= 16384 { s.center.content = text.clone() }; return }
+        .Lanes(text) => { if text.len() <= 4096 { s.center.lanes = text.clone() }; return }
+        .Binding(text) => { if text.len() <= 128 { s.center.binding = text.clone() }; return }
+        .Formula(text) => { if text.len() <= 1024 { s.center.formula = text.clone() }; return }
+        .Create(template) => {
+            let title = s.center.title.trim()
+            let .Ok(uuid) = try std.Uuid.v4() else { s.center.status = "Could not allocate workspace."; return }
+            let id = uuid.text()
+            let name = if title.is_empty() { template.clone() } else { title }
+            let .Some(c) = center_template_resolve(s.center.base,s.center.project,template) else { s.center.status = "Template is unavailable."; return }
+            c.id = id.clone()
+            c.title = name.clone()
+            c.revision = 0
+            c.proposals.clear()
+            c.grants.clear()
+            center_create_record(mut s,c)
+            center_remember(mut s)
+            return
+        }
+        _ => ()
+    }
+    if s.center.selected >= s.center.workspaces.len() { return }
+    let i = s.center.selected
+    let before = s.center.workspaces[i].revision
+    match action {
+        .Rule(rule) => if s.center.page == "rules" { center_rule_update(mut s,rule.clone()) }
+        .Edit => { s.center.editing = !s.center.editing; s.center.page = "" }
+        .Widget(id) => if designer_writable(s) && center_widget_index(s.center.workspaces[i], id) is .Some(j) {
+            let widget = s.center.workspaces[i].widgets[j]
+            s.center.widget_id = id.clone()
+            s.center.title = widget.title.clone()
+            s.center.binding = widget.source.clone()
+            s.center.formula = widget.formula.clone()
+            s.center.lanes = std.text.join(widget.lanes,", ")
+            s.center.content = widget.content.clone()
+            s.center.page = "widget"
+        }
+        .Add(kind) => if designer_writable(s) {
+            designer_checkpoint(mut s)
+            center_add(mut s.center.workspaces[i],kind)
+            s.center.page = ""
+        }
+        .Remove => if designer_writable(s) {
+            designer_checkpoint(mut s)
+            center_remove(mut s.center.workspaces[i],s.center.widget_id)
+            s.center.page = ""
+        }
+        .Commit => if designer_writable(s) && !s.center.title.trim().is_empty() && center_widget_index(s.center.workspaces[i],s.center.widget_id) is .Some(j) {
+            designer_checkpoint(mut s)
+            s.center.workspaces[i].widgets[j].title = s.center.title.trim()
+            s.center.workspaces[i].widgets[j].content = s.center.content.clone()
+            let lanes: Vec<str> = []
+            for lane in s.center.lanes.split(",") { if !lane.trim().is_empty() { lanes.push(lane.trim()) } }
+            s.center.workspaces[i].widgets[j].lanes = move lanes
+            s.center.workspaces[i].widgets[j].source = s.center.binding.trim()
+            s.center.workspaces[i].widgets[j].formula = s.center.formula.trim()
+            s.center.workspaces[i].proposals.clear()
+            s.center.workspaces[i].revision += 1
+            s.center.page = ""
+        }
+        _ => ()
+    }
+    center_save_revision(mut s,before)
+}
+
+priv fn center_tick(mut s:State) needs { std.sys.Fs, std.sys.Clock } {
+    s.center.refreshed = s.now
+    if s.center.base.is_empty() { return }
+    if s.history.center_prefs.project_scope && project_path(repository_root(s)) != s.center.project {
+        center_set_scope(mut s,!repository_root(s).is_empty())
+    } else { center_reload(mut s) }
+}

@@ -1,0 +1,161 @@
+namespace pulse
+
+// The native app displays a new grant once. Persistent state holds its digest
+// and the stable ID of one widget in this workspace, never its alias.
+@derive(std.Json)
+pub struct CenterGrant {
+    widget_id: str = ""
+    digest: str = ""
+}
+
+@derive(std.Json)
+pub struct CenterProposal {
+    id: str = ""
+    base: u64 = 0
+    title: str = ""
+    widgets: Vec<CenterWidget> = []
+}
+
+pub fn center_public_view(c: Center) -> Center {
+    let view = c.clone()
+    view.grants.clear()
+    view.proposals.clear()
+    move view
+}
+
+priv fn center_grant_digest(token: str) -> str {
+    std.enc.hex_str(std.hash.blake3(token))
+}
+
+priv fn center_grantable(c: Center, id: str) -> bool {
+    let .Some(i) = center_widget_index(c, id) else { return false }
+    let widget = c.widgets[i]
+    widget.id == id && widget.source.is_empty() && widget.formula.is_empty() &&
+        widget.kind != "control" && widget.kind != "html" && widget.kind != "custom"
+}
+
+priv fn center_has_grant(c: Center, id: str) -> bool {
+    for grant in c.grants { if grant.widget_id == id { return true } }
+    false
+}
+
+pub fn center_proposals_valid(c: Center) -> bool {
+    if c.proposals.len() > 1 || c.grants.len() > c.widgets.len() { return false }
+    for i in 0..c.grants.len() {
+        let grant = c.grants[i]
+        if !center_grantable(c, grant.widget_id) || grant.digest.len() != 64 { return false }
+        for j in 0..i {
+            if c.grants[j].widget_id == grant.widget_id || c.grants[j].digest == grant.digest { return false }
+        }
+    }
+    if !c.proposals.is_empty() {
+        let proposal = c.proposals[0]
+        if proposal.id.is_empty() || proposal.base >= c.revision || c.revision - proposal.base != 1 { return false }
+        return center_valid(center_proposed_layout(c, proposal))
+    }
+    true
+}
+
+priv fn center_proposed_layout(c: Center, proposal: CenterProposal) -> Center {
+    let proposed = Center { id: c.id.clone(), title: proposal.title.clone(), revision: c.revision,
+        locked: c.locked, widgets: proposal.widgets.clone(), rules: c.rules.clone() }
+    // Both the preview and acceptance use the same layout and current native
+    // data. A proposal cannot freeze or replace an existing live observation.
+    center_overlay_observations(mut proposed, c)
+    move proposed
+}
+
+pub fn center_can_retry(c: Center, request: CenterStoreRequest) -> bool {
+    if request.actor == "user" { return true }
+    if request.actor == "monitor" { return request.kind == "observe" }
+    if request.actor != "agent" { return false }
+    if request.kind == "propose" { return true }
+    if request.kind != "apply" || request.credential.is_empty() || request.changes.is_empty() { return false }
+    let digest = center_grant_digest(request.credential)
+    for grant in c.grants {
+        if grant.digest == digest && center_grantable(c, grant.widget_id) {
+            for change in request.changes {
+                if change.widget_id != grant.widget_id { return false }
+            }
+            return true
+        }
+    }
+    false
+}
+
+priv fn center_change_grant(mut c: Center, request: CenterStoreRequest) -> str {
+    if !center_grantable(c, request.widget_id) { return "Choose a local data widget." }
+    let grants: Vec<CenterGrant> = []
+    for grant in c.grants {
+        if grant.widget_id != request.widget_id { grants.push(grant.clone()) }
+    }
+    if request.enable {
+        if request.credential.len() != 36 { return "A new widget token is required." }
+        grants.push(CenterGrant { widget_id: request.widget_id.clone(), digest: center_grant_digest(request.credential) })
+    }
+    c.grants = move grants
+    ""
+}
+
+// Called inside the per-workspace transaction after the revision check.
+// The store owns the single revision increment and discards rejected edits.
+pub fn center_authorize_apply(mut c: Center, request: CenterStoreRequest) -> str {
+    let native = request.actor == "user"
+    if !center_can_retry(c, request) { return "Permission denied for this widget or operation." }
+    if request.actor == "monitor" { return center_accept_observation(mut c, request) }
+    if request.kind == "propose" {
+        if native || c.locked || !c.proposals.is_empty() { return "Layout review is unavailable." }
+        let .Some(layout) = request.replacement else { return "A layout is required." }
+        if layout.id != c.id { return "The layout belongs to a different workspace." }
+        let proposal = CenterProposal { id: "layout-${c.revision}", base: c.revision,
+            title: layout.title.clone(), widgets: layout.widgets.clone() }
+        if !center_valid(center_proposed_layout(c, proposal)) { return "Invalid proposed layout." }
+        c.proposals.push(move proposal)
+        return ""
+    }
+    if request.kind == "review" && native {
+        if c.proposals.is_empty() { return "No pending layout." }
+        let proposal = c.proposals[0].clone()
+        if proposal.id != request.proposal_id || proposal.base >= c.revision || c.revision - proposal.base != 1 {
+            return "The reviewed layout has changed."
+        }
+        if request.enable {
+            if c.locked { return "Unlock the workspace before applying a layout." }
+            let replacement = center_proposed_layout(c, proposal)
+            if !center_valid(replacement) { return "Invalid proposed layout." }
+            c = move replacement
+        } else { c.proposals.clear() }
+        return ""
+    }
+    if request.kind == "save" && native {
+        let .Some(layout) = request.replacement else { return "A workspace is required." }
+        if layout.id != c.id { return "Mismatched workspace." }
+        let saved = center_public_view(layout)
+        saved.revision = c.revision
+        for grant in c.grants {
+            if center_grantable(saved, grant.widget_id) &&
+                center_widget_index(c, grant.widget_id) is .Some(before) &&
+                center_widget_index(saved, grant.widget_id) is .Some(after) &&
+                c.widgets[before].kind == saved.widgets[after].kind {
+                saved.grants.push(grant.clone())
+            }
+        }
+        c = move saved
+        return ""
+    }
+    if request.kind == "grant" && native {
+        let error = center_change_grant(mut c, request)
+        if !error.is_empty() { return error }
+    } else if request.kind == "apply" {
+        let revision = c.revision
+        let updated = c.clone()
+        updated.proposals.clear()
+        let error = center_apply(mut updated, revision, request.changes)
+        if !error.is_empty() { return error }
+        updated.revision = revision
+        c = move updated
+    } else { return "Unsupported permission operation." }
+    // An edit after preview requires the agent to submit a fresh proposal.
+    c.proposals.clear()
+    ""
+}

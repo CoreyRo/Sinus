@@ -1,0 +1,158 @@
+namespace pulse
+
+priv const DESIGN_ROW: f32 = 64.0
+
+priv fn design_button(pa: Palette, s: State, mut v: ui.View<Event>, key: str, text: str, move action: DesignAction) {
+    let style = button_style(pa, mut v, pa.control, pa.title)
+    v.button_box(key, text, .Hug, .Fixed { pt: 28.0 }, style, .CenterDesignAt(center_scope(s), move action))
+}
+
+priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let c = s.center.workspaces[s.center.selected]
+    let d = s.center.designer
+    if d.preview is .Some(proposed) {
+        let source = if d.review_id.is_empty() { "Layout preview" } else { "Agent proposal" }
+        caption(pa, mut v, "preview", "$source · ${proposed.widgets.len()} widgets", 14.0, pa.warning)
+        for current in c.widgets {
+            if center_widget_index(proposed, current.id) is .None {
+                caption(pa, mut v, "removed-${current.id}", "Removes ${current.title}", 12.0, pa.warning)
+            }
+        }
+        v.row("review", ui.Box.row(6.0)) { mut v =>
+            design_button(pa, s, mut v, "apply", "Apply layout", .Apply)
+            design_button(pa, s, mut v, "cancel", "Cancel", .Cancel)
+        }
+        return
+    }
+    v.row("design-tools", ui.Box.row(5.0)) { mut v =>
+        design_button(pa, s, mut v, "lock", if c.locked { "Unlock layout" } else { "Lock layout" }, .Lock)
+        if !c.locked {
+            if !d.undo.is_empty() { design_button(pa, s, mut v, "undo", "Undo", .Undo) }
+            if !d.redo.is_empty() { design_button(pa, s, mut v, "redo", "Redo", .Redo) }
+        }
+    }
+    if c.locked { return }
+    if d.grouping.is_empty() {
+        caption(pa, mut v, "grid-help", "Drag Move or Size to snap to the grid.", 12.0, pa.muted)
+    } else {
+        v.row("parent-choices", ui.Box.row(5.0)) { mut v =>
+            design_button(pa, s, mut v, "outside", "Top level", .Parent(d.grouping.clone(), ""))
+            design_button(pa, s, mut v, "cancel", "Cancel", .Group(""))
+        }
+        for item in c.widgets {
+            if (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, d.grouping, item.id) {
+                design_button(pa, s, mut v, "inside-${item.id}", "Inside ${item.title}", .Parent(d.grouping.clone(), item.id.clone()))
+            }
+        }
+    }
+}
+
+priv fn design_handle(pa: Palette, s: State, mut v: ui.View<Event>, w: CenterWidget, step: f32, resize: bool) {
+    let key = if resize { "size" } else { "move" }
+    let text = if resize { "Size" } else { "Move" }
+    let id = w.id.clone()
+    let style = panel(pa, mut v, pa.control, 4.0)
+    v.col(key, ui.Box { style, h: .Fixed { pt: 28.0 }, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
+        caption(pa, mut v, "handle", text, 12.0, pa.title)
+    }
+    let scope = center_scope(s)
+    v.on_drag { drag =>
+        if drag.kind != .End { return .None }
+        .Some(Event.CenterDesignAt(scope.clone(), .Place(id.clone(), design_delta(drag.dx, step), design_delta(drag.dy, DESIGN_ROW), resize)))
+    }
+    v.describe_label("Drag to $key ${w.title}")
+}
+
+priv fn design_controls(pa: Palette, s: State, w: CenterWidget, step: f32, mut v: ui.View<Event>) {
+    v.row("handles", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
+        design_handle(pa, s, mut v, w, step, false)
+        design_handle(pa, s, mut v, w, step, true)
+        design_button(pa, s, mut v, "group", "Group", .Group(w.id.clone()))
+    }
+    if s.center.designer.grouping == w.id {
+        caption(pa, mut v, "selected", "Choose a group above", 12.0, pa.accent)
+    }
+}
+
+// Order narrow layouts by their original grid positions, independent of the
+// insertion order. Reflow is display-only so expanding restores the same grid.
+priv fn design_slots(c: Center, parent: str) -> Vec<u64> {
+    let slots: Vec<u64> = []
+    for i in 0..c.widgets.len() {
+        if c.widgets[i].parent == parent { slots.push(i) }
+    }
+    slots.sort_by({ a, b =>
+        let x = c.widgets[a].y * 12 + c.widgets[a].x
+        let y = c.widgets[b].y * 12 + c.widgets[b].x
+        if x < y { .Less } else if x > y { .Greater } else { .Equal }
+    })
+    move slots
+}
+
+priv fn design_layer(pa: Palette, s: State, c: Center, parent: str, width: f32, preview: bool, mut v: ui.View<Event>) {
+    let items = design_slots(c, parent)
+    if items.is_empty() { return }
+    let step = width / 12.0
+    let compact = width < 540.0
+    let extent: u64 = 0
+    for i in items {
+        let w = c.widgets[i]
+        if w.w.to_f32() * step < 176.0 { compact = true }
+        extent = std.num.max(extent, w.y + w.h)
+    }
+    if compact {
+        v.col("compact", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+            for i in items {
+                let w = c.widgets[i]
+                if preview || center_native_visible(s, w) {
+                    design_tile(pa, s, c, w, width - 6.0, step, preview, mut v)
+                }
+            }
+        }
+        return
+    }
+    v.stack("canvas", ui.Box { w: .Fill, h: .Fixed { pt: extent.to_f32() * DESIGN_ROW } }) { mut v =>
+        for i in items {
+            let w = c.widgets[i]
+            if !preview && !center_native_visible(s, w) { continue }
+            let x = w.x.to_f32() * step
+            let y = w.y.to_f32() * DESIGN_ROW
+            v.col("position-${w.id}", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+                design_tile(pa, s, c, w, w.w.to_f32() * step - 6.0, step, preview, mut v)
+            }
+        }
+    }
+}
+
+priv fn design_tile(pa: Palette, s: State, c: Center, w: CenterWidget, width: f32, step: f32, preview: bool, mut v: ui.View<Event>) {
+    let height = w.h.to_f32() * DESIGN_ROW - 6.0
+    let style = panel(pa, mut v, pa.surface, 6.0)
+    v.col("tile-${w.id}", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style, gap: 4.0 }) { mut v =>
+        if s.center.editing && designer_writable(s) { design_controls(pa, s, w, step, mut v) }
+        v.scroll("body", ui.Box.fill()) { mut v =>
+            v.col("inside", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+                if preview {
+                    caption(pa, mut v, "title", w.title, 15.0, pa.title)
+                    caption(pa, mut v, "size", "${w.kind} · ${w.w} × ${w.h} · ${w.x}, ${w.y}", 12.0, pa.muted)
+                    if !w.source.is_empty() { caption(pa, mut v, "source", w.source, 12.0, pa.text) }
+                    if !w.formula.is_empty() { caption(pa, mut v, "formula", w.formula, 12.0, pa.text) }
+                    if !w.content.is_empty() { caption(pa, mut v, "content", w.content, 12.0, pa.text) }
+                    for task in w.cards {
+                        caption(pa, mut v, "task-${task.id}", "${task.lane} · ${task.title}", 12.0, pa.text)
+                    }
+                } else { center_widget(pa, s, w, width, mut v) }
+                if w.kind == "panel" || w.kind == "accordion" {
+                    v.col("children", ui.Box { pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
+                        design_layer(pa, s, c, w.id, std.num.max(100.0, width - 16.0), preview, mut v)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn center_grid(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let width = center_visible_width(s, v.width()) - 26.0
+    if s.center.designer.preview is .Some(c) { design_layer(pa, s, c, "", width, true, mut v) }
+    else { design_layer(pa, s, s.center.workspaces[s.center.selected], "", width, false, mut v) }
+}

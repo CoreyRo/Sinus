@@ -1,0 +1,133 @@
+namespace pulse
+
+priv struct CenterPermissionState {
+    review_id: str = ""
+    token: str = ""
+    widget_id: str = ""
+    revision: u64 = 0
+}
+
+priv struct CenterPermissionAction {
+    op: str
+    project: str
+    workspace: str
+    revision: u64
+    id: str = ""
+}
+
+priv fn center_permission_commit(mut s: State, request: CenterStoreRequest) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if s.center.selected >= s.center.workspaces.len() { return false }
+    let c = s.center.workspaces[s.center.selected]
+    let result = center_store_transaction(s.center.base, s.center.project, c.id, c.revision, request)
+    if !result.ok {
+        s.center.status = result.error.clone()
+        return false
+    }
+    center_reload(mut s)
+    s.center.page = "permissions"
+    true
+}
+
+priv fn center_permission_apply(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
+    if s.center.selected >= s.center.workspaces.len() { return }
+    let c = s.center.workspaces[s.center.selected]
+    let .Some(preview) = s.center.designer.preview else { return }
+    if c.proposals.is_empty() || s.center.permissions.review_id != c.proposals[0].id ||
+        s.center.designer.base != c.revision ||
+        std.json.encode(preview) != std.json.encode(center_proposed_layout(c, c.proposals[0])) {
+        s.center.status = "Preview has changed. Reopen the proposal."
+        return
+    }
+    let request = CenterStoreRequest { kind: "review", actor: "user", proposal_id: c.proposals[0].id.clone(), enable: true }
+    if center_permission_commit(mut s, request) {
+        designer_reset(mut s)
+        s.center.page = ""
+        s.center.status = "Layout approved. Previous write tokens were revoked."
+    }
+}
+
+priv fn center_permission_action(mut s: State, action: CenterPermissionAction) needs { std.sys.Fs, std.sys.Clock, std.sys.Random } {
+    if s.center.selected >= s.center.workspaces.len() || s.center.page != "permissions" { return }
+    let c = s.center.workspaces[s.center.selected].clone()
+    if action.project != s.center.project || action.workspace != c.id || action.revision != c.revision {
+        s.center.status = "Permissions changed. Refresh to review the current workspace."
+        return
+    }
+    s.center.permissions = CenterPermissionState {}
+    if action.op == "dismiss" { return }
+    if action.op == "preview" || action.op == "reject" {
+        if c.proposals.is_empty() || action.id != c.proposals[0].id { return }
+        if action.op == "preview" {
+            let proposed = center_proposed_layout(c, c.proposals[0])
+            if !designer_preview(mut s, proposed, action.id) {
+                s.center.status = "Close any other preview and unlock the workspace."
+                return
+            }
+            s.center.permissions.review_id = action.id.clone()
+            s.center.page = ""
+            s.center.status = "Review all widgets. Applying this layout revokes existing write tokens."
+        } else {
+            let request = CenterStoreRequest { kind: "review", actor: "user", proposal_id: action.id.clone() }
+            if center_permission_commit(mut s, request) { s.center.status = "Layout declined." }
+        }
+        return
+    }
+    if action.op != "grant" && action.op != "revoke" { return }
+    let enable = action.op == "grant"
+    if !center_grantable(c, action.id) || center_has_grant(c, action.id) == enable { return }
+    let token = ""
+    if enable {
+        let .Ok(uuid) = try std.Uuid.v4() else { s.center.status = "Could not generate a write token."; return }
+        token = uuid.text()
+    }
+    let request = CenterStoreRequest { kind: "grant", actor: "user", widget_id: action.id.clone(),
+        credential: token.clone(), enable }
+    if center_permission_commit(mut s, request) {
+        if enable {
+            s.center.permissions = CenterPermissionState { widget_id: action.id.clone(), token: move token, revision: c.revision + 1 }
+            s.center.status = "Write access granted to ${action.id}."
+        } else { s.center.status = "Write access revoked." }
+    }
+}
+
+priv fn center_permission_button(pa: Palette, s: State, mut v: ui.View<Event>, op: str, label: str, id: str) {
+    let c = s.center.workspaces[s.center.selected]
+    let action = CenterPermissionAction { op: op.clone(), project: s.center.project.clone(),
+        workspace: c.id.clone(), revision: c.revision, id: id.clone() }
+    button(pa, mut v, "$op-$id", label, pa.control, pa.title, .CenterPermission(move action))
+}
+
+priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
+    if s.center.selected >= s.center.workspaces.len() { return }
+    let c = s.center.workspaces[s.center.selected]
+    if !c.proposals.is_empty() {
+        let proposal = c.proposals[0]
+        caption(pa, mut v, "pending", "Agent layout · ${proposal.widgets.len()} widgets", 15.0, pa.title)
+        caption(pa, mut v, "pending-title", proposal.title, 14.0, pa.text)
+        caption(pa, mut v, "scope", "Replaces the layout and revokes write tokens.", 12.0, pa.warning)
+        v.row("review", ui.Box.row(6.0)) { mut v =>
+            center_permission_button(pa, s, mut v, "preview", "Preview layout", proposal.id)
+            center_permission_button(pa, s, mut v, "reject", "Decline", proposal.id)
+        }
+    }
+    let state = s.center.permissions
+    if !state.token.is_empty() && state.revision == c.revision {
+        caption(pa, mut v, "secret", "Copy once for ${state.widget_id}", 15.0, pa.title)
+        caption(pa, mut v, "env", "SINUS_CENTER_TOKEN", 13.0, pa.muted)
+        let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: button_style(pa, mut v, pa.control, pa.title) }
+        let hide = CenterPermissionAction { op: "dismiss", project: s.center.project.clone(), workspace: c.id.clone(), revision: c.revision }
+        v.field("token", "Widget token", state.token, field, { move _text => Event.CenterPermission(hide.clone()) })
+        center_permission_button(pa, s, mut v, "dismiss", "Hide token", state.widget_id)
+    }
+    caption(pa, mut v, "heading", "Agent write access", 15.0, pa.title)
+    caption(pa, mut v, "scope-info", "A token allows edits and clearing one widget.", 12.0, pa.muted)
+    caption(pa, mut v, "scope-source", "Live sources and controls stay read-only.", 12.0, pa.muted)
+    for w in c.widgets {
+        if !center_grantable(c, w.id) { continue }
+        caption(pa, mut v, "label-${w.id}", "${w.title} · ${w.id}", 14.0, pa.text)
+        if center_has_grant(c, w.id) {
+            center_permission_button(pa, s, mut v, "revoke", "Revoke write access", w.id)
+        } else { center_permission_button(pa, s, mut v, "grant", "Grant write access", w.id) }
+    }
+    center_button(pa, s, mut v, "done", "Done", false, .Page(""))
+}

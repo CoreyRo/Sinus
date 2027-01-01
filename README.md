@@ -276,6 +276,8 @@ On Windows, use an absolute executable path such as `C:\\Tools\\reviewer.exe` in
 
 </details>
 
+**Design a portable workflow.** The [Harness Studio guide](docs/harness-studio/guide.md) shows how to edit a proposed `.harness.json` graph in any text editor, validate it locally and trace a request by hand. Running the graph requires a compatible runtime. Sinus currently uses `harnesses.json` to register custom CLIs.
+
 ## Pick a model
 
 **Your CLI and account.** Choose a model beside the composer and set the effort for that agent. **CLI default** lets the provider choose. Sinus remembers each selection in the thread. [Supported model controls](docs/help.md#choose-a-provider-model-and-effort)
@@ -308,6 +310,8 @@ Run these commands from the folder containing the executable. They work without 
 | Trace an attempt | `./Sinus.exe --agent-log --id 73 --run 2` | `./sinus --agent-log --id 73 --run 2` |
 
 [Guide JSON](docs/agent-help.json) · [Log fields and filters](docs/diagnostics.md)
+
+Use the [Command Center agent guide](docs/command-center.md) to discover dashboards, update cards and metrics, and give a thread standing instructions.
 
 ### Ask a coding agent to inspect a project
 

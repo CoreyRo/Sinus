@@ -61,3 +61,24 @@ test "Help filters expose each section and clear restores the guide" {
         assert found
     }
 }
+
+test "Help custom harnesses shows setup and a separate portable design preview" {
+    let topics = help_topics()
+    for query in ["harnesses.json {prompt} executable", "custom agent CLI", "Claude Code Anthropic API",
+        "Harness Studio design preview", ".harness.json compatible runtime", "starter.harness.json ports.json",
+        "advanced.harness.json approval", "validate.cjs schema", "--agent-help harness", "agent guide harness"] {
+        let found = for topic in topics { if topic.section == "Harnesses" && help_matches(topic, query) { break true } } else { false }
+        assert found
+    }
+    let s = layout_fixture()
+    s.settings = true
+    let catalog = ui.key("workspace").child("screen").child("root").child("chat").child("catalog")
+    let scene = layout_scene(s, 800.0)
+    assert scene.control(catalog.child("harness-help")).is_some()
+    s.panel = "Help"
+    s.help_query = "Harnesses"
+    let help = layout_scene(s, 960.0)
+    let results = ui.key("workspace").child("screen").child("panel").child("help-center").child("help-results-Harnesses")
+    assert help.rect_of(results.child("group-Harnesses")).is_some()
+    assert help.rect_of(results.child("none")).is_none()
+}
