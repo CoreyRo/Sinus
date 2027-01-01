@@ -17,13 +17,29 @@ priv fn center_plot_line(mut ctx: ui.canvas.Ctx, x: f32, y: f32, end_x: f32, end
     ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(end_x, end_y), ui.canvas.StrokeStyle { width, ink: ink(color) })
 }
 
-priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Palette, width: f32) {
+priv fn center_chart_range(widget: CenterWidget) -> (f64, f64) {
     let low: f64 = 0.0
     let high: f64 = 0.0
     for point in widget.points {
         if std.f64.is_finite(point.value) {
             low = std.num.min(low, point.value)
             high = std.num.max(high, point.value)
+        }
+    }
+    (low, high)
+}
+
+priv fn center_chart_number(value: f64) -> str {
+    let text = std.text.show(value)
+    if text.ends_with(".0") { return text[0..text.len()-2].clone() }
+    text
+}
+
+priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Palette, width: f32) {
+    let (low, high) = center_chart_range(widget)
+    if widget.kind == "burndown" && high != low {
+        for y in [4.0f32, 32.0f32, 60.0f32] {
+            center_plot_line(mut ctx, 3.0, y, width - 3.0, y, 1.0, pa.line)
         }
     }
     let zero = center_plot_y(0.0, low, high)
@@ -73,7 +89,10 @@ priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mu
             return
         }
         let fill = center_fill(metric.value, widget.maximum)
-        caption(pa, mut v, "value", "${metric.value} / ${widget.maximum}", 14.0, pa.text)
+        let amount = center_chart_number(metric.value)
+        let limit = center_chart_number(widget.maximum)
+        caption(pa, mut v, "value", amount, 26.0, pa.title)
+        caption(pa, mut v, "capacity", "of $limit", 12.0, pa.muted)
         v.canvas("measure", ui.Size { w: width, h: 16.0 }) { mut ctx, _ =>
             if widget.kind == "meter" {
                 for i in 0..10 {
@@ -102,7 +121,42 @@ priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mu
         caption(pa, mut v, "status", if widget.points.is_empty() { "No history yet" } else { "History unavailable" }, 12.0, pa.muted)
         return
     }
-    v.canvas("history", ui.Size { w: width, h: 64.0 }) { mut ctx, _ => center_plot_history(mut ctx, widget, pa, width) }
+    if widget.kind == "burndown" && width >= 160.0 {
+        let (low, high) = center_chart_range(widget)
+        let axis_width = 34.0
+        let plot_width = width - axis_width
+        v.row("plot", ui.Box { w: .Fill }) { mut v =>
+            v.col("scale", ui.Box { w: .Fixed { pt: axis_width }, h: .Fixed { pt: 64.0 }, justify: .Center }) { mut v =>
+                if low != high {
+                    caption(pa, mut v, "high", center_chart_number(high), 11.0, pa.muted)
+                    v.spacer("upper", .Fill, .Fill)
+                }
+                caption(pa, mut v, "middle", center_chart_number(high * 0.5 + low * 0.5), 11.0, pa.muted)
+                if low != high {
+                    v.spacer("lower", .Fill, .Fill)
+                    caption(pa, mut v, "low", center_chart_number(low), 11.0, pa.muted)
+                }
+            }
+            v.canvas("history", ui.Size { w: plot_width, h: 64.0 }) { mut ctx, _ => center_plot_history(mut ctx, widget, pa, plot_width) }
+        }
+        let count = widget.points.len()
+        let slots = std.num.min(count, std.num.max(1, (plot_width / 64.0).to_u64()))
+        v.row("ticks", ui.Box { w: .Fill }) { mut v =>
+            v.spacer("inset", .Fixed { pt: axis_width + 6.0 }, .Fixed { pt: 1.0 })
+            for i in 0..slots {
+                // Each tick names the sample nearest the center of its bucket.
+                let index = (2 * i + 1) * count / (2 * slots)
+                let slot_width = (plot_width - 12.0) / slots.to_f32()
+                let label = serum_label(widget.points[index].label, slot_width - 3.0)
+                v.row("tick-$i", ui.Box { w: .Fixed { pt: slot_width }, justify: .Center }) { mut v =>
+                    let style = v.style(ui.Style { font: ui.Font.sized(11.0, pa.face), color: .Some(ink(pa.muted)) })
+                    v.text_box("label", label, .Hug, .Hug, style)
+                }
+            }
+        }
+    } else {
+        v.canvas("history", ui.Size { w: width, h: 64.0 }) { mut ctx, _ => center_plot_history(mut ctx, widget, pa, width) }
+    }
     let point = widget.points[last]
     let suffix = if widget.kind == "burndown" { " remaining" } else { "" }
     if widget.kind == "burndown" && widget.points.len() >= 2 && std.f64.is_finite(widget.points[0].value) {
