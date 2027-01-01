@@ -36,7 +36,7 @@ priv fn icon_text(glyph: str, windows: bool) -> str {
 
 priv fn action_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, label: str, active: bool, move event: Event) {
     let style = v.style(ui.Style {
-        font: ui.Font.aligned(16.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap, radius: 7.0,
+        font: ui.Font.aligned(16.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap, radius: 2.0,
         color: .Some(ink(if active { readable(pa.selected, pa.accent, pa.title) } else { pa.text })),
         bg: .Some(if active { ink(pa.selected) } else { ui.Color.clear() }),
         hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
