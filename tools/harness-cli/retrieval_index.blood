@@ -1,0 +1,165 @@
+namespace harness_cli
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RetrievalVectors { vectors: Vec<Vec<f64>> }
+
+@derive(std.Json)
+priv struct RetrievalInputs { texts: Vec<str> }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct RetrievalRecord { generation:str, checksum:str, data:RetrievalVectors }
+
+priv fn retrieval_unit(row:Vec<f64>) -> Option<Vec<f64>> {
+    if row.is_empty() || row.len() > 256 { return .None }
+    let scale:f64 = 0.0
+    for x in row {
+        if !std.f64.is_finite(x) { return .None }
+        scale = std.num.max(scale,std.f64.abs(x))
+    }
+    if scale == 0.0 { return .None }
+    let sum:f64 = 0.0
+    for x in row { let n=x/scale; sum += n*n }
+    let norm=std.f64.sqrt(sum)
+    let unit:Vec<f64> = []
+    for x in row { unit.push((x/scale)/norm) }
+    .Some(move unit)
+}
+
+priv fn retrieval_local_vector(text:str, chars:bool)->Vec<f64> {
+    let vector:Vec<f64> = []
+    for _ in 0..128 { vector.push(0.0) }
+    if chars {
+        let lower=std.text.ascii_lower_str(text)
+        let bytes=std.bytes.of_str(lower)
+        for i in 0..bytes.len() {
+            let end=std.num.min(i+3,bytes.len())
+            let slot=std.hash.fnv1a(bytes.view_range(i,end)) % 128
+            vector[slot] += 1.0
+        }
+    } else {
+        let terms=retrieval_terms(text)
+        for word in terms.counts.keys_view() {
+            let slot=std.hash.fnv1a(std.bytes.of_str(word).view_of()) % 128
+            vector[slot] += (terms.counts.lookup(word) ?? 0).to_f64()
+        }
+    }
+    move vector
+}
+
+priv fn retrieval_embeddings(binding:ToolBinding,texts:Vec<str>,ms:u64,cancel:str)->Option<RetrievalVectors>
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks } {
+    if ms == 0 || live_cancelled(cancel) { return .None }
+    let data=RetrievalVectors {vectors:[]}
+    if binding.embedding.starts_with("process-v1:") {
+        let request=std.json.encode(RetrievalInputs { texts:texts.clone() })
+        let reply=live_process(binding.embedding_program,binding.embedding_args,binding.embedding_cwd,request,std.num.min(ms,30000),cancel)
+        if !reply.ok { return .None }
+        let .Ok(remote)=try std.json.decode<RetrievalVectors>(reply.output) else { return .None }
+        if remote.vectors.len() != texts.len() { return .None }
+        data = move remote
+    } else {
+        if !binding.embedding.is_empty() && binding.embedding != "local-tf-v1" && binding.embedding != "local-char-v1" { return .None }
+        for text in texts { data.vectors.push(retrieval_local_vector(text,binding.embedding == "local-char-v1")) }
+    }
+    let width:u64=0
+    for row in mut data.vectors {
+        let .Some(unit)=retrieval_unit(row) else { return .None }
+        if width != 0 && width != unit.len() { return .None }
+        width=unit.len()
+        row=move unit
+    }
+    .Some(move data)
+}
+
+priv fn retrieval_digest(text:str)->str { std.enc.hex_str(std.hash.blake3(text)) }
+
+priv fn retrieval_directory_key(path:str)->str {
+    if std.os.target() is .Windows { return std.text.ascii_lower_str(path.replace("\\","/")) }
+    path.clone()
+}
+
+priv fn retrieval_cached(root:str,name:str,generation:str,count:u64)->Option<RetrievalVectors> needs { std.sys.Fs,std.os.Libc } {
+    let raw=builtin_read_bytes(root,name,1048576) ?? return .None
+    let text=raw.to_str() ?? return .None
+    let record=std.json.decode<RetrievalRecord>(text) ?? return .None
+    if record.generation != generation || record.data.vectors.len() != count ||
+        record.checksum != retrieval_digest(std.json.encode(record.data)) { return .None }
+    let width:u64=0
+    for row in record.data.vectors {
+        if row.is_empty() || row.len() > 256 || (width != 0 && row.len() != width) { return .None }
+        width=row.len()
+        let norm:f64=0.0
+        for x in row { norm+=x*x }
+        if !std.f64.is_finite(norm) || std.f64.abs(norm-1.0) > 0.000001 { return .None }
+    }
+    .Some(move record.data)
+}
+
+// Immutable generations avoid overwriting a different run's index. Interrupted
+// or corrupt records fail checksum validation and a later slot can repair them.
+priv fn retrieval_publish(root:str,name:str,payload:str)->bool needs { std.sys.Fs,std.os.Libc } {
+    let dir=builtin_root(root) ?? return false
+    defer dir.close_quiet()
+    let flags=std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let fd=dir.open_at_bytes(std.bytes.of_str(name).view_of(),flags,384) ?? return false
+    let ok=(try std.sys.Fs.write_all(fd,payload)).is_ok()
+    let closed=(try std.sys.Fs.close(move fd)).is_ok()
+    ok && closed
+}
+
+priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel:str)->harness.HarnessReply
+    needs { std.sys.Fs,std.os.Libc,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks } {
+    let denied=harness.HarnessReply {}
+    let start=std.sys.Clock.now()
+    if !(binding.kind == "vector.search" || binding.kind == "rag.retrieve") || call.text.trim().is_empty() ||
+        call.text.len()>512 || call.remaining_tokens==0 || call.remaining_ms==0 || live_cancelled(cancel) { return denied }
+    let source_root=std.sys.Fs.resolve(binding.root) ?? return denied
+    let store=std.sys.Fs.resolve(binding.index_root) ?? return denied
+    let source_key=retrieval_directory_key(source_root)
+    let store_key=retrieval_directory_key(store)
+    if source_key==store_key || store_key.starts_with("$source_key/") || source_key.starts_with("$store_key/") { return denied }
+    let checked=builtin_root(binding.index_root) ?? return denied
+    checked.close_quiet()
+    let info=std.sys.Fs.lstat(store) ?? return denied
+    if info.kind != .Dir || (!(std.os.target() is .Windows) && (info.mode.to_u32() & 63) != 0) { return denied }
+    let raw=retrieval_file(binding.root,binding.path) ?? return denied
+    if raw.contains("\0") { return denied }
+    let chunks=retrieval_passages(binding.path,raw)
+    if chunks.len()>256 { return denied }
+    if chunks.is_empty() { return retrieval_results(binding.kind,call.text,[],call.remaining_tokens) }
+    let config:Vec<str> = ["sinus-vector-index-v1",source_key,binding.path.clone(),binding.embedding.clone(),
+        binding.embedding_program.clone(),std.json.encode(binding.embedding_args),binding.embedding_cwd.clone(),retrieval_digest(raw)]
+    let generation=retrieval_digest(std.json.encode(config))
+    let data:Option<RetrievalVectors> = .None
+    for i in 0..4 {
+        if retrieval_cached(store,"$generation-$i.json",generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
+    }
+    if data.is_none() {
+        let texts:Vec<str> = []
+        for item in chunks { texts.push("${item.heading}\n${item.text}") }
+        let embedded=retrieval_embeddings(binding,texts,call.remaining_ms,cancel) ?? return denied
+        let payload=std.json.encode(RetrievalRecord { generation:generation.clone(),checksum:retrieval_digest(std.json.encode(embedded)),data:embedded.clone() })
+        if payload.len()>1048576 || live_cancelled(cancel) { return denied }
+        for i in 0..4 {
+            let name="$generation-$i.json"
+            if retrieval_publish(store,name,payload) { data=.Some(embedded.clone()); break }
+            if retrieval_cached(store,name,generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
+        }
+    }
+    let .Some(index)=data else { return denied }
+    let elapsed=(std.sys.Clock.now()-start)/1000000
+    if elapsed>=call.remaining_ms { return denied }
+    let q=retrieval_embeddings(binding,[call.text.clone()],call.remaining_ms-elapsed,cancel) ?? return denied
+    let query=q.vectors[0]
+    let found:Vec<RetrievalPassage> = []
+    for i in 0..chunks.len() {
+        let row=index.vectors[i]
+        if row.len()!=query.len() { return denied }
+        let score:f64=0.0
+        for j in 0..row.len() { score+=row[j]*query[j] }
+        if score>0.0 { let item=chunks[i].clone(); item.score=score; found.push(move item) }
+    }
+    retrieval_results(binding.kind,call.text,move found,call.remaining_tokens)
+}

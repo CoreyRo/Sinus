@@ -56,11 +56,7 @@ priv fn retrieval_prefix(text: str, budget: u64) -> str {
     text[0..end].clone()
 }
 
-priv fn retrieval_search(kind: str, path: str, raw: str, query: str, budget: u64) -> harness.HarnessReply {
-    if query.trim().is_empty() || query.len() > 512 || raw.len() > 65536 || raw.contains("\0") ||
-        !(kind == "markdown.lookup" || kind == "vector.search" || kind == "rag.retrieve") { return harness.HarnessReply {} }
-    let needle = std.text.ascii_lower_str(query.trim())
-    let terms = retrieval_terms(needle)
+priv fn retrieval_passages(path: str, raw: str) -> Vec<RetrievalPassage> {
     let found: Vec<RetrievalPassage> = []
     let heading = ""
     let lines = raw.split("\n")
@@ -86,16 +82,29 @@ priv fn retrieval_search(kind: str, path: str, raw: str, query: str, budget: u64
         let offset: u64 = 0
         while offset < body.len() {
             let excerpt = retrieval_prefix(body[offset..],1200)
-            let searchable = "$heading\n$excerpt"
-            let score = if kind == "markdown.lookup" {
-                if std.text.ascii_lower_str(searchable).contains(needle) { 1.0 } else { 0.0 }
-            } else { retrieval_similarity(terms, searchable) }
-            if score > 0.0 {
-                found.push(RetrievalPassage { source:path.clone(), line, byte_offset:offset, heading:heading.clone(), text:excerpt.clone(), score })
-            }
+            found.push(RetrievalPassage { source:path.clone(), line, byte_offset:offset, heading:heading.clone(), text:excerpt.clone(), score:0.0 })
             offset += excerpt.len()
         }
     }
+    move found
+}
+priv fn retrieval_search(kind: str, path: str, raw: str, query: str, budget: u64) -> harness.HarnessReply {
+    if query.trim().is_empty() || query.len() > 512 || raw.len() > 65536 || raw.contains("\0") ||
+        !(kind == "markdown.lookup" || kind == "vector.search" || kind == "rag.retrieve") { return harness.HarnessReply {} }
+    let needle = std.text.ascii_lower_str(query.trim())
+    let terms = retrieval_terms(needle)
+    let found: Vec<RetrievalPassage> = []
+    for hit in retrieval_passages(path,raw) {
+        let searchable = "${hit.heading}\n${hit.text}"
+        let score = if kind == "markdown.lookup" {
+            if std.text.ascii_lower_str(searchable).contains(needle) { 1.0 } else { 0.0 }
+        } else { retrieval_similarity(terms,searchable) }
+        if score > 0.0 { let item = hit.clone(); item.score = score; found.push(move item) }
+    }
+    retrieval_results(kind,query,move found,budget)
+}
+
+priv fn retrieval_results(kind:str, query:str, move found:Vec<RetrievalPassage>, budget:u64) -> harness.HarnessReply {
     found.sort_by({ a,b => if a.score > b.score { .Less } else if a.score < b.score { .Greater }
         else if a.line < b.line { .Less } else if a.line > b.line { .Greater }
         else if a.byte_offset < b.byte_offset { .Less } else if a.byte_offset > b.byte_offset { .Greater } else { .Equal } })

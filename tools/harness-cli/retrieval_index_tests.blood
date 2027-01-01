@@ -1,0 +1,63 @@
+namespace harness_cli
+
+test "Studio vector index persists embeddings and replaces removed passages on reindex" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let corpus=temp.join("corpus")?
+        let store=temp.join("index")?
+        std.sys.Fs.create_dir(corpus)?
+        std.sys.Fs.create_dir_mode(store,448)?
+        let file=std.path.join(corpus,"library.md")
+        std.sys.Fs.write_atomic(file,"# Apples\nAmber orchard\n\n# Steel\nSteel tower")?
+        let b=ToolBinding { id:"search",node:"node",capability:"tool.search",kind:"rag.retrieve",root:corpus.clone(),path:"library.md",index_root:store.clone() }
+        let call=harness.HarnessCall {node:"node",text:"Amber",remaining_ms:10000,remaining_tokens:4096}
+        let first=retrieval_index_call(b,call,"")
+        assert first.ok && first.output.contains("Amber orchard")
+        assert std.sys.Fs.list(store)?.len()==1
+        assert retrieval_index_call(b,call,"").output==first.output
+        assert std.sys.Fs.list(store)?.len()==1
+        std.sys.Fs.write_atomic(file,"# Changed\nAmber meadow")?
+        let next=retrieval_index_call(b,call,"")
+        assert next.ok && next.output.contains("Amber meadow") && !next.output.contains("orchard")
+        assert std.sys.Fs.list(store)?.len()==2
+        b.embedding="local-char-v1"
+        assert retrieval_index_call(b,call,"").ok && std.sys.Fs.list(store)?.len()==3
+        // A damaged generation is ignored and repaired without replacing any file.
+        let only=temp.join("repair")?
+        std.sys.Fs.create_dir_mode(only,448)?
+        b.index_root=only.clone()
+        assert retrieval_index_call(b,call,"").ok
+        let records=std.sys.Fs.list(only)?
+        assert records.len()==1
+        std.sys.Fs.write_atomic(std.path.join(only,records[0].name),"incomplete")?
+        let repaired=retrieval_index_call(b,call,"")
+        assert repaired.ok && repaired.output.contains("Amber meadow") && std.sys.Fs.list(only)?.len()==2
+        b.index_root=corpus.clone()
+        assert !retrieval_index_call(b,call,"").ok
+    }
+}
+
+test "Studio vector index reuses a bound embedding process and validates dimensions" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let assert .Some(node)=std.sys.which("node",.BinaryOnly)
+        let temp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let corpus=temp.join("corpus")?
+        let store=temp.join("index")?
+        let log=temp.join("counts")?
+        std.sys.Fs.create_dir(corpus)?
+        std.sys.Fs.create_dir_mode(store,448)?
+        std.sys.Fs.write_atomic(std.path.join(corpus,"library.md"),"Amber orchard\n\nSteel tower")?
+        let script=r#"const fs=require('fs'); const {texts}=JSON.parse(fs.readFileSync(0,'utf8'));fs.appendFileSync(process.argv[1],String(texts.length));process.stdout.write(JSON.stringify({vectors:texts.map(t=>t.toLowerCase().includes('amber')?[1,0]:[0,1])}));"#
+        let b=ToolBinding { id:"search",node:"node",capability:"tool.search",kind:"vector.search",root:corpus.clone(),path:"library.md",index_root:store.clone(),
+            embedding:"process-v1:fixture-1",embedding_program:node.clone(),embedding_cwd:temp.path().clone(),embedding_args:["-e",script,log.clone()] }
+        let call=harness.HarnessCall {node:"node",text:"Amber",remaining_ms:10000,remaining_tokens:4096}
+        let first=retrieval_index_call(b,call,"")
+        assert first.ok && first.output.contains("Amber orchard") && !first.output.contains("Steel tower")
+        assert retrieval_index_call(b,call,"").output==first.output
+        assert std.sys.Fs.read_text(log)?=="211"
+        b.embedding_args=["-e","process.stdout.write(JSON.stringify({vectors:[[1],[1,2]]}))"]
+        assert !retrieval_index_call(b,call,"").ok
+    }
+}
