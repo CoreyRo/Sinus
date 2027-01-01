@@ -10,23 +10,43 @@ priv fn hub_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let width = pane - 56.0
     let pages: Vec<str> = ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"]
     let labels: Vec<str> = ["Threads", "Active · ${s.pending.len()}", "Context", "Custom view", "Scheduled", "Space"]
-    let cell: f32 = 0.0
-    for label in labels {
-        cell = std.num.max(cell, v.measure_text(label,ui.Font.sized(13.0 * pa.ui_scale,pa.face)) + 24.0)
-    }
-    let columns: Vec<ui.GridTrack> = [ui.GridTrack.fr(1.0)]
-    for count in [2u64, 3u64, 6u64] {
-        if count.to_f32() * (cell + 6.0) + 34.0 <= width {
-            while columns.len() < count { columns.push(ui.GridTrack.fr(1.0)) }
-        }
-    }
+    let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+    let widths: Vec<f32> = []
+    for label in labels { widths.push(v.measure_text(label, font) + 43.0) }
+    let budget = std.num.max(1.0, width - 36.0)
     v.row("hub", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
-        v.grid("tabs", ui.Box { w: .Fill, gap: 6.0 }, columns) { mut v =>
-            for i in 0..pages.len() {
-                let name = pages[i]
-                let selected = name == s.panel
-                button(pa, mut v, name, labels[i], if selected { pa.selected } else { pa.control }, if selected { pa.accent } else { pa.text }, .Panel(name.clone()))
-                if selected { v.describe(ui.SELECTED,"") }
+        v.col("tabs", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+            let first = 0u64
+            while first < pages.len() {
+                let end = first + 1
+                let used = widths[first]
+                while end < pages.len() && used + 5.0 + widths[end] <= budget {
+                    used += 5.0 + widths[end]
+                    end += 1
+                }
+                v.row("row-$first", ui.Box { gap: 5.0 }) { mut v =>
+                    for i in first..end {
+                        let name = pages[i]
+                        let selected = name == s.panel
+                        let shade = if selected { link_ink(pa) } else { pa.muted }
+                        let tone = center_control_style(pa, mut v, selected)
+                        let label = v.style(ui.Style { font, color: .Some(ink(if selected { pa.title } else { pa.text })), text_trim: .Cap })
+                        v.row(name, ui.Box { style: tone, w: .Fixed { pt: std.num.min(budget, widths[i]) }, h: .Fixed { pt: 34.0 },
+                            pad: ui.Insets.xy(9.0, 0.0), gap: 6.0, align: .Center }) { mut v =>
+                            if name == "Custom" { studio_mark(mut v, "edit", shade) }
+                            else if name == "Activity" { settings_symbol(mut v, "Usage", shade) }
+                            else { destination_icon(mut v, name, shade) }
+                            v.decorative()
+                            v.text_box("label", labels[i], .Fill, .Hug, label)
+                            v.decorative()
+                        }
+                        v.on_click(.Panel(name.clone()))
+                        v.describe_label(labels[i])
+                        v.describe_click_label("Open $name")
+                        if selected { v.describe(ui.SELECTED, "") }
+                    }
+                }
+                first = end
             }
         }
         action_icon(pa, mut v, "close", "\u{e711}", "Close workspace", false, .Panel(""))

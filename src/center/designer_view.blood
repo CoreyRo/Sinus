@@ -12,16 +12,31 @@ priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
     let c = s.center.workspaces[s.center.selected]
     let d = s.center.designer
     if d.preview is .Some(proposed) {
-        let source = if d.review_id.is_empty() { "Layout preview" } else { "Agent proposal" }
-        caption(pa, mut v, "preview", "$source · ${proposed.widgets.len()} widgets", 14.0, pa.warning)
-        for current in c.widgets {
-            if center_widget_index(proposed, current.id) is .None {
-                caption(pa, mut v, "removed-${current.id}", "Removes ${current.title}", 12.0, pa.warning)
+        let agent = !d.review_id.is_empty()
+        let creating = agent && center_creation_pending(c)
+        let inset = v.style(ui.Style { bg: .Some(ink(pa.surface)), border: .Some(ink(pa.line)), border_w: 1.0, radius: 7.0 })
+        let columns: Vec<ui.GridTrack> = [ui.GridTrack.fr(1.0)]
+        if center_visible_width(s, v.width()) >= 760.0 * pa.ui_scale { columns.push(ui.GridTrack.fixed(246.0 * pa.ui_scale)) }
+        v.grid("preview", ui.Box { w: .Fill, style: inset, gap: 8.0, pad: ui.Insets.all(14.0) }, columns) { mut v =>
+            v.col("details", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                center_heading(pa, mut v, "title", proposed.title, 19.0, .Fill)
+                let source = if creating { "Proposed dashboard" } else if agent { "Proposed layout" } else { "Layout preview" }
+                caption(pa, mut v, "summary", "$source · ${proposed.widgets.len()} widgets", 14.0, pa.text)
+                if agent {
+                    let impact = if creating { "Approval creates this dashboard." } else { "Approval replaces the layout and revokes existing write tokens." }
+                    caption(pa, mut v, "impact", impact, 13.0, pa.text)
+                }
+                for current in c.widgets {
+                    if center_widget_index(proposed, current.id) is .None {
+                        caption(pa, mut v, "removed-${current.id}", "Removes ${current.title}", 12.0, pa.warning)
+                    }
+                }
             }
-        }
-        v.row("review", ui.Box.row(6.0)) { mut v =>
-            design_button(pa, s, mut v, "apply", "Apply layout", .Apply)
-            design_button(pa, s, mut v, "cancel", "Cancel", .Cancel)
+            v.row("review", ui.Box { w: .Fill, gap: 6.0, justify: .End }) { mut v =>
+                design_button(pa, s, mut v, "cancel", "Cancel", .Cancel)
+                v.button_box("apply", if creating { "Create dashboard" } else { "Apply layout" }, .Hug, .Fixed { pt: 30.0 }, market_primary_style(pa, mut v),
+                    .CenterDesignAt(center_scope(s), .Apply))
+            }
         }
         return
     }
@@ -141,10 +156,10 @@ priv fn design_tile(pa: Palette, s: State, c: Center, w: CenterWidget, width: f3
     v.col("tile-${w.id}", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style, gap: 4.0 }) { mut v =>
         if s.center.editing && designer_writable(s) { design_controls(pa, s, w, step, mut v) }
         v.scroll("body", ui.Box.fill()) { mut v =>
-            v.col("inside", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
+            v.col("inside", ui.Box { w: .Fill, gap: 4.0, pad: if preview { ui.Insets.all(CENTER_TILE_INSET) } else { ui.Insets {} } }) { mut v =>
                 if preview {
                     center_heading(pa, mut v, "title", w.title, 15.0, .Fill)
-                    caption(pa, mut v, "size", "${w.kind} · ${w.w} × ${w.h} · ${w.x}, ${w.y}", 12.0, pa.muted)
+                    if s.center.designer.review_id.is_empty() { caption(pa, mut v, "size", "${w.kind} · ${w.w} × ${w.h} · ${w.x}, ${w.y}", 12.0, pa.muted) }
                     if !w.source.is_empty() { caption(pa, mut v, "source", w.source, 12.0, pa.text) }
                     if !w.formula.is_empty() { caption(pa, mut v, "formula", w.formula, 12.0, pa.text) }
                     if !w.visualization.id.is_empty() { center_render_visualization(pa, w, mut v) }

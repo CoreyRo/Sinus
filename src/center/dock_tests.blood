@@ -153,6 +153,63 @@ test "command center dock offers one action for first workspace and pending revi
     assert review.control(dock.child("open-panel").child("content").child("body").child("proposals")).is_none() && review.control(header.child("permissions")).is_some()
 }
 
+test "command center dock separates layout review from grants at compact and desktop widths" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    let c = center_permission_fixture()
+    let next = c.clone()
+    next.title = "Release readiness"
+    assert center_authorize_apply(mut c, CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(move next) }).is_empty()
+    c.revision += 1
+    s.center.workspaces = [move c]
+    s.center.page = "permissions"
+    let menu = ui.key("workspace").child("screen").child("center-dock").child("open-panel").child("popup").child("position").child("menu").child("choices")
+    for width in [480.0f32,1600.0f32] {
+        let scene = layout_scene(s,width)
+        let assert .Some(summary) = scene.rect_of(menu.child("proposal"))
+        let assert .Some(preview) = scene.rect_of(menu.child("proposal").child("review").child("preview-layout-7"))
+        let assert .Some(heading) = scene.rect_of(menu.child("heading"))
+        let assert .Some(label) = scene.rect_of(menu.child("access-status").child("widget"))
+        let assert .Some(grant) = scene.rect_of(menu.child("access-status").child("grant-status"))
+        let assert .Some(divider) = scene.rect_of(menu.child("footer-divider"))
+        let assert .Some(done) = scene.rect_of(menu.child("footer").child("done"))
+        assert preview.y >= summary.y && preview.y + preview.h <= summary.y + summary.h
+        assert heading.y >= summary.y + summary.h && grant.x >= label.x + label.w
+        assert divider.y >= grant.y + grant.h && done.y >= divider.y + divider.h
+    }
+}
+
+test "command center dock shows the impact beside approval and hides the review launcher during preview" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    let c = center_permission_fixture()
+    let next = c.clone()
+    next.title = "Release readiness"
+    assert center_authorize_apply(mut c, CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(next.clone()) }).is_empty()
+    c.revision += 1
+    s.center.workspaces = [c.clone()]
+    assert designer_preview(mut s, next, c.proposals[0].id)
+    for width in [480.0f32,1600.0f32] {
+        let scene = layout_scene(s,width)
+        let body = ui.key("workspace").child("screen").child("center-dock").child("content").child("body")
+        assert scene.control(body.child("proposals")).is_none() && scene.rect_of(body.child("workspace")).is_none()
+        let layer = if width < 540.0 { body.child("compact") } else { body.child("canvas").child("position-status") }
+        let inside = layer.child("tile-status").child("body").child("inside")
+        assert scene.rect_of(inside.child("title")).is_some() && scene.rect_of(inside.child("size")).is_none()
+        let card = body.child("preview")
+        let assert .Some(summary) = scene.rect_of(card)
+        let assert .Some(impact) = scene.rect_of(card.child("details").child("impact"))
+        let assert .Some(apply) = scene.rect_of(card.child("review").child("apply"))
+        assert scene.control(card.child("review").child("cancel")).is_some()
+        assert summary.w >= width - 40.0 && apply.y + apply.h <= summary.y + summary.h
+        if width < 760.0 { assert impact.y + impact.h <= apply.y } else { assert impact.x + impact.w <= apply.x }
+    }
+}
+
 priv fn center_menu_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
     if move event is .CenterAt(scope, action) {
         if center_action_matches(s,scope) {
@@ -206,6 +263,6 @@ test "command center dock keeps menus content sized and dismisses them above the
     let small = dock.child("open-panel").child("popup").child("position").child("menu")
     let assert .Some(panel) = narrow.rect_of(small)
     assert panel.x >= frame.x && panel.x + panel.w <= frame.x + frame.w
-    let assert .Some(done) = narrow.rect_of(small.child("choices").child("done"))
+    let assert .Some(done) = narrow.rect_of(small.child("choices").child("footer").child("done"))
     assert done.w < 100.0
 }

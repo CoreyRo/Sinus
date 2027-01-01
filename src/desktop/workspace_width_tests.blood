@@ -1,0 +1,108 @@
+namespace pulse
+
+// Measure the production content rather than the outer window, which can
+// still be full width with a capped child and unused space on either side.
+priv fn workspace_spans(scene: ui.Scene<Event>, key: ui.Id, name: str, width: f32, gutter: f32) needs { std.test.Asserts } {
+    let .Some(r) = scene.rect_of(key) else {
+        std.test.fail_msg("Missing $name content at viewport $width")
+        return
+    }
+    if r.h <= 0.0 || r.x < 0.0 || r.x > gutter || r.x + r.w < width - gutter || r.x + r.w > width {
+        std.test.fail_msg("$name occupies x=${r.x}, width=${r.w} at viewport $width (allowed gutter $gutter)")
+    }
+}
+
+test "workspace content fills the available viewport across main editor studio dashboard and project panels" {
+    for width in [480.0f32,1600.0] {
+        let s = layout_fixture()
+        s.history.preferences.sidebar = false
+        s.side.hidden = true
+        s.side.open = false
+        s.studio.open = false
+        let screen = ui.key("workspace").child("screen")
+        let chat = layout_scene(s,width)
+        workspace_spans(chat,screen.child("root").child("chat"),"Chat workspace",width,0.0)
+
+        s.studio.open = true
+        s.studio.chat = false
+        let editor = layout_scene(s,width)
+        workspace_spans(editor,screen.child("ide").child("editor").child("source-area"),"Source editor",width,14.0)
+
+        s.studio.open = false
+        s.panel = "Harness Studio"
+        studio_graph_open(mut s.harness)
+        s.harness.page = "Graph"
+        let graph = layout_scene(s,width)
+        let work = screen.child("harness-studio").child("workbench")
+        let assert .Some(canvas) = graph.rect_of(work.child("design"))
+        let right = if width >= 800.0 { work.child("inspector") } else { work.child("design") }
+        let assert .Some(edge) = graph.rect_of(right)
+        assert canvas.x == 0.0 && edge.x + edge.w == width
+
+        s.panel = ""
+        s.center.open = true
+        s.center.expanded = true
+        s.center.workspaces = [center_new("board","Release readiness")]
+        let board = layout_scene(s,width)
+        workspace_spans(board,screen.child("center-dock").child("content").child("body"),"Command Center",width,22.0)
+
+        s.center.open = false
+        for (page,key) in [("Threads","hub"),("Source Control","source"),("Import","import"),("GitHub","github"),("Debug","debug"),("Usage","usage"),("Help","help-center")] {
+            s.panel = page.clone()
+            let view = layout_scene(s,width)
+            workspace_spans(view,screen.child("panel").child(key),page,width,28.0)
+        }
+    }
+}
+
+// Both states render at the same window size. Changing the divider alone
+// must change which reviews can show their columns side by side.
+test "docked secondary reviews follow their own pane widths after resizing the divider" {
+    let s = widget_layout_fixture()
+    s.center.open = true
+    s.center.expanded = false
+    s.center.project = "/project"
+    let c = center_permission_fixture()
+    let proposal = c.clone()
+    proposal.title = "Release readiness"
+    assert center_authorize_apply(mut c,CenterStoreRequest { actor:"agent",kind:"propose",replacement:.Some(proposal.clone()) }).is_empty()
+    c.revision += 1
+    s.center.workspaces = [c.clone()]
+    let workspace = ui.key("workspace").child("screen").child("center-workspace")
+    let left = workspace.child("main-content").child("panel").child("marketplace")
+    let dock = workspace.child("center-dock")
+    for width in [420.0f32,960.0] {
+        s.center.width = width
+        s.center.page = "code-review"
+        s.center.code_review = CenterCodeReview { project:"/project",dashboard:c.id.clone(),widget:"edits",ticket:4,
+            files:[CenterReviewedFile { relative:"main.txt",file_id:"fixture",before:"old",after:"new" }] }
+        let review = layout_scene(s,1600.0)
+        let assert .Some(right) = review.rect_of(dock)
+        let assert .Some(main) = review.rect_of(workspace.child("main-content"))
+        let assert .Some(seam) = review.rect_of(workspace.child("center-divider"))
+        assert main.x == 0.0 && main.w + seam.w == right.x && right.w == width && right.x + right.w == 1600.0
+
+        let assert .Some(widget) = review.rect_of(left.child("widgets"))
+        assert widget.x == 28.0 && widget.x + widget.w == main.w - 28.0
+        assert review.rect_of(left.child("widgets").child("review-grid")).is_some() == (width == 420.0)
+
+        let diff = dock.child("review-scroll").child("review-content").child("diff")
+        let assert .Some(before) = review.rect_of(diff.child("before"))
+        let assert .Some(after) = review.rect_of(diff.child("after"))
+        assert before.x == right.x + 30.0 && after.x + after.w == right.x + right.w - 30.0
+        if width == 420.0 { assert before.y + before.h <= after.y && before.x == after.x }
+        else { assert before.x + before.w < after.x && before.y == after.y }
+
+        s.center.page = ""
+        assert designer_preview(mut s,proposal,c.proposals[0].id)
+        let preview = layout_scene(s,1600.0)
+        let key = dock.child("content").child("body").child("preview")
+        let assert .Some(frame) = preview.rect_of(key)
+        let assert .Some(details) = preview.rect_of(key.child("details"))
+        let assert .Some(actions) = preview.rect_of(key.child("review"))
+        assert frame.x == right.x + 18.0 && frame.x + frame.w == right.x + right.w - 18.0
+        if width == 420.0 { assert details.y + details.h <= actions.y }
+        else { assert details.x + details.w <= actions.x && details.y == actions.y }
+        s.center.designer.preview = .None
+    }
+}

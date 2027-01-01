@@ -169,7 +169,7 @@ priv fn center_dashboard(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.scroll("content",ui.Box { w: .Fill,h: .Fill }) { mut v =>
         v.col("body",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
             let valid = s.center.selected < s.center.workspaces.len()
-            if valid {
+            if valid && s.center.designer.preview.is_none() {
                 let c = s.center.workspaces[s.center.selected]
                 center_heading(pa,mut v,"workspace",c.title,19.0,.Fill)
                 if !c.proposals.is_empty() && s.center.page != "permissions" { center_button(pa,s,mut v,"proposals","Review proposed changes",false,.Page("permissions")) }

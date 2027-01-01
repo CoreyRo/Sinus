@@ -1,0 +1,74 @@
+namespace pulse
+
+priv fn widget_catalog(pa: Palette, s: State, c: Center, mut v: ui.View<Event>, width: f32) {
+    let m = s.market.widgets
+    let field = studio_input_style(pa, mut v)
+    let secondary = center_control_style(pa, mut v, false)
+    let primary = market_primary_style(pa, mut v)
+    let card = market_card_style(pa, mut v)
+    let tracks = market_grid_tracks(width)
+    let inner = (width - (tracks.len() - 1).to_f32() * 16.0) / tracks.len().to_f32() - 36.0
+    let samples = widget_package_samples()
+    let available: Vec<u64> = []
+    for i in 0..samples.len() {
+        let .Some(w) = widget_package_decode(samples[i]) else { continue }
+        if widget_package_plan(c, w).is_some() { available.push(i) }
+    }
+    if !available.is_empty() {
+        settings_section_title(pa, mut v, "catalog", "Bundled widgets")
+        v.grid("samples", ui.Box { w: .Fill, gap: 16.0 }, tracks) { mut v =>
+            for i in available {
+                let .Some(w) = widget_package_decode(samples[i]) else { continue }
+                v.col("sample-$i", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    market_card_identity(pa, mut v, w.id, w.title, "v${w.package_version}", inner)
+                    v.button_box("review", "Review", .Hug, .Fixed { pt: 32.0 }, secondary, .Market(.Widgets(.Review(samples[i].clone()))))
+                }
+            }
+        }
+        studio_rule(pa, mut v, "local-rule")
+    }
+    settings_section_title(pa, mut v, "local", "Local package")
+    v.field("package", "Full file or folder path, or paste JSON", m.raw, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } },
+        { move t => Event.Market(.Widgets(.Input(move t))) })
+    v.row("local-actions", ui.Box.row(8.0)) { mut v =>
+        v.button_box("browse", "Browse folder", .Hug, .Fixed { pt: 32.0 }, secondary, .Market(.Widgets(.Browse)))
+        if m.files.is_empty() {
+            let action: WidgetMarketAction = if m.raw.trim().starts_with("{") { .Review(m.raw.clone()) }
+                else { .Choose(project_path(m.raw.trim())) }
+            v.button_box("review", "Review package", .Hug, .Fixed { pt: 32.0 }, primary, .Market(.Widgets(move action)))
+        }
+    }
+    if !m.files.is_empty() {
+        caption(pa, mut v, "choose", "Choose a file to review", 14.0, pa.text)
+        v.grid("files", ui.Box { w: .Fill, gap: 16.0 }, tracks) { mut v =>
+            for i in 0..m.files.len() {
+                let file = m.files[i]
+                let name = std.path.file_name(file) ?? file.clone()
+                v.col("file-$i", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    market_card_text(pa, mut v, "name", name, inner, 15.0, pa.title, 2, true)
+                    v.button_box("review", "Review", .Hug, .Fixed { pt: 32.0 }, secondary, .Market(.Widgets(.Choose(file.clone()))))
+                    hover_help(mut v, file, false)
+                }
+            }
+        }
+    }
+    studio_rule(pa, mut v, "installed-rule")
+    settings_section_title(pa, mut v, "installed", "Installed on this dashboard")
+    let installed: Vec<u64> = []
+    for i in 0..c.widgets.len() {
+        if !c.widgets[i].package_id.is_empty() { installed.push(i) }
+    }
+    if installed.is_empty() {
+        caption(pa, mut v, "empty", "No widgets installed.", 14.0, pa.muted)
+        return
+    }
+    v.grid("installed-grid", ui.Box { w: .Fill, gap: 16.0 }, tracks) { mut v =>
+        for i in installed {
+            let w = c.widgets[i]
+            v.col("installed-${w.id}", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                market_card_identity(pa, mut v, w.id, w.title, "${w.package_id} · v${w.package_version}", inner)
+                v.button_box("remove", "Remove…", .Hug, .Fixed { pt: 32.0 }, secondary, .Market(.Widgets(.Remove(w.id.clone()))))
+            }
+        }
+    }
+}

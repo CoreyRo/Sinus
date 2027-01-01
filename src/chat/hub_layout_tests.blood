@@ -11,13 +11,26 @@ test "hub tabs fit and saved view preview keeps readable column space at compact
     let content = panel.child("custom-views")
     for width in [480.0f32, 1100.0f32] {
         let scene = layout_scene(s, width)
-        let assert .Some(first) = scene.rect_of(tabs.child("Threads"))
-        let assert .Some(last) = scene.rect_of(tabs.child("Space"))
-        for name in ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"] {
-            let assert .Some(tab) = scene.rect_of(tabs.child(name))
-            assert tab.w >= 93.0 && inside_frame(scene, tabs.child(name), width)
+        let pages: Vec<str> = ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"]
+        let row = 0u64
+        let first = tabs.child("row-0").child("Threads")
+        let last = first
+        for i in 0..pages.len() {
+            if scene.rect_of(tabs.child("row-$i").child(pages[i])).is_some() { row = i }
+            last = tabs.child("row-$row").child(pages[i])
+            let assert .Some(tab) = scene.rect_of(last)
+            let assert .Some(icon) = scene.rect_of(last.child("icon"))
+            let assert .Some(label) = scene.rect_of(last.child("label"))
+            assert tab.w < 150.0 && inside_frame(scene, last, width)
+            assert icon.w == 16.0 && label.x >= icon.x + icon.w && label.x + label.w <= tab.x + tab.w
+            let assert .Some(control) = scene.control(last)
+            assert scene.pick(.Control, tab.x + tab.w / 2.0, tab.y + tab.h / 2.0) == .Some(control)
+            assert scene.a11y.speak(last).contains("selected") == (pages[i] == "Custom")
         }
-        let assert .Some(filter) = scene.rect_of(content.child("filters").child("save-view"))
+        let assert .Some(first) = scene.rect_of(first)
+        let assert .Some(last) = scene.rect_of(last)
+        assert first.w > last.w
+        let assert .Some(filter) = scene.rect_of(content.child("filters").child("save"))
         let assert .Some(title) = scene.rect_of(content.child("preview").child("thread-1").child("conversation").child("title"))
         assert title.w > 150.0
         if width == 480.0 { assert last.y >= first.y + first.h && title.y >= filter.y + filter.h }
@@ -38,7 +51,7 @@ test "compact hub form actions hug their labels while text inputs retain the ava
             else if page == "Custom" { panel.child("custom-views").child("filters") }
             else { panel.child("scheduled").child("editor") }
         let field = if page == "Context" { "instructions" } else if page == "Custom" { "view-search" } else { "prompt" }
-        let ids: Vec<str> = if page == "Context" { ["load"] } else if page == "Custom" { ["new-view","save-view"] } else { ["review"] }
+        let ids: Vec<str> = if page == "Context" { ["load"] } else if page == "Custom" { ["new","save"] } else { ["review"] }
         let assert .Some(input) = scene.rect_of(root.child(field))
         assert input.w >= 360.0
         for id in ids {

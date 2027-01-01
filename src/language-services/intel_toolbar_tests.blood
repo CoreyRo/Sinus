@@ -1,25 +1,43 @@
 namespace pulse
 
-test "editor panel commands fit compact and desktop widths without stretching short labels" {
+test "Intelligence toolbar uses the available pane and keeps each action visible" {
+    for mode in ["wide","compact","docked"] {
+        let s = layout_fixture()
+        s.panel = "Intelligence"
+        s.center.open = mode == "docked"
+        s.center.width = 550.0
+        let width = if mode == "compact" { 480.0f32 } else { 1200.0f32 }
+        let scene = layout_scene(s,width)
+        let screen = ui.key("workspace").child("screen")
+        let panel = if s.center.open { screen.child("center-workspace").child("main-content").child("panel") } else { screen.child("panel") }
+        let right = width - (if s.center.open { center_visible_width(s,width) + 5.0 } else { 0.0 })
+        let last_row: u64 = 0
+        let last_right = 0.0f32
+        for action in ["definition","references","symbols","signature","codeAction","organizeImports","problems"] {
+            let found = for row in last_row..7 {
+                let id = panel.child("tools-$row").child(action)
+                if scene.rect_of(id) is .Some(r) {
+                    assert r.x >= 28.0 && r.x + r.w <= right - 28.0 && r.h == 32.0
+                    assert r.w > 50.0 && r.w < 190.0 && scene.control(id).is_some()
+                    if row == last_row && last_right > 0.0 { assert r.x >= last_right + 5.0 }
+                    last_right = r.x + r.w
+                    last_row = row
+                    break true
+                }
+            } else { false }
+            assert found
+        }
+        assert (last_row == 0) == (mode == "wide")
+    }
+}
+
+test "Refactor panel commands fit compact and desktop widths without stretching short labels" {
     let s = layout_fixture()
     s.side.hidden = true
     s.side.open = false
     s.studio.open = false
     let panel = ui.key("workspace").child("screen").child("panel")
     for width in [480.0f32, 1320.0] {
-        s.panel = "Intelligence"
-        let scene = layout_scene(s, width)
-        let keys = ["definition", "references", "symbols", "signature", "codeAction", "organizeImports", "problems"]
-        for row in 0..2 {
-            let left = 28.0f32
-            for i in row*4..std.num.min(row*4+4, keys.len()) {
-                let id = panel.child("tools-$row").child(keys[i])
-                let .Some(rect) = scene.rect_of(id) else { assert false; return }
-                assert rect.x >= left && rect.x + rect.w <= width - 28.0 && rect.h == 32.0
-                assert rect.w > 50.0 && rect.w < 190.0 && scene.control(id).is_some()
-                left = rect.x + rect.w + 5.0
-            }
-        }
         s.panel = "Refactor"
         let rename = layout_scene(s, width)
         for id in [panel.child("semantic"), panel.child("workspace").child("find"), panel.child("workspace").child("preview"),

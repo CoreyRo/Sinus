@@ -59,30 +59,34 @@ priv fn rail_search(pa: Palette, mut v: ui.View<Event>) {
     hover_help(mut v, label, false)
 }
 
+priv fn destination_icon(mut v: ui.View<Event>, name: str, color: u32) {
+    v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+        let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(color) }
+        let points: Vec<(f32, f32)> = match name {
+            "Threads" => [(1.5, 2.5), (14.5, 2.5), (14.5, 10.5), (7.0, 10.5), (3.0, 14.0), (3.0, 10.5), (1.5, 10.5), (1.5, 2.5)]
+            "Space" => [(1.5, 2.5), (14.5, 2.5), (14.5, 13.5), (1.5, 13.5), (1.5, 2.5), (1.5, 10.0), (5.5, 6.0), (9.0, 9.5), (11.0, 7.5), (14.5, 11.0)]
+            "Context" => [(3.0, 1.5), (9.5, 1.5), (13.0, 5.0), (13.0, 14.5), (3.0, 14.5), (3.0, 1.5)]
+            "New chat" => [(2.0, 8.0), (14.0, 8.0)]
+            _ => [(8.0, 4.0), (8.0, 8.0), (11.5, 9.5)]
+        }
+        if name == "Scheduled" { ctx.arc(ui.canvas.Pt { x: 8.0, y: 8.0 }, 6.5, 0.0, 6.283185, pen) }
+        if name == "Context" { ctx.line(ui.canvas.Pt { x: 5.5, y: 8.0 }, ui.canvas.Pt { x: 10.5, y: 8.0 }, pen) }
+        if name == "New chat" { ctx.line(ui.canvas.Pt { x: 8.0, y: 2.0 }, ui.canvas.Pt { x: 8.0, y: 14.0 }, pen) }
+        for i in 1..points.len() {
+            let (x, y) = points[i-1]
+            let (nx, ny) = points[i]
+            ctx.line(ui.canvas.Pt { x, y }, ui.canvas.Pt { x: nx, y: ny }, pen)
+        }
+    }
+}
+
 priv fn rail_destination(pa: Palette, s: State, name: str, mut v: ui.View<Event>) {
     let active = s.panel == name
     let create = name == "New chat"
     let row = rail_action_style(pa, mut v, if active { pa.selected } else { pa.rail }, 2.0)
     let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left) })
     v.row(if create { "new" } else { name }, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, style: row, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
-        v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
-            let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(if active || create { pa.accent } else { pa.muted }) }
-            let points: Vec<(f32, f32)> = match name {
-                "Threads" => [(1.5, 2.5), (14.5, 2.5), (14.5, 10.5), (7.0, 10.5), (3.0, 14.0), (3.0, 10.5), (1.5, 10.5), (1.5, 2.5)]
-                "Space" => [(1.5, 2.5), (14.5, 2.5), (14.5, 13.5), (1.5, 13.5), (1.5, 2.5), (1.5, 10.0), (5.5, 6.0), (9.0, 9.5), (11.0, 7.5), (14.5, 11.0)]
-                "Context" => [(3.0, 1.5), (9.5, 1.5), (13.0, 5.0), (13.0, 14.5), (3.0, 14.5), (3.0, 1.5)]
-                "New chat" => [(2.0, 8.0), (14.0, 8.0)]
-                _ => [(8.0, 4.0), (8.0, 8.0), (11.5, 9.5)]
-            }
-            if name == "Scheduled" { ctx.arc(ui.canvas.Pt { x: 8.0, y: 8.0 }, 6.5, 0.0, 6.283185, pen) }
-            if name == "Context" { ctx.line(ui.canvas.Pt { x: 5.5, y: 8.0 }, ui.canvas.Pt { x: 10.5, y: 8.0 }, pen) }
-            if create { ctx.line(ui.canvas.Pt { x: 8.0, y: 2.0 }, ui.canvas.Pt { x: 8.0, y: 14.0 }, pen) }
-            for i in 1..points.len() {
-                let (x, y) = points[i-1]
-                let (nx, ny) = points[i]
-                ctx.line(ui.canvas.Pt { x, y }, ui.canvas.Pt { x: nx, y: ny }, pen)
-            }
-        }
+        destination_icon(mut v, name, if active || create { pa.accent } else { pa.muted })
         v.text_box("label", name, .Fill, .Hug, label)
     }
     if create { v.on_click(.New) } else { v.on_click(.Panel(name.clone())) }
