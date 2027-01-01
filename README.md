@@ -9,12 +9,12 @@
 > **Coming in the next update** · We’re giving the Sinus interface a visual refresh.
 
 <p align="center">
-  <a href="https://blood-lang.org/"><img alt="Blood 0.0.28" src="https://img.shields.io/badge/Blood-0.0.28-ff6156?style=flat-square"></a>
+  <a href="https://blood-lang.org/"><img alt="Blood 0.0.29" src="https://img.shields.io/badge/Blood-0.0.29-ff6156?style=flat-square"></a>
   <a href="https://github.com/anomalyco/blood"><img alt="Canonical Blood repository" src="https://img.shields.io/badge/Canonical-anomalyco%2Fblood-dc1f3a"></a>
   <a href="#build-on-windows"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-22252c?style=flat-square"></a>
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
   <a href="LICENSE"><img alt="AGPL-3.0-only license" src="https://img.shields.io/badge/License-AGPL--3.0--only-22252c?style=flat-square"></a>
-  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.17.0 · 92/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.17.0-92%2F100%20(A)-238636?style=flat-square"></a>
+  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.19.0 · 93/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.19.0-93%2F100%20(A)-238636?style=flat-square"></a>
   <a href="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml"><img alt="Blood scan on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml/badge.svg?branch=main"></a>
 </p>
 
