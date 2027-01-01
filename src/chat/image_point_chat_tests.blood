@@ -22,6 +22,21 @@ test "chat image points address the selected agent and keep local identifiers pr
     assert request(room, "Codex").prompt == "New question"
 }
 
+test "chat image points count the entire formatted comment list against the message budget" {
+    let room = Room { id: 1, target: "Codex", enabled: ["Codex"], image_points: [chat_point_fixture()] }
+    room.image_points[0].text = "x".repeat(12000)
+    assert composer_intent(room).issue.is_empty()
+    let next = room.image_points[0].clone()
+    next.number = 2
+    room.image_points.push(move next)
+    assert !composer_intent(room).issue.is_empty()
+    room.image_points[1].text = "small"
+    room.draft = "d".repeat(11999)
+    assert !composer_intent(room).issue.is_empty()
+    room.draft = ""
+    assert composer_intent(room).issue.is_empty()
+}
+
 priv fn chat_point_click(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
     if move event is .OpenImagePoint(point) {
         assert point.item == 7 && point.page == 2 && point.x == 5430 && point.y == 8220

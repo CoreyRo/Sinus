@@ -58,7 +58,7 @@ priv fn confirm_image_point(mut s: State) needs { std.sys.Fs } {
         s.space_doc.page != s.space_image.page || s.panel != "Space" || s.space_doc.editing { return }
     let preview = s.space_image
     let point = ImagePoint { item: preview.item, page: preview.page, path: preview.path.clone(), x, y,
-        width: preview.width, height: preview.height, text: preview.comment.trim().clone() }
+        number: s.history.rooms[s.current].next_image_point, width: preview.width, height: preview.height, text: preview.comment.trim().clone() }
     if point.text.is_empty() { s.space_image.point_error = "Enter a comment first."; return }
     let room = s.history.rooms[s.current]
     if room.id != preview.editing_room { s.space_image.point_error = "Return to the original chat before adding this comment."; return }
@@ -71,6 +71,13 @@ priv fn confirm_image_point(mut s: State) needs { std.sys.Fs } {
         return
     }
     if room.image_points.len() >= 32 { s.space_image.point_error = "Send the current comments before adding another."; return }
+    let draft = if room.draft.trim().is_empty() { "Review these image comments." } else { room.draft.trim() }
+    let pending = room.image_points.clone()
+    pending.push(point.clone())
+    if !image_point_message_fits(draft, pending) {
+        s.space_image.point_error = "Shorten the draft or comments to fit within 24,000 bytes."
+        return
+    }
     for other in room.image_points {
         if other.item != point.item || other.page != point.page || other.path != image_point_path(point.path) || other.digest != preview.digest {
             s.space_image.point_error = "Send or remove the pending comments on the other image first."

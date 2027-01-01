@@ -4,12 +4,26 @@ priv fn image_point_label(point: ImagePoint) -> str {
     "${point.number}. (x: ${review_percent(point.x)}, y: ${review_percent(point.y)})"
 }
 
+priv fn image_point_intro() -> str {
+    "\n\nImage 1: Measure x rightward and y downward from the top left as percentages of the full image."
+}
+
+priv fn image_point_message_fits(text: str, points: Vec<ImagePoint>) -> bool {
+    if points.is_empty() { return text.len() <= 24000 }
+    let size = text.len() + image_point_intro().len()
+    for point in points {
+        size += image_point_label(point).len() + point.text.len() + 2
+        if size > 24000 { return false }
+    }
+    true
+}
+
 // Only the text and position of a submitted comment belong in model context.
 // The file path and Space identifiers are local navigation data.
 priv fn image_point_prompt(entry: Entry) -> str {
     if entry.author != "You" || entry.image_points.is_empty() { return entry.text.clone() }
     let prompt = entry.text.clone()
-    prompt.push("\n\nImage 1: Measure x rightward and y downward from the top left as percentages of the full image.")
+    prompt.push(image_point_intro())
     for point in entry.image_points { prompt.push("\n${image_point_label(point)} ${point.text}") }
     prompt
 }

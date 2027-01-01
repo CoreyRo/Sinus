@@ -8,7 +8,7 @@ priv struct DraftIntent {
 priv fn composer_intent(room: Room) -> DraftIntent {
     let text = room.draft.trim()
     if text.is_empty() && !room.image_points.is_empty() {
-        return DraftIntent { text: "Review these image comments.", target: room.target.clone() }
+        text = "Review these image comments."
     }
     if text.is_empty() { return DraftIntent { issue: "Type a message to enable Send." } }
     let target = room.target.clone()
@@ -24,7 +24,7 @@ priv fn composer_intent(room: Room) -> DraftIntent {
         } else { false }
         if !found || text.is_empty() { return DraftIntent { issue: "Use @ followed by an enabled agent name, a space and your message." } }
     }
-    if text == "-" || text.len() > 24000 {
+    if text == "-" || !image_point_message_fits(text, room.image_points) {
         return DraftIntent { issue: "Use a message under 24,000 bytes, other than a single dash." }
     }
     DraftIntent { text: text.clone(), target: move target }
