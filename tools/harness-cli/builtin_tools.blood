@@ -155,6 +155,8 @@ priv fn live_builtin_tool(call: harness.HarnessCall, grant: BuiltinGrant, approv
         return harness.HarnessReply { ok: true, output: move content }
     }
     let .Ok(request) = try std.json.decode<BuiltinEdit>(call.text) else { return denied }
-    if request.content.len() > 65536 || builtin_read(grant, request.path).is_none() { return denied }
-    harness.HarnessReply { ok: true, output: "{\"kind\":\"edit_proposal\",\"path\":${std.json.encode(request.path)},\"content\":${std.json.encode(request.content)}}" }
+    if request.content.len() > 65536 { return denied }
+    let .Some(original) = builtin_read(grant, request.path) else { return denied }
+    let base = std.enc.hex_32(std.crypto.sha256(original))
+    harness.HarnessReply { ok: true, output: "{\"kind\":\"edit_proposal\",\"base_sha256\":${std.json.encode(base)},\"path\":${std.json.encode(request.path)},\"content\":${std.json.encode(request.content)}}" }
 }
