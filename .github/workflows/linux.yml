@@ -65,6 +65,7 @@ jobs:
           blood --version | grep -E '^blood 0\.0\.30([[:space:]]|$)'
           blood pkg fetch
           node vendor/blood-host/build.cjs verify
+          pwsh -NoProfile -File ./scripts/test-theme-restart.ps1
           node --test tests/*.test.cjs
           bash Build-Linux.sh
           bash scripts/package-linux.sh
