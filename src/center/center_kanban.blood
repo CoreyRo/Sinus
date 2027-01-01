@@ -82,11 +82,13 @@ priv fn center_board_update(mut s: State, move action: CenterBoardAction) {
     if s.center.status.is_empty() { s.center.board = CenterBoardDraft {} }
 }
 
+priv const KANBAN_GAP: f32 = 12.0
+
 // The drag rectangle is the card's presented width. Every lane has the same
 // width and pitch, so scale, the sidebar and the window origin cancel out.
 priv fn center_board_drop(drag: ui.DragEvent, origin: u64, count: u64) -> Option<u64> {
     if drag.kind != .End || drag.rect.w <= 0.0 || std.f32.abs(drag.dx) < 8.0 { return .None }
-    let pitch = drag.rect.w + 8.0
+    let pitch = drag.rect.w + KANBAN_GAP
     let x = drag.x - drag.rect.x + origin.to_f32() * pitch
     if !std.f32.is_finite(x) || x < 0.0 || x >= count.to_f32() * pitch { return .None }
     let target = (x / pitch).to_u64()
@@ -117,7 +119,7 @@ priv fn center_lane_mark(pa: Palette, lane: str, mut v: ui.View<Event>) {
         _ => pa.muted
     }
     v.canvas("status", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
-        let pen = ui.canvas.StrokeStyle { width: 1.5, ink: ink(tone) }
+        let pen = ui.canvas.StrokeStyle { width: 1.5, ink: ink(readable(pa.surface, tone, pa.text)) }
         let mid = ui.canvas.Pt.new(8.0, 8.0)
         match status {
             "done" | "approved" => {
@@ -143,54 +145,91 @@ priv fn center_lane_mark(pa: Palette, lane: str, mut v: ui.View<Event>) {
     }
 }
 
+priv fn center_board_arrow(pa: Palette, back: bool, mut v: ui.View<Event>) {
+    v.canvas("arrow", ui.Size { w: 15.0, h: 15.0 }) { mut ctx, _ =>
+        let pen = ui.canvas.StrokeStyle { width: 1.4, ink: ink(pa.text) }
+        let tip = ui.canvas.Pt.new(if back { 2.0 } else { 13.0 }, 7.5)
+        let edge: f32 = if back { 6.5 } else { 8.5 }
+        ctx.line(ui.canvas.Pt.new(if back { 13.0 } else { 2.0 }, 7.5), tip, pen)
+        ctx.line(ui.canvas.Pt.new(edge, 3.0), tip, pen)
+        ctx.line(ui.canvas.Pt.new(edge, 12.0), tip, pen)
+    }
+    v.decorative()
+}
+
 priv fn center_board_control(pa: Palette, mut v: ui.View<Event>, key: str, title: str, lane: str, move action: CenterBoardAction) {
     let back = key == "back"
-    let style = v.style(ui.Style { font: ui.Font.aligned(12.0 * pa.ui_scale, pa.face, if back { .Left } else { .Right }),
-        color: .Some(ink(readable(pa.control, pa.muted, pa.text))), bg: .Some(ink(pa.control)), text_trim: .Cap,
-        hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)), pressed_bg: .Some(ink(pa.selected)), radius: 4.0 })
+    let style = composer_style(pa, mut v, false)
+    let text = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, if back { .Left } else { .Right }),
+        color: .Some(ink(pa.text)), text_trim: .Cap })
     let name = center_lane_name(lane)
-    let label = if back { "← $name" } else { "$name →" }
-    v.button_box(key, label, .Fill, .Fixed { pt: 28.0 }, style, .CenterBoard(move action))
+    v.row(key, ui.Box { style, w: .Fill, h: .Fixed { pt: 28.0 }, align: .Center, gap: 6.0 }) { mut v =>
+        if back { center_board_arrow(pa, true, mut v) }
+        v.text_box("label", name, .Fill, .Hug, text)
+        v.decorative()
+        if !back { center_board_arrow(pa, false, mut v) }
+    }
+    v.on_click(.CenterBoard(move action))
     v.describe_click_label("Move $title to $name")
     hover_help(mut v, "Move to $name", false)
 }
 
+priv fn center_board_add(pa: Palette, mut v: ui.View<Event>, lane: str, move action: CenterBoardAction) {
+    let style = v.style(ui.Style { bg: .Some(ink(pa.surface)), hover_bg: .Some(ink(pa.control)),
+        pressed_bg: .Some(ink(pa.selected)), radius: 7.0 })
+    v.row("add", ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, style, gap: 7.0, align: .Center,
+        pad: ui.Insets.xy(CENTER_TILE_INSET, 0.0) }) { mut v =>
+        v.canvas("plus", ui.Size { w: 14.0, h: 14.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.4, ink: ink(pa.text) }
+            ctx.line(ui.canvas.Pt.new(1.5, 7.0), ui.canvas.Pt.new(12.5, 7.0), pen)
+            ctx.line(ui.canvas.Pt.new(7.0, 1.5), ui.canvas.Pt.new(7.0, 12.5), pen)
+        }
+        v.decorative()
+        caption(pa, mut v, "label", "Add card", 13.0, pa.text)
+        v.decorative()
+    }
+    v.on_click(.CenterBoard(CenterBoardAction { op: .Edit, ..action }))
+    let name = center_lane_name(lane)
+    v.describe_click_label("Add card to $name")
+}
+
 priv fn center_board_editor(pa: Palette, card: CenterCard, action: CenterBoardAction, mut v: ui.View<Event>) {
-    v.col("editor", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+    let surface = panel(pa, mut v, pa.control, 8.0)
+    v.col("editor", ui.Box { w: .Fill, style: surface, gap: 8.0, pad: ui.Insets.all(CENTER_TILE_INSET) }) { mut v =>
         center_native_field(pa, mut v, "title", "Card title", card.title, { move text => .CenterBoard(CenterBoardAction { op: .Title(move text), ..action.clone() }) })
         center_native_field(pa, mut v, "details", "Details", card.content, { move text => .CenterBoard(CenterBoardAction { op: .Details(move text), ..action.clone() }) })
         v.on_key(.Enter, ui.Mods {}, .CenterBoard(CenterBoardAction { op: .Save, ..action.clone() }))
-        v.row("actions", ui.Box.row(4.0)) { mut v =>
-            button(pa, mut v, "save", "Save", pa.accent, pa.on_accent, .CenterBoard(CenterBoardAction { op: .Save, ..action.clone() }))
-            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .CenterBoard(CenterBoardAction { op: .Cancel, ..action.clone() }))
+        v.row("actions", ui.Box.row(8.0)) { mut v =>
+            center_form_action(pa, mut v, "save", "Save", .CenterBoard(CenterBoardAction { op: .Save, ..action.clone() }))
+            center_form_action(pa, mut v, "cancel", "Cancel", .CenterBoard(CenterBoardAction { op: .Cancel, ..action.clone() }))
         }
     }
 }
 
 priv fn center_board_card(pa: Palette, target: CenterBoardAction, widget: CenterWidget, card: CenterCard, lane: u64, wide: bool, editable: bool, mut v: ui.View<Event>) {
-    let surface = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.line)), border_w: 1.0, radius: 7.0 })
+    let surface = panel(pa, mut v, pa.control, 8.0)
     let action = CenterBoardAction { card: card.id.clone(), ..target.clone() }
-    v.col("card-${card.id}", ui.Box { style: surface, w: .Fill, gap: 5.0, pad: ui.Insets.all(8.0) }) { mut v =>
+    v.col("card-${card.id}", ui.Box { style: surface, w: .Fill, gap: 4.0, pad: ui.Insets.xy(CENTER_TILE_INSET, 8.0) }) { mut v =>
         if editable {
-            let style = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left), text_trim: .Cap,
-                color: .Some(ink(pa.title)), bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
-                pressed_bg: .Some(ink(pa.selected)), radius: 4.0 })
+            let style = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, settings_semibold(pa), .Left),
+                text_trim: .Cap, pad: ui.Insets.all(0.0), color: .Some(ink(pa.title)), bg: .Some(ink(pa.control)),
+                hover_bg: .Some(ink(mix(pa.control, pa.title, 0.065))), pressed_bg: .Some(ink(mix(pa.control, pa.title, 0.10))), radius: 6.0 })
             v.button_box("title", card.title, .Fill, .Fixed { pt: 28.0 }, style,
                 .CenterBoard(CenterBoardAction { op: .Edit, lane: card.lane.clone(), ..action.clone() }))
             v.describe_click_label("Edit ${card.title}")
             if wide {
                 // The title owns the pointer press. Recover the card edges from its inset.
                 v.on_drag { drag =>
-                    let bounds = ui.Rect { x: drag.rect.x - 8.0, w: drag.rect.w + 16.0, ..drag.rect }
+                    let bounds = ui.Rect { x: drag.rect.x - CENTER_TILE_INSET, w: drag.rect.w + 2.0 * CENTER_TILE_INSET, ..drag.rect }
                     let .Some(destination) = center_board_drop(ui.DragEvent { rect: bounds, ..drag }, lane, widget.lanes.len()) else { return .None }
                     .Some(Event.CenterBoard(CenterBoardAction { lane: widget.lanes[destination].clone(), ..action.clone() }))
                 }
             }
             hover_help(mut v, if wide { "Edit card or drag it to another lane" } else { "Edit card" }, false)
-        } else { caption(pa, mut v, "title", card.title, 14.0, pa.title) }
-        if !card.content.is_empty() { caption(pa, mut v, "details", outline_preview(card.content, ""), 12.0, pa.muted) }
+        } else { center_heading(pa, mut v, "title", card.title, 14.0, .Fill) }
+        if !card.content.is_empty() { caption(pa, mut v, "details", outline_preview(card.content, ""), 13.0, pa.muted) }
         if editable && widget.lanes.len() > 1 {
-            v.row("move", ui.Box { gap: 5.0 }) { mut v =>
+            v.row("move", ui.Box { gap: 8.0 }) { mut v =>
                 if lane > 0 {
                     let prev = widget.lanes[lane - 1]
                     center_board_control(pa, mut v, "back", card.title, prev, CenterBoardAction { lane: prev.clone(), ..action.clone() })
@@ -211,22 +250,23 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
     let editable = widget.source.is_empty() && widget.formula.is_empty() && s.center.designer.preview.is_none()
     let editing = draft.project == s.center.project && draft.workspace == center.id && draft.revision == center.revision
     if widget.lanes.is_empty() { caption(pa, mut v, "empty", "Add a lane to start this board.", 13.0, pa.muted); return }
-    let width = center_visible_width(s, v.width()) * widget.w.to_f32() / 12.0 - 40.0
-    let wide = width >= widget.lanes.len().to_f32() * 192.0
+    let width = (center_visible_width(s, v.width()) - 2.0 * CENTER_GUTTER) * widget.w.to_f32() / 12.0 - 2.0 * CENTER_TILE_INSET - CENTER_TILE_GAP
+    let wide = width >= widget.lanes.len().to_f32() * 228.0 * pa.ui_scale
     let columns: Vec<ui.GridTrack> = []
     let tracks = if wide { widget.lanes.len() } else { 1 }
     for _ in 0..tracks { columns.push(ui.GridTrack.fr(1.0)) }
-    v.grid("lanes", ui.Box { w: .Fill, gap: 8.0 }, columns) { mut v =>
+    v.grid("lanes", ui.Box { w: .Fill, gap: KANBAN_GAP }, columns) { mut v =>
         for i in 0..widget.lanes.len() {
             let lane = widget.lanes[i]
             let count: u64 = 0
             for card in widget.cards { if card.lane == lane { count += 1 } }
-            v.col("lane-$i", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
-                v.row("heading", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+            v.col("lane-$i", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+                v.row("heading", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
                     center_lane_mark(pa, lane, mut v)
                     let name = center_lane_name(lane)
-                    caption(pa, mut v, "label", "$name · $count", 13.0, pa.text)
+                    center_heading(pa, mut v, "label", name, 13.0, .Hug)
                     v.describe_heading()
+                    caption(pa, mut v, "count", "$count", 13.0, pa.muted)
                 }
                 let action = CenterBoardAction { project: s.center.project.clone(), workspace: center.id.clone(), revision: center.revision,
                     widget: widget.id.clone(), lane: lane.clone(), card: "" }
@@ -240,12 +280,7 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
                     if editing && draft.widget == widget.id && draft.card.id.is_empty() && draft.card.lane == lane {
                         center_board_editor(pa, draft.card, CenterBoardAction { card: draft.card.id.clone(), ..action }, mut v)
                     } else if !editing {
-                        let add = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), pad: ui.Insets.xy(8.0, 2.0),
-                            bg: .Some(ink(pa.surface)), color: .Some(ink(pa.muted)), hover_color: .Some(ink(pa.title)),
-                            hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(pa.selected)), radius: 4.0 })
-                        v.button_box("add", "+ Add card", .Fill, .Fixed { pt: 30.0 }, add, .CenterBoard(CenterBoardAction { op: .Edit, ..action }))
-                        let name = center_lane_name(lane)
-                        v.describe_click_label("Add card to $name")
+                        center_board_add(pa, mut v, lane, move action)
                     }
                 }
             }

@@ -55,8 +55,18 @@ test "command center kanban stacks on narrow screens and moves using focused con
     let assert .Some(n) = scene.slab.v.decl.find(key)
     let style = scene.slab.v.decl.style_of(n.to_u64())
     let pa = palette(blood_theme(), false)
-    assert title.x == details.x && scene.slab.v.decl.style_of(t.to_u64()).font.align is .Left
-    assert style.color == .Some(ink(readable(pa.control, pa.muted, pa.text))) && style.font.align is .Right
+    let assert .Some(c) = scene.slab.v.decl.find(card)
+    let assert .Some(bounds) = scene.rect_of(card)
+    let surface = scene.slab.v.decl.style_of(c.to_u64())
+    let title_style = scene.slab.v.decl.style_of(t.to_u64())
+    assert surface.bg == .Some(ink(pa.control)) && surface.radius == 8.0 && surface.border_w == 0.0
+    assert title.x == details.x && title.x == bounds.x + CENTER_TILE_INSET
+    assert title_style.font.align is .Left && title_style.font.face == settings_semibold(pa)
+    assert title_style.pad.left == 0.0 && title_style.font.size_pt == 14.0 * pa.ui_scale
+    let assert .Some(label) = scene.slab.v.decl.find(key.child("label"))
+    let text = scene.slab.v.decl.style_of(label.to_u64())
+    assert text.color == .Some(ink(pa.text)) && text.font.align is .Right && text.font.size_pt == 13.0 * pa.ui_scale
+    assert scene.rect_of(key.child("arrow")).is_some()
     assert style.hover_bg.is_some() && style.pressed_bg.is_some()
     for i in 0..3 { assert scene.rect_of(lanes.child("lane-$i").child("heading").child("status")).is_some() }
     let assert .Some(first) = scene.rect_of(key)
@@ -75,6 +85,13 @@ test "command center kanban stacks on narrow screens and moves using focused con
     assert scene.focused() == back
     scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, center_kanban_draw, center_kanban_event)
     assert s.center.workspaces[0].widgets[0].cards[0].lane == "backlog"
+    scene.invalidate()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, center_kanban_draw)
+    let add = lanes.child("lane-1").child("add")
+    let assert .Some(plus) = scene.rect_of(add.child("plus"))
+    assert plus.w == 14.0 && plus.h == 14.0 && plus.x >= 0.0 && plus.x + plus.w <= 320.0
+    scene.input_with(mut s, .Activate { id: add }, center_kanban_draw, center_kanban_event)
+    assert s.center.board.widget == "work" && s.center.board.card.lane == "review" && s.center.board.card.id.is_empty()
 }
 
 test "command center kanban edits and creates cards only when the draft is saved" {
@@ -106,9 +123,10 @@ test "command center kanban drops into an empty nonadjacent lane in the expanded
     let assert .Some(card) = scene.rect_of(lanes.child("lane-0").child("card-bug"))
     let assert .Some(done) = scene.rect_of(lanes.child("lane-2"))
     assert done.x > card.x + card.w
-    let y = card.y + 10.0
+    let assert .Some(title) = scene.rect_of(lanes.child("lane-0").child("card-bug").child("title"))
+    let y = title.y + title.h / 2.0
     let x = done.x + 20.0
-    scene.input_with(mut s, .Down { x: card.x + 12.0, y }, center_kanban_draw, center_kanban_event)
+    scene.input_with(mut s, .Down { x: title.x + 4.0, y }, center_kanban_draw, center_kanban_event)
     scene.input_with(mut s, .Move { x, y }, center_kanban_draw, center_kanban_event)
     assert s.center.workspaces[0].revision == 0
     scene.input_with(mut s, .Up { x, y }, center_kanban_draw, center_kanban_event)

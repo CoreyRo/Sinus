@@ -3,8 +3,7 @@ namespace pulse
 priv fn center_templates_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     let library = s.center.templates
     let basis = center_scope(s)
-    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
-        border_w: 1.0, pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(13.0, pa.face) })
+    let style = center_field_style(pa,mut v)
     if !library.ready || library.scope != s.center.project {
         if !library.notice.is_empty() { caption(pa, mut v, "template-error", library.notice, 13.0, pa.warning) }
         center_form_action(pa, mut v, "load-templates", "Load templates", .CenterTemplateAt(basis.clone(), .Refresh))

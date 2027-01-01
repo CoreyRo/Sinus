@@ -225,7 +225,7 @@ priv fn rail_blood(pa: Palette, mut v: ui.View<Event>, label: str, enabled: bool
     hover_help(mut v, help_text("blood", label), true)
 }
 
-priv fn rail_mode_choice(pa: Palette, mut v: ui.View<Event>, key: str, name: str, selected: bool) {
+priv fn segment_choice(pa: Palette, mut v: ui.View<Event>, key: str, name: str, selected: bool, move action: Event) {
     let bg = mix(pa.rail, pa.title, 0.145)
     let style = v.style(ui.Style { bg: .Some(if selected { ink(bg) } else { ui.Color.clear() }),
         hover_bg: .Some(ink(mix(pa.rail, pa.title, 0.1))), pressed_bg: .Some(ink(bg)),
@@ -242,18 +242,23 @@ priv fn rail_mode_choice(pa: Palette, mut v: ui.View<Event>, key: str, name: str
         }
         v.text_box("label", name, .Hug, .Hug, label)
     }
-    v.on_click(if selected { .Cancel } else { .Mode })
+    v.on_click(move action)
     v.describe_label(name)
     v.describe_click_label(name)
     if selected { v.describe(ui.SELECTED, "") }
     hover_help(mut v, help_text(key, name), false)
 }
 
-priv fn rail_execution(pa: Palette, mut v: ui.View<Event>, local: bool) {
+priv fn segment_track(pa: Palette, mut v: ui.View<Event>, width: ui.Sizing) -> ui.Box {
     let track = panel(pa, mut v, mix(pa.rail, pa.bg, 0.5), 8.0)
-    v.row("execution", ui.Box { style: track, w: .Fill, h: .Fixed { pt: 36.0 }, pad: ui.Insets.all(3.0), gap: 2.0 }) { mut v =>
-        rail_mode_choice(pa, mut v, "local", "Local", local)
-        rail_mode_choice(pa, mut v, "trees", "Worktrees", !local)
+    ui.Box { style: track, w: width, h: .Fixed { pt: 36.0 }, pad: ui.Insets.all(3.0), gap: 2.0 }
+}
+
+priv fn rail_execution(pa: Palette, mut v: ui.View<Event>, local: bool) {
+    let track = segment_track(pa, mut v, .Fill)
+    v.row("execution", track) { mut v =>
+        segment_choice(pa, mut v, "local", "Local", local, if local { .Cancel } else { .Mode })
+        segment_choice(pa, mut v, "trees", "Worktrees", !local, if !local { .Cancel } else { .Mode })
     }
 }
 
