@@ -102,13 +102,12 @@ try {
   for (const args of [
     ['session-run', graph, '--session-dir', session, '--input', privateText],
     ['session-resume', graph, '--session-dir', session],
-    ['agent-run', graph, '--sha256', sha256, '--input-stdin'],
   ]) {
-    const attempt = invoke(runner, ['--report-to', profile, ...args], args[0] === 'agent-run' ? { input: privateText } : {});
+    const attempt = invoke(runner, ['--report-to', profile, ...args]);
     assert.equal(attempt.status, 0, attempt.stdout + attempt.stderr);
     assert.equal(attempt.stderr, '');
   }
-  assert.equal(snapshot().center.widgets[0].cards.length, 6);
+  verifyAgent(root, env, target, invoke, snapshot);
   const revision = snapshot().center.revision;
   const denied = invoke(runner, ['--report-to', profile, ...command], { env: { ...env, SINUS_CENTER_TOKEN: 'invalid' } });
   assert.match(denied.stderr, /not acknowledged/);
@@ -117,10 +116,65 @@ try {
   assert.equal(invoke(runner, ['--report-to', profile, ...command]).status, 2);
   assert.equal(snapshot().center.revision, revision);
   await verifyLeases(root, env, target, invoke, snapshot);
-  console.log('Standalone runner and Sinus CLI verified scoped reporting, privacy, denied grants and graph pinning.');
+  console.log('Standalone runner and Sinus CLI verified model-backed agent reporting, privacy, denied grants and graph pinning.');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
+}
+
+function verifyAgent(root, env, target, invoke, snapshot) {
+  const raw = fs.readFileSync(path.join(__dirname, '../../docs/harness-studio/examples/starter.harness.json'));
+  const graph = JSON.parse(raw);
+  const sha256 = createHash('sha256').update(raw).digest('hex');
+  const registered = path.join(root, sha256 + '.harness.json');
+  const profile = path.join(root, 'agent destination.json');
+  const policy = path.join(root, 'agent policy.json');
+  const adapter = path.join(root, 'local writer.cjs');
+  const receipt = path.join(root, 'writer request.json');
+  fs.writeFileSync(registered, raw);
+  fs.writeFileSync(profile, JSON.stringify({ ...target, sha256 }));
+  fs.writeFileSync(adapter, [
+    "const fs = require('node:fs');",
+    "const prompt = fs.readFileSync(0, 'utf8');",
+    "if (process.env.SINUS_CENTER_TOKEN || process.env.SINUS_HARNESS_POLICY) process.exit(1);",
+    "fs.writeFileSync(process.argv[2], JSON.stringify(prompt), {flag: 'wx'});",
+    "process.stdout.write('PRIVATE_MODEL_REPLY: ' + prompt.slice(prompt.indexOf('\\n') + 1).toUpperCase());",
+  ].join('\n'));
+  fs.writeFileSync(policy, JSON.stringify({ graph: graph.id, sha256, models: [{
+    role: 'writer', executable: process.execPath, cwd: root, args: [adapter, receipt],
+    capabilities: ['text-generation'], context: 8192,
+  }] }));
+  const input = 'private agent request\n--approve synthetic';
+  const options = { env: { ...env, SINUS_HARNESS_POLICY: policy }, input };
+  const launch = digest => invoke(runner, ['--report-to', profile, 'agent-run', registered,
+    '--sha256', digest, '--input-stdin'], options);
+  const before = snapshot().center;
+  assert.equal(launch('0'.repeat(64)).status, 1);
+  assert.ok(!fs.existsSync(receipt));
+  assert.equal(snapshot().center.revision, before.revision);
+  const reply = launch(sha256);
+  assert.equal(reply.status, 0, reply.stdout + reply.stderr);
+  assert.equal(reply.stderr, '');
+  const template = graph.nodes.find(node => node.type === 'prompt').template;
+  assert.equal(JSON.parse(fs.readFileSync(receipt, 'utf8')), template + '\n' + input);
+  assert.equal(reply.stdout, 'PRIVATE_MODEL_REPLY: ' + input.toUpperCase());
+
+  // The same card must progress from running to completed in the persisted board.
+  const saved = snapshot();
+  const previous = new Set(before.widgets[0].cards.map(card => card.id));
+  const added = saved.center.widgets[0].cards.filter(card => !previous.has(card.id));
+  assert.equal(saved.center.revision, before.revision + 2);
+  assert.equal(added.length, 1);
+  const card = added[0];
+  assert.equal(card.lane, 'done');
+  assert.equal(card.content, 'Completed · ' + graph.nodes.length + ' traced steps');
+  assert.ok(saved.history.some(entry => entry.widgets[0].cards.some(c => c.id === card.id && c.lane === 'in_flight')));
+  const read = invoke(sinus, ['--command-center', 'widget.read', '--stdin'], { input: JSON.stringify({ widget: target.widget }) });
+  assert.equal(read.status, 0, read.stderr + read.stdout);
+  assert.deepEqual(JSON.parse(read.stdout).data.cards.find(c => c.id === card.id), card);
+  for (const text of ['private agent request', 'PRIVATE_MODEL_REPLY', template, env.SINUS_CENTER_TOKEN]) {
+    assert.ok(!JSON.stringify(saved).includes(text));
+  }
 }
 
 async function verifyLeases(root, env, target, invoke, snapshot) {
