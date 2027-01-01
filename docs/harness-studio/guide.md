@@ -16,7 +16,9 @@ The registration file contains a JSON **array** of machine-specific commands. Ea
 
 ## Use a CLI today
 
-Open **Help → Custom harnesses** or **Manage agents → Custom harnesses** for the in-app instructions. You can also search **Help → Agent guide** for `harness`. From the installation directory, run `./Sinus.exe --agent-help harness` on Windows or `./sinus --agent-help harness` on Linux to read the local help without calling a model.
+For the **0.2.0 installer** or any build without the custom harness help, start with [Add a local CLI to Sinus](../harnesses.md). The manual registration steps below work without Harness Studio.
+
+In builds that include the new help, open **Help → Custom harnesses** or **Manage agents → Custom harnesses**. You can also search **Help → Agent guide** for `harness`. From the installation directory, run `./Sinus.exe --agent-help harness` on Windows or `./sinus --agent-help harness` on Linux to read the local help without calling a model.
 
 A custom CLI harness takes a prompt, prints its reply and exits. Test that contract in a trusted project before registering the program. Complete its sign-in separately.
 
