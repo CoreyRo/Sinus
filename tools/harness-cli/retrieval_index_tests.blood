@@ -1,5 +1,57 @@
 namespace harness_cli
 
+test "Studio selected document corpus reindexes exact files and fails closed on invalid inputs" {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
+        let temp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root=temp.join("corpus")?
+        let store=temp.join("index")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.create_dir_mode(store,448)?
+        let second=std.path.join(root,"two.txt")
+        std.sys.Fs.write_atomic(std.path.join(root,"one.md"),"# Notes\norchard trees")?
+        std.sys.Fs.write_atomic(second,"orchard cherries")?
+        std.sys.Fs.write_atomic(std.path.join(root,"private.md"),"orchard secret")?
+        let tool=harness.HarnessTool {id:"search",kind:"rag.retrieve",binding:"docs",description:"Search selected documents"}
+        let b=ToolBinding {id:"docs",kind:"rag.retrieve",node:"lookup",capability:"tool.search",root:root.clone(),index_root:store.clone(),documents:["one.md","two.txt"]}
+        let call=harness.HarnessCall {node:"lookup",capability:"tool.search",text:"orchard",remaining_ms:10000,remaining_tokens:4096}
+        let first=catalog_host_call(tool,call,["tool.search"],[b.clone()])
+        assert first.ok && first.output.contains("one.md") && first.output.contains("two.txt") && !first.output.contains("secret")
+        assert catalog_host_call(tool,call,["tool.search"],[b.clone()]).output==first.output
+        assert std.sys.Fs.list(store)?.len()==1
+        std.sys.Fs.write_atomic(second,"orchard plums")?
+        let changed=catalog_host_call(tool,call,["tool.search"],[b.clone()])
+        assert changed.ok && changed.output.contains("plums") && !changed.output.contains("cherries")
+        assert std.sys.Fs.list(store)?.len()==2
+        let removed=catalog_host_call(tool,call,["tool.search"],[ToolBinding {documents:["two.txt"],..b.clone()}])
+        assert removed.ok && !removed.output.contains("one.md") && removed.output.contains("two.txt")
+        assert std.sys.Fs.list(store)?.len()==3
+        assert !catalog_host_call(tool,call,[],[b.clone()]).ok
+        let invalid:Vec<Vec<str>>=[["one.md","gone.md"],["one.md","../private.md"],["one.md","one.md"],[".hidden/one.md"],["one.bin"]]
+        for names in invalid {
+            assert !catalog_host_call(tool,call,["tool.search"],[ToolBinding {documents:names.clone(),..b.clone()}]).ok
+        }
+        assert !catalog_host_call(tool,call,["tool.search"],[ToolBinding {path:"one.md",..b.clone()}]).ok
+        std.sys.Fs.write_atomic(second,"orchard\0binary")?
+        assert !catalog_host_call(tool,call,["tool.search"],[b.clone()]).ok
+        std.sys.Fs.write_atomic(second,"x".repeat(65537))?
+        assert !catalog_host_call(tool,call,["tool.search"],[b.clone()]).ok
+        std.sys.Fs.write_atomic(second,"orchard\n\n".repeat(256))?
+        assert !catalog_host_call(tool,call,["tool.search"],[b.clone()]).ok
+        let names:Vec<str> = []
+        for i in 0..17 { names.push("file-$i.txt") }
+        assert !corpus_selection_valid(ToolBinding {documents:names.clone(),..b.clone()})
+        names.clear()
+        for i in 0..5 {
+            let name="large-$i.txt"
+            std.sys.Fs.write_atomic(std.path.join(root,name)," ".repeat(65536))?
+            names.push(move name)
+        }
+        assert !catalog_host_call(tool,call,["tool.search"],[ToolBinding {documents:move names,..b.clone()}]).ok
+        assert std.sys.Fs.list(store)?.len()==3
+    }
+}
+
 test "Studio vector index persists embeddings and replaces removed passages on reindex" {
     provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
         let temp=std.r#test.TempDir.new()?

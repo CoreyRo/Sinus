@@ -185,6 +185,29 @@ async function checkRetrievalAndCommand(root, testTool) {
   const requests = fs.readFileSync(batches, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
   assert.deepEqual(requests.map(batch => batch.length), [2, 1, 1], 'A new server must reuse the corpus index');
   assert.equal(fs.readdirSync(index).length, 1);
+  const selected = { ...binding, documents: ['field.md', 'handbook.txt'] };
+  delete selected.path;
+  const handbook = path.join(folder, 'handbook.txt');
+  fs.writeFileSync(handbook, 'Orchard harvesting');
+  fs.writeFileSync(path.join(folder, 'unselected.md'), 'Orchard private receipt');
+  async function checkSelection(expected) {
+    await testTool({ id: 'search', kind: 'rag.retrieve', input: 'orchard', binding: selected,
+      verify(output) {
+        const { passages } = JSON.parse(output);
+        assert.deepEqual(new Set(passages.map(hit => hit.source)), new Set(selected.documents));
+        assert.deepEqual(passages.filter(hit => hit.source === 'handbook.txt').map(hit => hit.text), [expected]);
+      },
+    });
+  }
+  await checkSelection('Orchard harvesting');
+  fs.writeFileSync(handbook, 'Orchard grafting');
+  await checkSelection('Orchard grafting');
+  selected.documents = ['handbook.txt'];
+  await checkSelection('Orchard grafting');
+  fs.unlinkSync(handbook);
+  await testTool({ id: 'search', kind: 'rag.retrieve', input: 'orchard', binding: selected, expectError: true });
+  const corpusRequests = fs.readFileSync(batches, 'utf8');
+  assert.ok(!corpusRequests.includes('private receipt'));
   const script = path.join(root, 'custom command.cjs');
   fs.writeFileSync(script, "const fs = require('node:fs'); process.stdout.write(JSON.stringify({text:fs.readFileSync(0,'utf8'), tag:process.argv[2], cwd:process.cwd()}));");
   const input = 'Two lines\nwith quotes "and spaces" ' + randomUUID();

@@ -124,14 +124,10 @@ priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel
     checked.close_quiet()
     let info=std.sys.Fs.lstat(store) ?? return denied
     if info.kind != .Dir || (!(std.os.target() is .Windows) && (info.mode.to_u32() & 63) != 0) { return denied }
-    let raw=retrieval_file(binding.root,binding.path) ?? return denied
-    if raw.contains("\0") { return denied }
-    let chunks=retrieval_passages(binding.path,raw)
-    if chunks.len()>256 { return denied }
+    let corpus=retrieval_corpus(binding,source_key) ?? return denied
+    let chunks=move corpus.chunks
     if chunks.is_empty() { return retrieval_results(binding.kind,call.text,[],call.remaining_tokens) }
-    let config:Vec<str> = ["sinus-vector-index-v1",source_key,binding.path.clone(),binding.embedding.clone(),
-        binding.embedding_program.clone(),std.json.encode(binding.embedding_args),binding.embedding_cwd.clone(),retrieval_digest(raw)]
-    let generation=retrieval_digest(std.json.encode(config))
+    let generation=move corpus.generation
     let data:Option<RetrievalVectors> = .None
     for i in 0..4 {
         if retrieval_cached(store,"$generation-$i.json",generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
@@ -139,7 +135,9 @@ priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel
     if data.is_none() {
         let texts:Vec<str> = []
         for item in chunks { texts.push("${item.heading}\n${item.text}") }
-        let embedded=retrieval_embeddings(binding,texts,call.remaining_ms,cancel) ?? return denied
+        let spent=(std.sys.Clock.now()-start)/1000000
+        if spent>=call.remaining_ms { return denied }
+        let embedded=retrieval_embeddings(binding,texts,call.remaining_ms-spent,cancel) ?? return denied
         let payload=std.json.encode(RetrievalRecord { generation:generation.clone(),checksum:retrieval_digest(std.json.encode(embedded)),data:embedded.clone() })
         if payload.len()>1048576 || live_cancelled(cancel) { return denied }
         for i in 0..4 {
