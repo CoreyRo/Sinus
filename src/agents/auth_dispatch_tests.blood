@@ -29,6 +29,8 @@ test "desktop authentication dispatch admits each advertised CLI route and rejec
         for provider in harness.provider_capabilities() {
             if !agent_auth_supported(provider.name) { continue }
             for route in provider.routes {
+                // Default and direct xAI bypass the CLI status probe and have
+                // dedicated offline dispatch tests.
                 if route == "default" || (provider.name == "Grok" && route == "api") { continue }
                 observed.push("${provider.name}/$route")
                 let turn = Turn { agent: provider.name.clone(), auth_route: route.clone(), prompt: "synthetic private text", session: "", workspace: temp.path().clone() }
@@ -50,7 +52,48 @@ test "desktop authentication dispatch admits each advertised CLI route and rejec
                         assert cmd.args == ["--","synthetic private text"]
                     }
                 }
+                // An active subscription fixture is still unsuitable when an
+                // environment key could override the reviewed billing route.
+                if !wants_key {
+                    let variable = match provider.name {
+                        "Claude" => "ANTHROPIC_API_KEY"
+                        "Codex" => "CODEX_API_KEY"
+                        "Grok" => "XAI_API_KEY"
+                        "Cursor" => "CURSOR_API_KEY"
+                        _ => continue
+                    }
+                    let cmd = std.sys.command(node)
+                    let env = isolated_child_env()
+                    env.push("FIXTURE_MODE=login")
+                    env.push("$variable=fixture-conflict")
+                    cmd.env = .Some(move env)
+                    cmd.cwd = temp.path().clone()
+                    let issue = verify_agent_route(mut cmd,turn)
+                    assert issue.contains("override") || issue.contains("subscription")
+                    assert !issue.contains("fixture-conflict") && !issue.contains(turn.prompt)
+                }
             }
+        }
+        // Installed but signed out is different from a missing executable.
+        // Replace each status fixture with a signed-out result. Neither the
+        // account hint nor any other route may become the response.
+        for probe in ["login","auth","status","whoami"] {
+            std.sys.Fs.write_atomic(temp.join(probe)?,r#"
+                console.log(JSON.stringify({loggedIn:false,isAuthenticated:false,email:'private@example.invalid'}))
+                console.error('Not logged in')
+                process.exitCode = 1
+            "#)?
+        }
+        for identity in observed {
+            let pair = identity.split("/")
+            let turn = Turn { agent: pair[0].clone(), auth_route: pair[1].clone(), prompt: "synthetic private text",
+                session: "synthetic-session", workspace: temp.path().clone() }
+            let cmd = std.sys.command(node)
+            cmd.env = .Some(isolated_child_env())
+            cmd.cwd = temp.path().clone()
+            let issue = verify_agent_route(mut cmd,turn)
+            assert !issue.is_empty() && !issue.contains("private") && !issue.contains(turn.session)
+            assert cmd.args.is_empty()
         }
         assert observed.len() == 7
         for required in ["Claude/login","Claude/api","Codex/login","Codex/api","Grok/login-unverified","Cursor/login","Cursor/api-unverified"] {
@@ -76,5 +119,56 @@ test "desktop credential picker and saved choices agree with every advertised pr
                 room.auth_routes.clear()
             }
         }
+    }
+}
+
+test "desktop authentication dispatch leaves CLI default in charge even with competing credentials" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        let observed: Vec<str> = []
+        for provider in harness.provider_capabilities() {
+            if !provider.routes.contains("default") { continue }
+            let room = Room { id: 1, log: [
+                Entry { author: provider.name.clone(), target: "", demo: false, text: "previous", session: "default-session" },
+                Entry { author: "You", target: provider.name.clone(), demo: false, text: "fixture request" }] }
+            if agent_auth_supported(provider.name) {
+                let key_route = if provider.name == "Cursor" { "api-unverified" } else { "api" }
+                assert set_agent_auth_route(mut room,provider.name,key_route)
+                assert set_agent_auth_route(mut room,provider.name,"default")
+            }
+            let turn = request(room,provider.name)
+            assert turn.auth_route == "default" && room.auth_routes.is_empty()
+            let cmd = std.sys.command("synthetic-no-installed-provider")
+            cmd.args = ["--","fixture request"]
+            cmd.env = .Some(["CODEX_API_KEY=synthetic","ANTHROPIC_API_KEY=synthetic","XAI_API_KEY=synthetic","CURSOR_API_KEY=synthetic"])
+            let before = cmd.clone()
+            assert verify_agent_route(mut cmd,turn).is_empty()
+            assert cmd.program == before.program && cmd.args == before.args && cmd.env == before.env
+            observed.push(provider.name.clone())
+        }
+        for agent in agents() { assert observed.contains(agent) }
+        assert observed.len() == agents().len()
+    }
+}
+
+test "desktop authentication dispatch refuses explicit CLI routes when the provider executable is missing" {
+    // These layers have no PATH, files, accounts, native spawn or network.
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move replies)
+        let limits = AccountQuota {}
+        for provider in harness.provider_capabilities() {
+            if !agent_auth_supported(provider.name) { continue }
+            for route in provider.routes {
+                if route == "default" || (provider.name == "Grok" && route == "api") { continue }
+                let turn = Turn { agent: provider.name.clone(), auth_route: route.clone(), prompt: "synthetic-private",
+                    session: "fixture-session", workspace: "/fixture" }
+                let result = respond(turn, mut limits, 1, 1, stops, replies)
+                assert result.failed && !result.demo && result.text.contains("installed CLI")
+                assert !result.text.contains(turn.prompt) && !result.text.contains(turn.session)
+            }
+        }
+        assert replies.try_recv().is_err()
     }
 }
