@@ -3,6 +3,7 @@ namespace pulse
 priv fn center_button(pa: Palette, s: State, mut v: ui.View<Event>, id: str, title: str, selected: bool, move action: CenterAction) {
     let style = button_style(pa,mut v,if selected { pa.selected } else { pa.control },pa.title)
     v.button_box(id,title,.Hug,.Fixed { pt: 29.0 },style,.CenterAt(center_scope(s),move action))
+    if selected { v.describe(ui.SELECTED,"") }
 }
 
 priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, tile_width: f32, mut v: ui.View<Event>) {
@@ -20,31 +21,47 @@ priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, tile_width: f
     }
 }
 
-priv fn center_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
-    let dock = s.center
-    let has = dock.selected < dock.workspaces.len()
-    v.row("scope",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-        center_button(pa,s,mut v,"global","Global",dock.project.is_empty(),.Scope(false))
-        center_button(pa,s,mut v,"project","Project",!dock.project.is_empty(),.Scope(true))
-        center_button(pa,s,mut v,"refresh","Refresh",false,.Refresh)
-    }
-    v.row("workspace-actions",ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
-        center_button(pa,s,mut v,"switch","Workspaces",dock.page=="switch",.Page("switch"))
-        center_button(pa,s,mut v,"new","New",dock.page=="create",.Page("create"))
-        if has {
-            center_button(pa,s,mut v,"edit",if dock.editing { "Done" } else { "Edit" },dock.editing,.Edit)
-            if designer_writable(s) { center_button(pa,s,mut v,"add","Add widget",dock.page=="add",.Page("add")) }
-        }
-    }
-    if has {
-        v.row("access", ui.Box { w: .Fill,gap: 4.0 }) { mut v =>
-            center_button(pa,s,mut v,"rules","Rules",dock.page=="rules",.Page("rules"))
-            center_button(pa,s,mut v,"templates","Templates",dock.page=="templates",.Page("templates"))
-            center_button(pa,s,mut v,"permissions","Permissions",dock.page=="permissions",.Page("permissions"))
-        }
+priv fn center_scope_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
+    center_button(pa,s,mut v,"global","Global",s.center.project.is_empty(),.Scope(false))
+    center_button(pa,s,mut v,"project","Project",!s.center.project.is_empty(),.Scope(true))
+}
+
+priv fn center_workspace_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
+    center_button(pa,s,mut v,"switch","Workspaces",s.center.page == "switch",.Page("switch"))
+    if s.center.selected < s.center.workspaces.len() && designer_writable(s) {
+        let style = button_style(pa,mut v,pa.accent,pa.on_accent)
+        v.button_box("add","Add widget",.Hug,.Fixed { pt: 29.0 },style,.CenterAt(center_scope(s),.Page("add")))
+        if s.center.page == "add" { v.describe(ui.SELECTED,"") }
     }
 }
 
+priv fn center_secondary_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let basis = center_scope(s)
+    action_icon(pa,mut v,"new","\u{e710}","New workspace",s.center.page == "create",.CenterAt(basis.clone(),.Page("create")))
+    if s.center.selected < s.center.workspaces.len() {
+        action_icon(pa,mut v,"edit",if s.center.editing { "\u{e73e}" } else { "\u{e70f}" },
+            if s.center.editing { "Finish editing workspace" } else { "Edit workspace" },s.center.editing,.CenterAt(basis.clone(),.Edit))
+        action_icon(pa,mut v,"rules","\u{e8ef}","Rules",s.center.page == "rules",.CenterAt(basis.clone(),.Page("rules")))
+        action_icon(pa,mut v,"templates","\u{ea86}","Templates",s.center.page == "templates",.CenterAt(basis.clone(),.Page("templates")))
+        action_icon(pa,mut v,"permissions","\u{e716}","Permissions",s.center.page == "permissions",.CenterAt(basis.clone(),.Page("permissions")))
+    }
+    action_icon(pa,mut v,"refresh","\u{e72c}","Refresh workspace",false,.CenterAt(move basis,.Refresh))
+}
+
+priv fn center_tools(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
+    let combined = width >= 250.0 * pa.ui_scale + 120.0
+    if combined {
+        v.row("workspace-actions",ui.Box { w: .Fill,align: .Center,gap: 4.0 }) { mut v =>
+            center_scope_tools(pa,s,mut v)
+            v.spacer("gap",.Fixed { pt: 6.0 },.Fixed { pt: 1.0 })
+            center_workspace_tools(pa,s,mut v)
+        }
+    } else {
+        v.row("scope",ui.Box.row(4.0)) { mut v => center_scope_tools(pa,s,mut v) }
+        v.row("workspace-actions",ui.Box.row(4.0)) { mut v => center_workspace_tools(pa,s,mut v) }
+    }
+    v.row("access",ui.Box.row(4.0)) { mut v => center_secondary_tools(pa,s,mut v) }
+}
 priv fn center_form(pa:Palette,s:State,mut v:ui.View<Event>) {
     let d = s.center
     let basis = center_scope(s)
@@ -81,6 +98,8 @@ priv fn center_form(pa:Palette,s:State,mut v:ui.View<Event>) {
 }
 
 priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
+    let width = center_visible_width(s,viewport)
+    let wide = width >= 500.0 * pa.ui_scale + 460.0
     let expanded = s.center.expanded || viewport < 800.0
     if !expanded {
         let handle = v.style(ui.Style { bg: .Some(ink(pa.line)),hover_bg: .Some(ink(pa.accent)) })
@@ -89,14 +108,24 @@ priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
         v.describe_label("Resize Command Center")
     }
     let surface = panel(pa,mut v,pa.rail,0.0)
-    v.col("center-dock",ui.Box { w: if expanded { .Fill } else { .Fixed { pt: center_visible_width(s,viewport) } }, h: .Fill,
+    v.col("center-dock",ui.Box { w: if expanded { .Fill } else { .Fixed { pt: width } }, h: .Fill,
         style: surface, gap: 6.0, pad: ui.Insets.all(9.0) }) { mut v =>
         v.row("header",ui.Box { w: .Fill, align: .Center,gap: 4.0 }) { mut v =>
-            caption(pa,mut v,"name","Command Center",18.0,pa.title)
+            if wide {
+                let heading = v.style(ui.Style { font: ui.Font.sized(18.0 * pa.ui_scale,pa.face),color: .Some(ink(pa.title)) })
+                v.text_box("name","Command Center",.Hug,.Hug,heading)
+                v.spacer("title-gap",.Fixed { pt: 12.0 },.Fixed { pt: 1.0 })
+                center_scope_tools(pa,s,mut v)
+                v.spacer("scope-gap",.Fixed { pt: 8.0 },.Fixed { pt: 1.0 })
+                center_workspace_tools(pa,s,mut v)
+                v.spacer("tools-gap",.Fill,.Fixed { pt: 1.0 })
+                center_secondary_tools(pa,s,mut v)
+                v.spacer("window-gap",.Fixed { pt: 12.0 },.Fixed { pt: 1.0 })
+            } else { caption(pa,mut v,"name","Command Center",18.0,pa.title) }
             center_button(pa,s,mut v,"expand",if s.center.expanded { "Dock" } else { "Expand" },false,.Expand)
             center_button(pa,s,mut v,"hide","Hide",false,.Toggle)
         }
-        center_tools(pa,s,mut v)
+        if !wide { center_tools(pa,s,width,mut v) }
         v.scroll("content",ui.Box { w: .Fill,h: .Fill }) { mut v =>
             v.col("body",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
                 let valid = s.center.selected < s.center.workspaces.len()
