@@ -96,6 +96,19 @@
       "errors": ["GGUF verification needs certutil on Windows or sha256sum on Linux. Clipboard saving requires Windows PowerShell and Credential Manager or Linux secret-tool, an unlocked Secret Service keyring and wl-paste or xclip. Check access to restricted repositories on Hugging Face."]
     },
     {
+      "id": "agent-auth-routes",
+      "title": "Choose CLI login or API credentials for a conversation",
+      "tags": ["Manage agents", "Local agents", "authentication", "billing", "Claude", "Codex", "Grok", "Cursor", "login", "API key"],
+      "steps": [
+        "In the conversation header choose Manage agents. Under each enabled agent, pick CLI default for the installed CLI's current configuration or explicitly choose a route. Finish any active turn first.",
+        "Claude checks its paid first-party sign-in or API key status. Claude subscription usage credits can incur charges. Codex checks ChatGPT login or OpenAI API credentials. API usage is billed separately.",
+        "Grok CLI login is marked billing unverified because per-model credentials can override the signed-in account. The xAI API option uses XAI_API_KEY to send direct text requests with relevant history, attached context and skill instructions, without CLI tools.",
+        "Cursor CLI login checks its local signed-in session. API key · billing unverified requires CURSOR_API_KEY; Cursor decides which credentials it uses. Known credential conflicts stop the selected turn."
+      ],
+      "verify": ["Check the selected option beneath the provider in Local agents. For actual charges, consult the provider's billing dashboard. Never request or print credential values."],
+      "errors": ["An unavailable status, conflicting credential or missing required key stops that agent's turn. Read the local error and review the selected route before sending again."]
+    },
+    {
       "id": "usage",
       "title": "Check token usage and account limits",
       "tags": ["View", "Usage", "cost", "quota", "billing", "credits", "Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "Aorta", "Pi", "OpenCode", "OpenRouter"],
