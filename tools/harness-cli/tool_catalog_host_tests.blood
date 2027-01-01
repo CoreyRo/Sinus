@@ -36,7 +36,7 @@ test "local tool catalog binds MCP and custom runners to distinct host policy sh
 }
 
 test "local tool catalog dispatch uses approved Markdown data and refuses a swapped capability or node" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let temp = std.r#test.TempDir.with_prefix("catalog-lookup")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()
@@ -45,13 +45,15 @@ test "local tool catalog dispatch uses approved Markdown data and refuses a swap
         let bindings: Vec<ToolBinding> = [ToolBinding { id: "notes", kind: "markdown.lookup", node: "find", capability: "tool.docs", root, path: "notes.md" }]
         let call = harness.HarnessCall { node: "find", text: "copper", capability: "tool.docs", remaining_ms: 1000, remaining_tokens: 256 }
         let grants: Vec<str> = ["tool.docs"]
-        let allowed = catalog_host_call(tool,call,grants,bindings)
+        let session = policy_reads_prepare(BuiltinGrant {},bindings)
+        defer policy_reads_close(move session)
+        let allowed = catalog_host_call(tool,call,grants,bindings,"",session.reads)
         assert allowed.ok && allowed.output.contains("Copper test fixture.")
-        assert !catalog_host_call(tool,call,[],bindings).ok
-        assert !catalog_host_call(tool,harness.HarnessCall { remaining_ms: 0, ..call.clone() },grants,bindings).ok
-        assert !catalog_host_call(tool,harness.HarnessCall { remaining_tokens: 0, ..call.clone() },grants,bindings).ok
-        assert !catalog_host_call(tool,harness.HarnessCall { node: "other", ..call.clone() },grants,bindings).ok
-        let denied = catalog_host_call(tool,harness.HarnessCall { capability: "tool.other", ..call },grants,bindings)
+        assert !catalog_host_call(tool,call,[],bindings,"",session.reads).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_ms: 0, ..call.clone() },grants,bindings,"",session.reads).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_tokens: 0, ..call.clone() },grants,bindings,"",session.reads).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { node: "other", ..call.clone() },grants,bindings,"",session.reads).ok
+        let denied = catalog_host_call(tool,harness.HarnessCall { capability: "tool.other", ..call },grants,bindings,"",session.reads)
         assert !denied.ok && denied.output.is_empty()
     }
 }
@@ -77,20 +79,20 @@ test "local tool catalog confines persistent retrieval and embedding processes t
 }
 
 test "local tool catalog renders portable text only inside an exact host grant and byte budget" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let tool = harness.HarnessTool { id: "note", kind: "text.template", description: "Label one note",
             template: "A:{input}", transform: "upper" }
         let call = harness.HarnessCall { node: "label", text: "aç", capability: "tool.note", remaining_ms: 1000, remaining_tokens: 5 }
         let grants: Vec<str> = ["tool.note"]
-        let result = catalog_host_call(tool,call,grants,[])
+        let result = catalog_host_call(tool,call,grants,[],"",PolicyReads {})
         assert result.ok && result.output == "A:Aç"
-        assert !catalog_host_call(tool,harness.HarnessCall { remaining_tokens: 4, ..call.clone() },grants,[]).ok
-        assert !catalog_host_call(tool,harness.HarnessCall { remaining_ms: 0, ..call.clone() },grants,[]).ok
-        assert !catalog_host_call(tool,harness.HarnessCall { capability: "tool.other", ..call.clone() },grants,[]).ok
-        assert !catalog_host_call(tool,call,["tool.*"],[]).ok
-        assert !catalog_host_call(tool,call,[],[]).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_tokens: 4, ..call.clone() },grants,[],"",PolicyReads {}).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_ms: 0, ..call.clone() },grants,[],"",PolicyReads {}).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { capability: "tool.other", ..call.clone() },grants,[],"",PolicyReads {}).ok
+        assert !catalog_host_call(tool,call,["tool.*"],[],"",PolicyReads {}).ok
+        assert !catalog_host_call(tool,call,[],[],"",PolicyReads {}).ok
         let shadow = ToolBinding { id: "local", node: "label", capability: "tool.note", kind: "custom.call" }
-        assert !catalog_host_call(tool,call,grants,[shadow.clone()]).ok
+        assert !catalog_host_call(tool,call,grants,[shadow.clone()],"",PolicyReads {}).ok
         assert !catalog_host_granted(tool,"label",grants,[shadow.clone()])
         assert !catalog_host_granted(harness.HarnessTool { template: "{input}{input}", ..tool.clone() },"label",grants,[])
         assert !catalog_host_granted(harness.HarnessTool { transform: "exec", ..tool },"label",grants,[])

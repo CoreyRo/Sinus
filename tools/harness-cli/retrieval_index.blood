@@ -80,9 +80,9 @@ priv fn retrieval_directory_key(path:str)->str {
     path.clone()
 }
 
-priv fn retrieval_cached(root:str,name:str,generation:str,count:u64)->Option<RetrievalVectors> needs { std.sys.Fs,std.os.Libc } {
-    let raw=builtin_read_bytes(root,name,1048576) ?? return .None
-    let text=raw.to_str() ?? return .None
+priv fn retrieval_cached(slot:scopedfs.IndexSlot,generation:str,count:u64)->Option<RetrievalVectors> needs { scopedfs.ReadOps,scopedfs.IndexAdmin } {
+    let raw=scopedfs.index_read(slot) ?? return .None
+    let text=std.text.from_utf8_slice(raw) ?? return .None
     let record=std.json.decode<RetrievalRecord>(text) ?? return .None
     if record.generation != generation || record.data.vectors.len() != count ||
         record.checksum != retrieval_digest(std.json.encode(record.data)) { return .None }
@@ -97,40 +97,22 @@ priv fn retrieval_cached(root:str,name:str,generation:str,count:u64)->Option<Ret
     .Some(move record.data)
 }
 
-// Immutable generations avoid overwriting a different run's index. Interrupted
-// or corrupt records fail checksum validation and a later slot can repair them.
-priv fn retrieval_publish(root:str,name:str,payload:str)->bool needs { std.sys.Fs,std.os.Libc } {
-    let dir=builtin_root(root) ?? return false
-    defer dir.close_quiet()
-    let flags=std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
-    let fd=dir.open_at_bytes(std.bytes.of_str(name).view_of(),flags,384) ?? return false
-    let ok=(try std.sys.Fs.write_all(fd,payload)).is_ok()
-    let closed=(try std.sys.Fs.close(move fd)).is_ok()
-    ok && closed
-}
-
-priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel:str)->harness.HarnessReply
-    needs { std.sys.Fs,std.os.Libc,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks } {
+priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel:str,reads:PolicyReads)->harness.HarnessReply
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks,scopedfs.ReadOps,scopedfs.IndexAdmin,scopedfs.IndexOps } {
     let denied=harness.HarnessReply {}
     let start=std.sys.Clock.now()
     if !(binding.kind == "vector.search" || binding.kind == "rag.retrieve") || call.text.trim().is_empty() ||
         call.text.len()>512 || call.remaining_tokens==0 || call.remaining_ms==0 || live_cancelled(cancel) { return denied }
-    let source_root=std.sys.Fs.resolve(binding.root) ?? return denied
-    let store=std.sys.Fs.resolve(binding.index_root) ?? return denied
-    let source_key=retrieval_directory_key(source_root)
-    let store_key=retrieval_directory_key(store)
-    if source_key==store_key || store_key.starts_with("$source_key/") || source_key.starts_with("$store_key/") { return denied }
-    let checked=builtin_root(binding.index_root) ?? return denied
-    checked.close_quiet()
-    let info=std.sys.Fs.lstat(store) ?? return denied
-    if info.kind != .Dir || (!(std.os.target() is .Windows) && (info.mode.to_u32() & 63) != 0) { return denied }
-    let corpus=retrieval_corpus(binding,source_key) ?? return denied
+    let index_grant=policy_index_binding(reads,binding) ?? return denied
+    let owner=index_grant.index
+    let corpus=retrieval_corpus(binding,index_grant.source_key,reads) ?? return denied
     let chunks=move corpus.chunks
     if chunks.is_empty() { return retrieval_results(binding.kind,call.text,[],call.remaining_tokens) }
     let generation=move corpus.generation
     let data:Option<RetrievalVectors> = .None
     for i in 0..4 {
-        if retrieval_cached(store,"$generation-$i.json",generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
+        let slot=scopedfs.grant_index(owner,generation,i) ?? return denied
+        if retrieval_cached(slot,generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
     }
     if data.is_none() {
         let texts:Vec<str> = []
@@ -141,9 +123,9 @@ priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel
         let payload=std.json.encode(RetrievalRecord { generation:generation.clone(),checksum:retrieval_digest(std.json.encode(embedded)),data:embedded.clone() })
         if payload.len()>1048576 || live_cancelled(cancel) { return denied }
         for i in 0..4 {
-            let name="$generation-$i.json"
-            if retrieval_publish(store,name,payload) { data=.Some(embedded.clone()); break }
-            if retrieval_cached(store,name,generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
+            let slot=scopedfs.grant_index(owner,generation,i) ?? return denied
+            if scopedfs.index_publish(slot,payload) { data=.Some(embedded.clone()); break }
+            if retrieval_cached(slot,generation,chunks.len()) is .Some(existing) { data=.Some(move existing); break }
         }
     }
     let .Some(index)=data else { return denied }

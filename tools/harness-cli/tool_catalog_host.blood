@@ -97,8 +97,8 @@ priv fn catalog_host_granted(tool: harness.HarnessTool, node: str, grants: Vec<s
     catalog_binding(tool,node,grants,bindings).is_some()
 }
 
-priv fn catalog_host_call(tool: harness.HarnessTool, call: harness.HarnessCall, grants: Vec<str>, bindings: Vec<ToolBinding>, cancel_file: str = "")
-    -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+priv fn catalog_host_call(tool: harness.HarnessTool, call: harness.HarnessCall, grants: Vec<str>, bindings: Vec<ToolBinding>, cancel_file: str, reads: PolicyReads)
+    -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
     if call.capability != "tool.${tool.id}" || call.remaining_ms == 0 || call.remaining_tokens == 0 || call.text.len() > 1048576 { return harness.HarnessReply {} }
     if tool.kind == "text.template" {
         if !catalog_host_granted(tool,call.node,grants,bindings) { return harness.HarnessReply {} }
@@ -106,10 +106,11 @@ priv fn catalog_host_call(tool: harness.HarnessTool, call: harness.HarnessCall, 
         return harness.HarnessReply { ok: true, output: move output }
     }
     let .Some(binding) = catalog_binding(tool,call.node,grants,bindings) else { return harness.HarnessReply {} }
-    if !binding.index_root.is_empty() { return retrieval_index_call(binding,call,cancel_file) }
+    let allowed = policy_binding_reads(reads,binding)
+    if !binding.index_root.is_empty() { return retrieval_index_call(binding,call,cancel_file,allowed) }
     match binding.kind {
-        "markdown.lookup" | "vector.search" | "rag.retrieve" => retrieval_catalog_call(binding.kind,binding.root,binding.path,call)
-        "sqlite.query" => sqlite_catalog_call(binding.root,binding.path,call)
+        "markdown.lookup" | "vector.search" | "rag.retrieve" => retrieval_catalog_call(binding.kind,binding.root,binding.path,call,allowed)
+        "sqlite.query" => sqlite_catalog_call(binding.root,binding.path,call,allowed)
         "mcp.call" => mcp_catalog_call(binding.program,binding.args,binding.cwd,binding.operation,call,cancel_file)
         "custom.call" => custom_catalog_call(binding.program,binding.args,binding.cwd,call,cancel_file)
         _ => harness.HarnessReply {}

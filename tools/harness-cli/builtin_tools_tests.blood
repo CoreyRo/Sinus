@@ -1,33 +1,35 @@
 namespace harness_cli
 
 test "live builtin tools use exact grants and existing files" {
-    provide { HarnessHost, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
         let root = provide { std.os.Libc } { std.os.temp_dir(std.sys.temp_dir(), "harness-builtin")? }
         defer { provide { std.os.Libc } { let _ = (try std.os.remove_all(root)).ok() } }
         let file = std.path.join(root, "note.txt")
         std.sys.Fs.write_atomic(file, "before")?
         let grant = BuiltinGrant { workspace: root.clone(), files: ["note.txt", "../note.txt"], capabilities: ["workspace.read", "workspace.propose_edit", "test.run"] }
+        let session = policy_reads_prepare(grant,[])
+        defer policy_reads_close(move session)
         let call = harness.HarnessCall { node: "one", text: r#"{"path":"note.txt"}"#, capability: "workspace.read", remaining_ms: 5000, remaining_tokens: 1024 }
-        assert !live_builtin_tool(call, BuiltinGrant {}, "one").ok
-        assert !live_builtin_tool(call, grant, "").ok
-        assert live_builtin_tool(call, grant, "one").output == "before"
+        assert !live_builtin_tool(call, BuiltinGrant {}, "one", session.reads).ok
+        assert !live_builtin_tool(call, grant, "", session.reads).ok
+        assert live_builtin_tool(call, grant, "one", session.reads).output == "before"
         call.text = r#"{"path":"../note.txt"}"#
-        assert !live_builtin_tool(call, grant, "one").ok
+        assert !live_builtin_tool(call, grant, "one", session.reads).ok
         call.text = r#"{"path":"note.txt","content":"after"}"#
         call.capability = "workspace.propose_edit"
-        let reply = live_builtin_tool(call, grant, "one")
+        let reply = live_builtin_tool(call, grant, "one", session.reads)
         assert reply.ok && reply.output.contains("edit_proposal")
         assert std.sys.Fs.read_regular_bounded_nofollow(file, 1024)?.to_str()? == "before"
         call.capability = "test.run"
         call.text = r#"{"test":"fixture"}"#
-        assert !live_builtin_tool(call, grant, "one").ok
+        assert !live_builtin_tool(call, grant, "one", session.reads).ok
     }
 }
 
 
 
 test "live builtin tools run only registered tests on private snapshots" {
-    provide { HarnessHost, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
         let temp = std.r#test.TempDir.with_prefix("harness-builtin-test")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()
@@ -37,20 +39,22 @@ test "live builtin tools run only registered tests on private snapshots" {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let source = r#"const fs=require("node:fs");const keys=Object.keys(process.env).map(k=>k.toLowerCase()).sort();if(JSON.stringify(keys)!==JSON.stringify(process.platform==="win32"?["systemroot"]:[]))process.exit(4);if(fs.readFileSync("note.txt","utf8")!=="sample"||fs.existsSync("extra.txt"))process.exit(3);fs.writeFileSync("note.txt","snapshot-only");"#
         let grant = BuiltinGrant { workspace: root, files: ["note.txt"], capabilities:["test.run"], tests:[BuiltinTest { name: "fixture", executable: node, args:["-e", source] }] }
+        let session = policy_reads_prepare(grant,[])
+        defer policy_reads_close(move session)
         let call = harness.HarnessCall { node:"check", capability:"test.run", text:r#"{"test":"fixture"}"#, remaining_ms:5000, remaining_tokens:1000 }
-        assert !live_builtin_tool(call, grant, "other").ok
-        let reply = live_builtin_tool(call, grant, "check")
+        assert !live_builtin_tool(call, grant, "other", session.reads).ok
+        let reply = live_builtin_tool(call, grant, "check", session.reads)
         assert reply.ok && reply.output == "Test passed."
         assert std.sys.Fs.read_regular_bounded_nofollow(path,64)?.to_str()? == "sample"
         call.text = r#"{"test":"fixture","args":["untrusted"]}"#
-        assert !live_builtin_tool(call, grant, "check").ok
+        assert !live_builtin_tool(call, grant, "check", session.reads).ok
         call.text = r#"{"test":"unknown"}"#
-        assert !live_builtin_tool(call, grant, "check").ok
+        assert !live_builtin_tool(call, grant, "check", session.reads).ok
     }
 }
 
 test "live builtin tools reject link aliases and nonregular files" {
-    provide { HarnessHost, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
         let temp = std.r#test.TempDir.with_prefix("harness-builtin-links")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()
@@ -58,11 +62,11 @@ test "live builtin tools reject link aliases and nonregular files" {
         assert (try std.os.mkdir(dir,448)).is_ok()
         let path = std.path.join(dir,"note")
         std.sys.Fs.write_atomic(path,"inside")?
-        assert builtin_read_bytes(root,"nested/note",6).is_some()
-        assert builtin_read_bytes(root,"nested/note",5).is_none()
-        assert builtin_read_bytes(root,"nested",64).is_none()
+        assert test_scoped_bytes(root,"nested/note",6).is_some()
+        assert test_scoped_bytes(root,"nested/note",5).is_none()
+        assert test_scoped_bytes(root,"nested",64).is_none()
         for invalid in ["../note","/nested/note","nested//note","nul.txt","a:b","nested\\note"] {
-            assert builtin_read_bytes(root,invalid,64).is_none()
+            assert test_scoped_bytes(root,invalid,64).is_none()
         }
         let link = temp.join("hard")?
         let alias = temp.join("alias")?
@@ -74,7 +78,33 @@ test "live builtin tools reject link aliases and nonregular files" {
         let made = std.sys.Process.run_status(setup)?
 
         assert made.status == (std.sys.Exit.Code { code: 0 })
-        assert builtin_read_bytes(root,"hard",64).is_none()
-        assert builtin_read_bytes(root,"alias/unlinked",64).is_none()
+        assert test_scoped_bytes(root,"hard",64).is_none()
+        assert test_scoped_bytes(root,"alias/unlinked",64).is_none()
+    }
+}
+
+priv fn test_scoped_bytes(root:str, name:str, bound:u64)->Option<Vec<u8>> needs {scopedfs.Bootstrap,scopedfs.ReadOps} {
+    let session = PolicyReadSession {}
+    defer policy_reads_close(move session)
+    policy_grant_file(mut session,root,name,bound)
+    policy_read_bytes(session.reads,root,name,bound)
+}
+
+test "standalone policy grants pin roots and isolate each catalog file" {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin } {
+        let tmp = std.r#test.TempDir.with_prefix("policy-grants")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = tmp.path().clone()
+        let a = ToolBinding { id:"a",kind:"markdown.lookup",capability:"tool.a",node:"first",root:root.clone(),path:"notes.md" }
+        let b = ToolBinding { id:"b",kind:"sqlite.query",capability:"tool.b",node:"second",root:root.clone(),path:"db.sqlite" }
+        std.sys.Fs.write_atomic(tmp.join("notes.md")?,"first")?
+        std.sys.Fs.write_atomic(tmp.join("db.sqlite")?,"second")?
+        let session = policy_reads_prepare(BuiltinGrant {},[a.clone(),b])
+        let view = policy_binding_reads(session.reads,a)
+        assert policy_read_bytes(view,root,"notes.md",65536) == .Some(b"first")
+        assert policy_read_bytes(view,root,"db.sqlite",1048576).is_none()
+        assert policy_read_bytes(view,root,"notes.md",1048576).is_none()
+        policy_reads_close(move session)
+        assert policy_read_bytes(view,root,"notes.md",65536).is_none()
     }
 }

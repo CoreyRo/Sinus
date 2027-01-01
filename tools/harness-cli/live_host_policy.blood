@@ -40,10 +40,10 @@ priv struct LivePolicy {
     cancel_file: str = ""
 }
 
-priv fn live_policy(graph: harness.HarnessGraph, raw: str) -> Option<LivePolicy> needs { std.sys.Fs, std.sys.Env } {
+priv fn live_policy(graph: harness.HarnessGraph, raw: str) -> Option<LivePolicy> needs { std.sys.Env, scopedfs.Bootstrap, scopedfs.ReadOps } {
     let .Some(path) = std.sys.Env.var_non_empty("SINUS_HARNESS_POLICY") else { return .None }
     if !catalog_local_path(path) { return .None }
-    let .Some(json) = read_utf8(path, 2097152) else { return .None }
+    let .Some(json) = policy_bootstrap_text(path) else { return .None }
     let .Ok(policy) = try std.json.decode<LivePolicy>(json) else { return .None }
     if policy.graph != graph.id || policy.sha256 != std.enc.hex_32(std.crypto.sha256(raw)) || policy.models.len() > 32 || policy.approvals.len() > 128 ||
         (!policy.cancel_file.is_empty() && !catalog_local_path(policy.cancel_file)) { return .None }
@@ -73,7 +73,7 @@ priv fn live_permitted(graph: harness.HarnessGraph, policy: LivePolicy, node: ha
     live_builtin_granted(node.capability, policy.tools)
 }
 
-priv fn harness_live_granted(graph: harness.HarnessGraph, id: str, raw: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+priv fn harness_live_granted(graph: harness.HarnessGraph, id: str, raw: str) -> bool needs { std.sys.Env, scopedfs.Bootstrap, scopedfs.ReadOps } {
     let .Some(policy) = live_policy(graph, raw) else { return false }
     for node in graph.nodes { if node.id == id { return live_permitted(graph, policy, node) } }
     false

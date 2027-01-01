@@ -20,12 +20,12 @@ priv fn corpus_selection_valid(binding: ToolBinding) -> bool {
     true
 }
 
-priv fn retrieval_corpus(binding: ToolBinding, source_key: str) -> Option<RetrievalCorpus> needs { std.sys.Fs, std.os.Libc } {
+priv fn retrieval_corpus(binding: ToolBinding, source_key: str, reads: PolicyReads) -> Option<RetrievalCorpus> needs { scopedfs.ReadOps } {
     let corpus = RetrievalCorpus {}
     let config: Vec<str> = ["sinus-vector-corpus-v2",source_key.clone(),binding.embedding.clone(),
         binding.embedding_program.clone(),std.json.encode(binding.embedding_args),binding.embedding_cwd.clone()]
     if binding.documents.is_empty() {
-        let raw = retrieval_file(binding.root,binding.path) ?? return .None
+        let raw = retrieval_file(binding.root,binding.path,reads) ?? return .None
         if raw.contains("\0") { return .None }
         corpus.chunks = retrieval_passages(binding.path,raw)
         // Retain existing single-file generations and cache entries byte-for-byte.
@@ -34,9 +34,9 @@ priv fn retrieval_corpus(binding: ToolBinding, source_key: str) -> Option<Retrie
     } else {
         if !corpus_selection_valid(binding) { return .None }
         let total: u64 = 0
-        let grant = BuiltinGrant { workspace:binding.root.clone(), files:binding.documents.clone() }
         for name in binding.documents {
-            let raw = builtin_read(grant,name) ?? return .None
+            let bytes = policy_read_bytes(reads,binding.root,name,65536) ?? return .None
+            let raw = std.text.from_utf8_slice(bytes) ?? return .None
             total += raw.len()
             if total > 262144 || raw.contains("\0") { return .None }
             config.push(name.clone())

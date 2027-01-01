@@ -55,7 +55,7 @@ test "harness host accepts exact document identity and rejects unknown policy ke
 }
 
 test "harness host executes a local synthetic role on actual prompt bytes and strips process errors" {
-    provide { HarnessHost, std.tasks.PoolTasks, std.os.Libc } {
+    provide { HarnessHost, std.tasks.PoolTasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let temp = std.r#test.TempDir.with_prefix("sinus-synthetic-role")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -112,7 +112,7 @@ priv layer ClaimClock: std.sys.Clock {
 }
 
 test "harness host rechecks the deadline after claiming a checkpoint before dispatch" {
-    provide { HarnessHost, std.tasks.PoolTasks, std.os.Libc } {
+    provide { HarnessHost, std.tasks.PoolTasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
         let graph = harness.harness_parse(cli_test_graph()).graph
         let order: Vec<u64> = []
         assert harness.execute_plan(graph, mut order).is_empty()
