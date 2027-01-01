@@ -1,7 +1,7 @@
 namespace harness_cli
 
 priv fn harness_mcp_fixture(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, frame: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } fails { mcp.Error } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
     if session.feed(frame) is .Some(event) { harness_mcp_event(mut session, graph, raw, move event)? }
     let replies = session.take_outbound()
     if replies.is_empty() { return "" }
@@ -10,7 +10,7 @@ priv fn harness_mcp_fixture(mut session: mcp.Session, graph: harness.HarnessGrap
 }
 
 test "Harness MCP negotiates lists declared tools and returns only its checked graph" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
         let raw = "  ${cli_test_graph()}\n"
         let graph = harness.harness_parse(raw).graph
         let session = harness_mcp_session(graph, raw)?
