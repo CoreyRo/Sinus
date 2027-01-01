@@ -12,9 +12,9 @@ priv fn mcp_synthetic_server() -> str {
       const req = JSON.parse(line);
       if (req.method === 'initialize') {
         if (mode === 'stall') return;
-        if (mode === 'blocked') {
+        if (mode === 'blocked' || mode === 'no-read') {
           process.stdin.pause();
-          require('node:fs').writeFileSync('backpressure','');
+          if (mode === 'blocked') require('node:fs').writeFileSync('backpressure','');
           setTimeout(() => require('node:fs').writeFileSync('late',''),950);
           setTimeout(() => {},30000);
         }
@@ -61,6 +61,12 @@ test "Harness MCP client exchanges approved local tool input as JSON data" {
         assert !blocked.ok && std.sys.Fs.exists(stop)? && std.sys.Clock.now() - began < 4500000000
         std.sys.Clock.sleep(std.time.millis(1100))
         assert !std.sys.Fs.exists(marker)?
+        // The graph can omit its cancellation marker. Pipe backpressure must
+        // still stop at the same absolute deadline used by the read loop.
+        large.remaining_ms = 700
+        let started = std.sys.Clock.now()
+        let denied = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), "no-read"], temp.path(), "echo.safe-1", large)
+        assert !denied.ok && denied.output.is_empty() && std.sys.Clock.now() - started < 4000000000
     }
 }
 
