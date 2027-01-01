@@ -1,0 +1,138 @@
+namespace pulse
+
+// Assert the text actually submitted to the native backend. Whole-frame hashes
+// would also change when the platform substitutes a font or changes hinting.
+priv fn frame_has_text(scene: ui.Scene<Event>, window: ui.Window, expected: str, area: ui.Rect) -> bool {
+    let bytes = if window.core.fb.text.is_empty() { scene.slab.v.decl.bytes.view_of() } else { window.core.fb.text.view_of() }
+    for run in window.core.fb.runs {
+        if run.rgba[3] == 0 || run.size_milli == 0 { continue }
+        let r = std.simd.f32x4.to_array(run.rect)
+        if r[0] >= area.x + area.w || r[0] + r[2] <= area.x || r[1] >= area.y + area.h || r[1] + r[3] <= area.y { continue }
+        let clip = std.simd.f32x4.to_array(run.clip)
+        if clip[2] > 0.0 && clip[3] > 0.0 {
+            let left = std.num.max(r[0],std.num.max(area.x,clip[0]))
+            let top = std.num.max(r[1],std.num.max(area.y,clip[1]))
+            let right = std.num.min(r[0]+r[2],std.num.min(area.x+area.w,clip[0]+clip[2]))
+            let bottom = std.num.min(r[1]+r[3],std.num.min(area.y+area.h,clip[1]+clip[3]))
+            if left >= right || top >= bottom { continue }
+        }
+        let start = run.byte_off.to_u64()
+        let text = std.text.from_utf8_slice(bytes[start..start + run.byte_len.to_u64()]) ?? ""
+        if text.contains(expected) { return true }
+    }
+    false
+}
+
+test "native frame renders chat messages and settings navigation at compact and desktop sizes" {
+    for width in [480.0f32,1600.0] {
+        let s = layout_fixture()
+        s.side.hidden = true
+        s.side.open = false
+        s.studio.open = false
+        let scene = ui.Scene.open<Event>(1536,width,800.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let area = ui.Rect { x:0.0,y:40.0,w:width,h:760.0 }
+        let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+        assert frame_has_text(scene,window,"Check the project.",area)
+        assert frame_has_text(scene,window,"The project is ready.",area)
+        s.panel = "Preferences"
+        s.settings_menu = true
+        scene.invalidate()
+        let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+        for label in ["Appearance","Agents","Keyboard"] {
+            if !frame_has_text(scene,window,label,area) { std.test.fail_msg("Settings frame missing $label at $width") }
+        }
+    }
+}
+
+test "native frame renders dashboard history as a descending and ascending series" {
+    for width in [480.0f32,1600.0] {
+        let s = layout_fixture()
+        s.studio.open = false
+        s.center.open = true
+        s.center.expanded = true
+        s.center.workspaces = [Center { id:"ops",title:"Operations",widgets:[CenterWidget {
+            id:"tasks",title:"Remaining work",kind:"burndown",
+            points:[CenterPoint { label:"Mon",value:9.0 },CenterPoint { label:"Tue",value:2.0 },CenterPoint { label:"Wed",value:8.0 }]
+        }] }]
+        let scene = ui.Scene.open<Event>(1536,width,800.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+        let body = ui.key("workspace").child("screen").child("center-dock").child("content").child("body")
+        let layer = if width < 540.0 { body.child("compact") } else { body.child("canvas").child("position-tasks") }
+        let card = layer.child("tile-tasks").child("body").child("inside").child("card-tasks")
+        let assert .Some(plot) = scene.rect_of(card.child("plot").child("history"))
+        let assert .Some(area) = scene.rect_of(card)
+        assert frame_has_text(scene,window,"Remaining work",area)
+        assert frame_has_text(scene,window,"even pace",area)
+        let rising = false
+        let falling = false
+        for stroke in window.core.fb.strokes {
+            let (left,top,right,bottom) = ui.canvas.stroke_bounds(stroke,0.0,0.0)
+            if left < plot.x || right > plot.x + plot.w || top < plot.y || bottom > plot.y + plot.h { continue }
+            if right-left < plot.w*0.25 || bottom-top < plot.h*0.40 { continue }
+            let first = std.simd.f32x4.to_array(stroke.ctrl)
+            let last = std.simd.f32x4.to_array(stroke.end_w)
+            if left < plot.x + plot.w*0.35 && last[1] > first[1] { falling = true }
+            if right > plot.x + plot.w*0.65 && last[1] < first[1] { rising = true }
+        }
+        assert rising && falling
+    }
+}
+
+test "native frame renders the authored template preview and save action inside the inspector" {
+    provide { std.sys.MemFs } {
+        for width in [480.0f32,1600.0] {
+            let s = layout_fixture()
+            s.panel = "Harness Studio"
+            studio_graph_open(mut s.harness)
+            studio_create(mut s.harness,"tool")
+            tool_test_step(mut s.harness,.New)
+            tool_test_step(mut s.harness,.Kind("text.template"))
+            tool_test_step(mut s.harness,.Field("sample","release notes"))
+            tool_test_step(mut s.harness,.Format("upper"))
+            let scene = ui.Scene.open<Event>(2048,width,800.0)
+            scene.prefer(.Instant)
+            let window = ui.Window.headless(.Dark)
+            let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+            let inspector = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+            let tool = inspector.child("selected-${s.harness.selected}").child("tool")
+            let assert .Some(pane) = scene.rect_of(inspector)
+            let assert .Some(control) = scene.rect_of(tool.child("template"))
+            scene.input_with(mut s,.Wheel { x:pane.x+pane.w-6.0,y:pane.y+pane.h/2.0,dy:control.y-pane.y-32.0 },draw,studio_test_event)
+            let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+            let assert .Some(preview) = scene.rect_of(tool.child("preview"))
+            let assert .Some(save) = scene.rect_of(tool.child("controls").child("save"))
+            assert preview.y >= pane.y && save.y+save.h <= pane.y+pane.h
+            assert frame_has_text(scene,window,"RELEASE NOTES",preview)
+            assert frame_has_text(scene,window,"Save tool",save)
+        }
+    }
+}
+
+test "native frame renders an opaque neutral editor gutter below the last line" {
+    for width in [480.0f32,1600.0] {
+        let s = layout_fixture()
+        s.studio.open = true
+        s.studio.chat = false
+        s.history.preferences.sidebar = false
+        let scene = ui.Scene.open<Event>(1536,width,800.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
+        let path = s.studio.tabs[s.studio.active].path
+        let scroll = editor_group_scope(false).child("source-area").child("source-$path-0")
+        let assert .Some(rule) = scene.rect_of(scroll.child("gutter-tail").child("gutter-edge"))
+        let assert .Some(view) = scene.rect_of(scroll)
+        assert rule.w == 1.0 && rule.h > 100.0 && rule.y+rule.h == view.y+view.h
+        let visible = for q in window.core.fb.quads {
+            let r = std.simd.f32x4.to_array(q.rect)
+            if r[0] != rule.x || r[1] != rule.y || r[2] != rule.w || r[3] != rule.h { continue }
+            let fill = std.simd.f16x4.to_array(q.fill)
+            if fill[3].to_f32() == 1.0 && fill[0] == fill[1] && fill[1] == fill[2] && fill[0].to_f32() > 0.05 { break true }
+        } else { false }
+        assert visible
+    }
+}
