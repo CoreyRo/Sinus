@@ -1,0 +1,88 @@
+namespace pulse
+
+test "provider selection matrix matches all nine adapters to their model, effort and context evidence" {
+    let rows = harness.provider_capabilities()
+    let names = ["Codex","Claude","Grok","Cursor","Copilot","Devin","OpenCode","Pi","Ollama"].to_vec()
+    assert rows.len() == names.len()
+    for name in names {
+        let found: Option<harness.ProviderCapability> = for item in rows { if item.name == name { break .Some(item.clone()) } } else { .None }
+        let assert .Some(row) = found
+        let model = name != "Cursor" && name != "Devin"
+        let effort = name == "Codex" || name == "Claude" || name == "Grok" || name == "OpenCode" || name == "Pi"
+        assert row.model == model && row.effort == effort
+        assert selectable(name) == (model && name != "Ollama")
+        assert !levels(name).is_empty() == effort
+        let context = match name {
+            "Codex" => "local-model-cache-when-reported",
+            "Pi" => "cli-model-table-when-reported",
+            _ => "unknown"
+        }
+        assert row.context_source == context
+        if context == "unknown" {
+            // ID discovery and provider defaults carry no measured context.
+            for choice in catalog_choices(name,"- fixture\nvendor/model\nacme model 16k 8k yes no") {
+                assert choice.reported_context.is_empty()
+            }
+        }
+    }
+}
+
+test "provider selection matrix preserves supported choices and omits unsupported options from actual commands" {
+    let room = Room { id: 1, log: [message("You","fixture")] }
+    for name in ["Codex","Claude","Grok","Pi","OpenCode","Copilot"] {
+        assert choose(mut room,Choice { agent: name.clone(), model: "fixture/model", effort: "medium" })
+        let restored = std.json.decode<Room>(std.json.encode(room))?
+        let turn = request(restored,name)
+        assert turn.model == "fixture/model"
+        let args = command(turn,"fixture-session").args
+        if name == "Copilot" {
+            assert turn.effort.is_empty() && args.contains("--model=fixture/model")
+            assert !args.contains("medium")
+        } else {
+            assert turn.effort == "medium" && adapter_pair(args,"--model","fixture/model")
+            match name {
+                "Codex" => assert adapter_pair(args,"-c","model_reasoning_effort=\"medium\""),
+                "Claude" => assert adapter_pair(args,"--effort","medium"),
+                "Grok" => assert adapter_pair(args,"--reasoning-effort","medium"),
+                "Pi" => assert adapter_pair(args,"--thinking","medium"),
+                _ => assert adapter_pair(args,"--variant","medium")
+            }
+        }
+    }
+    assert choose(mut room,Choice { agent: "Copilot" })
+    for arg in command(request(room,"Copilot"),"").args { assert !arg.starts_with("--model") }
+    for name in ["Cursor","Devin"] {
+        let choice = Choice { agent: name.clone(), model:"unavailable-model", effort:"unsupported-effort" }
+        assert !choose(mut room,choice.clone())
+        // Even if legacy or hand-edited room data contains a choice, neither
+        // adapter may send those values as user instructions or flags.
+        room.choices.push(choice)
+        let args = command(request(room,name),"").args
+        for arg in args { assert !arg.contains("unavailable-model") && !arg.contains("unsupported-effort") }
+    }
+    let local = Room { id: 2, enabled:["Ollama"], choices:[Choice { agent:"Ollama", model:"fixture:local", effort:"unsupported-effort" }] }
+    let body = std.json.Cursor.new(ollama_body(local_skill_turn(local,"fixture")))
+    assert body.field("model")?.as_str()? == "fixture:local"
+    assert body.get_field("effort")?.is_none() && body.get_field("options")?.is_none()
+}
+
+test "provider selection matrix exposes Copilot exact ID and default controls without a reasoning control" {
+    let s = layout_fixture()
+    s.history.rooms[0].target = "Copilot"
+    s.history.rooms[0].enabled = ["Copilot"]
+    s.available = ["Copilot"]
+    let center = ui.key("workspace").child("screen").child("root").child("chat").child("center")
+    let tools = center.child("composer").child("tools")
+    let scene = layout_scene(s,1600.0)
+    assert scene.control(tools.child("models")).is_some() && scene.control(tools.child("level")).is_none()
+    s.picker = "Catalogs"
+    let picker = center.child("model-picker")
+    assert layout_scene(s,800.0).control(picker.child("providers").child("Copilot")).is_some()
+    s.picker = "Copilot"
+    s.search = "fixture/model"
+    let search = layout_scene(s,800.0)
+    let custom = picker.child("results-Copilot-fixture/model").child("custom")
+    assert search.control(custom).is_some() && !catalog_can_refresh(s,"Copilot")
+    s.search = ""
+    assert layout_scene(s,800.0).control(picker.child("results-Copilot-").child("default")).is_some()
+}

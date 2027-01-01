@@ -40,7 +40,7 @@ priv fn pi_command(turn: Turn, session: str) -> std.sys.Command {
 }
 
 priv fn selectable(name: str) -> bool {
-    name == "Grok" || name == "Codex" || name == "Claude" || name == "Pi" || name == "OpenCode"
+    name == "Grok" || name == "Codex" || name == "Claude" || name == "Pi" || name == "OpenCode" || name == "Copilot"
 }
 
 priv fn choice(room: Room, name: str) -> Choice {
@@ -56,6 +56,7 @@ priv fn choice(room: Room, name: str) -> Choice {
 
 priv fn choose(mut room: Room, move c: Choice) -> bool {
     if !selectable(c.agent) { return false }
+    if c.agent == "Copilot" { c.effort = "" }
     if !room.enabled.contains(c.agent) {
         if room.enabled.len() >= 7 { return false }
         room.enabled.push(c.agent.clone())
@@ -70,6 +71,7 @@ priv fn choose(mut room: Room, move c: Choice) -> bool {
 }
 
 priv fn levels(agent: str) -> Vec<str> {
+    if !selectable(agent) || agent == "Copilot" { return [] }
     if agent == "Grok" { return ["", "low", "medium", "high"] }
     if agent == "Pi" { return ["", "off", "minimal", "low", "medium", "high", "xhigh", "max"] }
     if agent == "OpenCode" { return ["", "minimal", "low", "medium", "high", "xhigh", "max"] }

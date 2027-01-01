@@ -25,7 +25,8 @@ priv fn adapter_command_check(turn: Turn, session: str) needs { std.test.Asserts
     assert cmd.cwd == turn.workspace && cmd.timeout_ns == 300000000000
     assert !args.contains("--dangerously-skip-permissions") && !args.contains("--allow-all-tools")
     assert !args.contains("--force") && !args.contains("--dangerously-bypass-approvals-and-sandbox")
-    if selectable(turn.agent) { assert adapter_pair(args, "--model", "fixture/model") }
+    if turn.agent == "Copilot" { assert args.contains("--model=fixture/model") }
+    else if selectable(turn.agent) { assert adapter_pair(args, "--model", "fixture/model") }
     match turn.agent {
         "Codex" => {
             assert adapter_pair(args, "--sandbox", "read-only")
