@@ -162,6 +162,53 @@ function checkPendingReview() {
   assert.equal(fs.readFileSync(file, 'utf8'), persisted);
 }
 
+function checkEventSubscription() {
+  const home = seed('event-subscriptions', [{id: 'left', kind: 'text'}, {id: 'right', kind: 'text'}],
+    [{widget_id: 'left', digest: digestA}, {widget_id: 'right', digest: digestB}]);
+  const file = path.join(home, dataFolder, 'command-centers', 'global', dashboardFile);
+  const fixture = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fixture.center.audit_limit = 3;
+  fs.writeFileSync(file, JSON.stringify(fixture));
+  const poll = (args = {}) => {
+    const [result] = callTools(home, '', [['event.subscribe', args]]);
+    assert.ok(result.ok, result.error);
+    return result;
+  };
+  const revisions = result => result.data.map(record => record.revision);
+  const update = (widget, expected_revision) => ['widget.update', {widget, expected_revision,
+    request_id: 'change-' + expected_revision, content: 'PRIVATE_SYNTHETIC_' + expected_revision}];
+
+  assert.deepEqual(revisions(poll()), []);
+  const first = update('left', 1);
+  const [applied, replay] = callTools(home, tokenA, [first, first]);
+  assert.ok(applied.ok && replay.ok);
+  const initial = poll({after_revision: 1, limit: 1});
+  assert.deepEqual(revisions(initial), [2]);
+  assert.deepEqual(initial.data[0].widgets, ['left']);
+  assert.equal(initial.data[0].actor, 'agent');
+  assert.equal(initial.data[0].operation, 'apply');
+  const [denied] = callTools(home, tokenA, [update('right', 2)]);
+  assert.equal(denied.ok, false);
+  assert.deepEqual(poll({after_revision: 1, limit: 1}), initial);
+
+  const writes = callTools(home, [tokenA,tokenB].join(','), [update('right',2), update('left',3), update('right',4)]);
+  assert.ok(writes.every(result => result.ok));
+  const retained = poll({after_revision: 0});
+  assert.deepEqual(revisions(retained), [3,4,5]);
+  assert.ok(!JSON.stringify(retained).includes('PRIVATE_SYNTHETIC_'));
+  const filter = {actor: 'agent', operation: 'apply', widget: 'right', limit: 1};
+  const page = poll({...filter, after_revision: initial.data[0].revision});
+  assert.deepEqual(revisions(page), [3]);
+  const next = poll({...filter, after_revision: page.data[0].revision});
+  assert.deepEqual(revisions(next), [5]);
+  const done = poll({...filter, after_revision: next.data[0].revision});
+  assert.deepEqual(done.data, []);
+  assert.equal(done.revision, 5);
+  for (const extra of [{actor:'monitor'}, {operation:'grant'}, {widget:'missing'}]) {
+    assert.deepEqual(revisions(poll({...filter, ...extra})), []);
+  }
+}
+
 function checkProjectScopes() {
   const home = seed('scope-isolation', [], []);
   const base = path.join(home, dataFolder, 'command-centers');
@@ -194,6 +241,16 @@ function checkProjectScopes() {
   assert.deepEqual(afterA, readA);
   assert.deepEqual(afterB, readB);
   assert.deepEqual([a, b].map(p => fs.readFileSync(p.file, 'utf8')), snapshots);
+  const [write, eventsA, eventsB, globalEvents] = callTools(home, tokenA, [
+    ['widget.update', {project:a.project, widget:'target', content:'scoped', expected_revision:1, request_id:'authorized-A'}],
+    ['event.subscribe', {project:a.project, widget:'subject'}],
+    ['event.subscribe', {project:b.project, widget:'subject'}],
+    ['event.subscribe', {widget:'subject'}],
+  ]);
+  assert.ok(write.ok && eventsA.ok && eventsB.ok && globalEvents.ok);
+  assert.deepEqual(eventsA.data.map(record => record.revision), [2]);
+  assert.deepEqual(eventsB.data, []);
+  assert.deepEqual(globalEvents.data, []);
 }
 
 try {
@@ -201,8 +258,9 @@ try {
   checkBatch();
   checkProjectScopes();
   checkPendingReview();
+  checkEventSubscription();
   console.log('Passed installed MCP widget targeting for ' + new Set(cases.map(c => c.kind)).size +
-    ' kinds in ' + cases.length + ' configurations, project grant isolation, pending review, and authorized, unauthorized, invalid and stale mixed batches.');
+    ' kinds in ' + cases.length + ' configurations, project grant isolation, pending review, mixed batches, and filtered event.subscribe replay and retention.');
 } finally {
   fs.rmSync(root, {recursive: true, force: true});
 }
