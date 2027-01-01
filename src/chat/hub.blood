@@ -6,17 +6,35 @@ priv fn pulse_seconds() -> u64 needs { std.sys.Clock } {
 }
 
 priv fn hub_view(pa: Palette, s: State, mut v: ui.View<Event>) {
-    v.row("hub", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-        for name in ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"] {
-            let label = if name == "Activity" { "Active · ${s.pending.len()}" } else if name == "Custom" { "Custom view" } else { name.clone() }
-            button(pa, mut v, name, label, if name == s.panel { pa.selected } else { pa.control }, if name == s.panel { pa.accent } else { pa.text }, .Panel(name.clone()))
+    let pane = if s.center.open { v.width() - center_visible_width(s,v.width()) - 5.0 } else { v.width() }
+    let width = pane - 56.0
+    let pages: Vec<str> = ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"]
+    let labels: Vec<str> = ["Threads", "Active · ${s.pending.len()}", "Context", "Custom view", "Scheduled", "Space"]
+    let cell: f32 = 0.0
+    for label in labels {
+        cell = std.num.max(cell, v.measure_text(label,ui.Font.sized(13.0 * pa.ui_scale,pa.face)) + 24.0)
+    }
+    let columns: Vec<ui.GridTrack> = [ui.GridTrack.fr(1.0)]
+    for count in [2u64, 3u64, 6u64] {
+        if count.to_f32() * (cell + 6.0) + 34.0 <= width {
+            while columns.len() < count { columns.push(ui.GridTrack.fr(1.0)) }
+        }
+    }
+    v.row("hub", ui.Box { w: .Fill, gap: 6.0, align: .Start }) { mut v =>
+        v.grid("tabs", ui.Box { w: .Fill, gap: 6.0 }, columns) { mut v =>
+            for i in 0..pages.len() {
+                let name = pages[i]
+                let selected = name == s.panel
+                button(pa, mut v, name, labels[i], if selected { pa.selected } else { pa.control }, if selected { pa.accent } else { pa.text }, .Panel(name.clone()))
+                if selected { v.describe(ui.SELECTED,"") }
+            }
         }
         action_icon(pa, mut v, "close", "\u{e711}", "Close workspace", false, .Panel(""))
     }
     match s.panel {
         "Threads" => thread_board(pa, s, mut v)
         "Context" => context_files(pa, s, mut v)
-        "Custom" => custom_view(pa, s, mut v)
+        "Custom" => custom_view(pa, s, width, mut v)
         "Scheduled" => schedule_view(pa, s, mut v)
         "Space" => space_view(pa, s, mut v)
         _ => active_agents(pa, s, mut v)
