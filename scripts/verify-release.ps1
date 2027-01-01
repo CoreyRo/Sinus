@@ -67,7 +67,7 @@ function Test-License($Lines, $Archive) {
 }
 
 $common = @(
-    'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses/blood/LICENSE', 'docs/help.md', 'assets/Orbit.svg',
+    'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses/blood/LICENSE', 'licenses/scopedfs/LICENSE', 'docs/help.md', 'assets/Orbit.svg',
     'assets/Aorta-Icon-coral-64x64.png', 'assets/Aorta-Logo-coral-860x256.png',
     'assets/compat/host.cjs', 'assets/compat/api.cjs', 'assets/compat/types.cjs',
     'fonts/google/Montserrat/Regular.ttf', 'fonts/google/Montserrat/SemiBold.ttf', 'fonts/google/Montserrat/Bold.ttf', 'fonts/google/Montserrat/OFL.txt',
@@ -86,6 +86,8 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
     try {
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $scoped = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
+        $scopedPrefix = $Prefix + 'vendor/upstream/scopedfs/'
         foreach ($entry in $zipFile.Entries) {
             Test-EntryPath $entry.FullName $Prefix
             if ($entry.FullName -match '/(vcruntime|msvcp|concrt|vcomp)[^/]*\.dll$') {
@@ -95,11 +97,20 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                 throw "ZIP link: $($entry.FullName)"
             }
             if (!$seen.Add($entry.FullName.TrimEnd('/'))) { throw "Duplicate ZIP path: $($entry.FullName)" }
+            if ($Archive -ceq $source -and $entry.Name -and $entry.FullName.StartsWith($scopedPrefix, [StringComparison]::Ordinal)) {
+                $stream = $entry.Open()
+                try {
+                    $scoped.Add($entry.FullName.Substring($scopedPrefix.Length), [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant())
+                } finally { $stream.Dispose() }
+            }
             if (!$entry.Name -or !$entry.Length) { continue }
             [void]$files.Add($entry.FullName)
             $stream = $entry.Open()
             try {
-                if ($LockName -and $entry.FullName -ceq $Prefix + $LockName) {
+                if ($entry.FullName -ceq $Prefix + 'licenses/scopedfs/LICENSE') {
+                    $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath "$PSScriptRoot/../licenses/scopedfs/LICENSE").Hash
+                    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) -cne $expected) { throw "Scopedfs license mismatch in $Archive" }
+                } elseif ($LockName -and $entry.FullName -ceq $Prefix + $LockName) {
                     $reader = [IO.StreamReader]::new($stream)
                     try {
                         if ($reader.ReadToEnd().Replace("`r`n", "`n") -cne $lock) { throw "Lockfile mismatch in $Archive" }
@@ -139,6 +150,13 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                 }
             } finally { $stream.Dispose() }
         }
+        if ($Archive -ceq $source) {
+            $inventory = [Text.StringBuilder]::new()
+            foreach ($file in $scoped.GetEnumerator()) { [void]$inventory.Append($file.Key).Append([char]0).Append($file.Value).Append([char]10) }
+            $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($inventory.ToString())))
+            $pin = $overlay.packages | Where-Object name -eq scopedfs
+            if ($digest -ne $pin.sha256) { throw "Scopedfs source tree differs in $Archive" }
+        }
         Test-RequiredFiles $files ($Required | ForEach-Object { "$Prefix$_" }) $Archive
     } finally { $zipFile.Dispose() }
 }
@@ -152,7 +170,7 @@ $sourceFiles = $common + @(
     'vendor/sinus-webview/src/attr.blood', 'vendor/sinus-webview/src/panel.blood', 'vendor/sinus-webview/src/panel_tests.blood',
     'vendor/sinus-webview/src/worker.blood', 'vendor/sinus-webview/src/worker_tests.blood',
     'vendor/sinus-webview/refresh.ps1', 'vendor/sinus-webview/LICENSE', 'vendor/sinus-webview/PROVENANCE.md',
-    'scripts/package-source.ps1', 'scripts/package-blood-source.ps1', 'scripts/package-wgpu-source.sh', 'scripts/verify-release.ps1',
+    'scripts/package-source.ps1', 'scripts/add-scoped-source.ps1', 'scripts/stage-desktop.cjs', 'scripts/desktop-files.txt', 'scripts/package-blood-source.ps1', 'scripts/package-wgpu-source.sh', 'scripts/verify-release.ps1',
     'scripts/scan-blood.ps1', 'scripts/scan-blood.sh', 'scripts/test-scan-blood.ps1', 'scripts/test-scan-blood.sh',
     'workspace.blood', 'blood-resource.json', 'scripts/serum-core.lock.json', 'scripts/sync-serum-core.ps1', 'docs/serum-core.md'
 )
