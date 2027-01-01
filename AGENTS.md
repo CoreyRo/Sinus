@@ -8,3 +8,7 @@ Aorta takes priority for every Blood task, including reviews and delegated work.
 4. Build Aorta 0.3.2 from its pinned source with Blood 0.0.30 on Windows x64 or Linux x86_64. Run Linux portability tests with the same compiler. Keep the native CI checks for clean machines.
 
 These instructions govern development of Sinus. The user's selected chat provider and model remain independent.
+
+## Native UI changes
+
+Follow the [project UI design and acceptance rules](docs/ui-design.md) before coding and when reviewing native UI changes.
