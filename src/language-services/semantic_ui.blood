@@ -95,6 +95,7 @@ priv fn semantic_undo(mut s: State) needs { std.sys.Fs } {
 priv fn semantic_accept(mut s: State) needs { std.sys.Fs } {
     if s.refactor.plan.is_empty() || !s.refactor.resources.is_empty() { return }
     let error = if s.refactor.plan_root != s.studio.root { "The project changed. Request a new preview." }
+        else if !s.refactor.blood_basis.is_empty() && !blood_current(s.studio, s.refactor.blood_basis) { "Blood sources changed. Request a new preview." }
         else { semantic_apply(mut s.studio, s.refactor.plan) }
     if !error.is_empty() {
         rename_clear(mut s.refactor)

@@ -6,6 +6,7 @@ priv struct RenameLine { tab: u64, row: u64, first: u64, before: str, after: str
 priv struct RenameSnapshot { path: str, text: str }
 
 priv struct RefactorState {
+    blood_basis: Vec<BloodInput> = []
     recovery_dir: str = ""
     recovery_text: str = ""
     recovery_items: Vec<ResourceRecord> = []
@@ -99,6 +100,7 @@ priv fn rename_offsets(line: str, language: str, name: str, mut lex: RenameLex) 
 }
 
 priv fn rename_clear(mut r: RefactorState) {
+    r.blood_basis.clear()
     r.recovery_dir = ""
     r.recovery_text = ""
     r.recovery_items.clear()
