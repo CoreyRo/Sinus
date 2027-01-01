@@ -38,7 +38,7 @@ sinus-harness simulate starter.harness.json --input "The build took 12 minutes."
 sinus-harness validate advanced.harness.json
 ```
 
-The [advanced graph](examples/advanced.harness.json) routes a proposed edit through the approval node `review`. Its [fixture](examples/review.fixture.json) supplies a fixed response from the model node `draft` and a fixed response from the tool node `proposal`. Use node IDs as fixture keys. The graph requests the `workspace.propose_edit` capability. In simulation its tool resolves to the fixture response.
+The starter run returns the simulated model’s prompt and input, prefixed with `[simulation]`. The [advanced graph](examples/advanced.harness.json) routes a proposed edit through the approval node `review`. Its [fixture](examples/review.fixture.json) supplies a fixed response from the model node `draft` and a fixed response from the tool node `proposal`. A fixture needs one response for each model and tool node. The graph requests the `workspace.propose_edit` capability. In simulation its tool resolves to the fixture response.
 
 ```sh
 sinus-harness simulate advanced.harness.json --input "Clarify the folder error" --fixture review.fixture.json
@@ -176,7 +176,9 @@ Try a second role in a scratch copy:
 3. Replace the edge from `draft` to `summary` with two new edges, each with its own ID. Connect `draft.text` to `check.prompt`, then `check.text` to `summary.text`.
 4. Rerun the checker. The second model receives only the draft. If it needs instructions, insert a `prompt` node before `check`. If it needs the original note as well, consider how to supply the evidence. Version 0.1 has no multi-input text merge node.
 
-### Configure a compatible runtime
+### Bind a host adapter
+
+An embedding Blood application calls `harness.execute(graph, input, adapters)`. Supply the role IDs, capability grants, model/approval/tool callbacks, a monotonic millisecond clock and a cancellation callback through `HarnessAdapters`. The approval callback receives the text under review, the protected tool node and its capability. The model callback receives the role requirement and remaining budgets. Enforce those budgets inside any long-running call as well as between nodes. [Runtime API](../../vendor/harness/runtime.blood)
 
 1. Follow the model node to its entry in `modelRequirements`. Read its constraints before selecting a model.
 2. Choose a locally available or remote model that meets those constraints. Verify access, input limits and any required capabilities using the provider's own configuration.
