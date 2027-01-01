@@ -1,0 +1,80 @@
+namespace pulse
+
+// Each synthetic status program is invoked by the desktop's normal dispatch
+// with a completely replaced environment. No actual provider binary is used.
+test "desktop authentication dispatch admits each advertised CLI route and rejects the opposite credential" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"),.BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-route-dispatch")?
+        defer temp.close_quiet()
+        std.sys.Fs.write_atomic(temp.join("login")?,r#"
+            if (process.argv.slice(2).join(' ') !== 'status') process.exit(2)
+            console.error(process.env.FIXTURE_MODE === 'api' ? 'Logged in using an API key - fixture' : 'Logged in using ChatGPT')
+        "#)?
+        std.sys.Fs.write_atomic(temp.join("auth")?,r#"
+            if (process.argv.slice(2).join(' ') !== 'status --json') process.exit(2)
+            console.log(JSON.stringify({loggedIn:true,apiProvider:'firstParty',subscriptionType:'pro',
+                authMethod:process.env.FIXTURE_MODE==='api'?'api_key':'claude.ai'}))
+        "#)?
+        std.sys.Fs.write_atomic(temp.join("status")?,r#"
+            if (process.argv.length !== 2) process.exit(2)
+            console.log(process.env.FIXTURE_MODE === 'login' ? 'Logged in as fixture@example.invalid' : 'Not logged in')
+        "#)?
+        std.sys.Fs.write_atomic(temp.join("whoami")?,r#"
+            if (process.argv.slice(2).join(' ') !== '--format json') process.exit(2)
+            const active = process.env.FIXTURE_MODE === 'login'
+            console.log(JSON.stringify({status:active?'authenticated':'unknown',isAuthenticated:active,hasAccessToken:active,hasRefreshToken:active}))
+        "#)?
+        let observed: Vec<str> = []
+        for provider in harness.provider_capabilities() {
+            if !agent_auth_supported(provider.name) { continue }
+            for route in provider.routes {
+                if route == "default" || (provider.name == "Grok" && route == "api") { continue }
+                observed.push("${provider.name}/$route")
+                let turn = Turn { agent: provider.name.clone(), auth_route: route.clone(), prompt: "synthetic private text", session: "", workspace: temp.path().clone() }
+                let wants_key = route == "api" || route == "api-unverified"
+                for matches in [true,false] {
+                    let env = isolated_child_env()
+                    env.push(if wants_key == matches { "FIXTURE_MODE=api" } else { "FIXTURE_MODE=login" })
+                    if provider.name == "Cursor" && wants_key == matches { env.push("CURSOR_API_KEY=fixture-key") }
+                    let cmd = std.sys.command(node)
+                    cmd.env = .Some(move env)
+                    cmd.cwd = temp.path().clone()
+                    cmd.args = ["--","synthetic private text"]
+                    let issue = verify_agent_route(mut cmd,turn)
+                    assert issue.is_empty() == matches
+                    assert !issue.contains("fixture@") && !issue.contains("fixture-key") && !issue.contains(turn.prompt)
+                    if provider.name == "Codex" && matches {
+                        assert cmd.args == ["-c","model_provider=\"openai\"","--","synthetic private text"]
+                    } else {
+                        assert cmd.args == ["--","synthetic private text"]
+                    }
+                }
+            }
+        }
+        assert observed.len() == 7
+        for required in ["Claude/login","Claude/api","Codex/login","Codex/api","Grok/login-unverified","Cursor/login","Cursor/api-unverified"] {
+            assert observed.contains(required)
+        }
+    }
+}
+
+test "desktop credential picker and saved choices agree with every advertised provider route" {
+    for provider in harness.provider_capabilities() {
+        let room = Room { id: 1 }
+        let turns = provider.name != "Ollama"
+        for route in ["login","api","login-unverified","api-unverified"] {
+            let supported = turns && provider.routes.contains(route)
+            assert set_agent_auth_route(mut room,provider.name,route) == supported
+            if supported {
+                let restored = std.json.decode<Room>(std.json.encode(room))?
+                assert agent_auth_route(restored,provider.name) == route
+                assert set_agent_auth_route(mut room,provider.name,"default")
+            } else {
+                room.auth_routes.push(AgentAuthChoice { agent: provider.name.clone(), route: route.clone() })
+                assert agent_auth_route(room,provider.name) == "invalid"
+                room.auth_routes.clear()
+            }
+        }
+    }
+}
