@@ -135,8 +135,13 @@ priv fn center_store_revision(base: str, project: str, id: str, revision: u64) -
 }
 
 priv fn center_trim_points(mut c: Center, limit: u64) {
-    for i in 0..c.widgets.len() {
-        while c.widgets[i].points.len() > limit { let _ = (try c.widgets[i].points.remove(0)).ok() }
+    center_trim_chart_samples(mut c.widgets, limit)
+    for i in 0..c.proposals.len() { center_trim_chart_samples(mut c.proposals[i].widgets, limit) }
+}
+
+priv fn center_trim_chart_samples(mut widgets: Vec<CenterWidget>, limit: u64) {
+    for i in 0..widgets.len() {
+        while widgets[i].points.len() > limit { let _ = (try widgets[i].points.remove(0)).ok() }
     }
 }
 

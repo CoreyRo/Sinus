@@ -1,5 +1,46 @@
 namespace pulse
 
+test "center store retention prunes pending layouts in current and historical documents before approval and recovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-retain-layout")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let c = center_new("review", "Review")
+        assert center_store_create(base, "", c, "user").ok
+        let proposed = c.clone()
+        proposed.widgets.push(CenterWidget { id: "series", title: "Series", kind: "line",
+            points: [CenterPoint { label: "expired-history-6384" }, CenterPoint { label: "survivor" }] })
+        let first = CenterStoreRequest { kind: "propose", actor: "agent", request_id: "historical-layout", replacement: .Some(proposed.clone()) }
+        assert center_store_transaction(base, "", c.id, 1, first).ok
+        assert center_store_transaction(base, "", c.id, 2, CenterStoreRequest {
+            kind: "review", actor: "user", proposal_id: "layout-1", enable: false }).ok
+        c.point_limit = 1
+        assert center_store_save(base, "", c, 3, "user").ok
+        let old = std.json.decode<Center>(center_store_revision(base, "", c.id, 2).data)?
+        assert old.proposals[0].widgets[0].points.len() == 1
+        assert old.proposals[0].widgets[0].points[0].label == "survivor"
+        let replay = center_store_transaction(base, "", c.id, 1, first)
+        assert replay.ok && replay.revision == 2 && !replay.data.contains("expired-history-6384")
+        proposed.widgets[0].points[0].label = "expired-pending-9126"
+        assert center_store_transaction(base, "", c.id, 4, CenterStoreRequest {
+            kind: "propose", actor: "agent", request_id: "new-layout", replacement: .Some(proposed.clone()) }).ok
+        let path = center_store_path(center_store_scope(base, ""), c.id)
+        let .Some(pending) = center_document_load(path) else { assert false; return }
+        assert pending.center.proposals[0].widgets[0].points.len() == 1
+        for file in [path.clone(), "$path.backup"] {
+            let raw = std.sys.Fs.read_text(file)?
+            assert !raw.contains("expired-pending-9126") && !raw.contains("expired-history-6384")
+        }
+        std.sys.Fs.write_atomic(path, "broken")?
+        let accepted = center_store_transaction(base, "", c.id, 5, CenterStoreRequest {
+            kind: "review", actor: "user", proposal_id: "layout-4", enable: true })
+        assert accepted.ok && accepted.revision == 6
+        let saved = std.json.decode<Center>(accepted.data)?
+        assert saved.widgets[0].points.len() == 1 && saved.widgets[0].points[0].label == "survivor"
+        assert !std.sys.Fs.read_text("$path.backup")?.contains("expired-")
+    }
+}
+
 test "center store retention uses revision order across clock resets and removes stale linked chart samples after reopening" {
     provide { std.sys.Host } {
         let tmp = std.r#test.TempDir.with_prefix("sinus-retain-clock")?
