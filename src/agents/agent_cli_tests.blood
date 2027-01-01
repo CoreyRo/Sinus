@@ -184,6 +184,11 @@ test "Agent help bundled guide returns real searchable workflows" {
             ("harness markdown.lookup grants", "harness-bindings"),
             ("graph.propose candidate", "harness-mcp"),
             ("text.template node.headline", "harness-template"),
+            ("orchestration.harness.json flow.result", "harness-orchestration"),
+            ("--report-to lease", "harness-reporting"),
+            ("agent-operations.json batch.apply", "dashboard-batch"),
+            ("workspace.propose_create event.subscribe", "command-center"),
+            ("--import-v1 checkpoints.bin", "harness-session"),
             ("session-memory checkpoint", "harness-session")] {
             let found = agent_topics(guide, query)
             assert found.topics.len() == 1 && found.topics[0].id == topic

@@ -173,16 +173,41 @@
       ]
     },
     {
+      "id": "harness-orchestration",
+      "title": "Review a bounded multi-role Harness Studio workflow",
+      "tags": ["harness", "orchestrate", "roles", "parallelism", "flow.steps", "retries", "dependencies", "0.3"],
+      "steps": [
+        "Run sinus-harness validate orchestration.harness.json from docs/harness-studio/examples. Follow the role IDs to modelRequirements and inspect flow.result.",
+        "Trace draft, review, fallback, accepted and the final join. Check dependency order, exact output conditions, iterations, retries, parallelism and the overall step, token and time limits.",
+        "For an authorized live run, verify every model requirement against the reviewed private policy before dispatch. Add --progress-stdio to run to observe node and step state. Read the final JSON report before claiming success."
+      ],
+      "verify": ["Compare output, recorded steps and branch decisions with the input. Treat a retry as a new model call that can incur costs."],
+      "errors": ["If a role is unbound, report its requirement ID and stop. Check for effects of earlier calls before retrying interrupted work."]
+    },
+    {
+      "id": "harness-reporting",
+      "title": "Report a standalone run to a Command Center widget",
+      "tags": ["harness", "lease", "stale", "--report-to", "standalone-reporting", "dashboard", "run status"],
+      "steps": [
+        "In the intended scope, inspect the dashboard and choose an owner-granted manual Kanban with lanes in_flight, needs_attention and done. Keep SINUS_CENTER_TOKEN and the report profile private.",
+        "Check docs/standalone-reporting.md. Pin sha256 to the served graph bytes. Set program to the installed Sinus path, project to an absolute project folder or empty string for Global, and dashboard and widget to the reviewed IDs.",
+        "Use sinus-harness --report-to PROFILE run GRAPH --input TEXT. For bundled MCP, give the trusted sibling runner the arguments --report-to PROFILE. Each harness.run attempt creates a report."
+      ],
+      "verify": ["Check the final run JSON, stderr and matching dashboard card. Running and final updates share a run ID. Check outcome and traced step count."],
+      "errors": ["With lease enabled, Stale means the reporter stopped before final acknowledgement. A dashboard error can follow a successful external action. Confirm effects before retrying."]
+    },
+    {
       "id": "harness-session",
       "title": "Resume a private graph session",
       "tags": ["session-run", "session-memory", "session-resume", "checkpoint", "recovery", "harness"],
       "steps": [
         "Confirm that the owner accepts private plaintext storage of inputs, intermediate data and outputs. Use the reviewed graph, its live policy and an empty owner-only directory.",
         "Run sinus-harness session-run GRAPH --session-dir DIR --input TEXT. Resume with sinus-harness session-resume GRAPH --session-dir DIR.",
-        "Read the separate scratchpad with sinus-harness session-memory GRAPH --session-dir DIR. Pass --set TEXT or --reset only with permission. The runner does not inject memory into prompts."
+        "Read the separate scratchpad with sinus-harness session-memory GRAPH --session-dir DIR. Pass --set TEXT or --reset only with permission. The runner does not inject memory into prompts.",
+        "For a trusted legacy folder containing state-N.json files, stop every old runner and prevent concurrent writes. Inspect the exact graph, policy and external actions. Only with explicit permission, use sinus-harness session-resume GRAPH --session-dir DIR --import-v1 once. Import can launch the next authorized call immediately. For an existing checkpoints.bin use ordinary session-resume."
       ],
       "verify": ["Confirm the stored graph and policy still match. Check ok and the last recorded step before using the output."],
-      "errors": ["Stop on an uncertain external effect. Ask the owner to verify the destination before starting another run. Preserve the session records."]
+      "errors": ["Stop on an uncertain external effect. Ask the owner to verify the destination before starting another run. Preserve the ledger, claims and original records. --reset clears the active scratchpad and leaves earlier plaintext records intact."]
     },
     {
       "id": "claude-code-login",
@@ -822,17 +847,29 @@
       "errors": ["If the check fails, check your connection and retry."]
     },
     {
+      "id": "dashboard-batch",
+      "title": "Update two agent cards and project measurements in one dashboard batch",
+      "tags": ["command-center", "dashboard", "batch.apply", "agent-operations.json", "burndown", "needs_attention", "grants"],
+      "steps": [
+        "Start from examples/command-center/agent-operations.json. Replace the project placeholder with the approved absolute project folder. Read dashboard inspect development --project FOLDER and copy its revision to expected_revision.",
+        "Ask the owner to supply the local tool with the four scoped grants for in_flight, usage_meter, burndown and needs_attention in SINUS_CENTER_TOKEN, comma separated. Keep tokens outside the request.",
+        "Review the six synthetic changes on a test dashboard, assign a unique request_id and pipe the UTF-8 JSON to Sinus.exe --command-center batch.apply --stdin on Windows or sinus --command-center batch.apply --stdin on Linux."
+      ],
+      "verify": ["Inspect the same project and dashboard after the write. Look for task-104 in in_flight, task-105 in needs_attention, the 72 reading and the two samples 5 and 3. Verify that the needs_attention widget names the pending owner decision."],
+      "errors": ["For a timeout retry the identical payload and request ID. For a revision conflict inspect again before preparing a fresh request. A missing token requires owner review."]
+    },
+    {
       "id": "command-center",
       "title": "Maintain a Command Center dashboard from the CLI or MCP",
       "tags": ["agent", "dashboard", "widget", "kanban", "burndown", "metric", "MCP", "standing instructions"],
       "steps": [
         "Run Sinus.exe --command-center help for operation discovery or Sinus.exe dashboard list to find dashboards. On Linux use sinus with the same arguments.",
         "Repeat --project <absolute-existing-folder> on each short command or put project in each JSON or MCP argument object. Omitting it selects Global. Use dashboard inspect development and widget describe usage_meter in the intended scope before requesting a grant.",
-        "Use workspace.propose_create with a matching dashboard and layout.id, expected_revision 0 and a fresh request_id. Wait for the owner to preview and apply the pending dashboard in Permissions. Use workspace.propose_layout for a replacement or widget.propose for one complete widget definition.",
+        "Use workspace.propose_create with a matching dashboard and layout.id, expected_revision 0 and a fresh request_id. Wait for the owner to select the pending workspace, choose Review proposed changes, preview and apply the layout. Use workspace.propose_layout for a replacement or widget.propose for one complete widget definition.",
         "Inspect the approved dashboard and call widget.describe for write_mode. For batch.apply give the local tool a comma-separated SINUS_CENTER_TOKEN containing one grant per targeted widget. Send expected_revision, request_id and changes. Reuse the exact request on a timeout.",
         "For an MCP client, launch the installed executable with --command-center-mcp over stdio. Use tools/list for argument schemas and resources/read with sinus://command-center/guide.",
         "Set a dashboard board’s source to harness-runs for Studio reports. Read harness-failures, harness-approvals or harness-blocked on dedicated boards. Poll history.query or MCP event.subscribe with after_revision to follow progress.",
-        "Use Context → Thread instructions to specify assignments, lanes and measurements. See docs/command-center.md and examples/command-center/propose-release.json plus update-release.json for a complete setup."
+        "Use Context → Thread instructions to specify assignments, lanes and measurements. See docs/command-center.md and examples/command-center/propose-release.json plus update-release.json for a complete setup. For a two-agent example, run --agent-help dashboard-batch."
       ],
       "verify": ["Read the target after a successful update. Check the revised value, card lane or sample before reporting completion."],
       "errors": [
