@@ -10,7 +10,7 @@ Harness Studio edits portable `.harness.json` workflows. Start with an [offline 
 | Give an agent a standalone workflow | A new [bundle directory](#export-a-standalone-bundle) | Check the executable and graph. Configure local grants on the receiving host. |
 | Check the document structure | [0.1 schema](harness.schema.json), [0.2 schema](harness-v0.2.schema.json) or [0.3 schema](harness-v0.3.schema.json) | Use the schema matching the graph version. Run the checker for cross-node constraints. |
 
-The registration file contains a JSON **array** of machine-specific commands. Each portable graph is a JSON **object**. Putting a graph in `harnesses.json` prevents Sinus from loading the registrations in that file.
+The registration file contains a JSON **array** of machine-specific commands. Each portable graph is a JSON **object**. Putting a graph in `harnesses.json` prevents Sinus from loading the registrations in that file. To use a graph in **Agents**, [register the current graph](#reuse-a-graph-in-chat) from Studio.
 
 [First graph](#make-your-first-graph) · [Validation](#validate-a-graph) · [Visual editing](#map-the-canvas-to-json) · [Model roles](#bind-model-roles) · [Tools and approvals](#review-a-tool-workflow) · [Logs](#diagnose-a-run) · [Sharing](#share-and-upgrade-a-graph) · [Troubleshooting](#troubleshooting)
 
@@ -169,6 +169,7 @@ In a model binding, set `executable` to the installed Sinus desktop binary's abs
 | --- | --- | --- |
 | `Ollama` | `local` | Use `args: []` and an installed model served at `127.0.0.1:11434`. Omit effort. |
 | `Claude` | `login` or `api` | Set `args` to a single absolute Claude Code executable path. For login, sign in locally and clear `ANTHROPIC_API_KEY` from the launcher. For API, supply that key through the launcher environment. |
+| `Codex` | `login` | Use this route only with a matching companion that advertises Codex graph login. Pass an absolute Codex CLI path as the only argument. Sign in locally and check that the CLI supports the required app-server conversation and tool controls. |
 | `Grok` | `api` | Use `args: []` and supply `XAI_API_KEY` through the launcher environment. |
 | `Grok` | `login-unverified` | Pass the absolute Grok CLI path as the only argument. Sign in locally. Clear the API key and disable CLI extensions, hooks and authentication commands. The CLI may keep a transcript. Verify billing before use. |
 
@@ -244,6 +245,8 @@ For a local acceptance test with synthetic data, run `node tests/harness/standal
 ## Coordinate multiple roles
 
 Open the [0.3 example](examples/orchestration.harness.json) alongside its [schema](harness-v0.3.schema.json). The graph passes its input to an `orchestrate` node. Each role names a model requirement and a responsibility. The editor and reviewer share the writer requirement, so one host model binding can satisfy both.
+
+Select the orchestration node in Studio. Expand **Agent roles** to edit a responsibility or its **Model requirement ID**. Under **Steps**, select a step, choose **Run as** and check **Wait for these steps**. Use **Combine inputs** to join results without another model call. Set **Iterations** and **Retries**, choose the **Final result** and validate the draft. To begin from a simpler workflow, choose **Add orchestration** and wire the new node between a text source and its consumer.
 
 Read `flow.steps` in dependency order. `draft` allows one retry. `review` repeats at most twice, stopping on the exact text `accepted`. The fallback depends on a failed draft. A second branch checks the review text. The final step joins dependencies and supplies `flow.result`. The example sets `parallelism` to two. This limits the size of each ready batch. The runner may dispatch calls in sequence. Include retries and repeats in the graph's step, token and time budgets.
 
@@ -522,7 +525,7 @@ Version 0.1 supports the basic model, approval and built-in tool workflows. Vers
 
 | Symptom | What to check |
 | --- | --- |
-| Sinus does not list my graph under **Agents**. | Only executable registrations belong in the profile. Restore the JSON array in `harnesses.json` and keep your graph in the project. |
+| Sinus does not list my graph under **Agents**. | Validate the draft. In **Files**, choose a unique name and **Register current graph**. Check that the runtime is beside Sinus and the profile is writable. |
 | My custom CLI is missing or offline. | Check **Agents** for skipped entries, duplicated names or changed paths. Confirm the executable path and the one `{prompt}` placeholder, then restart. See [CLI troubleshooting](../harnesses.md#configure-a-harness). |
 | Node reports a missing Ajv module. | Resolve Ajv 8 from the checker’s directory or set `NODE_PATH` to the appropriate local `node_modules` directory. |
 | JSON parses but validation fails. | Check the first failing field against the schema for your version. Match case and types, including the string `"0.1"`. |
