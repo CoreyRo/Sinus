@@ -4,9 +4,9 @@ Use a manual harness when you have a trusted local executable that can take one 
 
 ## Use the Aorta tab
 
-Sinus has a dedicated launcher for [Aorta](https://github.com/CoreyRo/Aorta#readme), the interactive Blood coding CLI. The Windows x64 setup uses Aorta 0.3.1. Skip the JSON adapter steps below for this tab.
+Sinus has a dedicated launcher for [Aorta](https://github.com/CoreyRo/Aorta#readme), the interactive Blood coding CLI. The Windows x64 setup uses Aorta 0.3.2. Skip the JSON adapter steps below for this tab.
 
-On Linux x64, use a trusted local Linux build. Sinus checks `$HOME/.local/bin/aorta` first, then absolute directories in PATH for a native ELF executable named `aorta`. Install the executable itself at one of those paths. Run `AORTA_NO_UPDATE_CHECK=1 "$HOME/.local/bin/aorta" doctor` (substitute your absolute install path if needed) and confirm the compiler is Blood 0.0.29. Restart Sinus after changing the installation.
+On Linux x64, use a trusted local Linux build. Sinus checks `$HOME/.local/bin/aorta` first, then absolute directories in PATH for a native ELF executable named `aorta`. Install the executable itself at one of those paths. Run `AORTA_NO_UPDATE_CHECK=1 "$HOME/.local/bin/aorta" doctor` (substitute your absolute install path if needed) and confirm the compiler is Blood 0.0.30. Restart Sinus after changing the installation.
 
 1. On Windows, Sinus checks `%LOCALAPPDATA%\Programs\Aorta\aorta.exe`, then the migrated installation at `%LOCALAPPDATA%\Programs\Artery\aorta.exe`, then PATH. In PowerShell, check the default installation with `& "$env:LOCALAPPDATA\Programs\Aorta\aorta.exe" version`. For a PATH install, use `Get-Command aorta.exe -CommandType Application` and `aorta version`. For a local build, follow the [Windows setup](runners.md#windows-provisioning). Restart Sinus after changing PATH.
 2. Start Sinus with the environment you use for Aorta. Check the [provider setup](https://github.com/CoreyRo/Aorta#pick-your-model) before starting a session. Sinus inherits the existing provider configuration. Leave provider credentials in your CLI or provider settings.

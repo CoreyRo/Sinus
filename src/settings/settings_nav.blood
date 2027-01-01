@@ -1,0 +1,164 @@
+namespace pulse
+
+priv fn settings_tabs() -> Vec<str> {
+    ["General", "Appearance", "Agents", "Chat", "Models", "Source control", "Usage", "Keyboard", "Help"]
+}
+
+priv fn settings_tab_matches(tab: str, query: str) -> bool {
+    let needle = std.text.ascii_lower_str(query.trim())
+    if needle.is_empty() || std.text.ascii_lower_str(tab).contains(needle) { return true }
+    // Keep search phrases alongside their destination, including controls below the fold.
+    let terms: Vec<str> = match tab {
+        "General" => ["tooltips", "tooltip delay", "always on top", "saved window size", "restore defaults", "preferences"]
+        "Appearance" => [
+            "color theme", "more themes", "typography", "interface font", "editor font size", "programming ligatures",
+            "layout", "panel position", "show project sidebar", "show chat beside the editor", "use compact spacing",
+            "serum ide", "indentation", "auto-indent", "autosave in this project", "automatic suggestions", "local language servers",
+            "semantic highlighting in this project", "line numbers", "highlight current line", "wrap long lines", "show whitespace",
+            "terminal shell", "sidebar on the right", "terminal at the top", "pop out sidebar", "pop out terminal", "reset layout"
+        ]
+        "Agents" => ["maximum agent jobs across all projects", "worker limit for this project", "queue"]
+        "Chat" => ["thread sidebar", "confirm thread deletion", "serum chat", "pop out chat", "conversation"]
+        "Models" => ["manage local models"]
+        "Source control" => ["open source control", "github", "git"]
+        "Usage" => ["view usage", "tokens", "cost"]
+        "Keyboard" => ["keyboard shortcuts", "keybindings", "hotkeys", "open help", "open preferences", "toggle the sidebar"]
+        "Help" => ["user guide", "agent guide", "documentation"]
+        _ => []
+    }
+    for term in terms { if term.contains(needle) { return true } }
+    false
+}
+
+priv fn settings_path(mut ctx: ui.canvas.Ctx, pen: ui.canvas.StrokeStyle, points: Vec<(f32, f32)>) {
+    for i in 1..points.len() {
+        let (x, y) = points[i-1]
+        let (end_x, end_y) = points[i]
+        ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(end_x, end_y), pen)
+    }
+}
+
+priv fn settings_symbol(mut v: ui.View<Event>, tab: str, color: u32) {
+    v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+        let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(color) }
+        match tab {
+            "Search" => {
+                ctx.arc(ui.canvas.Pt.new(6.5, 6.5), 4.8, 0.0, 6.283185, pen)
+                ctx.line(ui.canvas.Pt.new(10.0, 10.0), ui.canvas.Pt.new(14.5, 14.5), pen)
+            }
+            "General" => {
+                for (x, y) in [(6.0f32, 4.0f32), (10.0, 12.0)] {
+                    ctx.line(ui.canvas.Pt.new(1.0, y), ui.canvas.Pt.new(x - 2.0, y), pen)
+                    ctx.arc(ui.canvas.Pt.new(x, y), 2.0, 0.0, 6.283185, pen)
+                    ctx.line(ui.canvas.Pt.new(x + 2.0, y), ui.canvas.Pt.new(15.0, y), pen)
+                }
+            }
+            "Appearance" => {
+                ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 6.7, 1.57, 6.283185, pen)
+                ctx.quad_bezier(ui.canvas.Pt.new(14.7, 8.0), ui.canvas.Pt.new(14.7, 10.0), ui.canvas.Pt.new(10.0, 9.5), pen)
+                ctx.quad_bezier(ui.canvas.Pt.new(10.0, 9.5), ui.canvas.Pt.new(7.0, 9.0), ui.canvas.Pt.new(9.5, 12.5), pen)
+                ctx.quad_bezier(ui.canvas.Pt.new(9.5, 12.5), ui.canvas.Pt.new(11.0, 14.7), ui.canvas.Pt.new(8.0, 14.7), pen)
+                for (x, y) in [(4.5f32, 7.0f32), (7.5, 4.5), (11.0, 5.5)] {
+                    ctx.arc(ui.canvas.Pt.new(x, y), 0.55, 0.0, 6.283185, pen)
+                }
+            }
+            "Agents" => {
+                settings_path(mut ctx, pen, [(2.0, 5.0), (14.0, 5.0), (14.0, 13.0), (2.0, 13.0), (2.0, 5.0)])
+                for x in [1.0f32, 5.5, 10.5, 15.0] { ctx.line(ui.canvas.Pt.new(x, 7.5), ui.canvas.Pt.new(x, 10.5), pen) }
+                ctx.line(ui.canvas.Pt.new(8.0, 2.0), ui.canvas.Pt.new(8.0, 5.0), pen)
+            }
+            "Chat" => {
+                settings_path(mut ctx, pen, [(1.5, 2.5), (14.5, 2.5), (14.5, 11.0), (7.0, 11.0), (3.0, 14.0), (3.0, 11.0), (1.5, 11.0), (1.5, 2.5)])
+                ctx.line(ui.canvas.Pt.new(5.0, 5.5), ui.canvas.Pt.new(11.0, 5.5), pen)
+                ctx.line(ui.canvas.Pt.new(5.0, 8.0), ui.canvas.Pt.new(8.0, 8.0), pen)
+            }
+            "Models" => {
+                settings_path(mut ctx, pen, [(1.0, 4.5), (8.0, 1.5), (15.0, 4.5), (8.0, 7.5), (1.0, 4.5)])
+                for y in [8.0f32, 11.5] { settings_path(mut ctx, pen, [(1.0, y), (8.0, y + 3.0), (15.0, y)]) }
+            }
+            "Source control" => {
+                for (x, y) in [(4.0f32, 3.0f32), (4.0, 13.0), (12.0, 3.0)] {
+                    ctx.arc(ui.canvas.Pt.new(x, y), 1.9, 0.0, 6.283185, pen)
+                }
+                ctx.line(ui.canvas.Pt.new(4.0, 5.0), ui.canvas.Pt.new(4.0, 11.0), pen)
+                ctx.quad_bezier(ui.canvas.Pt.new(4.0, 10.0), ui.canvas.Pt.new(5.0, 7.0), ui.canvas.Pt.new(9.0, 7.0), pen)
+                ctx.quad_bezier(ui.canvas.Pt.new(9.0, 7.0), ui.canvas.Pt.new(12.0, 7.0), ui.canvas.Pt.new(12.0, 5.0), pen)
+            }
+            "Usage" => {
+                settings_path(mut ctx, pen, [(2.0, 1.5), (2.0, 14.0), (15.0, 14.0)])
+                for (x, y) in [(5.5f32, 7.0f32), (9.0, 3.0), (12.5, 5.0)] {
+                    ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x, 11.0), pen)
+                }
+            }
+            "Keyboard" => {
+                settings_path(mut ctx, pen, [(1.0, 3.0), (15.0, 3.0), (15.0, 13.0), (1.0, 13.0), (1.0, 3.0)])
+                for x in [3.5f32, 6.5, 9.5, 12.5] {
+                    for y in [5.5f32, 8.0] { ctx.line(ui.canvas.Pt.new(x - 0.6, y), ui.canvas.Pt.new(x + 0.6, y), pen) }
+                }
+                ctx.line(ui.canvas.Pt.new(5.0, 10.5), ui.canvas.Pt.new(11.0, 10.5), pen)
+            }
+            _ => {
+                ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 6.8, 0.0, 6.283185, pen)
+                ctx.arc(ui.canvas.Pt.new(8.0, 6.2), 2.0, 3.14, 7.4, pen)
+                ctx.line(ui.canvas.Pt.new(8.9, 8.0), ui.canvas.Pt.new(8.0, 9.7), pen)
+                ctx.line(ui.canvas.Pt.new(8.0, 11.0), ui.canvas.Pt.new(8.0, 12.0), pen)
+            }
+        }
+    }
+}
+
+priv fn settings_destination(pa: Palette, mut v: ui.View<Event>, tab: str, selected: bool) {
+    let base = if pa.blood { if selected { 0x41242b } else { 0x1e1e21 } } else if selected { pa.selected } else { pa.rail }
+    let style = rail_action_style(pa, mut v, base, 2.0)
+    let label = v.style(ui.Style { color: .Some(ink(if selected { pa.title } else { pa.text })),
+        font: ui.Font.aligned(15.0, if selected && pa.face != 19 { 16 } else { pa.face }, .Left) })
+    v.row(tab, ui.Box { style, w: .Fill, h: .Fixed { pt: 35.0 }, align: .Center }) { mut v =>
+        let mark = v.style(ui.Style { bg: .Some(if selected { ink(pa.accent) } else { ui.Color.clear() }) })
+        v.col("indicator", ui.Box { style: mark, h: .Fill, w: .Fixed { pt: 3.0 } }) { mut _v => () }
+        v.spacer("inset", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 })
+        settings_symbol(mut v, tab, if selected { pa.accent } else { pa.muted })
+        v.spacer("gap", .Fixed { pt: 13.0 }, .Fixed { pt: 1.0 })
+        v.text_box("label", tab, .Fill, .Hug, label)
+    }
+    v.on_click(.SettingsTab(tab.clone()))
+    v.describe_label(tab)
+    v.describe_click_label("Open $tab settings")
+    if selected { v.describe(ui.SELECTED, "") }
+}
+
+priv fn settings_nav(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let field_bg = if pa.blood { 0x151517 } else { pa.bg }
+    let search = v.style(ui.Style { bg: .Some(ink(field_bg)), border: .Some(ink(if pa.blood { 0x434348 } else { pa.line })), border_w: 1.0, radius: 2.0 })
+    let input = v.style(ui.Style { bg: .Some(ink(field_bg)), color: .Some(ink(pa.title)), font: ui.Font.sized(14.0, pa.face),
+        pad: ui.Insets.xy(2.0, 4.0), pressed_border: .Some(ink(pa.accent)), border_w: 1.0, border: .Some(ui.Color.clear()) })
+    v.col("settings-nav", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.row("heading", ui.Box { h: .Fixed { pt: 69.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            caption(pa, mut v, "title", "Settings", 22.0, pa.title)
+        }
+        v.row("find", ui.Box { style: search, h: .Fixed { pt: 35.0 }, align: .Center, gap: 6.0, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+            settings_symbol(mut v, "Search", pa.muted)
+            v.field("search", "Search settings", s.settings_query, ui.FieldSpec { style: input, h: .Fixed { pt: 31.0 } },
+                { move value => Event.SettingsQuery(move value) })
+            v.describe_label("Search settings")
+        }
+        v.spacer("before-tabs", .Fill, .Fixed { pt: 10.0 })
+        v.scroll("categories", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            let shown = false
+            for tab in settings_tabs() {
+                if !settings_tab_matches(tab, s.settings_query) { continue }
+                if tab == "Keyboard" && shown {
+                    let line = v.style(ui.Style { bg: .Some(ink(mix(pa.rail, pa.text, 0.14))) })
+                    v.col("separator", ui.Box { h: .Fixed { pt: 17.0 }, pad: ui.Insets.all(8.0) }) { mut v =>
+                        v.col("line", ui.Box { style: line, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+                    }
+                }
+                settings_destination(pa, mut v, tab, tab == s.settings_tab)
+                shown = true
+            }
+            if !shown { caption(pa, mut v, "empty", "No matching settings", 14.0, pa.muted) }
+        }
+        v.row("version", ui.Box { h: .Fixed { pt: 52.0 }, align: .Center, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+            caption(pa, mut v, "release", "Sinus v${sinus_version()}", 13.0, pa.muted)
+        }
+    }
+}

@@ -13,6 +13,8 @@ pub struct ReviewThread {
 
 pub struct ReviewImage {
     room: u64 = 0
+    item: u64 = 0
+    page: u64 = 0
     root: str = ""
     path: str = ""
     draft: str = ""
@@ -39,6 +41,15 @@ priv fn review_attachment(s: State, target: str) -> Option<Vec<u8>> needs { std.
     if target != "Codex" || room.target != "Codex" || !room.enabled.contains("Codex") || room.draft != pending.draft ||
         room.draft.trim().starts_with("@") || project_path(room.workspace.trim()) != pending.root { return .None }
     if pending.approved.is_empty() { return .None }
+    // Pins refer to the full canvas, never the cropped attachment's coordinates.
+    if !room.image_points.is_empty() {
+        if pending.area.is_some() { return .None }
+        let digest = std.enc.hex_str(std.hash.blake3(pending.approved.view_of()))
+        for point in room.image_points {
+            if point.item != pending.item || point.page != pending.page || point.digest != digest ||
+                point.path != image_point_path(pending.path) { return .None }
+        }
+    }
     let .Some((_, bytes)) = space_png_file(pending.root, pending.path) else { return .None }
     if bytes.into_vec() != pending.approved { return .None }
     // The worker only receives bytes. A later project file replacement cannot
@@ -291,7 +302,7 @@ priv fn review_update(mut s: State, move action: ReviewAction) needs { std.sys.F
                         return
                     }
                 }
-                s.review_image = ReviewImage { room: s.history.rooms[room].id, root, path, draft: prompt.clone(), area: if selected_only { t.area } else { .None },
+                s.review_image = ReviewImage { room: s.history.rooms[room].id, item: item.id, page, root, path, draft: prompt.clone(), area: if selected_only { t.area } else { .None },
                     approved: preview.displayed_png.clone() }
             } else if s.review_image.room == s.history.rooms[room].id { s.review_image = ReviewImage {} }
             s.history.rooms[room].draft = move prompt

@@ -1,5 +1,54 @@
 namespace pulse
 
+test "settings profile restores typography and layout without losing legacy choices" {
+    provide { std.sys.MemFs } {
+        let path = "profile.json"
+        std.sys.Fs.write_atomic(path, r#"{"rooms":[{"id":17}],"preferences":{"font_size":18,"tips":false,"ligatures":false}}"#)?
+        let s = load(path)
+        let p = s.history.preferences
+        assert p.ui_size == 14 && p.editor_font.is_empty() && !p.ligatures
+        set_preference(mut p, .UiSize(16))
+        set_preference(mut p, .EditorFont("Google:Kripa|Bold"))
+        set_preference(mut p, .PanelLeft)
+        set_preference(mut p, .Compact)
+        s.history.preferences = move p
+        save(mut s)
+        let resumed = load(path)
+        assert resumed.history.rooms[0].id == 17
+        let saved = resumed.history.preferences
+        assert saved.ui_size == 16 && saved.editor_font == "Google:Kripa|Bold"
+        assert saved.panel_left && !saved.sidebar_right && saved.compact && !saved.tips && saved.font_size == 18
+        set_preference(mut saved, .ResetLayout)
+        assert !saved.panel_left && saved.ui_size == 16 && saved.editor_font == "Google:Kripa|Bold"
+        set_preference(mut saved, .EditorFont("FiraCode"))
+        assert saved.ligatures
+        set_preference(mut saved, .EditorFont("FiraMono"))
+        assert !saved.ligatures
+        set_preference(mut saved, .Ligatures)
+        assert saved.editor_font.is_empty() && saved.ligatures
+        set_preference(mut saved, .Reset)
+        assert saved.ui_size == 14 && saved.editor_font.is_empty()
+    }
+}
+
+test "settings profile bounds unsafe values and protects unreadable history" {
+    provide { std.sys.MemFs } {
+        let path = "unsafe.json"
+        std.sys.Fs.write_atomic(path, r#"{"rooms":[{"id":17}],"preferences":{"ui_size":999,"editor_font":"Google:../unknown","font_size":0,"tips":false}}"#)?
+        let p = load(path).history.preferences
+        assert p.ui_size == 24 && p.editor_font.is_empty() && p.font_size == 10 && !p.tips
+        set_preference(mut p, .UiSize(0))
+        set_preference(mut p, .EditorFont("FiraMono|Unknown"))
+        assert p.ui_size == 10 && p.editor_font.is_empty()
+        let malformed = r#"{"rooms":[{"id":17}],"preferences":{"ui_size":"invalid"}}"#
+        std.sys.Fs.write_atomic(path, malformed)?
+        let s = load(path)
+        assert s.path.is_empty() && !s.warning.is_empty()
+        save(mut s)
+        assert (std.sys.Fs.read_text(path) ?? "") == malformed
+    }
+}
+
 test "preferences load missing fields and round trip local choices" {
     let p = std.json.decode<Preferences>("{\"font_size\":18,\"tips\":false}")?
     assert p.font_size == 18 && !p.tips

@@ -5,8 +5,9 @@ test "Blood setup skips stale compilers without downgrading newer installations"
     assert !setup_version("blood 0.0.27")
     assert !setup_version("blood 0.0.bad")
     assert !setup_version("blood 0.0.28 (#905363dd, store vintage #b6a0044a)")
-    assert setup_version("blood 0.0.29 (#1d5852f2, store vintage #0a10e4f8)")
-    assert setup_version("blood 0.0.30")
+    assert !setup_version("blood 0.0.29 (#1d5852f2, store vintage #0a10e4f8)")
+    assert setup_version("blood 0.0.30 (#29ac5249, store vintage #0a10e4f8)")
+    assert setup_version("blood 0.0.31")
     assert setup_version("blood 0.1.0")
 }
 
@@ -38,15 +39,15 @@ test "Blood setup checks the pinned digest with the system tool in a private dir
 
 test "Blood setup uses the release layout and pin for each platform" {
     let linux = setup_release(false)
-    assert linux.archive == "blood-0.0.29-linux-x86_64.tar.gz"
+    assert linux.archive == "blood-0.0.30-linux-x86_64.tar.gz"
     assert linux.executable == "blood"
-    assert linux.size == 136750597
-    assert linux.digest == "9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083"
+    assert linux.size == 136224757
+    assert linux.digest == "634709a5df3dcea0b6922ad6d48c426cfe92987f1457c4a13e678ab4915cf1ab"
     let windows = setup_release(true)
-    assert windows.archive == "blood-0.0.29-windows-x86_64.zip"
+    assert windows.archive == "blood-0.0.30-windows-x86_64.zip"
     assert windows.executable == "bin/blood.exe"
-    assert windows.size == 117224646
-    assert windows.digest == "d171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb"
+    assert windows.size == 117221685
+    assert windows.digest == "cd2afe5aeeb4a63d72cf7800b27bb349a99b069ddbae7592852778dbf9fddbec"
 }
 
 test "Blood setup requires an absolute application data folder" {

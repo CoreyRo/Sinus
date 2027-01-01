@@ -7,9 +7,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
-$version = '0.0.29'
-$commit = 'e81cbcb1b714fe58b5f7105029795fb684385674'
-$sha256 = '4a6d2afe1e857ec39046b5ba4aff8f5d64259a4e5eec26981bb34a67a1e84a4a'
+$version = '0.0.30'
+$commit = 'c28f09053cb2fdabfd3bd6ee6aa8222ad3614309'
+$sha256 = '43880aa498a718c4a949361f8203095b659822723009fea2ad31b977977c1746'
 $endpoint = "repos/anomalyco/blood/tarball/$commit"
 $lock = (Get-Content -LiteralPath "$PSScriptRoot/../package.lock" -Raw).Replace("`r`n", "`n")
 $lockHash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($lock)))

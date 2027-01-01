@@ -1,0 +1,91 @@
+namespace pulse
+
+priv fn workspace_palette(s: State) -> Palette {
+    let pa = palette(active_theme(s.history.appearance), !s.font_path.is_empty())
+    pa.ui_scale = s.history.preferences.ui_size.to_f32() / 14.0
+    pa
+}
+
+priv fn settings_editor_face(s: State) -> str needs { std.sys.Fs } {
+    let p = s.history.preferences
+    if !p.editor_font.is_empty() {
+        if p.editor_font == "FiraCode" || p.editor_font == "FiraMono" {
+            return editor_face(s.gallery.bundled, p.editor_font == "FiraCode")
+        }
+        let path = font_file(s.gallery.folder, p.editor_font, s.gallery.bundled)
+        if !path.is_empty() { return path }
+    }
+    editor_face(s.gallery.bundled, p.ligatures)
+}
+
+priv fn typography_font_label(id: str) -> str {
+    match id {
+        "" => "System font"
+        "FiraCode" => "Fira Code"
+        "FiraMono" => "Fira Mono"
+        _ => font_title(id)
+    }
+}
+
+priv fn typography_field(pa: Palette, s: State, mut v: ui.View<Event>, editor: bool, width: f32) {
+    let key = if editor { "editor" } else { "interface" }
+    let p = s.history.preferences
+    let size = if editor { p.font_size } else { p.ui_size }
+    let face = if editor { if p.editor_font.is_empty() { if p.ligatures { "FiraCode" } else { "FiraMono" } } else { p.editor_font.clone() } } else { s.history.appearance.font.clone() }
+    let family_key = "$key-family"
+    let size_key = "$key-size"
+    let narrow = width < 560.0
+    v.col(key, ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+        v.row("row", ui.Box { w: .Fill, align: .Center, gap: 9.0 }) { mut v =>
+            v.col("description", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                caption(pa, mut v, "label", if editor { "Editor font" } else { "Interface font" }, 15.0, pa.title)
+                if !narrow { caption(pa, mut v, "detail", if editor { "Code and terminal text" } else { "Menus, conversations and settings" }, 13.0, pa.muted) }
+            }
+            if !narrow {
+                settings_select(pa, mut v, "family", typography_font_label(face), 219.0, .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
+                settings_select(pa, mut v, "size", "$size pt", 78.0, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
+            }
+        }
+        if narrow {
+            v.row("controls", ui.Box { w: .Fill, align: .Center, gap: 9.0 }) { mut v =>
+                settings_select(pa, mut v, "family", typography_font_label(face), std.num.clamp(width - 87.0, 70.0, 219.0), .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
+                settings_select(pa, mut v, "size", "$size pt", 78.0, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
+            }
+        }
+        if s.settings_dropdown == family_key || s.settings_dropdown == size_key {
+            let surface = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.line)), border_w: 1.0 })
+            v.scroll("choices", ui.Box { w: .Fill, h: .Fixed { pt: 126.0 }, style: surface, pad: ui.Insets.all(3.0) }) { mut v =>
+                if s.settings_dropdown == size_key {
+                    for option in 10u64..25u64 {
+                        preference_choice(pa, mut v, "$option pt", option == size, if editor { .Preference(.FontSize(option)) } else { .Preference(.UiSize(option)) })
+                    }
+                } else {
+                    let choices: Vec<str> = if editor { ["FiraMono", "FiraCode"] } else { [""] }
+                    for family in s.gallery.fonts { if !choices.contains(family) { choices.push(family.clone()) } }
+                    if !choices.contains(face) { choices.push(face.clone()) }
+                    for option in choices {
+                        let label = typography_font_label(option)
+                        let style = button_style(pa, mut v, if option == face { pa.selected } else { pa.control }, pa.text)
+                        v.button_box("face-$option", label, .Fill, .Fixed { pt: 30.0 }, style, if editor { .Preference(.EditorFont(option.clone())) } else { .Look(.Font(option.clone())) })
+                        v.describe_click_label(label)
+                    }
+                    button(pa, mut v, "catalog", "Manage fonts…", pa.control, pa.text, .SettingsCatalog("Fonts"))
+                }
+            }
+        }
+    }
+}
+
+priv fn settings_typography(pa: Palette, s: State, mut v: ui.View<Event>, width: f32) {
+    v.col("typography", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
+        caption(pa, mut v, "heading", "Typography", 19.0, pa.title)
+        typography_field(pa, s, mut v, false, width)
+        typography_field(pa, s, mut v, true, width)
+        v.col("ligatures", ui.Box { gap: 3.0 }) { mut v =>
+            settings_checkbox(pa, mut v, "toggle", "Programming ligatures", s.history.preferences.ligatures, .Preference(.Ligatures))
+            v.col("description", ui.Box { pad: ui.Insets { left: 28.0 } }) { mut v =>
+                caption(pa, mut v, "detail", "Switch between Fira Code for joined operators and Fira Mono for separate characters.", 13.0, pa.muted)
+            }
+        }
+    }
+}

@@ -17,7 +17,7 @@ priv fn signal_bar(mut v: ui.View<Event>, key: str, color: u32, width: f32, heig
 
 priv fn welcome_line(pa: Palette, mut v: ui.View<Event>, key: str, value: str, size: f32, color: u32) {
     let face: u8 = if size >= 20.0 && pa.face != 19 { 16 } else { pa.face }
-    let style = v.style(ui.Style { font: ui.Font.aligned(size, face, .Center), color: .Some(ink(color)) })
+    let style = v.style(ui.Style { font: ui.Font.aligned(size * pa.ui_scale, face, .Center), color: .Some(ink(color)) })
     v.text_box(key, value, .Fill, .Hug, style)
 }
 
@@ -43,7 +43,7 @@ priv fn pulse_welcome(pa: Palette, room: Room, trace: ui.ImageId, mut v: ui.View
                     let color = signal_color(pa, name)
                     let active = room.target == name
                     let style = v.style(ui.Style {
-                        font: ui.Font.aligned(14.0, pa.face, .Center), color: .Some(ink(if active { pa.title } else { pa.text })),
+                        font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Center), color: .Some(ink(if active { pa.title } else { pa.text })),
                         bg: .Some(ink(if active { mix(pa.surface, color, 0.20) } else { pa.surface })),
                         hover_bg: .Some(ink(mix(pa.surface, color, 0.12))), pressed_bg: .Some(ink(pa.selected)),
                         border: .Some(ink(if active { color } else { pa.line })), hover_border: .Some(ink(color)),
@@ -123,7 +123,7 @@ priv fn pulse_transcript(pa: Palette, room: Room, compact: bool, mut v: ui.View<
                             agent_avatar(mut v, "mark", item.author, if compact { 20.0 } else { 24.0 })
                         }
                         let author = v.style(ui.Style {
-                            font: ui.Font.sized(14.0, if pa.face == 19 { pa.face } else { ui.FACE_SEMIBOLD }),
+                            font: ui.Font.sized(14.0 * pa.ui_scale, if pa.face == 19 { pa.face } else { ui.FACE_SEMIBOLD }),
                             color: .Some(ink(color))
                         })
                         v.text_box("author", item.author, .Hug, .Hug, author)
@@ -144,6 +144,7 @@ priv fn pulse_transcript(pa: Palette, room: Room, compact: bool, mut v: ui.View<
                         caption(pa, mut v, "source", source, 12.0, if item.failed { pa.warning } else { pa.muted })
                     }
                     chat_body(pa, mut v, item.text)
+                    if mine && !item.image_points.is_empty() { image_point_links(pa, item.image_points, false, mut v) }
                     let report = reply_usage(item)
                     if !report.is_empty() { caption(pa, mut v, "usage", report, 12.0, pa.muted) }
                 }

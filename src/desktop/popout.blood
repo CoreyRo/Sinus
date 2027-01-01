@@ -71,7 +71,7 @@ priv fn hint_event(mut s: State, move event: Event) -> Option<Event> {
 
 priv fn draw_window(id: PulseWindow, s: State, mut v: ui.View<Event>) {
     if id == .Main { draw(s, mut v); return }
-    let pa = palette(active_theme(s.history.appearance), !s.font_path.is_empty())
+    let pa = workspace_palette(s)
     let width = v.width()
     v.stack("popout", ui.Box.fill()) { mut v =>
         v.scope("pane", { move event: Event => detached_event(id, move event) }) { mut v =>

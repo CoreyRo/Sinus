@@ -27,10 +27,11 @@ test "the default pair survives legacy loads and saved appearance restores" {
 test "built-in themes switch without duplicating or replacing saved themes" {
     let custom = ThemeItem { name: "Blood", author: "Test", background: "#101010", foreground: "#ffffff", accent: "#ff6600" }
     let items = installed_themes(Appearance { saved: [custom.clone(), blood_theme(), one_dark()] })
-    assert items.len() == 3
+    assert items.len() == 5
     assert items[0].name == "Blood" && items[0].author == "Sinus"
     assert items[1].name == "One Dark Pro"
-    assert items[2].author == "Test"
+    assert items[2].name == "Graphite" && items[3].name == "Paper"
+    assert items[4].author == "Test"
     let a = Appearance {}
     use_theme(mut a, custom)
     assert active_theme(a).author == "Test"

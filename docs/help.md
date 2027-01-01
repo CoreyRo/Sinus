@@ -130,7 +130,7 @@ Sinus saves these items and comments locally in [conversation history](#privacy-
 
 ### Chat with Aorta
 
-Use a trusted Blood project with Aorta 0.3.1 on Windows x64 or a trusted native Aorta build on Linux x64. Sinus inherits your existing Aorta provider settings. A live request can send code and compiler output to the provider and incur charges.
+Use a trusted Blood project with Aorta 0.3.2 on Windows x64 or a trusted native Aorta build on Linux x64. Sinus inherits your existing Aorta provider settings. A live request can send code and compiler output to the provider and incur charges.
 
 1. Enter the full path to a folder containing `package.blood` or `workspace.blood` and choose **Local**. Start a new conversation if the existing one uses **Worktrees**.
 2. Choose **Agents → Aorta** to show the dedicated tab. Select **Aorta** to open its panel. Review the project path shown in the panel before starting.
@@ -190,7 +190,7 @@ Provider links open in your browser. Confirm the signed-in account and plan befo
 
 Open **Extensions → Installed → Skills** and select **Use skill**. **File tree** maps relevant paths, **Decisions** examines assumptions, **Risk review** looks for failure cases and **Setup help** walks through setup one step at a time. The selected name replaces the Extensions label in chat. Open it again and choose **Remove from thread** to stop adding that instruction to future prompts.
 
-For a Blood project, select **Set up Blood**. Sinus checks the compiler and bundled guide. On x86-64 Windows and Linux, it can download Blood 0.0.29 for your platform with `curl`, verify the archive digest and extract it with `tar` into the [Sinus data folder](#privacy-and-local-files). **Blood enabled** toggles guidance off for this thread. **Enable Blood** adds it to another. Sinus supplies the compiler and skill paths in agent requests. Native Windows builds also need LLVM, Visual Studio C++ Build Tools and a Windows SDK.
+For a Blood project, select **Set up Blood**. Sinus checks the compiler and bundled guide. On x86-64 Windows and Linux, it can download Blood 0.0.30 for your platform with `curl`, verify the archive digest and extract it with `tar` into the [Sinus data folder](#privacy-and-local-files). **Blood enabled** toggles guidance off for this thread. **Enable Blood** adds it to another. Sinus supplies the compiler and skill paths in agent requests. Native Windows builds also need LLVM, Visual Studio C++ Build Tools and a Windows SDK.
 
 ## Projects and worktrees
 
