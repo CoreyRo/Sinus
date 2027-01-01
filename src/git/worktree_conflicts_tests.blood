@@ -62,7 +62,7 @@ test "worktree conflict selection preserves an unsaved buffer and rejects a stal
         s.history.rooms[s.current].workspace = "/src"
         s.history.rooms[s.current].tree = "owner"
         let report = ConflictReport { project: "/src", repository: "/src", overlaps: [WorktreeOverlap { path: "a", owners: ["one","two"] }] }
-        conflict_accept(mut s, ConflictSnapshot { project: "/src", stamp: 2, report: report.clone() })
+        conflict_accept(mut s, ConflictSnapshot { project: "/src", stamp: 2, report: report })
         conflict_accept(mut s, ConflictSnapshot { project: "/src", stamp: 1, report: ConflictReport { project: "/src" } })
         let cmds = ui.Cmds.new<Event>()
         s.studio = Studio { root: "/src", folder: "/src", tabs: [source_buffer("/src/a", "draft")] }
