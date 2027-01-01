@@ -14,7 +14,7 @@
   <a href="#build-on-windows"><img alt="Windows x64" src="https://img.shields.io/badge/Windows-x64-22252c?style=flat-square"></a>
   <a href="#build-on-linux"><img alt="Linux x64" src="https://img.shields.io/badge/Linux-x64-22252c?style=flat-square"></a>
   <a href="LICENSE"><img alt="AGPL-3.0-only license" src="https://img.shields.io/badge/License-AGPL--3.0--only-22252c?style=flat-square"></a>
-  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.19.0 · 93/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.19.0-93%2F100%20(A)-238636?style=flat-square"></a>
+  <a href="docs/blood-scan.md"><img alt="Blood Scanner 0.20.2 · 93/100 (A) · local scan" src="https://img.shields.io/badge/Blood%20Scanner%200.20.2-93%2F100%20(A)-238636?style=flat-square"></a>
   <a href="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml"><img alt="Blood scan on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml/badge.svg?branch=main"></a>
 </p>
 
@@ -411,9 +411,9 @@ From the [v0.2.0 release](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0),
 
 ### Blood security scans
 
-The [Blood scan workflow](https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml) runs Blood Scanner 0.19.0 on pull requests and pushes to `main`. The live badge shows the latest result on `main`. See the [local report](docs/blood-scan.md) for the recorded scan and reproduction steps.
+The [Blood scan workflow](https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml) runs Blood Scanner 0.20.2 on pull requests and pushes to `main`. The live badge shows the latest result on `main`. See the [local report](docs/blood-scan.md) for the recorded scan and reproduction steps.
 
-The build scripts also pin Blood Scanner 0.19.0. Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
+The build scripts also pin Blood Scanner 0.20.2. Run `./scripts/scan-blood.ps1` on Windows or `bash scripts/scan-blood.sh` on Linux. For an offline Linux scan set `BLOOD_SCANNER_BIN` to the absolute path of the verified scanner. The gate blocks critical and high findings, scanner errors and incomplete required coverage. [Scanner setup](docs/runners.md#blood-scanner) · [Report a vulnerability](SECURITY.md)
 
 ## Current limits
 

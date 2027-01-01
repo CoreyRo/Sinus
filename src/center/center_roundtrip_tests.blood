@@ -1,0 +1,91 @@
+namespace pulse
+
+// Route requests through the same JSON/stdin entry points as the native executable.
+// Only the process environment and stdio are isolated; the dashboard store is real.
+priv fn roundtrip_cli(project: str, expected: u64, value: u64, id: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random }
+{
+    provide { std.sys.Stdio.Capture } {
+        let args: Vec<str> = ["widget", "update", "progress", "--dashboard", "release", "--project", project.clone(),
+            "--value", "$value", "--revision", "$expected", "--request-id", id.clone()]
+        center_cli(args) == .Some(0)
+    }
+}
+
+priv fn roundtrip_mcp(op: str, args: str) -> bool
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random }
+{
+    provide { std.sys.Stdio.Capture } {
+        let input = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#
+        input.push("\n")
+        input.push(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        input.push("\n")
+        input.push("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"$op\",\"arguments\":$args}}\n")
+        std.sys.Stdio.Capture.feed_text(input)
+        if command_center_mcp_stdio() != 0 { return false }
+        let output = std.sys.Stdio.Capture.stdout_text() ?? ""
+        let lines = output.trim().lines()
+        if lines.len() != 2 { return false }
+        let frame = std.json.Cursor.new(lines[1])
+        if (frame.u64_or("id", 0) ?? 0) != 2 { return false }
+        let .Ok(result) = try frame.field("result") else { return false }
+        let .Ok(data) = try result.field("structuredContent") else { return false }
+        data.bool_or("ok", false) ?? false
+    }
+}
+
+test "center roundtrip closed dock receives CLI and MCP writes and refuses a stale native approval after reopening" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-center-roundtrip")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.join("project one")?
+        let other = tmp.join("project two")?
+        std.sys.Fs.create_dir_mode(project, 448)?
+        std.sys.Fs.create_dir_mode(other, 448)?
+        provide { std.sys.Env.Test } {
+            for name in ["HOME","USERPROFILE","LOCALAPPDATA","XDG_DATA_HOME"] { std.sys.Env.Test.set(name, tmp.path()) }
+            let s = State { history: History {}, path: tmp.join("history.json")? }
+            s.history.rooms[0].workspace = project.clone()
+            s.history.center_prefs.project_scope = true
+            s.center.base = center_store_root()
+            center_update(mut s, .Toggle)
+            let dashboard = Center { id: "release", title: "Original", widgets: [CenterWidget { id: "progress", kind: "meter", title: "Progress" }] }
+            center_create_record(mut s, dashboard.clone())
+            let peer = center_store_create(s.center.base, other, dashboard, "user")
+            assert peer.ok
+            s.center.page = "permissions"
+            let rev = s.center.workspaces[s.center.selected].revision
+            center_permission_action(mut s, CenterPermissionAction { op: "grant", project: s.center.project.clone(), workspace: "release", id: "progress", revision: rev })
+            let token = s.center.permissions.token.clone()
+            assert !token.is_empty()
+            std.sys.Env.Test.set("SINUS_CENTER_TOKEN", token)
+            let granted = s.center.workspaces[s.center.selected].revision
+            center_update(mut s, .Toggle)
+            assert !s.center.open && s.center.permissions.token.is_empty()
+            assert !roundtrip_cli(other, peer.revision, 99, "wrong-project")
+            assert roundtrip_cli(project, granted, 23, "cli-23")
+            let common = "\"dashboard\":\"release\",\"project\":${std.json.encode(project)}"
+            assert roundtrip_mcp("widget.update", "{$common,\"widget\":\"progress\",\"value\":47,\"expected_revision\":${granted+1},\"request_id\":\"mcp-47\"}")
+            let layout = center_public_view(s.center.workspaces[s.center.selected])
+            layout.title = "Pending"
+            assert roundtrip_mcp("workspace.propose_layout", "{$common,\"layout\":${std.json.encode(layout)},\"expected_revision\":${granted+2},\"request_id\":\"propose\"}")
+            center_update(mut s, .Toggle)
+            let fresh = s.center.workspaces[s.center.selected].clone()
+            assert fresh.id == "release" && fresh.revision == granted+3 && fresh.widgets[0].value == 47.0 && fresh.proposals.len() == 1
+            s.center.page = "permissions"
+            center_permission_action(mut s, CenterPermissionAction { op: "preview", project: s.center.project.clone(), workspace: "release",
+                id: fresh.proposals[0].id.clone(), revision: fresh.revision })
+            assert s.center.designer.preview.is_some()
+            assert roundtrip_cli(project, fresh.revision, 58, "concurrent")
+            center_permission_apply(mut s)
+            assert s.center.status.contains("revision") || s.center.status.contains("changed")
+            let restart = load(s.path)
+            restart.center.base = center_store_root()
+            center_activate(mut restart)
+            let saved = restart.center.workspaces[restart.center.selected]
+            assert saved.id == "release" && saved.title == "Original" && saved.widgets[0].value == 58.0 && saved.proposals.is_empty()
+            let isolated = std.json.decode<Center>(center_store_get(restart.center.base, other, "release").data)?
+            assert isolated.revision == peer.revision && isolated.widgets[0].value == 0.0
+        }
+    }
+}
