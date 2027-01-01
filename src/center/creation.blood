@@ -1,0 +1,31 @@
+namespace pulse
+
+// The caller holds the dashboard lock. A staged document has no operational
+// widgets until the owner accepts the same preview in the native application.
+priv fn center_store_propose_create(path: str, mut doc: CenterDocument, exists: bool, id: str,
+    expected: u64, request: CenterStoreRequest) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    if request.actor != "agent" || request.request_id.is_empty() || expected != 0 || !center_id_valid(id) {
+        return CenterStoreResult { error: "Invalid new dashboard proposal." }
+    }
+    let fingerprint = std.enc.hex_str(std.hash.blake3("$expected\n${std.json.encode(request)}"))
+    for receipt in doc.receipts {
+        if receipt.id != request.request_id { continue }
+        if receipt.digest != fingerprint { return CenterStoreResult { error: "Request ID unavailable.", revision: doc.center.revision } }
+        return CenterStoreResult { ok: true, revision: receipt.revision }
+    }
+    if (exists && !doc.deleted) || id == center_store_default().id { return CenterStoreResult { error: "Dashboard already exists." } }
+    let .Some(layout) = request.replacement else { return CenterStoreResult { error: "Missing dashboard." } }
+    if layout.id != id || !center_valid(layout) || !layout.grants.is_empty() || !layout.proposals.is_empty() {
+        return CenterStoreResult { error: "Invalid new dashboard layout." }
+    }
+    let prior = if exists { doc.center.revision } else { 0u64 }
+    if prior == std.u64.MAX { return CenterStoreResult { error: "Dashboard revision exhausted." } }
+    let staged = center_new(id, "$id · pending review")
+    staged.revision = prior + 1
+    staged.proposals.push(CenterProposal { id: "create-$prior", creation: true, base: prior,
+        title: layout.title.clone(), widgets: layout.widgets.clone() })
+    if !center_valid(staged) { return CenterStoreResult { error: "Invalid new dashboard layout." } }
+    doc.center = move staged
+    doc.deleted = false
+    center_store_commit(path, mut doc, request, fingerprint)
+}

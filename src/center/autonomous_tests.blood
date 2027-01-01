@@ -19,6 +19,9 @@ test "Command Center agent proposes a release dashboard and publishes a coordina
         let approved = center_store_transaction(base, "", "release-watch", pending.revision, CenterStoreRequest {
             kind: "review", actor: "user", proposal_id: draft.proposals[0].id.clone(), enable: true })
         assert approved.ok
+        let replay = center_command_at(base, "workspace.propose_create", proposal, "")
+        assert replay.ok && replay.revision == submitted.revision && replay.data == submitted.data
+        assert center_store_get(base, "", "release-watch").revision == approved.revision
         let board = "00000000-0000-4000-8000-000000000011"
         let meter = "00000000-0000-4000-8000-000000000012"
         let first = center_store_transaction(base, "", "release-watch", approved.revision, CenterStoreRequest {

@@ -11,6 +11,7 @@ pub struct CenterGrant {
 @derive(std.Json)
 pub struct CenterProposal {
     id: str = ""
+    creation: bool = false
     base: u64 = 0
     title: str = ""
     widgets: Vec<CenterWidget> = []
@@ -30,8 +31,18 @@ priv fn center_grant_digest(token: str) -> str {
 priv fn center_grantable(c: Center, id: str) -> bool {
     let .Some(i) = center_widget_index(c, id) else { return false }
     let widget = c.widgets[i]
-    widget.id == id && widget.source.is_empty() && widget.formula.is_empty() &&
-        widget.kind != "control" && widget.kind != "html" && widget.kind != "custom"
+    widget.id == id && center_widget_grantable(widget)
+}
+
+priv fn center_widget_grantable(widget: CenterWidget) -> bool {
+    if !widget.formula.is_empty() { return false }
+    if widget.kind == "control" { return widget.source == "text" || widget.source == "toggle" || widget.source == "number" || widget.source == "select" }
+    if widget.kind == "html" || (widget.kind == "custom" && widget.visualization.id.is_empty()) { return false }
+    widget.source.is_empty()
+}
+
+pub fn center_creation_pending(c: Center) -> bool {
+    !c.proposals.is_empty() && c.proposals[0].creation
 }
 
 priv fn center_has_grant(c: Center, id: str) -> bool {
@@ -57,8 +68,9 @@ pub fn center_proposals_valid(c: Center) -> bool {
 }
 
 priv fn center_proposed_layout(c: Center, proposal: CenterProposal) -> Center {
-    let proposed = Center { id: c.id.clone(), title: proposal.title.clone(), revision: c.revision,
-        locked: c.locked, widgets: proposal.widgets.clone(), rules: c.rules.clone() }
+    let proposed = center_public_view(c)
+    proposed.title = proposal.title.clone()
+    proposed.widgets = proposal.widgets.clone()
     // Both the preview and acceptance use the same layout and current native
     // data. A proposal cannot freeze or replace an existing live observation.
     center_overlay_observations(mut proposed, c)
@@ -69,18 +81,22 @@ pub fn center_can_retry(c: Center, request: CenterStoreRequest) -> bool {
     if request.actor == "user" { return true }
     if request.actor == "monitor" { return request.kind == "observe" }
     if request.actor != "agent" { return false }
-    if request.kind == "propose" { return true }
+    if request.kind == "propose" || request.kind == "propose_widget" || request.kind == "propose_create" { return true }
     if request.kind != "apply" || request.credential.is_empty() || request.changes.is_empty() { return false }
-    let digest = center_grant_digest(request.credential)
+    if request.credential.len() > 64 * 37 { return false }
+    let digests = Set.new<str>()
+    for token in request.credential.split(",") {
+        if token.len() != 36 { return false }
+        digests.insert(center_grant_digest(token))
+    }
+    let allowed = Set.new<str>()
     for grant in c.grants {
-        if grant.digest == digest && center_grantable(c, grant.widget_id) {
-            for change in request.changes {
-                if change.widget_id != grant.widget_id { return false }
-            }
-            return true
+        if digests.contains(grant.digest) && center_grantable(c, grant.widget_id) {
+            allowed.insert(grant.widget_id.clone())
         }
     }
-    false
+    for change in request.changes { if !allowed.contains(change.widget_id) { return false } }
+    true
 }
 
 priv fn center_change_grant(mut c: Center, request: CenterStoreRequest) -> str {
@@ -103,12 +119,20 @@ pub fn center_authorize_apply(mut c: Center, request: CenterStoreRequest) -> str
     let native = request.actor == "user"
     if !center_can_retry(c, request) { return "Permission denied for this widget or operation." }
     if request.actor == "monitor" { return center_accept_observation(mut c, request) }
-    if request.kind == "propose" {
+    if request.kind == "propose" || request.kind == "propose_widget" {
         if native || c.locked || !c.proposals.is_empty() { return "Layout review is unavailable." }
         let .Some(layout) = request.replacement else { return "A layout is required." }
         if layout.id != c.id { return "The layout belongs to a different workspace." }
         let proposal = CenterProposal { id: "layout-${c.revision}", base: c.revision,
             title: layout.title.clone(), widgets: layout.widgets.clone() }
+        if request.kind == "propose_widget" {
+            if layout.widgets.len() != 1 { return "One widget definition is required." }
+            let .Some(index) = center_widget_index(c, request.widget_id) else { return "Widget not found." }
+            if layout.widgets[0].id != c.widgets[index].id { return "Widget ID mismatch." }
+            proposal.title = c.title.clone()
+            proposal.widgets = c.widgets.clone()
+            proposal.widgets[index] = layout.widgets[0].clone()
+        }
         if !center_valid(center_proposed_layout(c, proposal)) { return "Invalid proposed layout." }
         c.proposals.push(move proposal)
         return ""
