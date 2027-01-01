@@ -512,18 +512,13 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
             }
         }
     }
-    if s.history.rooms[i].log.is_empty() && s.history.rooms[i].title == "New thread" {
-        let end = text.floor_char_boundary(std.num.min(text.len(), 22))
-        let title = text[0..end].clone()
-        if end < text.len() { title.push("…") }
-        s.history.rooms[i].title = move title
-    }
-    s.history.rooms[i].target = target.clone()
     let audience = s.history.rooms[i].enabled.clone()
     let points = s.history.rooms[i].image_points.clone()
+    // Each request reads the last log entry. Keep the submitted turn last
+    // until every recipient has been offered the same question and comments.
+    let submitted = s.history.rooms[i].log.len()
     s.history.rooms[i].log.push(Entry { author: "You", audience: move audience, target: target.clone(), demo, text: text.clone(), image_points: move points })
-    s.history.rooms[i].needs_reply = false
-    s.history.rooms[i].draft = ""
+    let rejected: Vec<str> = []
     let selected = s.history.rooms[i].enabled.clone()
     for agent in selected {
         if target == "All agents" || target == agent {
@@ -542,16 +537,32 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
             }
             if agent == "Codex" { turn.review_png = review_png.clone() }
             if enqueue_agent(mut s, Job { id, worker_project: worker_project(s.history.rooms[i].workspace), run_id: child_run_id(s.history, id), turn: move turn }, jobs) {
-                s.history.rooms[i].image_points.clear()
                 if agent == "Codex" && !review_png.is_empty() { s.review_image = ReviewImage {} }
                 s.pending.push(id)
                 s.history.rooms[i].waiting.push(agent.clone())
             } else {
-                s.warning = "Could not queue $agent. Your message is still in this thread."
-                s.history.rooms[i].log.push(Entry { author: agent.clone(), target: "", text: "Queue unavailable. Retry this agent.", demo: false, failed: true })
-                if !s.pending.contains(id) { s.history.rooms[i].draft = text.clone() }
+                rejected.push(agent.clone())
             }
         }
+    }
+    if !s.pending.contains(id) {
+        let _ = (try s.history.rooms[i].log.pop()).ok()
+        s.warning = "Queue unavailable. Your draft is still here. Try sending again."
+        return
+    }
+    if submitted == 0 && s.history.rooms[i].title == "New thread" {
+        let end = text.floor_char_boundary(std.num.min(text.len(), 22))
+        let title = text[0..end].clone()
+        if end < text.len() { title.push("…") }
+        s.history.rooms[i].title = move title
+    }
+    s.history.rooms[i].target = target.clone()
+    s.history.rooms[i].needs_reply = false
+    s.history.rooms[i].draft = ""
+    s.history.rooms[i].image_points.clear()
+    for agent in rejected {
+        s.warning = "Could not queue $agent. Your message is still in this thread."
+        s.history.rooms[i].log.push(Entry { author: agent.clone(), target: "", text: "Queue unavailable. Retry this agent.", demo: false, failed: true })
     }
 }
 
