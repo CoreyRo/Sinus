@@ -1,7 +1,7 @@
 namespace harness_cli
 
 priv fn live_orchestrate(graph: harness.HarnessGraph, policy: LivePolicy, call: harness.HarnessCall, mut run: harness.HarnessRun, mut progress: LiveProgress) -> harness.HarnessReply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
     let start = std.sys.Clock.now()
     let .Some(plan) = graph.flow else { return harness.HarnessReply {} }
     for role in plan.roles {

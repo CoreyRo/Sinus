@@ -63,6 +63,7 @@ function checkPublicDocument(name, text) {
 function checkPublicPath(name) {
   assert.doesNotMatch(name, /(?:^|\/)(?:\.env(?:\..*)?|\.?credentials?(?:\..*)?|secrets?(?:\..*)?|\.npmrc|\.netrc|id_rsa|id_ed25519|.*\.(?:pem|key|pfx|p12|sqlite3?|db|jsonl|local\.json))$/i);
   assert.doesNotMatch(name, /(?:^|\/)(?:harness-export|graph\.harness|mcp|harnesses|policy|bindings|checkpoint|sessions?|editor-drafts|pulse-history)\.json$/i);
+  assert.doesNotMatch(name, /(?:^|\/)(?:checkpoints\.bin|state-[0-9]+\.json|claim-[0-9]+|memory\.txt)$/i);
   if (/\.harness\.json$/i.test(name)) {
     assert.ok(/^docs\/harness-studio\/examples\/[^/]+\.harness\.json$/.test(name) && publicFiles.has(name),
       'Unreviewed harness graph: ' + name);
@@ -127,6 +128,7 @@ if (require.main === module) test('source inventory rejects author exports and p
   }
   for (const file of ['docs/help/harness-export.json', 'examples/mcp.json', 'docs/private.harness.json',
     'docs/harness-studio/examples/personal.harness.json', 'profiles/private.key', 'examples/.env.local',
+    'examples/checkpoints.bin', 'examples/session/state-0.json', 'docs/claim-5', 'docs/memory.txt',
     'docs/root/credentials.json', 'examples/sessions.json', 'project/bindings.json']) {
     assert.throws(() => checkPublicPath(file), assert.AssertionError, 'Accepted ' + file);
   }

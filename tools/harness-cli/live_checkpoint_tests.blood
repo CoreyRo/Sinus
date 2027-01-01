@@ -1,9 +1,10 @@
 namespace harness_cli
 
 test "Harness checkpoint restore consumes only completed nodes and blocks ambiguous replay" {
-    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
-        let directory = std.os.temp_dir(std.sys.temp_dir(), "harness-checkpoint")?
-        defer { let _ = try std.os.remove_all(directory) }
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
+        let temp = std.r#test.TempDir.with_prefix("harness-checkpoint")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let directory = temp.path().clone()
         let raw = cli_test_graph()
         let graph = harness.harness_parse(raw).graph
         let digest = std.enc.hex_32(std.crypto.sha256(raw))
@@ -58,15 +59,16 @@ test "Harness checkpoint restore consumes only completed nodes and blocks ambigu
 }
 
 test "Harness checkpoint migration fences old runners, preserves memory and never replays in-flight operations" {
-    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
         let raw = cli_test_graph()
         let graph = harness.harness_parse(raw).graph
         let order: Vec<u64> = []
         assert harness.execute_plan(graph,mut order).is_empty()
         let policy = LivePolicy { graph: graph.id.clone(), sha256: std.enc.hex_32(std.crypto.sha256(raw)) }
         for pending in [false, true] {
-            let dir = std.os.temp_dir(std.sys.temp_dir(), "checkpoint-v1")?
-            defer { let _ = try std.os.remove_all(dir) }
+            let temp = std.r#test.TempDir.with_prefix("checkpoint-v1")?
+            defer std.r#test.TempDir.close_quiet(move temp)
+            let dir = temp.path().clone()
             let expected = LiveCheckpoint { graph_hash: policy.sha256.clone(),
                 policy_hash: std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))), input:"synthetic input" }
             let first = LiveCheckpoint { graph_hash: expected.graph_hash.clone(), policy_hash: expected.policy_hash.clone(),
@@ -111,9 +113,10 @@ test "Harness checkpoint migration fences old runners, preserves memory and neve
 }
 
 test "Harness checkpoint import cannot expose a partial prefix or overwrite a competing v1 claim" {
-    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
-        let dir = std.os.temp_dir(std.sys.temp_dir(), "checkpoint-race")?
-        defer { let _ = try std.os.remove_all(dir) }
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement } {
+        let temp = std.r#test.TempDir.with_prefix("checkpoint-race")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let dir = temp.path().clone()
         let graph = harness.harness_parse(cli_test_graph()).graph
         let expected = LiveCheckpoint { graph_hash: "test-hash", policy_hash: "policy" }
         std.sys.Fs.write_atomic(std.path.join(dir,"memory.txt"), "")?

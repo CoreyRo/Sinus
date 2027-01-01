@@ -24,23 +24,8 @@ install -Dm755 lib/libsinus-atspi.so "$app/lib/libsinus-atspi.so"
 install -d "$app/licenses/sinus-webview" "$app/licenses/wgpu-native"
 install -m 644 vendor/sinus-webview/{LICENSE,PROVENANCE.md} "$app/licenses/sinus-webview/"
 install -m 644 "$WGPU_PREFIX"/LICENSE.{APACHE,MIT} "$app/licenses/wgpu-native/"
-install -m 644 assets/{Orbit,Sinus,Serum,Serum-icon}.svg "$app/assets/"
-install -m 644 assets/Aorta-Icon-coral-64x64.png assets/Aorta-Logo-coral-860x256.png "$app/assets/"
-install -m 644 assets/compat/{api,host,types}.cjs "$app/assets/compat/"
 install -m 644 README.md LICENSE TRADEMARKS.md THIRD_PARTY_NOTICES.md "$app/"
-test -s licenses/wgpu-deps/NOTICE.txt
-cp -R licenses/blood licenses/wgpu-deps "$app/licenses/"
-cp -R fonts examples "$app/"
-# Package public Studio examples and schemas only. Exports may contain private graph text.
-install -d "$app/docs"
-for item in docs/*; do
-    [[ $item == docs/harness-studio ]] || cp -R "$item" "$app/docs/"
-done
-while IFS= read -r item; do
-    item=${item%$'\r'}
-    [[ $item == docs/harness-studio/* ]] || continue
-    install -Dm644 "$item" "$app/$item"
-done < scripts/harness-source.txt
+node scripts/stage-desktop.cjs "$app"
 
 cat > "$app/sinus.desktop" <<'EOF'
 [Desktop Entry]

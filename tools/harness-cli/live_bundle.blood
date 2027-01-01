@@ -7,9 +7,38 @@ priv fn bundle_runner() -> str {
 priv fn bundle_instructions() -> str {
     let exe = bundle_runner()
     let launch = "Run ./${exe} with no arguments to serve graph.harness.json over MCP stdio. Keep harness-export.json and the graph beside the executable. Use the same operating system and architecture. On Linux preserve execute permissions."
-    let setup = "Merge the mcpServers entry in mcp.json into your MCP client configuration. After moving this folder, update command to the new absolute executable path. To validate from this folder, run ./${exe} validate graph.harness.json."
+    let setup = "The mcp.json command runs relative to this folder. Set the MCP server working directory to this verified folder or replace command in your client configuration with the absolute path to ${exe}. To validate from this folder, run ./${exe} validate graph.harness.json."
     let policy = "Review the graph text and tool definitions before sharing. This graph includes authored text and binding IDs. Configure providers and credentials on the receiving machine. Set SINUS_HARNESS_POLICY in the launch environment to the absolute path of a private policy granting the required bindings."
-    "# Standalone harness\n\n${launch}\n\n${setup}\n\n${policy}\n"
+    "# Standalone harness\n\n${launch}\n\n${setup}\n\n${policy}\n\nKeep LICENSE-scopedfs.txt with the executable. It contains the MIT license for blood-scoped-fs.\n"
+}
+
+// Embed the pinned notice so a relocated runner can export another complete bundle.
+// standalone-live.cjs compares the delivered bytes with licenses/scopedfs/LICENSE.
+priv fn bundle_scopedfs_license() -> str {
+    let notice = """
+    MIT License
+
+    Copyright (c) 2027 blood-scoped-fs contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+    """
+    "${notice.trim()}\n"
 }
 
 // Dispatch has already validated the exact bounded UTF-8 document. Never serialize
@@ -29,9 +58,10 @@ priv fn stage_live_bundle(raw: str, destination: str, executable: str) -> str ne
         return "Cannot resolve the new harness folder."
     }
     let runner = std.path.join(folder, bundle_runner())
-    let config = "{\"mcpServers\":{\"sinus-harness\":{\"command\":${std.json.encode(runner)},\"args\":[]}}}\n"
-    let names = ["graph.harness.json", "harness-export.json", "mcp.json", "README.md"]
-    let contents = [raw.clone(), harness.export_manifest_json(), config, bundle_instructions()]
+    let command = "./${bundle_runner()}"
+    let config = "{\"mcpServers\":{\"sinus-harness\":{\"command\":${std.json.encode(command)},\"args\":[]}}}\n"
+    let names = ["graph.harness.json", "harness-export.json", "mcp.json", "README.md", "LICENSE-scopedfs.txt"]
+    let contents = [raw.clone(), harness.export_manifest_json(), config, bundle_instructions(), bundle_scopedfs_license()]
     // Activate last. The copy preserves the Linux execute bit and refuses replacement.
     let written: u64 = 0
     while written < names.len() {

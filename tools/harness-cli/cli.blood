@@ -168,7 +168,7 @@ priv fn write_cli_reply(reply: CliReply) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { HarnessHost, std.tasks.PoolTasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement, scopedfs.CheckpointAdmin } {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps, scopedfs.SessionInventory, scopedfs.SessionRetirement, scopedfs.CheckpointAdmin } {
         let args = std.os.args()
         let profile = ""
         if !args.is_empty() && args[0] == "--report-to" {

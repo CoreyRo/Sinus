@@ -98,7 +98,7 @@ priv fn catalog_host_granted(tool: harness.HarnessTool, node: str, grants: Vec<s
 }
 
 priv fn catalog_host_call(tool: harness.HarnessTool, call: harness.HarnessCall, grants: Vec<str>, bindings: Vec<ToolBinding>, cancel_file: str, reads: PolicyReads)
-    -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+    -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
     if call.capability != "tool.${tool.id}" || call.remaining_ms == 0 || call.remaining_tokens == 0 || call.text.len() > 1048576 { return harness.HarnessReply {} }
     if tool.kind == "text.template" {
         if !catalog_host_granted(tool,call.node,grants,bindings) { return harness.HarnessReply {} }

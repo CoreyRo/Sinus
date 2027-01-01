@@ -1,7 +1,7 @@
 namespace harness_cli
 
 priv fn live_dispatch(graph: harness.HarnessGraph, policy: LivePolicy, call: harness.HarnessCall, reads: PolicyReads) -> harness.HarnessReply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
     if call.remaining_ms == 0 || live_cancelled(policy.cancel_file) { return harness.HarnessReply {} }
     if call.role is .Some(role) {
         let .Some(adapter) = live_role(role, policy) else { return harness.HarnessReply {} }
@@ -33,12 +33,12 @@ priv fn live_elapsed(start: u64) -> u64 needs { std.sys.Clock } {
 // through the same validated plan, protected edge and token accounting as the
 // pure adapter API. Consent is consumed by exactly one protected call.
 priv fn harness_live_run(graph: harness.HarnessGraph, input: str, raw: str, stream: bool = false) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     harness_live_continue(graph, input, raw, LiveCheckpoint {}, stream)
 }
 
 priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str, session: LiveCheckpoint, stream: bool = false, slots: Vec<scopedfs.CheckpointSlot> = []) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     let order: Vec<u64> = []
     let error = harness.execute_plan(graph, mut order)
     if !error.is_empty() { return harness.HarnessRun { error: move error } }
@@ -53,7 +53,7 @@ priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str,
 }
 
 priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, order: Vec<u64>, session: LiveCheckpoint, direct: str, stream: bool = false, slots: Vec<scopedfs.CheckpointSlot> = []) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     let session_reads = policy_reads_open(graph,policy,order)
     defer policy_reads_close(move session_reads)
     let progress = LiveProgress { enabled: stream }
@@ -113,7 +113,7 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
 // Direct MCP invocation is an isolated approval plus the requested graph node.
 // Running unrelated model or tool steps here would exceed the caller's request.
 priv fn harness_live_tool(graph: harness.HarnessGraph, id: str, input: str, raw: str) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     let error = harness.validate_graph(graph)
     if !error.is_empty() { return harness.HarnessRun { error: move error } }
     let .Some(policy) = live_policy(graph, raw) else { return harness.HarnessRun { error: "missing or invalid host policy" } }

@@ -282,9 +282,9 @@ Use **Files → Export** or `sinus-harness export GRAPH NEW_FILE` to share an ed
 sinus-harness bundle lookup.harness.json release-notes-server
 ```
 
-The directory contains the platform's `sinus-harness` or `sinus-harness.exe`, `graph.harness.json`, [`harness-export.json`](export.schema.json), `mcp.json` and `README.md`. Keep these files together. Read the manifest and graph and verify the executable's provenance. The graph may include authored prompts and binding names. Keep private policy files, notes, login data and service binaries separate. The receiving host supplies its own approved bindings.
+The directory contains the platform's `sinus-harness` or `sinus-harness.exe`, `graph.harness.json`, [`harness-export.json`](export.schema.json), `mcp.json`, `README.md` and the MIT notice in `LICENSE-scopedfs.txt`. Keep these files together. Read the manifest and graph and verify the executable's provenance. The graph may include authored prompts and binding names. Keep private policy files, notes, login data and service binaries separate. The receiving host supplies its own approved bindings.
 
-After moving the directory, update the absolute `command` in the client's copy of `mcp.json`. Use a binary built for the destination OS and architecture and preserve Linux execute permissions. Launching the bundled executable with **no arguments** resolves the graph and manifest beside it and opens the stdio server. To validate the copied graph without starting a session, use `./release-notes-server/sinus-harness validate release-notes-server/graph.harness.json` (add `.exe` on Windows).
+The `command` in `mcp.json` is relative to the bundle directory. Set the server's working directory to the verified bundle directory. If your client launches from elsewhere, set `command` in the client configuration to the absolute path of the delivered executable. Use a binary built for the destination OS and architecture and preserve Linux execute permissions. Launching the bundled executable with **no arguments** resolves the graph and manifest beside it and opens the stdio server. To validate the copied graph without starting a session, use `./release-notes-server/sinus-harness validate release-notes-server/graph.harness.json` (add `.exe` on Windows).
 
 ## Connect an MCP client
 
@@ -620,7 +620,7 @@ Version 0.1 supports the basic model, approval and built-in tool workflows. Vers
 | A canvas wire disappeared after an edit. | Compare endpoint IDs and port names with the old file. Moving a node in `layout` cannot repair an edge. |
 | My live run was denied. | Check `SINUS_HARNESS_POLICY`, graph ID and the lowercase SHA-256 of the actual file. Verify role constraints, graph permissions, host grants and approved input. |
 | MCP discovery works but a node is missing. | Check the exact graph digest and local grants. A `text.template` node needs `tool.<id>` and an exact approval. Omit the host binding for this kind. For an adapter, check its node ID, binding ID, kind and capability. Restart the client session after changing grants. |
-| My exported server works only on the original machine. | Repoint the command in `mcp.json`, preserve executable permissions, verify platform compatibility and provision the reviewed resources locally. |
+| My exported server works only on the original machine. | Check the server working directory or set an absolute executable path in the client. Preserve executable permissions, verify platform compatibility and provision the reviewed resources locally. |
 | The model gives a different answer after import. | Compare the graph revision, model binding, provider defaults and exact input. Review success criteria instead of testing exact wording. |
 | A tool is blocked. | Inspect the requested operation, local policy and approval record. Correct the request or decline it. |
 
