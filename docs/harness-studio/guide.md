@@ -247,6 +247,12 @@ For a host-bound operation, select a tool node in Studio and open **Inspector**.
 
 Compare the [six host-bound declarations](examples/catalog.harness.json) with the [0.2 schema](harness-v0.2.schema.json). Each of these declarations has an `id`, `kind`, `binding` and `description`. Connect an approval node's text and decision to the tool node. Add `tool.<id>` to the graph's `permissions.allow` and set the tool node's `capability` to the same value. These steps describe what the graph requests.
 
+To inspect the sequence offline, run this from `docs/harness-studio/examples`. The [catalog fixture](examples/catalog.fixture.json) supplies six fixed replies. The simulator checks each approval and returns `Release 42 · approved fixture`. Remove the last `--approve review-formatter` to see the final operation denied. These simulated approvals expire with the command.
+
+```sh
+sinus-harness simulate catalog.harness.json --input release --fixture catalog.fixture.json --approve review-notes --approve review-records --approve review-similar --approve review-context --approve review-connector --approve review-formatter
+```
+
 On the host, put the capability in `grants`. Add exactly one matching entry in `bindings`. Its `id` matches the graph's **binding name**, its `node` matches the **tool node ID**, and its `kind` and `capability` must agree with the graph. In the lookup example those values are `docs-read`, `lookup`, `markdown.lookup` and `tool.docs`. Bind each operation as narrowly as possible.
 
 | Tool kind | Host configuration and input |
@@ -320,6 +326,12 @@ Read `flow.steps` in dependency order. `draft` allows one retry. `review` repeat
 
 ```sh
 sinus-harness validate orchestration.harness.json
+```
+
+To run all six published graphs offline, start in the source root with Node.js 18 or later. Supply the absolute path to the built runner. The [example check](tests/run-examples.cjs) exports and reopens each version, reads a temporary release note, runs the text template and simulates the catalog. A local Node.js process plays both roles in the orchestration graph. It returns `check again` on the reviewer's first turn and `accepted` on the second. The check verifies both responses in sequence and the final joined output.
+
+```sh
+node docs/harness-studio/tests/run-examples.cjs /absolute/path/to/sinus-harness
 ```
 
 ## Resume a local run

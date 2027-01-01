@@ -119,6 +119,7 @@ try {
   cli(0, 'validate', 'exported.json');
   cli(1, 'export', starter, 'exported.json');
   assert.deepEqual(fs.readFileSync(path.join(root, 'exported.json')), original);
+  require('../../docs/harness-studio/tests/run-examples.cjs')(binary);
   console.log(`Harness CLI acceptance passed, including ${cases.length} shared negative designs.`);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
