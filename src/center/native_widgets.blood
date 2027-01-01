@@ -1,7 +1,7 @@
 namespace pulse
 
 @derive(Eq)
-priv struct CenterNativeTarget { center: str = "", widget: str = "", revision: u64 = 0 }
+priv struct CenterNativeTarget { project: str = "", center: str = "", widget: str = "", revision: u64 = 0 }
 
 priv struct CenterTaskRequest {
     action: str = "", parent: u64 = 0, task: u64 = 0, run: u64 = 0, turn: u64 = 0, next: u64 = 0
@@ -44,7 +44,7 @@ priv fn center_native_update(mut s: State, move event: CenterNativeAction) -> Op
     if s.center.selected >= s.center.workspaces.len() { return .None }
     let selected = s.center.selected
     let c = s.center.workspaces[selected]
-    if c.id != target.center || c.revision != target.revision {
+    if s.center.project != target.project || c.id != target.center || c.revision != target.revision {
         s.center.status = "The dashboard changed. Review the current widget before applying."
         return .None
     }
@@ -97,7 +97,7 @@ priv fn center_native_field(pa: Palette, mut v: ui.View<Event>, key: str, label:
 priv fn center_native_widget(pa: Palette, s: State, widget: CenterWidget, mut v: ui.View<Event>) {
     if s.center.selected >= s.center.workspaces.len() { return }
     let c = s.center.workspaces[s.center.selected]
-    let t = CenterNativeTarget { center: c.id.clone(), revision: c.revision, widget: widget.id.clone() }
+    let t = CenterNativeTarget { project: s.center.project.clone(), center: c.id.clone(), revision: c.revision, widget: widget.id.clone() }
     match widget.kind {
         "accordion" => {
             let folded = s.center.native.folded.contains("${c.id}:${widget.id}")

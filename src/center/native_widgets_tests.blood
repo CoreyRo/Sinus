@@ -106,3 +106,21 @@ test "center native assignment preserves reviewed scope and requires separate ap
     assert center_native_update(mut s, .Confirm(t.clone(), approval)) is .Some(.Child(.Decide(55,3,true)))
     assert s.child_editor.review_note == "Reviewed chart run"
 }
+
+test "center native events cannot cross project scope even when IDs and revisions match" {
+    let s = native_center_fixture()
+    s.center.project = "/project-a"
+    let toggle = CenterNativeTarget { project: "/project-a", center: "studio", widget: "enabled", revision: 0 }
+    let task = CenterNativeTarget { project: "/project-a", center: "studio", widget: "actions", revision: 0 }
+    s.current = 0
+    s.history.rooms[0].workspace = "/project-a"
+    let _ = center_native_update(mut s, .Request(task.clone(), "assign", s.history.rooms[0].id, 0))
+    let ticket = s.center.native.ticket
+    s.center.project = "/project-b"
+    let _ = center_native_update(mut s, .Choose(toggle.clone(), "true"))
+    assert s.center.workspaces[0].revision == 0 && s.center.workspaces[0].widgets[2].content.is_empty()
+    assert center_native_update(mut s, .Confirm(task.clone(), ticket)).is_none()
+    let current = CenterNativeTarget { project: "/project-b", center: "studio", widget: "enabled", revision: 0 }
+    let _ = center_native_update(mut s, .Choose(move current, "true"))
+    assert s.center.workspaces[0].widgets[2].content == "true"
+}
