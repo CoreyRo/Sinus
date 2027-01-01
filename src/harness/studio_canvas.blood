@@ -1,0 +1,211 @@
+namespace pulse
+
+priv fn studio_kind_color(pa: Palette, kind: str) -> u32 {
+    match kind {
+        "input" => pa.blue
+        "prompt" => pa.violet
+        "model" => pa.accent
+        "tool" => pa.orange
+        "approval" => pa.yellow
+        _ => pa.green
+    }
+}
+
+priv fn studio_location(g: harness.HarnessGraph, i: u64, columns: u64) -> harness.HarnessPosition {
+    if g.layout.contains(g.nodes[i].id) { studio_position(g, i) } else { studio_slot(i, columns) }
+}
+
+// Original 18-point line symbols keep the graph readable without an icon font.
+priv fn studio_symbol(mut v: ui.View<Event>, kind: str, shade: u32) {
+    v.canvas("symbol", ui.Size { w: 18.0, h: 18.0 }) { mut ctx, _ =>
+        let stroke = ui.canvas.StrokeStyle { width: 1.65, ink: ink(shade) }
+        match kind {
+            "input" | "output" => {
+                let left: f32 = if kind == "input" { 2.5 } else { 5.5 }
+                let dir: f32 = if kind == "input" { 1.0 } else { -1.0 }
+                let rail = 9.0 + dir * 7.0
+                ctx.line(ui.canvas.Pt.new(rail, 2.5), ui.canvas.Pt.new(rail, 15.5), stroke)
+                ctx.line(ui.canvas.Pt.new(rail, 2.5), ui.canvas.Pt.new(rail - dir * 4.0, 2.5), stroke)
+                ctx.line(ui.canvas.Pt.new(rail, 15.5), ui.canvas.Pt.new(rail - dir * 4.0, 15.5), stroke)
+                let tip = ui.canvas.Pt.new(left + 10.0, 9.0)
+                ctx.line(ui.canvas.Pt.new(left - 1.0, 9.0), tip, stroke)
+                ctx.line(ui.canvas.Pt.new(left + 6.0, 5.0), tip, stroke)
+                ctx.line(ui.canvas.Pt.new(left + 6.0, 13.0), tip, stroke)
+            }
+            "prompt" => {
+                ctx.line(ui.canvas.Pt.new(2.0, 3.0), ui.canvas.Pt.new(7.0, 8.0), stroke)
+                ctx.line(ui.canvas.Pt.new(7.0, 8.0), ui.canvas.Pt.new(2.0, 13.0), stroke)
+                ctx.line(ui.canvas.Pt.new(8.0, 14.5), ui.canvas.Pt.new(16.0, 14.5), stroke)
+            }
+            "model" => {
+                for i in 0..4 {
+                    let a = i.to_f32() * 1.570796
+                    let tip = ui.canvas.Pt.new(9.0 + 8.0 * std.f32.cos(a), 9.0 + 8.0 * std.f32.sin(a))
+                    let prev = ui.canvas.Pt.new(9.0 + 3.6 * std.f32.cos(a - 0.785398), 9.0 + 3.6 * std.f32.sin(a - 0.785398))
+                    let next = ui.canvas.Pt.new(9.0 + 3.6 * std.f32.cos(a + 0.785398), 9.0 + 3.6 * std.f32.sin(a + 0.785398))
+                    ctx.line(prev, tip, stroke)
+                    ctx.line(tip, next, stroke)
+                }
+            }
+            "approval" => {
+                ctx.arc(ui.canvas.Pt.new(9.0, 9.0), 7.4, 0.0, 6.283185, stroke)
+                ctx.line(ui.canvas.Pt.new(5.0, 9.0), ui.canvas.Pt.new(8.0, 12.0), stroke)
+                ctx.line(ui.canvas.Pt.new(8.0, 12.0), ui.canvas.Pt.new(13.0, 6.0), stroke)
+            }
+            _ => {
+                ctx.arc(ui.canvas.Pt.new(11.8, 6.1), 4.3, -0.25, 4.9, stroke)
+                ctx.line(ui.canvas.Pt.new(8.0, 8.0), ui.canvas.Pt.new(1.5, 14.0), stroke)
+                ctx.line(ui.canvas.Pt.new(10.0, 10.0), ui.canvas.Pt.new(3.6, 16.0), stroke)
+                ctx.line(ui.canvas.Pt.new(1.5, 14.0), ui.canvas.Pt.new(3.6, 16.0), stroke)
+            }
+        }
+    }
+    v.decorative()
+}
+
+priv fn studio_kind_title(kind: str) -> str {
+    match kind {
+        "input" => "Input"
+        "prompt" => "Prompt"
+        "model" => "Model"
+        "approval" => "Approval"
+        "tool" => "Tool"
+        _ => "Output"
+    }
+}
+
+priv fn studio_endpoint(g: harness.HarnessGraph, endpoint: harness.HarnessEndpoint, output: bool, x: f32, y: f32, columns: u64) -> ui.canvas.Pt {
+    for i in 0..g.nodes.len() {
+        if g.nodes[i].id != endpoint.node { continue }
+        let p = studio_location(g, i, columns)
+        let dx: f32 = if output { 158.0 } else { 0.0 }
+        let dy: f32 = if endpoint.port == "approved" { 82.0 } else { 55.0 }
+        return ui.canvas.Pt.new(x + p.x.to_f32() + dx, y + p.y.to_f32() + dy)
+    }
+    ui.canvas.Pt.new(x, y)
+}
+
+priv fn studio_port(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, port: str, output: bool, mut v: ui.View<Event>) {
+    let active = !hs.source.is_empty() && (if output { hs.source == node.id && hs.pin == port } else { (port == "approved") == (hs.pin == "approved") })
+    let shade = if port == "approved" { pa.yellow } else { pa.blue }
+    let style = v.style(ui.Style { bg: .Some(ink(if active { pa.selected } else { pa.surface })),
+        hover_bg: .Some(ink(pa.hover)), color: .Some(ink(if active { pa.title } else { shade })),
+        font: ui.Font.aligned(12.0, pa.face, if output { .Right } else { .Left }), pad: ui.Insets.xy(4.0, 0.0) })
+    let label = if port == "approved" { "OK" } else { port.clone() }
+    let side = if output { "out" } else { "in" }
+    let action: StudioGraphAction = if output { StudioGraphAction.Source(node.id.clone(), port.clone()) } else { .Target(node.id.clone(), port.clone()) }
+    v.button_box("$side-$port", if output { "$label  ●" } else { "●  $label" }, .Fill, .Fixed { pt: 25.0 }, style, .StudioGraph(move action))
+    v.describe_label("${node.id} · $side · $port")
+}
+
+priv fn studio_card(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, origin: harness.HarnessPosition, x: f32, y: f32, mut v: ui.View<Event>) {
+    let selected = hs.selected == node.id
+    let color = studio_kind_color(pa, node.kind)
+    let face = v.style(ui.Style { bg: .Some(ink(pa.surface)), border_w: if selected { 2.0 } else { 1.0 }, border: .Some(ink(if selected { color } else { pa.line })),
+        radius: 7.0, shadow_dy: 5.0, shadow_blur: 11.0, shadow_alpha: if selected { 0.45 } else { 0.28 }, clip_children: true })
+    let header = v.style(ui.Style { bg: .Some(ink(mix(pa.surface, color, if selected { 0.24 } else { 0.13 }))), hover_bg: .Some(ink(pa.hover)),
+        color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Left), text_trim: .Cap, pad: ui.Insets { left: 38.0, right: 9.0 } })
+    let name = if node.label.is_empty() { node.id.clone() } else { node.label.clone() }
+    v.col("at-${node.id}", ui.Box { w: .Hug, h: .Hug, pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("card", ui.Box { style: face, w: .Fixed { pt: 158.0 }, h: .Fixed { pt: 102.0 }, gap: 2.0 }) { mut v =>
+            let id = node.id.clone()
+            v.stack("heading", ui.Box { h: .Fixed { pt: 38.0 } }) { mut v =>
+                v.button_box("handle", studio_kind_title(node.kind), .Fill, .Fill, header, .StudioGraph(.Select(id.clone())))
+                v.describe_label("Select ${node.kind} $name")
+                let start_x = origin.x
+                let start_y = origin.y
+                v.on_drag({ drag => .Some(Event.StudioGraph(.Drag(id.clone(), drag, start_x, start_y))) })
+                v.row("glyph", ui.Box { h: .Fill, align: .Center, pad: ui.Insets.xy(11.0, 0.0) }) { mut v =>
+                    v.decorative()
+                    studio_symbol(mut v, node.kind, color)
+                }
+            }
+            v.row("data", ui.Box { align: .Center }) { mut v =>
+                if node.kind != "input" { studio_port(pa, hs, node, if node.kind == "model" { "prompt" } else { "text" }, false, mut v) }
+                if node.kind != "output" { studio_port(pa, hs, node, "text", true, mut v) }
+            }
+            if node.kind == "tool" || node.kind == "approval" {
+                studio_port(pa, hs, node, "approved", node.kind == "approval", mut v)
+            } else {
+                v.col("type", ui.Box { pad: ui.Insets.xy(9.0, 2.0) }) { mut v =>
+                    caption(pa, mut v, "label", name, 13.0, if selected { pa.title } else { pa.muted })
+                }
+            }
+        }
+    }
+}
+
+priv fn studio_canvas(pa: Palette, hs: StudioGraph, width: f32, height: f32, mut v: ui.View<Event>) {
+    let bg = v.style(ui.Style { bg: .Some(ink(pa.bg)), clip_children: true })
+    let columns: u64 = if width >= 784.0 { 4 } else if width >= 588.0 { 3 } else if width >= 370.0 { 2 } else { 1 }
+    let rows = (hs.graph.nodes.len() + columns - 1) / columns
+    let x = std.num.max(6.0f32, (width - (columns.to_f32() * 200.0 - 42.0)) / 2.0)
+    let y = std.num.max(62.0f32, (height - (rows.to_f32() * 134.0 - 32.0)) / 2.0)
+    if hs.follow {
+        for i in 0..hs.graph.nodes.len() {
+            if hs.graph.nodes[i].id == hs.selected {
+                let location = studio_location(hs.graph, i, columns)
+                x = (width - 158.0) / 2.0 - location.x.to_f32()
+                y = (height - 102.0) / 2.0 - location.y.to_f32()
+                break
+            }
+        }
+    }
+    x += hs.pan_x.to_f32()
+    y += hs.pan_y.to_f32()
+    v.stack("canvas", ui.Box { style: bg, h: .Fill, w: .Fill }) { mut v =>
+        let size = ui.Size { w: width, h: height }
+        v.canvas("wires", size) { mut ctx, _ =>
+            for edge in hs.graph.edges {
+                let start = studio_endpoint(hs.graph, edge.from, true, x, y, columns)
+                let end = studio_endpoint(hs.graph, edge.to, false, x, y, columns)
+                let color = if edge.from.port == "approved" { pa.yellow } else if edge.from.node == hs.selected || edge.to.node == hs.selected { pa.accent } else { pa.blue }
+                let line = ui.canvas.StrokeStyle { width: 2.0, ink: ink(color) }
+                let bend = std.num.max(23.0f32, std.f32.abs(end.x - start.x) * 0.4)
+                if end.x > start.x {
+                    ctx.cubic_bezier(start, ui.canvas.Pt.new(start.x + bend, start.y), ui.canvas.Pt.new(end.x - bend, end.y), end, line)
+                } else {
+                    let lane = if end.y > start.y + 100.0 { end.y - 70.0 } else { std.num.max(start.y, end.y) + 62.0 }
+                    let a = ui.canvas.Pt.new(start.x + 13.0, start.y)
+                    let b = ui.canvas.Pt.new(a.x, lane)
+                    let c = ui.canvas.Pt.new(end.x - 13.0, lane)
+                    let d = ui.canvas.Pt.new(c.x, end.y)
+                    ctx.line(start, a, line)
+                    ctx.line(a, b, line)
+                    ctx.line(b, c, line)
+                    ctx.line(c, d, line)
+                    ctx.line(d, end, line)
+                }
+                ctx.tri_solid(end, ui.canvas.Pt.new(end.x - 6.0, end.y - 3.5), ui.canvas.Pt.new(end.x - 6.0, end.y + 3.5), ink(color), 0)
+            }
+        }
+        v.decorative()
+        // The native canvas has a bounded operation list. Grid marks must not consume the wire budget.
+        v.canvas("dots", size) { mut ctx, _ =>
+            let grid = ui.canvas.StrokeStyle { width: 1.4, ink: ink(mix(pa.bg, pa.muted, 0.23)) }
+            let pitch = std.num.max(30.0f32, std.f32.sqrt(width * height / 210.0))
+            let a: f32 = 14.0
+            while a < width {
+                let b: f32 = 14.0
+                while b < height {
+                    ctx.line(ui.canvas.Pt.new(a, b), ui.canvas.Pt.new(a + 1.6, b), grid)
+                    b += pitch
+                }
+                a += pitch
+            }
+        }
+        v.on_drag({ ev => .Some(Event.StudioGraph(.Pan(ev))) })
+        v.describe_label("Drag to move the canvas")
+        for i in 0..hs.graph.nodes.len() {
+            let position = studio_location(hs.graph, i, columns)
+            let left = x + position.x.to_f32()
+            let top = y + position.y.to_f32()
+            if left < 0.0 || top < 0.0 || left + 158.0 > width || top + 102.0 > height { continue }
+            studio_card(pa, hs, hs.graph.nodes[i], position, left, top, mut v)
+        }
+        v.col("pan", ui.Box { h: .Fixed { pt: 48.0 }, pad: ui.Insets.xy(16.0, 12.0) }) { mut v =>
+            caption(pa, mut v, "hint", "Drag the grid to pan   ·   Drag a header to move a node", 12.0, pa.muted)
+        }
+        v.decorative()
+    }
+}

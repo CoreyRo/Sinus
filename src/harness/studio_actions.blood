@@ -1,0 +1,241 @@
+namespace pulse
+
+priv fn studio_changed(mut hs: StudioGraph) {
+    hs.dirty = true
+    hs.confirm = ""
+    hs.trace.clear()
+    hs.approvals.clear()
+    hs.output = ""
+    hs.error = ""
+    hs.note = ""
+}
+
+priv fn studio_select(mut hs: StudioGraph, id: str) {
+    if hs.selected != id { hs.body_id = ""; hs.body = ui.TextField {} }
+    hs.selected = id.clone()
+    hs.page = "Inspect"
+    hs.source = ""
+    hs.pin = ""
+}
+
+priv fn studio_unique(g: harness.HarnessGraph, prefix: str) -> str {
+    let i: u64 = 1
+    while g.nodes.any(|n| n.id == "$prefix-$i") || g.edges.any(|e| e.id == "$prefix-$i") { i += 1 }
+    "$prefix-$i"
+}
+
+priv fn studio_create(mut hs: StudioGraph, kind: str) {
+    if hs.graph.nodes.len() >= 128 { hs.error = "A graph can hold 128 nodes."; return }
+    let id = studio_unique(hs.graph, kind)
+    let node = harness.HarnessNode { id: id.clone(), kind: kind.clone() }
+    match kind {
+        "prompt" => node.template = "Write a concise response."
+        "approval" => node.message = "Approve this proposed action?"
+        "model" => {
+            for role in hs.graph.model_requirements {
+                if role.capabilities.contains("text-generation") { node.requirement = role.id.clone(); break }
+            }
+            if node.requirement.is_empty() {
+                let used = hs.graph.model_requirements.len()
+                let name = "writer-$used"
+                while hs.graph.model_requirements.any(|m| m.id == name) { used += 1; name = "writer-$used" }
+                node.requirement = name.clone()
+                hs.graph.model_requirements.push(harness.HarnessModelRequirement { id: move name,
+                    capabilities: ["text-generation"], min_context_tokens: 4096 })
+            }
+        }
+        "tool" => {
+            if hs.graph.permissions.allow.is_empty() {
+                hs.error = "This graph requests no tool capabilities. Enable a capability in the inspector first."
+                return
+            }
+            node.capability = hs.graph.permissions.allow[0].clone()
+        }
+        _ => { hs.error = "Each graph already has an input and output."; return }
+    }
+    let n = hs.graph.nodes.len()
+    hs.graph.nodes.push(move node)
+    let point = studio_position(hs.graph, n)
+    hs.graph.layout.insert(id.clone(), harness.HarnessPosition {
+        x: std.num.clamp(point.x - hs.pan_x, -32768, 32768), y: std.num.clamp(point.y - hs.pan_y, -32768, 32768) })
+    studio_select(mut hs, id)
+    studio_changed(mut hs)
+    hs.note = "Connect the new $kind node."
+}
+
+priv fn studio_delete(mut hs: StudioGraph) {
+    for i in 0..hs.graph.nodes.len() {
+        let node = hs.graph.nodes[i]
+        if node.id != hs.selected { continue }
+        if node.kind == "input" || node.kind == "output" { hs.error = "Keep one input and one output."; return }
+        // Materialize implicit locations before removing an index.
+        for j in 0..hs.graph.nodes.len() {
+            if !hs.graph.layout.contains(hs.graph.nodes[j].id) {
+                let p = studio_position(hs.graph, j)
+                hs.graph.layout.insert(hs.graph.nodes[j].id.clone(), move p)
+            }
+        }
+        let deleted = hs.selected.clone()
+        let _ = hs.graph.layout.remove(deleted)
+        hs.graph.edges.retain(|link| link.from.node != deleted && link.to.node != deleted)
+        let _ = (try hs.graph.nodes.remove(i)).ok()
+        let next = hs.graph.nodes[0].id.clone()
+        studio_select(mut hs, next)
+        studio_changed(mut hs)
+        return
+    }
+}
+
+priv fn studio_connect(mut hs: StudioGraph, id: str, port: str) {
+    if hs.source.is_empty() { hs.error = "Select an output port first."; return }
+    if id == hs.source { hs.error = "Choose a different destination node."; return }
+    if (port == "approved") != (hs.pin == "approved") {
+        hs.error = "Connect approval to approval and text to text."
+        return
+    }
+    if port == "approved" || hs.graph.nodes.any(|n| n.id == id && n.kind == "tool") {
+        if !hs.graph.nodes.any(|n| n.id == hs.source && n.kind == "approval") {
+            hs.error = "Both tool inputs must come from the same approval."
+            return
+        }
+        for edge in hs.graph.edges {
+            if edge.to.node == id && edge.to.port != port && edge.from.node != hs.source {
+                hs.error = "Use the same approval for both tool inputs."
+                return
+            }
+        }
+    }
+    let edge_id = studio_unique(hs.graph, "link")
+    let edge = studio_link(edge_id, hs.source, hs.pin, id, port)
+    hs.graph.edges.retain(|e| e.to.node != id || e.to.port != port)
+    hs.graph.edges.push(move edge)
+    studio_select(mut hs, id)
+    studio_changed(mut hs)
+}
+
+priv fn studio_rehearse(mut hs: StudioGraph) {
+    hs.trace.clear()
+    hs.output = ""
+    let parsed = harness.harness_parse(studio_graph_json(hs.graph))
+    if !parsed.ok { hs.error = parsed.error.clone(); return }
+    // Approval nodes default to denied. Simulation has no transport or filesystem effect.
+    let run = harness.simulate(hs.graph, hs.sample, hs.approvals)
+    hs.approvals.clear()
+    for step in run.steps { hs.trace.push("${step.node}  ·  ${step.status}") }
+    hs.output = run.output.clone()
+    if run.ok { hs.note = "Simulation complete  ·  ${run.tokens} tokens" }
+    else { hs.error = run.error.clone() }
+}
+
+priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction) needs { std.sys.Fs } {
+    hs.note = ""
+    hs.error = ""
+    match move action {
+        .Open => { studio_file(mut hs, true); return }
+        .Export => { studio_file(mut hs, false); return }
+        .Reset => {
+            if hs.dirty && hs.confirm != "reset" { hs.confirm = "reset"; hs.note = "Choose Reset again to discard edits."; return }
+            hs = StudioGraph {}
+            studio_graph_open(mut hs)
+            return
+        }
+        .Check => {
+            let parsed = harness.harness_parse(studio_graph_json(hs.graph))
+            if parsed.ok { hs.note = "Graph validated  ·  ${hs.graph.nodes.len()} nodes" }
+            else { hs.error = parsed.error.clone() }
+        }
+        .Edit(field, value) => {
+            if field == "path" { hs.path = move value; hs.confirm = ""; return }
+            if field == "sample" { hs.sample = move value; hs.trace.clear(); hs.output = ""; hs.approvals.clear(); return }
+            if field == "template" || field == "message" { hs.body_id = "" }
+            if field == "title" { hs.graph.title = move value }
+            else {
+                for node in mut hs.graph.nodes {
+                    if node.id != hs.selected { continue }
+                    match field {
+                        "label" => node.label = value.clone()
+                        "template" => node.template = value.clone()
+                        "message" => node.message = value.clone()
+                        "requirement" => node.requirement = value.clone()
+                        "capability" => node.capability = value.clone()
+                        _ => return
+                    }
+                    break
+                }
+            }
+            studio_changed(mut hs)
+        }
+        .Add(kind) => studio_create(mut hs, kind)
+        .Select(id) => studio_select(mut hs, id)
+        .Remove => studio_delete(mut hs)
+        .Source(id, port) => {
+            hs.source = move id
+            hs.pin = move port
+            hs.note = "Select a matching input to connect it."
+        }
+        .Target(id, port) => studio_connect(mut hs, id, port)
+        .Disconnect(id, port) => {
+            hs.graph.edges.retain(|edge| edge.to.node != id || edge.to.port != port)
+            studio_changed(mut hs)
+        }
+        .Drag(id, drag, start_x, start_y) => {
+            for i in 0..hs.graph.nodes.len() {
+                if hs.graph.nodes[i].id != id { continue }
+                if drag.kind == .Start {
+                    hs.drag_x = start_x
+                    hs.drag_y = start_y
+                    studio_select(mut hs, id)
+                } else if drag.kind != .Cancel {
+                    let p = harness.HarnessPosition { x: std.num.clamp(hs.drag_x + drag.dx.to_i64(), -32768, 32768),
+                        y: std.num.clamp(hs.drag_y + drag.dy.to_i64(), -32768, 32768) }
+                    hs.graph.layout.insert(id.clone(), move p)
+                    studio_changed(mut hs)
+                }
+                break
+            }
+        }
+        .Pan(gesture) => {
+            if gesture.kind == .Start {
+                hs.drag_x = hs.pan_x
+                hs.drag_y = hs.pan_y
+            } else {
+                let cancelled = gesture.kind == .Cancel
+                hs.pan_x = if cancelled { hs.drag_x } else { hs.drag_x + gesture.dx.to_i64() }
+                hs.pan_y = if cancelled { hs.drag_y } else { hs.drag_y + gesture.dy.to_i64() }
+            }
+        }
+        .Body(id, change) => {
+            if hs.selected != id { return }
+            for node in mut hs.graph.nodes {
+                if node.id != id || (node.kind != "prompt" && node.kind != "approval") { continue }
+                if hs.body_id != id {
+                    hs.body_id = id.clone()
+                    hs.body = ui.TextField { value: if node.kind == "prompt" { node.template.clone() } else { node.message.clone() } }
+                }
+                if hs.body.apply_change(change) is .Changed {
+                    if node.kind == "prompt" { node.template = hs.body.value.clone() }
+                    else { node.message = hs.body.value.clone() }
+                    studio_changed(mut hs)
+                }
+                break
+            }
+        }
+        .Center => { hs.follow = false; hs.pan_x = 0; hs.pan_y = 0 }
+        .Focus(id) => { studio_select(mut hs, id); hs.follow = true; hs.pan_x = 0; hs.pan_y = 0; hs.page = "Graph" }
+        .Page(page) => hs.page = move page
+        .Approve(id) => {
+            if hs.approvals.contains(id) { hs.approvals.retain(|name| name != id) }
+            else { hs.approvals.push(id.clone()) }
+            hs.trace.clear()
+            hs.output = ""
+        }
+        .Allow(cap) => {
+            if hs.graph.permissions.allow.contains(cap) { hs.graph.permissions.allow.retain(|name| name != cap) }
+            else { hs.graph.permissions.allow.push(cap.clone()) }
+            studio_changed(mut hs)
+        }
+        .Cancel => { hs.pin = ""; hs.source = "" }
+        .Simulate => { hs.page = "Simulate"; studio_rehearse(mut hs) }
+    }
+    hs.confirm = ""
+}

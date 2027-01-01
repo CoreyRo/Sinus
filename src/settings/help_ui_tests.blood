@@ -62,10 +62,10 @@ test "Help filters expose each section and clear restores the guide" {
     }
 }
 
-test "Help custom harnesses shows setup and a separate portable design preview" {
+test "Help custom harnesses shows CLI setup and offline Harness Studio workflows" {
     let topics = help_topics()
     for query in ["harnesses.json {prompt} executable", "custom agent CLI", "Claude Code Anthropic API",
-        "Harness Studio design preview", ".harness.json compatible runtime", "starter.harness.json ports.json",
+        "Harness Studio simulate export", ".harness.json deterministic offline", "starter.harness.json ports.json",
         "advanced.harness.json approval", "validate.cjs schema", "--agent-help harness", "agent guide harness"] {
         let found = for topic in topics { if topic.section == "Harnesses" && help_matches(topic, query) { break true } } else { false }
         assert found

@@ -28,7 +28,7 @@ foreach ($item in git -C $SourceRoot ls-tree -r $commit) {
         throw "Unsupported source entry: $item"
     }
     $path = $Matches[2]
-    if ($path -ceq 'sinus-webview') { throw 'Unexpected helper executable in source revision.' }
+    if ($path -cin @('sinus-webview', 'sinus-harness')) { throw "Unexpected helper executable in source revision: $path" }
     foreach ($part in $path.Split('/')) {
         if ($part -in $localNames -or $part -match '^(\.env(\..*)?|\.credentials.*|editor-drafts\.json.*|credentials(\..*)?|secrets?(\..*)?)$') {
             throw "Unexpected local data in source revision: $path"
@@ -61,6 +61,10 @@ foreach ($path in @(
     if (!$files.Contains($path)) { throw "Missing tracked source file: $path" }
 }
 
+$harnessFiles = Get-Content -LiteralPath "$PSScriptRoot/harness-source.txt"
+foreach ($path in $harnessFiles) {
+    if (!$files.Contains($path)) { throw "Missing tracked harness source file: $path" }
+}
 $overlay = Get-Content -LiteralPath "$SourceRoot/vendor/blood-host/sources.json" -Raw | ConvertFrom-Json
 foreach ($patch in $overlay.patches) {
     if (!$files.Contains("vendor/blood-host/patches/$($patch.file)")) { throw "Missing tracked Blood host patch $($patch.file)" }

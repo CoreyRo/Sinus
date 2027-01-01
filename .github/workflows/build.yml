@@ -155,7 +155,7 @@ jobs:
               Write-Output "Stage $($stage.name), exit $([int]$stage.status), $($counts -join ' ')"
               if ($stage.ok -eq $true) { continue }
               # Print only test names declared in the public source and fixed diagnostic categories.
-              $tests = Get-ChildItem -Path src,vendor/serum,vendor/sinus-webview -Recurse -Filter '*tests.blood' -File |
+              $tests = Get-ChildItem -Path src,vendor/serum,vendor/sinus-webview,vendor/harness,tools/harness-cli -Recurse -Filter '*tests.blood' -File |
                   Select-String '^\s*test\s+"([A-Za-z0-9][A-Za-z0-9 ,._/()''-]{0,140})"' |
                   ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
               foreach ($message in @($stage.diagnostics | Select-Object -First 8)) {
@@ -173,6 +173,9 @@ jobs:
               ($finish.stages.name -join ',') -cne 'check,lint,test' -or
               @($finish.stages | Where-Object { $_.ok -isnot [bool] -or !$_.ok -or $_.status -ne 0 }).Count -gt 0 -or
               $finish.stages[-1].counts.passed -lt 1) { throw 'Aorta verification failed.' }
+          $harness = Join-Path $env:RUNNER_TEMP 'sinus-harness.exe'
+          node vendor/blood-host/build.cjs build harness_cli.main -o $harness
+          node tests/harness/acceptance.cjs $harness
           $nodeTests = (Get-ChildItem tests\*.test.cjs).FullName
           node --test @nodeTests
           ./scripts/package-windows.ps1

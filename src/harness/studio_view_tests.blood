@@ -1,0 +1,146 @@
+namespace pulse
+
+test "harness studio uses the space left beside Command Center" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    s.center.open = true
+    s.center.workspaces = [center_new("space", "Operations")]
+    let scene = layout_scene(s, 960.0)
+    let split = ui.key("workspace").child("screen").child("center-workspace")
+    let editor = split.child("main-content").child("harness-studio")
+    let assert .Some(dock) = scene.rect_of(split.child("center-dock"))
+    let assert .Some(canvas) = scene.rect_of(editor.child("workbench").child("design").child("canvas"))
+    assert canvas.w > 0.0 && canvas.x + canvas.w <= dock.x
+    assert scene.control(editor.child("compact").child("edit")).is_some()
+    assert scene.rect_of(editor.child("workbench").child("inspector")).is_none()
+}
+
+priv fn studio_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .StudioGraph(action) {
+        provide { std.sys.MemFs } { studio_graph_update(mut s.harness, move action) }
+    }
+    move cmds
+}
+
+priv fn studio_test_click(mut scene: ui.Scene<Event>, mut s: State, id: ui.Id) {
+    let .Some(r) = scene.rect_of(id) else { assert false; return }
+    let x = r.x + r.w / 2.0
+    let y = r.y + r.h / 2.0
+    scene.input_with(mut s, .Down { x, y }, draw, studio_test_event)
+    scene.input_with(mut s, .Up { x, y }, draw, studio_test_event)
+    let shell = ui.FakeShell {}
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+}
+
+test "harness studio native canvas handles create wire cancel validate and run" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let scene = layout_scene(s, 1480.0)
+    let root = ui.key("workspace").child("screen").child("harness-studio")
+    let design = root.child("workbench").child("design")
+    let board = design.child("canvas")
+    let input = board.child("at-note").child("card").child("data").child("out-text")
+    let manual = board.child("at-brief").child("card").child("data").child("in-text")
+    let summary = board.child("at-summary").child("card").child("data").child("in-text")
+    let header = root.child("header")
+    studio_test_click(mut scene, mut s, header.child("validate"))
+    assert s.harness.error.is_empty() && s.harness.note.contains("validated")
+    studio_test_click(mut scene, mut s, input)
+    assert s.harness.source == "note"
+    studio_test_click(mut scene, mut s, root.child("status").child("cancel"))
+    assert s.harness.source.is_empty() && s.harness.graph.edges.len() == 3
+    studio_test_click(mut scene, mut s, design.child("tools").child("prompt"))
+    assert s.harness.graph.nodes.len() == 5 && s.harness.dirty
+    studio_test_click(mut scene, mut s, header.child("validate"))
+    assert !s.harness.error.is_empty()
+    let added = board.child("at-prompt-1").child("card").child("data")
+    studio_test_click(mut scene, mut s, input)
+    studio_test_click(mut scene, mut s, added.child("in-text"))
+    studio_test_click(mut scene, mut s, added.child("out-text"))
+    studio_test_click(mut scene, mut s, manual)
+    assert s.harness.graph.edges.len() == 4
+    assert s.harness.graph.edges.any(|edge| edge.from.node == "prompt-1" && edge.to.node == "brief")
+    studio_test_click(mut scene, mut s, header.child("simulate"))
+    assert s.harness.trace.len() == 5 && !s.harness.output.is_empty() && s.harness.error.is_empty()
+    assert scene.control(summary).is_some()
+}
+
+test "harness studio save preserves existing files and valid layout across native import" {
+    provide { std.sys.MemFs } {
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        hs.path = "local.harness.json"
+        hs.graph.layout.insert("brief", harness.HarnessPosition { x: 223, y: -42 })
+        hs.graph.title = "Notes and \"quotes\""
+        studio_graph_update(mut hs, .Export)
+        assert hs.error.is_empty() && !hs.dirty
+        let first = std.sys.Fs.read_text(hs.path)?
+        assert harness.harness_parse(first).ok
+        hs.graph.title = "Replacement"
+        studio_graph_update(mut hs, .Export)
+        assert !hs.error.is_empty() && std.sys.Fs.read_text(hs.path)? == first
+        studio_graph_update(mut hs, .Open)
+        assert hs.error.is_empty() && hs.graph.title == "Notes and \"quotes\""
+        let .Some(p) = hs.graph.layout.get_cloned("brief") else { assert false; return }
+        assert p.x == 223 && p.y == -42
+        hs.path = "invalid.harness.json"
+        studio_graph_update(mut hs, .Disconnect("draft", "prompt"))
+        studio_graph_update(mut hs, .Export)
+        assert !hs.error.is_empty() && !(std.sys.Fs.exists(hs.path)?)
+    }
+}
+
+test "harness studio simulation consumes approval once and never sends user decisions to the document" {
+    provide { std.sys.MemFs } {
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        studio_graph_update(mut hs, .Add("approval"))
+        studio_graph_update(mut hs, .Source("draft", "text"))
+        studio_graph_update(mut hs, .Target("approval-1", "text"))
+        studio_graph_update(mut hs, .Source("approval-1", "text"))
+        studio_graph_update(mut hs, .Target("summary", "text"))
+        let before = studio_graph_json(hs.graph)
+        studio_graph_update(mut hs, .Simulate)
+        assert hs.error.contains("denied") && hs.output.is_empty()
+        studio_graph_update(mut hs, .Approve("approval-1"))
+        assert studio_graph_json(hs.graph) == before
+        studio_graph_update(mut hs, .Simulate)
+        assert hs.error.is_empty() && hs.approvals.is_empty() && !hs.output.is_empty()
+        studio_graph_update(mut hs, .Simulate)
+        assert hs.error.contains("denied") && hs.output.is_empty()
+    }
+}
+
+test "harness studio native header drag updates only the grabbed node and grid drag pans without editing" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let scene = layout_scene(s, 1480.0)
+    let root = ui.key("workspace").child("screen").child("harness-studio")
+    let board = root.child("workbench").child("design").child("canvas")
+    let handle = board.child("at-brief").child("card").child("heading").child("handle")
+    let .Some(before) = scene.rect_of(handle) else { assert false; return }
+    let x = before.x + before.w * 0.5
+    let y = before.y + before.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, draw, studio_test_event)
+    scene.input_with(mut s, .Move { x: x + 17.0, y: y + 42.0 }, draw, studio_test_event)
+    scene.input_with(mut s, .Up { x: x + 17.0, y: y + 42.0 }, draw, studio_test_event)
+    let .Some(point) = s.harness.graph.layout.get_cloned("brief") else { assert false; return }
+    assert point.x == 217 && point.y == 42 && s.harness.dirty
+    assert s.harness.graph.layout.len() == 1
+    let snapshot = studio_graph_json(s.harness.graph)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    let .Some(after) = scene.rect_of(handle) else { assert false; return }
+    assert after.x == before.x + 17.0 && after.y == before.y + 42.0
+    let .Some(plane) = scene.rect_of(board) else { assert false; return }
+    let px = plane.x + 30.0
+    let py = plane.y + 100.0
+    scene.input_with(mut s, .Down { x: px, y: py }, draw, studio_test_event)
+    scene.input_with(mut s, .Move { x: px + 44.0, y: py - 21.0 }, draw, studio_test_event)
+    scene.input_with(mut s, .Up { x: px + 44.0, y: py - 21.0 }, draw, studio_test_event)
+    assert s.harness.pan_x == 44 && s.harness.pan_y == -21
+    assert studio_graph_json(s.harness.graph) == snapshot
+}

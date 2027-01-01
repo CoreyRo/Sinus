@@ -1,0 +1,46 @@
+namespace pulse
+
+// Inspect the strokes encoded for the native renderer so this also runs on CI
+// machines without a GPU or window system.
+priv fn studio_render_fixture(mut window: ui.Window) -> ui.Scene<Event> {
+    let graph = StudioGraph {}
+    studio_graph_open(mut graph)
+    let scene = ui.Scene.open<Event>(1024, 1180.0, 700.0)
+    scene.prefer(.Instant)
+    let _ = scene.step_with(graph, mut window, ui.OutlineText {}, { hs, mut v =>
+        studio_canvas(palette(blood_theme(), false), hs, 1180.0, 700.0, mut v)
+    })
+    move scene
+}
+
+test "Harness Studio renders wires across all three gaps in the starter graph" {
+    let window = ui.Window.headless(.Dark)
+    let scene = studio_render_fixture(mut window)
+    let canvas = ui.key("canvas")
+    for (from, to, port) in [("note", "brief", "text"), ("brief", "draft", "prompt"), ("draft", "summary", "text")] {
+        let assert .Some(output) = scene.rect_of(canvas.child("at-$from").child("card").child("data").child("out-text"))
+        let assert .Some(input) = scene.rect_of(canvas.child("at-$to").child("card").child("data").child("in-$port"))
+        let mid_x = (output.x + output.w + input.x) / 2.0
+        let mid_y = (output.y + output.h / 2.0 + input.y + input.h / 2.0) / 2.0
+        let crossed = for stroke in window.core.fb.strokes {
+            let (left, top, right, bottom) = ui.canvas.stroke_bounds(stroke, 0.0, 0.0)
+            if std.simd.f32x4.to_array(stroke.end_w)[3u64] > 4.0 && left <= mid_x && right >= mid_x && top <= mid_y + 6.0 && bottom >= mid_y - 6.0 { break true }
+        } else { false }
+        if !crossed { std.test.fail_msg("Missing rendered wire between $from and $to") }
+    }
+}
+
+test "Harness Studio renders the dot grid into all four corners of a desktop canvas" {
+    let window = ui.Window.headless(.Dark)
+    let scene = studio_render_fixture(mut window)
+    let assert .Some(area) = scene.rect_of(ui.key("canvas"))
+    for (x, y) in [(0.02f32, 0.02f32), (0.82f32, 0.02f32), (0.02f32, 0.82f32), (0.82f32, 0.82f32)] {
+        let left = area.x + x * area.w
+        let top = area.y + y * area.h
+        let found = for stroke in window.core.fb.strokes {
+            let (x0, y0, x1, y1) = ui.canvas.stroke_bounds(stroke, 0.0, 0.0)
+            if std.simd.f32x4.to_array(stroke.end_w)[3u64] < 3.0 && x0 >= left && y0 >= top && x1 <= left + area.w * 0.16 && y1 <= top + area.h * 0.16 { break true }
+        } else { false }
+        if !found { std.test.fail_msg("Missing rendered grid near normalized corner ($x, $y)") }
+    }
+}

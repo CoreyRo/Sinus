@@ -1,0 +1,116 @@
+namespace pulse
+
+priv fn studio_graph_files(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
+    caption(pa, mut v, "heading", "Graph file", 19.0, pa.title)
+    caption(pa, mut v, "hint", "Enter a local .harness.json path. Export creates a new file and preserves existing files.", 13.0, pa.muted)
+    studio_field(pa, mut v, "path", "Path to .harness.json", hs.path)
+    v.row("actions", ui.Box.row(8.0)) { mut v =>
+        studio_button(pa, mut v, "open", if hs.confirm == "import" { "Replace draft" } else { "Import" }, .Open)
+        studio_button(pa, mut v, "export", "Export", .Export, true)
+    }
+    shell_divider(pa, mut v, "rule")
+    caption(pa, mut v, "title-label", "Workflow title", 14.0, pa.title)
+    studio_field(pa, mut v, "title", "Workflow title", hs.graph.title)
+    caption(pa, mut v, "format", "${hs.graph.id}  ·  sinus.harness 0.1", 13.0, pa.muted)
+    caption(pa, mut v, "safety", "Files contain the graph and its layout. Test input, run results and approval decisions stay in this window.", 13.0, pa.muted)
+    studio_button(pa, mut v, "new", if hs.confirm == "reset" { "Discard and reset" } else { "Reset to starter" }, .Reset)
+    studio_button(pa, mut v, "back", "Inspect nodes", .Page("Inspect"))
+}
+
+priv fn studio_simulation(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
+    caption(pa, mut v, "heading", "Simulation", 20.0, pa.title)
+    caption(pa, mut v, "detail", "Offline fixtures stand in for models and tools. No commands or network calls.", 13.0, pa.muted)
+    studio_field(pa, mut v, "sample", "Sample input", hs.sample)
+    for node in hs.graph.nodes {
+        if node.kind != "approval" { continue }
+        v.col("review-${node.id}", ui.Box.col(6.0)) { mut v =>
+            caption(pa, mut v, "question", node.message, 14.0, pa.text)
+            let allow = hs.approvals.contains(node.id)
+            studio_button(pa, mut v, "allow", if allow { "Approved for next run" } else { "Approve once" }, .Approve(node.id.clone()), allow)
+        }
+    }
+    studio_button(pa, mut v, "run", "Run simulation", .Simulate, true)
+    if !hs.trace.is_empty() {
+        shell_divider(pa, mut v, "divider")
+        caption(pa, mut v, "steps", "Step trace", 16.0, pa.title)
+        for i in 0..hs.trace.len() {
+            caption(pa, mut v, "step-$i", "${i+1}    ${hs.trace[i]}", 13.0, pa.text)
+        }
+        if !hs.output.is_empty() {
+            caption(pa, mut v, "result", "Simulated output", 16.0, pa.title)
+            caption(pa, mut v, "output", hs.output, 14.0, pa.text)
+        }
+    }
+    studio_button(pa, mut v, "edit", "Inspect nodes", .Page("Inspect"))
+}
+
+priv fn studio_body(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+        border: .Some(ink(pa.line)), border_w: 1.0, pressed_border: .Some(ink(pa.accent)), radius: 3.0,
+        pad: ui.Insets.xy(9.0, 8.0), font: ui.Font.sized(14.0, pa.face) })
+    let field = if hs.body_id == node.id { hs.body.clone() } else {
+        ui.TextField { value: if node.kind == "prompt" { node.template.clone() } else { node.message.clone() } }
+    }
+    let id = node.id.clone()
+    let spec = ui.FieldSpec { style, h: .Fixed { pt: 98.0 }, soft_wrap: true, follow_caret: true }
+    v.text_field("body", if node.kind == "prompt" { "Prompt template" } else { "Approval message" }, field, spec,
+        { move change => Event.StudioGraph(.Body(id.clone(), move change)) })
+}
+
+priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v: ui.View<Event>) {
+    if compact {
+        caption(pa, mut v, "add", "Add a node", 16.0, pa.title)
+        for (kind, label) in [("prompt","Prompt"), ("model","Model"), ("approval","Approval"), ("tool","Tool")] {
+            studio_button(pa, mut v, "add-$kind", "+  $label", .Add(kind.clone()))
+        }
+    }
+    caption(pa, mut v, "heading", "Inspector", 19.0, pa.title)
+    for node in hs.graph.nodes {
+        if node.id != hs.selected { continue }
+        v.col("selected-${node.id}", ui.Box.col(9.0)) { mut v =>
+            caption(pa, mut v, "kind", "${studio_kind_title(node.kind)}   /   ${node.id}", 14.0, studio_kind_color(pa, node.kind))
+            caption(pa, mut v, "label-title", "Display name", 13.0, pa.text)
+            studio_field(pa, mut v, "label", node.id, node.label)
+            match node.kind {
+                "prompt" => {
+                    caption(pa, mut v, "instruction", "Prompt template", 14.0, pa.title)
+                    studio_body(pa, hs, node, mut v)
+                }
+                "model" => {
+                    caption(pa, mut v, "requirement-label", "Model requirement", 14.0, pa.title)
+                    studio_field(pa, mut v, "requirement", "Model requirement ID", node.requirement)
+                    for role in hs.graph.model_requirements {
+                        caption(pa, mut v, "role-${role.id}", "${role.id}  ·  ${role.min_context_tokens} context tokens", 13.0, pa.muted)
+                    }
+                }
+                "approval" => studio_body(pa, hs, node, mut v)
+                "tool" => studio_field(pa, mut v, "capability", "Tool capability", node.capability)
+                _ => ()
+            }
+            for edge in hs.graph.edges {
+                if edge.to.node != node.id { continue }
+                v.row("link-${edge.id}", ui.Box.row(6.0)) { mut v =>
+                    caption(pa, mut v, "port", "${edge.from.node}  →  ${edge.to.port}", 13.0, pa.muted)
+                    studio_button(pa, mut v, "cut", "Unlink", .Disconnect(node.id.clone(), edge.to.port.clone()))
+                }
+            }
+            if node.kind != "input" && node.kind != "output" { studio_button(pa, mut v, "delete", "Remove node", .Remove) }
+        }
+        break
+    }
+    shell_divider(pa, mut v, "graph-rule")
+    caption(pa, mut v, "overview", "Nodes", 16.0, pa.title)
+    for i in 0..hs.graph.nodes.len() {
+        let node = hs.graph.nodes[i]
+        let style = button_style(pa, mut v, if node.id == hs.selected { pa.selected } else { pa.control }, pa.text)
+        v.button_box("jump-${node.id}", "${node.kind}    ·    ${node.id}", .Fill, .Fixed { pt: 30.0 }, style,
+            .StudioGraph(.Focus(node.id.clone())))
+    }
+    shell_divider(pa, mut v, "permission-rule")
+    caption(pa, mut v, "access", "Requested capabilities", 16.0, pa.title)
+    caption(pa, mut v, "limit", "Tools require an approval node. Simulation only returns fixture text.", 13.0, pa.muted)
+    for capability in ["workspace.read", "workspace.propose_edit", "test.run"] {
+        let allowed = hs.graph.permissions.allow.contains(capability)
+        settings_checkbox(pa, mut v, capability, capability, allowed, .StudioGraph(.Allow(capability.clone())))
+    }
+}

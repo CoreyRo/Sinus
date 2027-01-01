@@ -1,0 +1,139 @@
+namespace harness
+
+/// Parse one portable v0.1 document without resolving credentials, paths or models.
+pub fn harness_parse(raw: str) -> HarnessParseResult {
+    if raw.is_empty() || raw.len() > 2097152 { return HarnessParseResult { error: "Expected a document of at most 2 MiB." } }
+    let .Ok(doc) = try std.json.Value.parse(raw) else { return HarnessParseResult { error: "Invalid JSON." } }
+    let parsed = try std.json.decode<HarnessGraph>(raw)
+    if parsed.is_err() && harness_integer_json(raw) is .Some(normalized) {
+        parsed = try std.json.decode<HarnessGraph>(normalized)
+    }
+    let .Ok(graph) = move parsed else {
+        return HarnessParseResult { error: "Invalid JSON or unexpected, missing, duplicate or mistyped field." }
+    }
+    let shape = validate_graph(graph)
+    if !shape.is_empty() { return HarnessParseResult { error: shape } }
+    let links = harness_wire_fields(graph, doc)
+    if !links.is_empty() { return HarnessParseResult { error: links } }
+    HarnessParseResult { ok: true, graph: move graph }
+}
+
+priv fn harness_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 64 || id.byte(0) < 'a' || id.byte(0) > 'z' { return false }
+    for i in 1..id.len() {
+        let b = id.byte(i)
+        if !(b >= 'a' && b <= 'z') && !(b >= '0' && b <= '9') && b != '_' && b != '-' { return false }
+    }
+    true
+}
+
+priv fn harness_text(value: str, limit: u64) -> bool { !value.is_empty() && value.char_count() <= limit }
+
+priv fn harness_capability(s: str) -> bool {
+    s == "workspace.read" || s == "workspace.propose_edit" || s == "test.run"
+}
+
+pub fn validate_graph(graph: HarnessGraph) -> str {
+    let order: Vec<u64> = []
+    plan_harness(graph, mut order)
+}
+
+// Validate direct editor/host values as strictly as a parsed document. The
+// runner uses this same checked dependency order before invoking an adapter.
+priv fn plan_harness(graph: HarnessGraph, mut order: Vec<u64>) -> str {
+    if graph.format != "sinus.harness" || graph.version != "0.1" {
+        return "Expected sinus.harness version 0.1."
+    }
+    if graph.nodes.len() < 2 || graph.nodes.len() > 128 || graph.edges.is_empty() || graph.edges.len() > 512 ||
+        graph.model_requirements.len() > 32 || graph.credential_refs.len() > 32 || graph.layout.len() > 128 {
+        return "Graph exceeds the v0.1 collection bounds."
+    }
+    let shape = harness_shape(graph)
+    if shape.is_empty() { harness_graph_error(graph, mut order) } else { shape }
+}
+
+priv fn harness_shape(g: HarnessGraph) -> str {
+    if !harness_id(g.id) || !harness_text(g.title, 128) { return "Invalid harness ID or title." }
+    if g.description.char_count() > 2048 { return "Invalid description." }
+    let limits = g.limits
+    if limits.max_steps == 0 || limits.max_steps > 256 || limits.max_tokens == 0 || limits.max_tokens > 1048576 ||
+        limits.timeout_seconds == 0 || limits.timeout_seconds > 3600 { return "Invalid execution limits." }
+    let allowed = Set.new<str>()
+    if g.permissions.policy != "deny" || g.permissions.allow.len() > 3 { return "Invalid permission policy." }
+    for cap in g.permissions.allow {
+        if !harness_capability(cap) || allowed.contains(cap) { return "Unknown or repeated capability." }
+        allowed.insert(cap.clone())
+    }
+    let credentials = Set.new<str>()
+    for cred in g.credential_refs {
+        if !harness_id(cred.id) || credentials.contains(cred.id) || cred.source != "host.secret" { return "Invalid credential reference." }
+        credentials.insert(cred.id.clone())
+    }
+    let models = Set.new<str>()
+    let text_models = Set.new<str>()
+    for i in 0..g.model_requirements.len() {
+        let model = g.model_requirements[i]
+        if !harness_id(model.id) || models.contains(model.id) || model.min_context_tokens == 0 ||
+            model.min_context_tokens > 1048576 || model.capabilities.is_empty() || model.capabilities.len() > 3 {
+            return "Invalid model requirement."
+        }
+        if !model.credential_ref.is_empty() && !credentials.contains(model.credential_ref) { return "Unresolved credential reference." }
+        models.insert(model.id.clone())
+        let seen = Set.new<str>()
+        for cap in model.capabilities {
+            if seen.contains(cap) || (cap != "text-generation" && cap != "structured-output" && cap != "tool-use") { return "Invalid model capability." }
+            seen.insert(cap.clone())
+            if cap == "text-generation" { text_models.insert(model.id.clone()) }
+        }
+    }
+    for node in g.nodes {
+        if node.label.char_count() > 128 || (node.kind != "prompt" && !node.template.is_empty()) ||
+            (node.kind != "model" && !node.requirement.is_empty()) || (node.kind != "approval" && !node.message.is_empty()) ||
+            (node.kind != "tool" && !node.capability.is_empty()) { return "Invalid fields for node type." }
+        match node.kind {
+            "prompt" => if !harness_text(node.template, 8192) { return "Invalid prompt template." },
+            "model" => if !text_models.contains(node.requirement) { return "Unresolved text-generation requirement." },
+            "approval" => if !harness_text(node.message, 1024) { return "Invalid approval message." },
+            "tool" => if !allowed.contains(node.capability) { return "Tool capability was not requested." },
+            "input" | "output" => ()
+            _ => { return "Unknown node type." }
+        }
+    }
+    for (key, pos) in g.layout.entries() {
+        let found = for node in g.nodes { if node.id == key { break true } } else { false }
+        if !found || pos.x < -32768 || pos.x > 32768 || pos.y < -32768 || pos.y > 32768 { return "Invalid layout node or coordinates." }
+    }
+    ""
+}
+
+priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
+    if doc.get_view("description").is_some() && g.description.is_empty() { return "Empty description." }
+    if doc.get_view("modelRequirements") is .Some(models) {
+        for i in 0..models.len() {
+            if models.at_view(i) is .Some(obj) && obj.get_view("credentialRef").is_some() && g.model_requirements[i].credential_ref.is_empty() {
+                return "Empty credential reference."
+            }
+        }
+    }
+    if doc.get_view("layout") is .Some(.Object { keys, .. }) && keys.len() != g.layout.len() { return "Duplicate layout key." }
+    let .Some(nodes) = doc.get_view("nodes") else { return "Missing nodes." }
+    for i in 0..g.nodes.len() {
+        let node = g.nodes[i]
+        let .Some(obj) = nodes.at_view(i) else { return "Missing node." }
+        let .Object { keys, .. } = obj else { return "Expected a node object." }
+        let extra = match node.kind {
+            "input" | "output" => ""
+            "prompt" => "template"
+            "model" => "requirement"
+            "approval" => "message"
+            "tool" => "capability"
+            _ => { return "Unknown node type." }
+        }
+        for i in 0..keys.len() {
+            let key = keys[i]
+            if key != "id" && key != "type" && key != "label" && key != extra { return "Unexpected field for node type." }
+        }
+        if obj.get_view("label").is_some() && !harness_text(node.label, 128) { return "Invalid node label." }
+    }
+    ""
+}

@@ -79,6 +79,7 @@ $lock = (Get-Content -LiteralPath "$PSScriptRoot/../package.lock" -Raw).Replace(
 & "$PSScriptRoot/sync-serum-core.ps1"
 $serumLock = (Get-Content -LiteralPath "$PSScriptRoot/serum-core.lock.json" -Raw).Replace("`r`n", "`n")
 $serumFiles = ($serumLock | ConvertFrom-Json -AsHashtable).files
+$harnessFiles = Get-Content -LiteralPath "$PSScriptRoot/harness-source.txt"
 function Test-Zip($Archive, $Prefix, $Required, $LockName) {
     $zipFile = [IO.Compression.ZipFile]::OpenRead("$Dist/$Archive")
     try {
@@ -103,12 +104,14 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                         if ($reader.ReadToEnd().Replace("`r`n", "`n") -cne $lock) { throw "Lockfile mismatch in $Archive" }
                     } finally { $reader.Dispose() }
                 } elseif ($Archive -ceq $source -and ($entry.FullName.StartsWith($Prefix + 'vendor/blood-host/', [StringComparison]::Ordinal) -or
-                    $entry.FullName.StartsWith($Prefix + 'vendor/sinus-webview/', [StringComparison]::Ordinal))) {
+                    $entry.FullName.StartsWith($Prefix + 'vendor/sinus-webview/', [StringComparison]::Ordinal) -or
+                    $entry.FullName.Substring($Prefix.Length) -cin $harnessFiles -or
+                    $entry.FullName.Substring($Prefix.Length) -cin @('package.blood', 'workspace.blood'))) {
                     $relative = $entry.FullName.Substring($Prefix.Length)
                     $expected = Get-Content -LiteralPath "$PSScriptRoot/../$relative" -Raw -Encoding utf8
                     $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false, $true), $false)
                     try { $actual = $reader.ReadToEnd() } finally { $reader.Dispose() }
-                    if ($actual.Replace("`r`n", "`n") -cne $expected.Replace("`r`n", "`n")) { throw "Native host source differs: $relative" }
+                    if ($actual.Replace("`r`n", "`n") -cne $expected.Replace("`r`n", "`n")) { throw "Packaged source differs: $relative" }
                 } elseif ($Archive -ceq $source -and $entry.FullName -ceq $Prefix + 'scripts/serum-core.lock.json') {
                     $reader = [IO.StreamReader]::new($stream)
                     try {
@@ -149,6 +152,7 @@ $sourceFiles = $common + @(
 $overlay = Get-Content -LiteralPath "$PSScriptRoot/../vendor/blood-host/sources.json" -Raw | ConvertFrom-Json
 $sourceFiles += @('vendor/blood-host/README.md', 'vendor/blood-host/build.cjs', 'vendor/blood-host/sources.json',
     'vendor/blood-host/atspi/bridge.c', 'vendor/blood-host/atspi/build.sh')
+$sourceFiles += $harnessFiles
 $sourceFiles += $overlay.patches | ForEach-Object { "vendor/blood-host/patches/$($_.file)" }
 $sourceFiles += $serumFiles.Keys | ForEach-Object { "vendor/serum/$_" }
 $appRoot = (Get-Item -LiteralPath "$PSScriptRoot/../src").FullName

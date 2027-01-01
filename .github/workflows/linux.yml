@@ -64,6 +64,8 @@ jobs:
           blood --version | grep -E '^blood 0\.0\.30([[:space:]]|$)'
           blood pkg fetch
           node vendor/blood-host/build.cjs verify
+          node vendor/blood-host/build.cjs build harness_cli.main -o "$RUNNER_TEMP/sinus-harness"
+          node tests/harness/acceptance.cjs "$RUNNER_TEMP/sinus-harness"
           node --test tests/*.test.cjs
           bash Build-Linux.sh
           bash scripts/package-linux.sh
