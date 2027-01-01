@@ -20,6 +20,8 @@ priv fn live_failed(mut progress: LiveProgress, node: harness.HarnessNode, move 
     move run
 }
 
-priv fn live_child_result(mut progress: LiveProgress, call: harness.HarnessCall, ok: bool) needs { std.sys.Stdio } {
+priv fn live_child_result(mut progress: LiveProgress, call: harness.HarnessCall, reply: harness.HarnessReply) needs { std.sys.Stdio } {
+    // Match flow_record’s per-call budget before the deterministic join.
+    let ok = reply.ok && (call.role.is_none() || reply.output.len() <= call.remaining_tokens)
     live_progress(mut progress, call.node, if call.role.is_some() { "agent" } else { "aggregate" }, if ok { "ok" } else { "failed" })
 }

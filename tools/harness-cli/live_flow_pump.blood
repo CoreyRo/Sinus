@@ -67,7 +67,7 @@ priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u6
     // exactly once, then publish process settlements as they arrive. Results
     // stay indexed by call so the deterministic join and retries are unchanged.
     for i in 0..calls.len() {
-        if !started[i] { live_child_result(mut progress, calls[i], replies[i].ok) }
+        if !started[i] { live_child_result(mut progress, calls[i], replies[i]) }
     }
     while !pending.is_empty_linear() {
         let next = Vec.new_linear<FlowProcess>()
@@ -76,7 +76,7 @@ priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>, start: u6
             if response is .Some(reply) {
                 replies[job.index] = reply.clone()
                 job.child.abort()
-                live_child_result(mut progress, calls[job.index], reply.ok)
+                live_child_result(mut progress, calls[job.index], reply)
             } else { next.push_linear(move job) }
         }
         pending = move next

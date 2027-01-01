@@ -167,3 +167,18 @@ test "Harness CLI restricts flags and never upgrades a fixture to a command or a
         }
     }
 }
+
+test "Harness CLI child progress rejects oversized replies without exposing output" {
+    provide { std.sys.Stdio.Capture } {
+        let progress = LiveProgress { enabled: true }
+        let call = harness.HarnessCall { node: "team.review", role: .Some(harness.HarnessModelRequirement {
+            id: "writer", capabilities: ["text-generation"], min_context_tokens: 4096 }),
+            text: "private", remaining_ms: 100, remaining_tokens: 7 }
+        live_child_result(mut progress, call, harness.HarnessReply { ok: true, output: "private" })
+        live_child_result(mut progress, call, harness.HarnessReply { ok: true, output: "private!" })
+        let lines = (std.sys.Stdio.Capture.stdout_text() ?? "").trim().lines()
+        assert lines.len() == 2
+        assert lines[0].contains("\"ok\"") && lines[1].contains("\"failed\"")
+        assert !lines[0].contains("private") && !lines[1].contains("private")
+    }
+}
