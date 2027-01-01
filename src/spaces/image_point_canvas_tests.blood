@@ -1,0 +1,85 @@
+namespace pulse
+
+test "image point canvas maps fitted and zoomed clicks to the full PNG and still accepts a second click after placing a marker" {
+    let s = layout_fixture()
+    s.history.spaces.items = [SpaceItem { id: 7, kind: "Image", title: "Map", body: "map.png" }]
+    s.panel = "Space"
+    s.space.selected = 7
+    s.space_image = SpaceImageState { item: 7, path: "map.png", width: 400, height: 200, commenting: true }
+    let scene = layout_scene(s, 1000.0)
+    let key = ui.key("workspace").child("screen").child("panel").child("space-doc-7").child("document-and-comments").child("detail-0").child("image-preview")
+    let .Some(rect) = scene.rect_of(key.child("selection")) else { assert false; return }
+    let x = rect.x + rect.w * 0.5
+    let y = rect.y + rect.h * 0.75
+    scene.input_with(mut s, .Down { x, y }, draw, record_image_click)
+    scene.input_with(mut s, .Up { x, y }, draw, record_image_click)
+    assert s.space_image.pending_point == .Some((5000, 7500))
+    s.space_image.viewport = ReviewRegion { x: 2500, y: 2500, w: 5000, h: 5000 }
+    s.space_image.zoom = 2
+    let host = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert scene.rect_of(key.child("pin-1").child("number")).is_some()
+    scene.input_with(mut s, .Down { x, y }, draw, record_image_click)
+    scene.input_with(mut s, .Up { x, y }, draw, record_image_click)
+    assert s.space_image.pending_point == .Some((5000, 6250))
+    assert review_region(s, 7, 0).is_none()
+}
+
+test "image point canvas panning clamps the crop and cancelling never creates a comment" {
+    let preview = SpaceImageState { commenting: true, zoom: 4, viewport: ReviewRegion { x: 3750, y: 3750, w: 2500, h: 2500 } }
+    image_point_release(mut preview, 5000, 5000, 3900, 6200)
+    assert preview.center_x == 6100 && preview.center_y == 3800 && preview.refresh_crop
+    assert preview.pending_point.is_none()
+    assert image_crop_axis(400, preview.center_x, 4) == (194, 100)
+    assert image_crop_axis(400, 0, 4) == (0, 100)
+    assert image_crop_axis(400, 10000, 4) == (300, 100)
+    assert image_crop_axis(1, 10000, 4) == (0, 1)
+    image_point_release(mut preview, 5430, 8220, 5431, 8222)
+    preview.comment = "this works"
+    image_point_cancel(mut preview)
+    assert preview.comment.is_empty() && preview.pending_point.is_none()
+}
+
+test "image point canvas confirms to the draft only and reopens the exact image after sending" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        let png = image.png_encode(image.Image { w: 2, h: 1, pixels: [1, 2, 3, 255, 4, 5, 6, 255] })?
+        std.sys.Fs.write("/src/map.png", png)?
+        std.sys.Fs.write("/src/other.png", png)?
+        let s = State { history: History {}, path: "/history.json", panel: "Space" }
+        s.history.rooms[0].workspace = "/src"
+        s.history.spaces.items = [SpaceItem { id: 7, kind: "Image", title: "Map", body: "map.png", project: "/src" },
+            SpaceItem { id: 8, kind: "Image", title: "Other", body: "other.png", project: "/src" }]
+        s.space.selected = 7
+        review_test_preview(mut s, "/src", "map.png")
+        s.space_image.digest = std.enc.hex_str(std.hash.blake3(png.view_of()))
+        space_image_update(mut s, .Comment(true))
+        space_image_update(mut s, .Pointer(7, 0, .Down, 5430, 8220))
+        space_image_update(mut s, .Pointer(7, 0, .Up, 5430, 8220))
+        space_image_update(mut s, .PointText("this works"))
+        space_image_update(mut s, .ConfirmPoint)
+        assert s.history.rooms[0].image_points.len() == 1 && s.history.rooms[0].log.is_empty()
+        assert s.review_image.approved.is_empty() && s.pending.is_empty()
+        let point = s.history.rooms[0].image_points[0].clone()
+        assert "${image_point_label(point)} ${point.text}" == "1. (x: 54.3%, y: 82.2%) this works"
+        s.space.selected = 8
+        review_test_preview(mut s, "/src", "other.png")
+        space_image_update(mut s, .Comment(true))
+        space_image_update(mut s, .Pointer(8, 0, .Down, 0, 0))
+        space_image_update(mut s, .Pointer(8, 0, .Up, 0, 0))
+        space_image_update(mut s, .PointText("other"))
+        space_image_update(mut s, .ConfirmPoint)
+        assert s.history.rooms[0].image_points.len() == 1 && s.space_image.point_error.contains("other image")
+        space_image_update(mut s, .Zoom(4))
+        space_image_update(mut s, .Comment(false))
+        assert s.space_image.zoom == 1 && s.space_image.refresh_crop && !s.space_image.commenting
+        space_image_update(mut s, .BackToDraft)
+        open_image_point(mut s, point.clone())
+        assert s.panel == "Space" && s.space.selected == 7 && s.space_image.focus_point.is_some()
+        s.panel = ""
+        s.space_image = SpaceImageState {}
+        std.sys.Fs.write("/src/map.png", [1, 2, 3])?
+        open_image_point(mut s, move point)
+        assert s.panel.is_empty() && s.space_image.focus_point.is_none() && !s.warning.is_empty()
+    }
+}

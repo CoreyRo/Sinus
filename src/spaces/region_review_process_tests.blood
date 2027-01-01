@@ -49,7 +49,9 @@ test "Space review process receives only approved crop or whole bytes for fresh 
             let .Some(file) = review_stage_in(profile, payload) else { assert false; return }
             assert !file.contains(root) && !file.contains("private.png")
             let session = if crop { "" } else { "fixture-run" }
-            let cmd = review_probe_command(node, root, file, session, prompt, script)
+            // Exercise a picker-style drive path against a real file with spaces.
+            let input = if pulse_windows() { "/$file" } else { file.clone() }
+            let cmd = review_probe_command(node, root, input, session, prompt, script)
             let .Some(out) = review_agent_stream(cmd, "Codex", file, 72, 3, stops, replies) else { assert false; return }
             assert out.status == (std.sys.Exit.Code { code: 0 }) && !out.failed
             let received = std.json.decode<Vec<str>>(out.stdout.trim())?

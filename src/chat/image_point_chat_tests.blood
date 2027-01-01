@@ -1,0 +1,61 @@
+namespace pulse
+
+priv fn chat_point_fixture() -> ImagePoint {
+    ImagePoint { item: 7, page: 2, path: "private/draft.png", digest: "secret", number: 1,
+        x: 5430, y: 8220, width: 900, height: 600, text: "this works" }
+}
+
+test "chat image points address the selected agent and keep local identifiers private" {
+    let room = Room { id: 1, target: "Codex", enabled: ["Codex", "Ollama"], image_points: [chat_point_fixture()] }
+    let intent = composer_intent(room)
+    assert intent.issue.is_empty() && !intent.text.is_empty()
+    room.draft = "@Ollama Describe this"
+    let directed = composer_intent(room)
+    assert directed.target == "Ollama" && directed.text == "Describe this"
+    room.log.push(Entry { author: "You", demo: false, target: directed.target.clone(), text: directed.text.clone(), image_points: room.image_points.clone() })
+    let turn = request(room, "Ollama")
+    assert turn.prompt.contains("1. (x: 54.3%, y: 82.2%) this works")
+    assert !turn.prompt.contains("draft.png") && !turn.prompt.contains("secret")
+    assert !turn.prompt.contains("Apply") && turn.image.is_empty() && turn.review_png.is_empty()
+    assert turn.messages.len() == 1 && turn.messages[0].content == turn.prompt
+    room.log.push(Entry { author: "You", demo: false, target: "Codex", text: "New question" })
+    assert request(room, "Codex").prompt == "New question"
+}
+
+test "chat image points count the entire formatted comment list against the message budget" {
+    let room = Room { id: 1, target: "Codex", enabled: ["Codex"], image_points: [chat_point_fixture()] }
+    room.image_points[0].text = "x".repeat(12000)
+    assert composer_intent(room).issue.is_empty()
+    let next = room.image_points[0].clone()
+    next.number = 2
+    room.image_points.push(move next)
+    assert !composer_intent(room).issue.is_empty()
+    room.image_points[1].text = "small"
+    room.draft = "d".repeat(11999)
+    assert !composer_intent(room).issue.is_empty()
+    room.draft = ""
+    assert composer_intent(room).issue.is_empty()
+}
+
+priv fn chat_point_click(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .OpenImagePoint(point) {
+        assert point.item == 7 && point.page == 2 && point.x == 5430 && point.y == 8220
+        s.warning = point.path.clone()
+    }
+    move cmds
+}
+
+test "chat image points activate the exact stored image and location from history" {
+    let s = layout_fixture()
+    s.history.rooms[0] = Room { id: 1, target: "Codex", enabled: ["Codex"], log: [
+        Entry { author: "You", demo: false, target: "Codex", text: "Check this", image_points: [chat_point_fixture()] }
+    ] }
+    let scene = ui.Scene.open<Event>(512, 480.0, 500.0)
+    let host = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, chat_content_draw)
+    let body = ui.key("log-1-Codex-1").child("entry-0").child("body")
+    let open = body.child("pin-0").child("open")
+    assert scene.control(open).is_some() && scene.a11y.speak(body.child("comment-0")).contains("this works")
+    scene.input_with(mut s, .Activate { id: open }, chat_content_draw, chat_point_click)
+    assert s.warning == "private/draft.png"
+}

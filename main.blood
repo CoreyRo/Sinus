@@ -5,12 +5,17 @@ pub struct TokenUsage { reported: bool = false, input: u64 = 0, output: u64 = 0,
 
 @derive(std.Json)
 pub struct Entry {
+    @std.Json(omit_empty)
+    image_points: Vec<ImagePoint> = []
     cancelled_run: u64 = 0
     usage: TokenUsage = TokenUsage {}, requested_model: str = "", author: str, target: str, audience: Vec<str> = [], session: str = "", demo: bool, text: str, failed: bool = false
 }
 
 @derive(std.Json)
 pub struct Room {
+    @std.Json(omit_empty)
+    image_points: Vec<ImagePoint> = []
+    next_image_point: u64 = 1
     local_skill: ThreadSkill = ThreadSkill {}
     archived: bool = false
     parent_id: u64 = 0
@@ -149,7 +154,7 @@ pub struct State {
     path: str
 }
 
-priv enum Event { Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
+priv enum Event { OpenImagePoint(ImagePoint), RemoveImagePoint(u64), Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
 pub struct SetupPaths { compiler: str = "", curl: str = "", tar: str = "" }
 priv struct Job { conflict_check: bool = false, browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
 pub struct ResultMessage { conflict: Option<ConflictSnapshot> = .None, browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
@@ -163,7 +168,7 @@ pub fn request(room: Room, agent: str) -> Turn {
     for item in room.log {
         if !item.failed && !item.demo && item.author == agent && !item.session.is_empty() { id = item.session.clone() }
     }
-    let prompt = room.log[room.log.len() - 1].text.clone()
+    let prompt = image_point_prompt(room.log[room.log.len() - 1])
     if agent == "Ollama" { return local_skill_turn(room, prompt) }
     if id.is_empty() || agent == "Devin" || !agents().contains(agent) { prompt = replay_prompt(room, agent, prompt) }
     let guidance = thread_skill_prompt(room, agent)
@@ -189,14 +194,14 @@ pub fn command(turn: Turn, session: str) -> std.sys.Command {
         let model = if !turn.configured && turn.model.is_empty() { "gpt-6.2-sol" } else { turn.model.clone() }
         if !model.is_empty() { cmd.args.push("--model"); cmd.args.push(move model) }
         if !turn.effort.is_empty() { cmd.args.push("-c"); cmd.args.push("model_reasoning_effort=\"${turn.effort}\"") }
-        if !session.is_empty() {
-            cmd.args.push("resume")
-            if !turn.image.is_empty() { cmd.args.push("--image"); cmd.args.push(turn.image.clone()) }
-            cmd.args.push("--")
-            cmd.args.push(session.clone())
+        if !session.is_empty() { cmd.args.push("resume") }
+        if !turn.image.is_empty() {
+            let .Some(path) = review_image_path(turn.image, pulse_windows()) else { return std.sys.command("") }
+            cmd.args.push("--image")
+            cmd.args.push(move path)
         }
-        if !turn.image.is_empty() && session.is_empty() { cmd.args.push("--image"); cmd.args.push(turn.image.clone()) }
-        if session.is_empty() { cmd.args.push("--") }
+        cmd.args.push("--")
+        if !session.is_empty() { cmd.args.push(session.clone()) }
         cmd.args.push(turn.prompt.clone())
     } else {
         let flag = if turn.session.is_empty() { "--session-id" } else { "--resume" }
@@ -495,7 +500,7 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
         s.warning = "Use Subagents to run or retry this assignment."
         return
     }
-    if s.pending.contains(id) || s.history.rooms[i].draft.trim().is_empty() { return }
+    if s.pending.contains(id) || (s.history.rooms[i].draft.trim().is_empty() && s.history.rooms[i].image_points.is_empty()) { return }
     let draft = composer_intent(s.history.rooms[i])
     if !draft.issue.is_empty() { s.warning = draft.issue.clone(); return }
     let text = draft.text.clone()
@@ -516,17 +521,13 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
             }
         }
     }
-    if s.history.rooms[i].log.is_empty() && s.history.rooms[i].title == "New thread" {
-        let end = text.floor_char_boundary(std.num.min(text.len(), 22))
-        let title = text[0..end].clone()
-        if end < text.len() { title.push("…") }
-        s.history.rooms[i].title = move title
-    }
-    s.history.rooms[i].target = target.clone()
     let audience = s.history.rooms[i].enabled.clone()
-    s.history.rooms[i].log.push(Entry { author: "You", audience: move audience, target: target.clone(), demo, text: text.clone() })
-    s.history.rooms[i].needs_reply = false
-    s.history.rooms[i].draft = ""
+    let points = s.history.rooms[i].image_points.clone()
+    // Each request reads the last log entry. Keep the submitted turn last
+    // until every recipient has been offered the same question and comments.
+    let submitted = s.history.rooms[i].log.len()
+    s.history.rooms[i].log.push(Entry { author: "You", audience: move audience, target: target.clone(), demo, text: text.clone(), image_points: move points })
+    let rejected: Vec<str> = []
     let selected = s.history.rooms[i].enabled.clone()
     for agent in selected {
         if target == "All agents" || target == agent {
@@ -549,11 +550,28 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
                 s.pending.push(id)
                 s.history.rooms[i].waiting.push(agent.clone())
             } else {
-                s.warning = "Could not queue $agent. Your message is still in this thread."
-                s.history.rooms[i].log.push(Entry { author: agent.clone(), target: "", text: "Queue unavailable. Retry this agent.", demo: false, failed: true })
-                if !s.pending.contains(id) { s.history.rooms[i].draft = text.clone() }
+                rejected.push(agent.clone())
             }
         }
+    }
+    if !s.pending.contains(id) {
+        let _ = (try s.history.rooms[i].log.pop()).ok()
+        s.warning = "Queue unavailable. Your draft is still here. Try sending again."
+        return
+    }
+    if submitted == 0 && s.history.rooms[i].title == "New thread" {
+        let end = text.floor_char_boundary(std.num.min(text.len(), 22))
+        let title = text[0..end].clone()
+        if end < text.len() { title.push("…") }
+        s.history.rooms[i].title = move title
+    }
+    s.history.rooms[i].target = target.clone()
+    s.history.rooms[i].needs_reply = false
+    s.history.rooms[i].draft = ""
+    s.history.rooms[i].image_points.clear()
+    for agent in rejected {
+        s.warning = "Could not queue $agent. Your message is still in this thread."
+        s.history.rooms[i].log.push(Entry { author: agent.clone(), target: "", text: "Queue unavailable. Retry this agent.", demo: false, failed: true })
     }
 }
 
@@ -715,6 +733,14 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .Space(action) => { space_update(mut s, move action); return }
         .SpaceDoc(action) => { space_doc_update(mut s, move action, mut cmds); return }
         .SpaceImage(action) => { space_image_update(mut s, move action); return }
+        .OpenImagePoint(point) => { open_image_point(mut s, move point); return }
+        .RemoveImagePoint(index) => {
+            if s.current < s.history.rooms.len() && index < s.history.rooms[s.current].image_points.len() {
+                let _ = (try s.history.rooms[s.current].image_points.remove(index)).ok()
+                save(mut s)
+            }
+            return
+        }
         .Review(action) => { review_update(mut s, move action); return }
         .IntelTick => return
         .Intel(action, argument) => { intel_event(mut s, action, argument); return }

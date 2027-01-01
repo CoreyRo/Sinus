@@ -2,13 +2,24 @@ namespace pulse
 
 priv struct ContextDropScope { room: u64 = 0, root: str = "", generation: u64 = 0, window: u64 = 0 }
 
+// Some Windows pickers return a URI path with a slash before the drive.
+// Keep POSIX and UNC names intact. The context browser separately forbids shares.
+priv fn review_image_path(raw: str, windows: bool) -> Option<str> {
+    if !windows || raw.starts_with("//") || raw.starts_with("\\\\") { return .Some(raw.clone()) }
+    let path = if raw.starts_with("/") { raw[1..raw.len()].clone() } else { raw.clone() }
+    if path.len() < 3 || path.byte(1) != 58 || (path.byte(2) != 47 && path.byte(2) != 92) ||
+        path[2..path.len()].contains(":") { return .None }
+    let drive = path.byte(0)
+    if !(drive >= 65 && drive <= 90 || drive >= 97 && drive <= 122) { return .None }
+    .Some(move path)
+}
+
 priv fn context_drop_path(raw: str, windows: bool) -> Option<str> {
     let path = ""
     if windows {
-        if raw.len() < 3 || raw.byte(1) != 58 || (raw.byte(2) != 47 && raw.byte(2) != 92) { return .None }
-        let drive = raw.byte(0)
-        if !(drive >= 65 && drive <= 90 || drive >= 97 && drive <= 122) { return .None }
-        path = raw.replace("\\", "/")
+        let .Some(local) = review_image_path(raw, true) else { return .None }
+        path = local.replace("\\", "/")
+        if path.starts_with("//") { return .None }
     } else {
         let start = if raw.starts_with("file:///") { 7u64 } else if raw.starts_with("file://localhost/") { 16u64 } else { return .None }
         let escaped = raw[start..raw.len()]
