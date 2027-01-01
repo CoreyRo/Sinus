@@ -1,0 +1,90 @@
+name: Preview Blood upgrades
+
+on:
+  schedule:
+    - cron: '37 8 * * 2'
+  workflow_dispatch:
+    inputs:
+      approved_digest:
+        description: 'Open a draft PR for this reviewed patch SHA-256 (blank for preview only)'
+        type: string
+        required: false
+      reviewed_commit:
+        description: 'Main commit SHA shown alongside the approved patch'
+        type: string
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: blood-upgrade-preview
+  cancel-in-progress: false
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    outputs:
+      target: ${{ steps.release.outputs.target }}
+      digest: ${{ steps.patch.outputs.digest }}
+      patch: ${{ steps.patch.outputs.patch }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Test draft safeguards offline
+        run: python3 -B .github/scripts/test_blood_upgrade.py
+      - id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/blood_upgrade.py detect
+      - name: Verify compiler and run release migrations
+        if: steps.release.outputs.target != ''
+        env:
+          CURRENT: ${{ steps.release.outputs.current }}
+          TARGET: ${{ steps.release.outputs.target }}
+          DIGEST: ${{ steps.release.outputs.digest }}
+          BLOOD_TOOLCHAIN: local
+          BLOOD_TOOLCHAIN_AUTO: '0'
+        run: |
+          set -euo pipefail
+          dir=$(mktemp -d)
+          archive="$dir/compiler.tar.gz"
+          curl --disable --fail --silent --show-error --location --retry 2 --proto '=https' --proto-redir '=https' \
+            "https://github.com/anomalyco/blood/releases/download/v$TARGET/blood-$TARGET-linux-x86_64.tar.gz" -o "$archive"
+          printf '%s  %s\n' "$DIGEST" "$archive" | sha256sum --check --strict
+          tar -xzf "$archive" -C "$dir"
+          version=$("$dir/blood" --version)
+          [[ "$version" == "blood $TARGET" || "$version" == "blood $TARGET "* ]]
+          "$dir/blood" rewrite --from "$CURRENT" --to "$TARGET" > "$dir/preview.log"
+          "$dir/blood" rewrite --from "$CURRENT" --to "$TARGET" --apply > "$dir/apply.log"
+      - id: patch
+        if: steps.release.outputs.target != ''
+        env:
+          TARGET: ${{ steps.release.outputs.target }}
+        run: python3 -I .github/scripts/blood_upgrade.py preview
+
+  draft:
+    needs: preview
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      vars.BLOOD_UPGRADE_DRAFTS == 'enabled' && inputs.approved_digest != '' &&
+      inputs.approved_digest == needs.preview.outputs.digest && inputs.reviewed_commit == github.sha
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Open reviewed draft PR
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET: ${{ needs.preview.outputs.target }}
+          PATCH: ${{ needs.preview.outputs.patch }}
+          APPROVED: ${{ inputs.approved_digest }}
+        run: python3 -I .github/scripts/blood_upgrade.py publish
