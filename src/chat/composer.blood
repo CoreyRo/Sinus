@@ -63,13 +63,31 @@ priv fn composer_location(pa: Palette, mut v: ui.View<Event>, mode: str) {
 
 priv fn composer_style(pa: Palette, mut v: ui.View<Event>, selected: bool) -> ui.StyleId {
     let base = if selected { pa.selected } else { pa.control }
-    let hover = if selected { mix(pa.selected, pa.accent, 0.12) } else { pa.hover }
+    let hover = mix(base, pa.title, 0.065)
     v.style(ui.Style {
-        bg: .Some(ink(base)), hover_bg: .Some(ink(hover)), pressed_bg: .Some(ink(pa.selected)),
-        color: .Some(ink(pa.title)), border_w: 1.0, radius: 3.0, border: .Some(ui.Color.clear()),
-        pressed_border: .Some(ink(pa.title)),
-        font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(7.0, 0.0)
+        bg: .Some(ink(base)), hover_bg: .Some(ink(hover)), pressed_bg: .Some(ink(mix(base, pa.title, 0.10))),
+        color: .Some(ink(pa.title)), border_w: 1.0, radius: 7.0, border: .Some(ui.Color.clear()),
+        pressed_border: .Some(ink(pa.title))
     })
+}
+
+priv fn composer_dropdown(pa: Palette, mut v: ui.View<Event>, key: str, text: str, width: f32, move event: Event) {
+    let style = composer_style(pa, mut v, false)
+    let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.sized(14.0 * pa.ui_scale, pa.face), text_trim: .Cap })
+    v.row(key, ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: 36.0 }, align: .Center, gap: 9.0,
+        pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+        v.text_box("label", text, .Fill, .Hug, label)
+        v.decorative()
+        v.canvas("chevron", ui.Size { w: 11.0, h: 8.0 }) { mut ctx, _ =>
+            let line = ui.canvas.StrokeStyle { width: 1.4, ink: ink(if pa.blood { 0xc6c6cc } else { pa.text }) }
+            let middle = ui.canvas.Pt.new(5.5, 6.0)
+            ctx.line(ui.canvas.Pt.new(1.0, 1.5), middle, line)
+            ctx.line(middle, ui.canvas.Pt.new(10.0, 1.5), line)
+        }
+        v.decorative()
+    }
+    v.on_click(move event)
+    v.describe_click_label(text)
 }
 
 priv fn composer_send(pa: Palette, mut v: ui.View<Event>, issue: str, compact: bool, move event: Event, key: str = "send") {
@@ -77,16 +95,31 @@ priv fn composer_send(pa: Palette, mut v: ui.View<Event>, issue: str, compact: b
     let bg = if enabled { pa.accent } else { mix(pa.control, pa.muted, 0.12) }
     let fg = if enabled { pa.on_accent } else { pa.muted }
     let style = v.style(ui.Style {
-        bg: .Some(ink(bg)), color: .Some(ink(fg)), radius: 3.0, border_w: 2.0, border: .Some(ui.Color.clear()),
+        bg: .Some(ink(bg)), radius: 7.0, border_w: 1.0, border: .Some(ui.Color.clear()),
         hover_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.09) } else { bg })),
         pressed_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.18) } else { bg })),
-        pressed_border: .Some(if enabled { ink(pa.title) } else { ui.Color.clear() }),
-        font: ui.Font.aligned((if compact { 18.0 } else { 14.0 }) * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(0.0, 0.0)
+        pressed_border: .Some(if enabled { ink(pa.title) } else { ui.Color.clear() })
     })
     let width: f32 = if compact { 44.0 } else { 90.0 }
-    let title = if compact { "↑" } else { "↑  Send" }
-    v.button_box(key, title, .Fixed { pt: width }, .Fixed { pt: 40.0 }, style, if enabled { move event } else { .LeaveHint })
-    v.describe_label(if enabled { "Send message · Enter" } else { "Send message · $issue" })
+    v.row(key, ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: 40.0 }, gap: 7.0, align: .Center, justify: .Center }) { mut v =>
+        v.canvas("arrow", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(fg) }
+            let tip = ui.canvas.Pt.new(8.0, 2.0)
+            ctx.line(ui.canvas.Pt.new(8.0, 14.0), tip, pen)
+            ctx.line(ui.canvas.Pt.new(2.5, 7.5), tip, pen)
+            ctx.line(tip, ui.canvas.Pt.new(13.5, 7.5), pen)
+        }
+        v.decorative()
+        if !compact {
+            let label = v.style(ui.Style { color: .Some(ink(fg)), font: ui.Font.sized(14.0 * pa.ui_scale, pa.face), text_trim: .Cap })
+            v.text_box("label", "Send", .Hug, .Hug, label)
+            v.decorative()
+        }
+    }
+    v.on_click(if enabled { move event } else { .LeaveHint })
+    let title = if enabled { "Send message · Enter" } else { "Send message · $issue" }
+    v.describe_label(title)
+    v.describe_click_label(title)
     if !enabled { v.describe(ui.DISABLED, "") }
     composer_help(mut v, if enabled { "Send message · Enter" } else { issue.clone() })
 }
