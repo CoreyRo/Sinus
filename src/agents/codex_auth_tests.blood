@@ -65,3 +65,17 @@ test "Codex auth route uses a local status process and withholds unrelated outpu
         assert codex_auth_issue(cmd, "api") == CODEX_AUTH_UNKNOWN
     }
 }
+
+test "Codex auth route rejects workload identity before probing even alongside an API key" {
+    provide { std.sys.Host } {
+        let exe = if pulse_windows() { "C:/missing/fixture.exe" } else { "/missing/fixture" }
+        let cmd = std.sys.command(exe)
+        for variable in ["OPENAI_IDENTITY_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE"] {
+            cmd.env = .Some(["CODEX_API_KEY=synthetic", "${variable}=synthetic-override"])
+            for route in ["login", "api"] {
+                let issue = codex_auth_issue(cmd, route)
+                assert issue.contains("workload identity") && !issue.contains("synthetic")
+            }
+        }
+    }
+}
