@@ -1,0 +1,103 @@
+namespace pulse
+
+// A deterministic agent sees only the published MCP and CLI responses. The
+// owner enters through the dock's preview and permission actions. Closing the
+// dock deliberately leaves the in-memory dashboard behind the agent's writes.
+test "Command Center agent session creates and maintains a reviewed project dashboard through restart" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("center-agent-session")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.join("release project")?
+        std.sys.Fs.create_dir_mode(project, 448)?
+        provide { std.sys.Env.Test } {
+            for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_DATA_HOME"] { std.sys.Env.Test.set(key, tmp.path()) }
+            std.sys.Env.Test.set("SINUS_CENTER_TOKEN", "")
+            let s = State { history: History {}, path: tmp.join("history.json")?, now: 1700000000 }
+            s.history.rooms[0].workspace = project.clone()
+            s.history.center_prefs.project_scope = true
+            s.center.base = center_store_root()
+            center_update(mut s, .Toggle)
+            assert s.center.open && s.center.project == project_path(project)
+
+            let target = "\"project\":${std.json.encode(project)},\"dashboard\":\"release-watch\""
+            let proposal = std.sys.Fs.read_text("examples/command-center/propose-release.json")?
+            // MCP stdio transports each request on one line. Only strip literal file line endings.
+            let scoped = proposal.replace("\r", "").replace("\n", "").replace("\"dashboard\": \"release-watch\"", target)
+            assert roundtrip_mcp("workspace.propose_create", scoped)
+            let inspect: Vec<str> = ["dashboard", "inspect", "release-watch", "--project", project.clone()]
+            assert guide_cli(inspect, 1).contains("awaiting owner review")
+            center_update(mut s, .Refresh)
+            let selected = for i in 0..s.center.workspaces.len() {
+                if s.center.workspaces[i].id == "release-watch" { break i }
+            } else { assert false; return }
+            center_update(mut s, .Switch(selected))
+            center_update(mut s, .Page("permissions"))
+            let draft = s.center.workspaces[s.center.selected].clone()
+            assert draft.proposals.len() == 1 && draft.proposals[0].creation
+            center_permission_action(mut s, CenterPermissionAction { op: "preview", project: s.center.project.clone(),
+                workspace: "release-watch", revision: draft.revision, id: draft.proposals[0].id.clone() })
+            assert s.center.designer.preview.is_some()
+            assert center_designer_action(mut s, .Apply)
+            assert s.center.status == "Dashboard created."
+            center_update(mut s, .Page("permissions"))
+            let grants: Vec<str> = []
+            for widget in ["checks", "passed"] {
+                let revision = s.center.workspaces[s.center.selected].revision
+                center_permission_action(mut s, CenterPermissionAction { op: "grant", project: s.center.project.clone(),
+                    workspace: "release-watch", id: widget.clone(), revision })
+                assert !s.center.permissions.token.is_empty()
+                grants.push(s.center.permissions.token.clone())
+            }
+            center_update(mut s, .Toggle)
+            assert !s.center.open && s.center.permissions.token.is_empty()
+            std.sys.Env.Test.set("SINUS_CENTER_TOKEN", std.text.join(grants, ","))
+
+            let other = center_harness_start(mut s, "/different")
+            let ticket = center_harness_start(mut s, project)
+            assert other > 0 && ticket > 0 && center_monitor_sync(mut s)
+            let snapshot = guide_cli(inspect, 0)
+            let revision = std.json.Cursor.new(snapshot).u64_or("revision", 0)?
+            let sample = std.sys.Fs.read_text("examples/command-center/update-release.json")?
+            let update = sample.replace("\"expected_revision\": 0", "\"expected_revision\": $revision")
+            let batch = update.replace("\r", "").replace("\n", "").replace("\"dashboard\": \"release-watch\"", target)
+            assert roundtrip_mcp("batch.apply", batch) && roundtrip_mcp("batch.apply", batch)
+            assert !s.center.open
+
+            // The monitor starts with a stale revision. It must retain both
+            // agent mutations while committing the fixture's terminal status.
+            studio_graph_open(mut s.harness)
+            let run = harness.simulate_fixture(s.harness.graph, "private source", [],
+                [harness.HarnessFixture { node: "draft", output: "private reply" }], [])
+            assert run.ok
+            center_harness_finish(mut s, ticket, run)
+            s.now += 1
+            assert center_monitor_sync(mut s)
+            let observation = guide_cli(["widget", "query", "runs", "--dashboard", "release-watch", "--project", project.clone()], 0)
+            assert !observation.contains("private source") && !observation.contains("private reply")
+            let response = std.json.Cursor.new(observation)
+            let data = response.field("data")?
+            let cards = std.json.decode_bytes<Vec<CenterCard>>(data.raw()?)?
+            assert cards.len() == 1 && cards[0].lane == "done"
+            let observed = response.u64_or("revision", 0)?
+            let move_card = "{$target,\"widget\":\"checks\",\"id\":\"check-42\",\"lane\":\"done\",\"expected_revision\":$observed,\"request_id\":\"verified-42\"}"
+            assert roundtrip_mcp("card.move", move_card) && !s.center.open
+            save(mut s)
+
+            let restart = load(s.path)
+            assert !restart.center.open && restart.history.center_prefs.project_scope
+            assert !std.json.encode(restart.history).contains(grants[0])
+            restart.center.base = center_store_root()
+            center_update(mut restart, .Toggle)
+            assert restart.center.open && center_current_id(restart) == "release-watch"
+            let dashboard = restart.center.workspaces[restart.center.selected]
+            assert dashboard.widgets[0].cards.len() == 1 && dashboard.widgets[0].cards[0].lane == "done"
+            assert dashboard.widgets[1].value == 7.0
+            assert dashboard.widgets[2].cards.len() == 1 && dashboard.widgets[2].cards[0].lane == "done"
+            let audit = guide_cli(["history", "query", "--dashboard", "release-watch", "--project", project.clone(),
+                "--actor", "agent", "--operation", "apply"], 0)
+            let records = std.json.Cursor.new(audit).field("data")?
+            assert std.json.decode_bytes<Vec<CenterAudit>>(records.raw()?)?.len() == 2
+            assert guide_cli(["dashboard", "inspect", "release-watch"], 1).contains("not found")
+        }
+    }
+}
