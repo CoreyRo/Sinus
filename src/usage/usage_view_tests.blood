@@ -1,5 +1,48 @@
 namespace pulse
 
+test "integrated usage receipts exclude unidentified snapshots mixed with named session reports" {
+    let report = Entry { author: "Claude", target: "", text: "Reply", demo: false, session: "named",
+        usage: TokenUsage { reported: true, input: 100, cost_usd: "0.5" } }
+    let other = report.clone()
+    other.session = ""
+    let s = State { path: "", history: History { rooms: [Room { id: 1, log: [report.clone(), other.clone()] }] } }
+    assert thread_usage(s.history.rooms[0], "Claude").contains("Unidentified session reports excluded")
+    let data = center_observe(s, "", true)
+    assert data.usage_valid && data.tokens.input == 100 && data.cost_valid && data.cost_usd == 0.5
+    s.history.rooms[0].log = [other.clone(), report.clone()]
+    let reversed = center_observe(s, "", true)
+    assert reversed.tokens.input == 100 && reversed.cost_usd == 0.5
+    s.history.rooms[0].log = [other.clone()]
+    assert center_observe(s, "", true).tokens.input == 100
+}
+
+test "integrated usage receipts mark incomparable resumed session metrics unavailable in either room order" {
+    let a = Entry { author: "Claude", target: "", text: "Reply", demo: false, session: "shared",
+        usage: TokenUsage { reported: true, input: 8, output: 2, cached: 1, cost_usd: "0.25" } }
+    let b = a.clone()
+    b.usage = TokenUsage { reported: true, input: 6, output: 4, cached: 2, cost_usd: "0.5" }
+    let s = State { path: "", history: History { rooms: [] } }
+    for reverse in [true, false] {
+        let first = Room { id: 1, log: [a.clone()] }
+        let second = Room { id: 2, log: [b.clone()] }
+        s.history.rooms = if reverse { [second.clone(), first.clone()] } else { [first.clone(), second.clone()] }
+        let ambiguous = center_observe(s, "", true)
+        assert !ambiguous.usage_valid && !ambiguous.cost_valid
+    }
+    s.history.rooms[1].log[0].usage = a.usage.clone()
+    s.history.rooms[1].log[0].usage.cost_usd = "0.250"
+    let equal = center_observe(s, "", true)
+    assert equal.usage_valid && equal.cost_valid && equal.tokens.input == 8 && equal.cost_usd == 0.25
+    s.history.rooms[1].log[0].usage.cost_usd = "0.75"
+    let mismatch = center_observe(s, "", true)
+    assert mismatch.usage_valid && !mismatch.cost_valid
+    s.history.rooms[1].log[0].usage.cost_usd = ""
+    assert !center_observe(s, "", true).cost_valid
+    s.history.rooms[1].log[0].usage = TokenUsage { reported: true, cost_usd: "0.25" }
+    let reset = center_observe(s, "", true)
+    assert !reset.usage_valid && reset.cost_valid && reset.cost_usd == 0.25
+}
+
 test "integrated usage receipts distinguish untracked reports from replay after saving and reopening" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let state = load("legacy-usage.json")
