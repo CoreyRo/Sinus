@@ -57,6 +57,7 @@ priv fn menu_items(s: State) -> Vec<str> {
                 items.push(if p.chat_popout { "Redock chat" } else { "Pop out chat" })
             }
             items.push("Command Center")
+            items.push("Harness Studio")
             items.push("Reset layout")
             items.push("Models"); items.push("Usage"); items.push("Marketplace")
             items.push("Source Control")
@@ -88,7 +89,7 @@ priv fn menu_action(mut s: State, name: str) -> Event {
         "Pop out terminal" | "Redock terminal" => return .Preference(.TerminalPopout)
         "Move terminal to top" | "Move terminal to bottom" => return .Preference(.TerminalTop)
         "Reset layout" => return .Preference(.ResetLayout)
-        "Models" | "Usage" | "Marketplace" | "Source Control" | "GitHub" | "Toolchains" | "Window" | "Preferences" => return .Panel(name.clone())
+        "Harness Studio" | "Models" | "Usage" | "Marketplace" | "Source Control" | "GitHub" | "Toolchains" | "Window" | "Preferences" => return .Panel(name.clone())
         _ => ()
     }
     s.panel = ""
