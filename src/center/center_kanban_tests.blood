@@ -48,6 +48,17 @@ test "command center kanban stacks on narrow screens and moves using focused con
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, center_kanban_draw)
     let lanes = ui.key("board").child("lanes")
     let key = lanes.child("lane-0").child("card-bug").child("move").child("next")
+    let card = lanes.child("lane-0").child("card-bug")
+    let assert .Some(title) = scene.rect_of(card.child("title"))
+    let assert .Some(details) = scene.rect_of(card.child("details"))
+    let assert .Some(t) = scene.slab.v.decl.find(card.child("title"))
+    let assert .Some(n) = scene.slab.v.decl.find(key)
+    let style = scene.slab.v.decl.style_of(n.to_u64())
+    let pa = palette(blood_theme(), false)
+    assert title.x == details.x && scene.slab.v.decl.style_of(t.to_u64()).font.align is .Left
+    assert style.color == .Some(ink(readable(pa.control, pa.muted, pa.text))) && style.font.align is .Right
+    assert style.hover_bg.is_some() && style.pressed_bg.is_some()
+    for i in 0..3 { assert scene.rect_of(lanes.child("lane-$i").child("heading").child("status")).is_some() }
     let assert .Some(first) = scene.rect_of(key)
     let assert .Some(second) = scene.rect_of(lanes.child("lane-1"))
     assert first.w > 0.0 && first.x + first.w <= 320.0 && first.y + first.h <= second.y
