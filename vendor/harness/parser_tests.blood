@@ -1,0 +1,48 @@
+namespace harness
+
+priv fn harness_tiny_fixture() -> str {
+    r#"{"format":"sinus.harness","version":"0.1","id":"test","title":"Test","limits":{"maxSteps":2,"maxTokens":8,"timeoutSeconds":1},"nodes":[{"id":"in","type":"input"},{"id":"out","type":"output"}],"edges":[{"id":"result","from":{"node":"in","port":"text"},"to":{"node":"out","port":"text"}}]}"#
+}
+
+test "Harness parser accepts a default-deny graph without model bindings" {
+    let result = harness_parse(harness_tiny_fixture())
+    assert result.ok && result.error.is_empty() && result.graph.id == "test"
+    assert result.graph.permissions.policy == "deny" && result.graph.permissions.allow.is_empty()
+    assert validate_graph(result.graph).is_empty()
+}
+
+test "Harness parser rejects malformed and ambiguous document fields" {
+    let raw = harness_tiny_fixture()
+    for document in ["${raw}{}", raw.replace("\"title\":", "\"title\":\"duplicate\",\"title\":"),
+        raw.replace("\"type\":\"input\"", "\"type\":\"input\",\"message\":\"\""),
+        raw.replace("\"title\":\"Test\"", "\"title\":\"Test\",\"description\":\"\""),
+        raw.replace("\"maxSteps\":2", "\"maxSteps\":257"),
+        raw.replace("\"maxSteps\":2", "\"maxSteps\":null"),
+        raw.replace("\"type\":\"input\"", "\"type\":\"command\""),
+        raw.replace("\"type\":\"output\"", "\"type\":\"output\",\"command\":\"placeholder\""),
+        raw.replace("\"title\":", "\"layout\":{\"in\":{\"x\":0,\"y\":0},\"in\":{\"x\":1,\"y\":2}},\"title\":"),
+        raw.replace("\"title\":", "\"permissions\":{\"default\":\"allow\"},\"title\":")] {
+        let invalid = harness_parse(document)
+        assert !invalid.ok && !invalid.error.is_empty()
+    }
+}
+
+test "Harness parser rejects bad ports, unresolved endpoints and disconnected cycles" {
+    let raw = harness_tiny_fixture()
+    for document in [raw.replace("\"node\":\"in\"", "\"node\":\"missing\""), raw.replace("\"port\":\"text\"", "\"port\":\"approved\""),
+        raw.replace("\"edges\":[", "\"edges\":[{\"id\":\"self\",\"from\":{\"node\":\"loop\",\"port\":\"text\"},\"to\":{\"node\":\"loop\",\"port\":\"text\"}},")
+            .replace("\"nodes\":[", "\"nodes\":[{\"id\":\"loop\",\"type\":\"prompt\",\"template\":\"loop\"},")] {
+        assert !harness_parse(document).ok
+    }
+}
+
+test "Harness parser accepts exact JSON integers and refuses fractional or huge exponents" {
+    let raw = harness_tiny_fixture()
+    for spelling in ["2.0", "20e-1", "0.02E+2", "200000000000000000000e-20"] {
+        let result = harness_parse(raw.replace("\"maxSteps\":2", "\"maxSteps\":${spelling}"))
+        assert result.ok && result.graph.limits.max_steps == 2
+    }
+    for spelling in ["2.0000000000000000001", "2e-1", "1e99999999999999"] {
+        assert !harness_parse(raw.replace("\"maxSteps\":2", "\"maxSteps\":${spelling}")).ok
+    }
+}

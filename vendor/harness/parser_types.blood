@@ -1,0 +1,78 @@
+namespace harness
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessNode {
+    pub id: str
+    @std.Json(rename: "type") pub kind: str
+    pub label: str = ""
+    pub template: str = ""
+    pub requirement: str = ""
+    pub message: str = ""
+    pub capability: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessEndpoint { pub node: str, pub port: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessEdge { pub id: str, pub from: HarnessEndpoint, pub to: HarnessEndpoint }
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessLimits {
+    @std.Json(rename: "maxSteps") pub max_steps: u64
+    @std.Json(rename: "maxTokens") pub max_tokens: u64
+    @std.Json(rename: "timeoutSeconds") pub timeout_seconds: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessModelRequirement {
+    pub id: str
+    pub capabilities: Vec<str>
+    @std.Json(rename: "minContextTokens") pub min_context_tokens: u64
+    @std.Json(rename: "credentialRef") pub credential_ref: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessCredentialRef { pub id: str, pub source: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessPermissions {
+    @std.Json(rename: "default") pub policy: str
+    pub allow: Vec<str> = []
+}
+
+@derive(Copy, std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessPosition { pub x: i64, pub y: i64 }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessGraph {
+    @std.Json(rename: r"$schema") pub schema: str = ""
+    pub format: str
+    pub version: str
+    pub id: str
+    pub title: str
+    pub description: str = ""
+    @std.Json(rename: "modelRequirements") pub model_requirements: Vec<HarnessModelRequirement> = []
+    @std.Json(rename: "credentialRefs") pub credential_refs: Vec<HarnessCredentialRef> = []
+    pub permissions: HarnessPermissions = HarnessPermissions { policy: "deny" }
+    pub limits: HarnessLimits
+    pub nodes: Vec<HarnessNode>
+    pub edges: Vec<HarnessEdge>
+    pub layout: Map<str, HarnessPosition> = Map.new()
+}
+
+pub struct HarnessParseResult {
+    pub ok: bool = false
+    pub error: str = ""
+    pub graph: HarnessGraph = HarnessGraph { format: "", version: "", id: "", title: "",
+        limits: HarnessLimits { max_steps: 0, max_tokens: 0, timeout_seconds: 0 }, nodes: [], edges: [] }
+}

@@ -1,0 +1,67 @@
+namespace harness
+
+priv fn harness_input_port(kind: str, port: str) -> str {
+    if kind == "tool" && port == "approved" { return "approval" }
+    if kind == "model" && port == "prompt" { return "text" }
+    if port == "text" && (kind == "prompt" || kind == "approval" || kind == "tool" || kind == "output") { return "text" }
+    ""
+}
+
+priv fn harness_output_port(kind: str, port: str) -> str {
+    if kind == "approval" && port == "approved" { return "approval" }
+    if kind != "output" && port == "text" { return "text" }
+    ""
+}
+
+priv fn harness_graph_error(g: HarnessGraph) -> str {
+    let indices = Map.new<str, u64>()
+    let inputs: u64 = 0
+    let outputs: u64 = 0
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        if !harness_id(n.id) || indices.contains(n.id) { return "Invalid or duplicate node ID." }
+        indices.insert(n.id.clone(), i)
+        if n.kind == "input" { inputs += 1 }
+        if n.kind == "output" { outputs += 1 }
+    }
+    if inputs != 1 || outputs != 1 { return "Expected one input and one output." }
+    let ids = Set.new<str>()
+    let bound = Map.new<str, str>()
+    let outgoing = Vec.filled<u64>(g.nodes.len(), 0)
+    let pending = Vec.filled<u64>(g.nodes.len(), 0)
+    for edge in g.edges {
+        if !harness_id(edge.id) || ids.contains(edge.id) { return "Invalid or duplicate edge ID." }
+        ids.insert(edge.id.clone())
+        let .Some(source) = indices.get_cloned(edge.from.node) else { return "Unknown edge source." }
+        let .Some(target) = indices.get_cloned(edge.to.node) else { return "Unknown edge destination." }
+        let kind = harness_output_port(g.nodes[source].kind, edge.from.port)
+        if kind.is_empty() || kind != harness_input_port(g.nodes[target].kind, edge.to.port) { return "Missing or mismatched port." }
+        let key = "${edge.to.node}.${edge.to.port}"
+        if bound.contains(key) { return "Input port has multiple sources." }
+        bound.insert(key, edge.from.node.clone())
+        outgoing[source] += 1
+        pending[target] += 1
+    }
+    let ready: Vec<u64> = []
+    for i in 0..g.nodes.len() {
+        let n = g.nodes[i]
+        let required: u64 = if n.kind == "tool" { 2 } else if n.kind == "input" { 0 } else { 1 }
+        if pending[i] != required { return "Unbound input port." }
+        if n.kind != "output" && outgoing[i] == 0 { return "Node has no path to the output." }
+        if n.kind == "tool" && bound.get_cloned("${n.id}.text") != bound.get_cloned("${n.id}.approved") {
+            return "Tool text and approval must come from the same review."
+        }
+        if pending[i] == 0 { ready.push(i) }
+    }
+    let count: u64 = 0
+    while (try ready.pop()) is .Ok(index) {
+        count += 1
+        for e in g.edges {
+            if e.from.node != g.nodes[index].id { continue }
+            let .Some(next) = indices.get_cloned(e.to.node) else { return "Unknown edge destination." }
+            pending[next] -= 1
+            if pending[next] == 0 { ready.push(next) }
+        }
+    }
+    if count != g.nodes.len() { "Cycle in harness graph." } else { "" }
+}
