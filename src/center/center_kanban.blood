@@ -231,10 +231,13 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
                 let action = CenterBoardAction { project: s.center.project.clone(), workspace: center.id.clone(), revision: center.revision,
                     widget: widget.id.clone(), lane: lane.clone(), card: "" }
                 for card in widget.cards {
-                    if card.lane == lane { center_board_card(pa, action, widget, card, i, wide, editable && !editing, mut v) }
+                    if card.lane != lane { continue }
+                    if editable && editing && draft.widget == widget.id && draft.card.id == card.id {
+                        center_board_editor(pa, draft.card, CenterBoardAction { card: card.id.clone(), ..action.clone() }, mut v)
+                    } else { center_board_card(pa, action, widget, card, i, wide, editable && !editing, mut v) }
                 }
                 if editable {
-                    if editing && draft.widget == widget.id && draft.card.lane == lane {
+                    if editing && draft.widget == widget.id && draft.card.id.is_empty() && draft.card.lane == lane {
                         center_board_editor(pa, draft.card, CenterBoardAction { card: draft.card.id.clone(), ..action }, mut v)
                     } else if !editing {
                         let add = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), pad: ui.Insets.xy(8.0, 2.0),

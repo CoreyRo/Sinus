@@ -27,7 +27,9 @@ priv fn center_scope_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
 }
 
 priv fn center_workspace_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
-    center_button(pa,s,mut v,"switch","Workspaces",s.center.page == "switch",.Page("switch"))
+    if !s.center.workspaces.is_empty() {
+        center_button(pa,s,mut v,"switch","Workspaces",s.center.page == "switch",.Page("switch"))
+    }
     if s.center.selected < s.center.workspaces.len() && designer_writable(s) {
         let style = button_style(pa,mut v,pa.accent,pa.on_accent)
         v.button_box("add","Add widget",.Hug,.Fixed { pt: 29.0 },style,.CenterAt(center_scope(s),.Page("add")))
@@ -37,13 +39,17 @@ priv fn center_workspace_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
 
 priv fn center_secondary_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
     let basis = center_scope(s)
-    action_icon(pa,mut v,"new","\u{e710}","New workspace",s.center.page == "create",.CenterAt(basis.clone(),.Page("create")))
+    if s.center.selected < s.center.workspaces.len() || !s.center.page.is_empty() {
+        action_icon(pa,mut v,"new","\u{e710}","New workspace",s.center.page == "create",.CenterAt(basis.clone(),.Page("create")))
+    }
     if s.center.selected < s.center.workspaces.len() {
         action_icon(pa,mut v,"edit",if s.center.editing { "\u{e73e}" } else { "\u{e70f}" },
             if s.center.editing { "Finish editing workspace" } else { "Edit workspace" },s.center.editing,.CenterAt(basis.clone(),.Edit))
         action_icon(pa,mut v,"rules","\u{e8ef}","Rules",s.center.page == "rules",.CenterAt(basis.clone(),.Page("rules")))
         action_icon(pa,mut v,"templates","\u{ea86}","Templates",s.center.page == "templates",.CenterAt(basis.clone(),.Page("templates")))
-        action_icon(pa,mut v,"permissions","\u{e716}","Permissions",s.center.page == "permissions",.CenterAt(basis.clone(),.Page("permissions")))
+        if s.center.workspaces[s.center.selected].proposals.is_empty() || s.center.page == "permissions" {
+            action_icon(pa,mut v,"permissions","\u{e716}","Permissions",s.center.page == "permissions",.CenterAt(basis.clone(),.Page("permissions")))
+        }
     }
     action_icon(pa,mut v,"refresh","\u{e72c}","Refresh workspace",false,.CenterAt(move basis,.Refresh))
 }
@@ -132,7 +138,7 @@ priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
                 if valid {
                     let c = s.center.workspaces[s.center.selected]
                     caption(pa,mut v,"workspace",c.title,17.0,pa.title)
-                    if !c.proposals.is_empty() { center_button(pa,s,mut v,"proposals","Review proposed changes",false,.Page("permissions")) }
+                    if !c.proposals.is_empty() && s.center.page != "permissions" { center_button(pa,s,mut v,"proposals","Review proposed changes",false,.Page("permissions")) }
                     for alert in center_rule_alerts(c) { caption(pa,mut v,"alert-${alert.id}",alert.message,12.0,if alert.available { pa.warning } else { pa.muted }) }
                 }
                 if !s.center.page.is_empty() { center_form(pa,s,mut v) }

@@ -118,3 +118,22 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
     assert scope.y + scope.h <= add.y && add.y + add.h <= refresh.y
     assert scope.x + scope.w <= frame.x + frame.w && add.x + add.w <= frame.x + frame.w && refresh.x + refresh.w <= frame.x + frame.w
 }
+
+test "command center dock offers one action for first workspace and pending review" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    let dock = ui.key("workspace").child("screen").child("center-dock")
+    let header = dock.child("header")
+    let body = dock.child("content").child("body")
+    let empty = layout_scene(s,1440.0)
+    assert empty.control(body.child("first")).is_some()
+    assert empty.control(header.child("new")).is_none() && empty.control(header.child("switch")).is_none()
+    s.center.workspaces = [Center { id: "custom", title: "Custom", proposals: [CenterProposal { id: "layout", title: "Review" }] }]
+    let pending = layout_scene(s,1440.0)
+    assert pending.control(body.child("proposals")).is_some() && pending.control(header.child("permissions")).is_none()
+    s.center.page = "permissions"
+    let review = layout_scene(s,1440.0)
+    assert review.control(body.child("proposals")).is_none() && review.control(header.child("permissions")).is_some()
+}

@@ -35,12 +35,14 @@ priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
     if d.grouping.is_empty() {
         caption(pa, mut v, "grid-help", "Drag Move or Size to snap to the grid.", 12.0, pa.muted)
     } else {
+        let .Some(index) = center_widget_index(c, d.grouping) else { return }
+        let current = c.widgets[index].parent
         v.row("parent-choices", ui.Box.row(5.0)) { mut v =>
-            design_button(pa, s, mut v, "outside", "Top level", .Parent(d.grouping.clone(), ""))
+            if !current.is_empty() { design_button(pa, s, mut v, "outside", "Top level", .Parent(d.grouping.clone(), "")) }
             design_button(pa, s, mut v, "cancel", "Cancel", .Group(""))
         }
         for item in c.widgets {
-            if (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, d.grouping, item.id) {
+            if item.id != current && (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, d.grouping, item.id) {
                 design_button(pa, s, mut v, "inside-${item.id}", "Inside ${item.title}", .Parent(d.grouping.clone(), item.id.clone()))
             }
         }
@@ -67,7 +69,15 @@ priv fn design_controls(pa: Palette, s: State, w: CenterWidget, step: f32, mut v
     v.row("handles", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
         design_handle(pa, s, mut v, w, step, false)
         design_handle(pa, s, mut v, w, step, true)
-        design_button(pa, s, mut v, "group", "Group", .Group(w.id.clone()))
+        if s.center.designer.grouping != w.id {
+            let c = s.center.workspaces[s.center.selected]
+            let can_group = !w.parent.is_empty()
+            for item in c.widgets {
+                if can_group { break }
+                if (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, w.id, item.id) { can_group = true; break }
+            }
+            if can_group { design_button(pa, s, mut v, "group", "Group", .Group(w.id.clone())) }
+        }
     }
     if s.center.designer.grouping == w.id {
         caption(pa, mut v, "selected", "Choose a group above", 12.0, pa.accent)
