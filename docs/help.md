@@ -528,6 +528,12 @@ From the directory containing the Sinus executable, use the same local guide and
 
 The guide returns one JSON object with steps, checks and common errors. The log command returns up to 30 valid matching records as JSON Lines, oldest first. Use the lowercase component name to filter before the limit applies. [Read the event fields, group a request and troubleshoot gaps](diagnostics.md).
 
+### Inspect an MCP connector response
+
+Save the JSON-RPC response from your MCP host’s `initialize` or `server/discover` request. From PowerShell, run `Get-Content -Raw reply.json | ./Sinus.exe --inspect-mcp`. On Linux, run `./sinus --inspect-mcp < reply.json`.
+
+Sinus reads up to 64 KiB from standard input and prints the advertised tools, prompts, resources, skills, directory-read, events and tasks capabilities as booleans. The inspection runs offline and leaves the connector’s permissions with its host. An invalid response or an oversized input returns exit code 2.
+
 ## Privacy and local files
 
 Sinus launches CLI processes on your PC. Each CLI controls its account, permissions, network requests and billing. A live prompt can send source context to a provider. A broadcast can send it to several. A worktree separates files while retaining your account's permissions. Keep credentials in the provider's sign-in flow. Prompts can appear in process arguments.

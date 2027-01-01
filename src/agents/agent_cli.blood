@@ -82,6 +82,10 @@ priv fn turn_component(name: str) -> str {
 }
 
 priv fn log_reply(mut s: State, reply: ResultMessage) needs { std.sys.Fs, std.sys.Clock } {
+    provide { std.Log.Null } { log_reply_events(mut s, reply) }
+}
+
+priv fn log_reply_events(mut s: State, reply: ResultMessage) needs { std.sys.Fs, std.sys.Clock, std.Log } {
     if reply.progress { return }
     if reply.id != 0 {
         let code = turn_component(reply.entry.author)
@@ -92,7 +96,7 @@ priv fn log_reply(mut s: State, reply: ResultMessage) needs { std.sys.Fs, std.sy
                 reply.entry.text.starts_with("The CLI exceeded its five-minute timeout.\n\nPartial response\n") { "timeout" }
             else if reply.entry.text == "Missing custom adapter. Check harnesses.json." { "missing" }
             else { "failed" }
-        agent_log_event(mut s.diagnostics, code, "turn", result, reply.id, reply.elapsed_ms, reply.run_id)
+        agent_log_turn(mut s.diagnostics, code, result, reply.id, reply.elapsed_ms, reply.run_id)
         if result == "failed" && code == "ollama" &&
             (reply.entry.text == "Check that the selected model is installed in Ollama." ||
             reply.entry.text == "Choose an installed local Ollama model.") {
