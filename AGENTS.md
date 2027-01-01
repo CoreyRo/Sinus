@@ -19,4 +19,6 @@ Before starting, inspect the existing implementation and prior project decisions
 
 Give each worker the relevant reference, acceptance criteria, file ownership and existing evidence. Reuse verified findings and test results where the inputs still match. Repeat an investigation or check only when something changed or a coverage gap remains. Report the result, evidence and material blockers succinctly.
 
+For an explicitly requested swarm, maintain forward progress through verified completion. Check actual active work and continuously reassign freed capacity to independent remaining implementation, review, proof and integration without waiting for another prompt. Respect host and project limits, exclusive file ownership, and all safety and approval holds. Actively resolve blockers and own follow-through. Avoid duplicate tests and artificial busywork.
+
 Automate the checks that establish acceptance. When a dependency is unavailable, use a representative mock where feasible and identify what the mock proves and what remains unverified. Keep corrections to these working rules in this project.
