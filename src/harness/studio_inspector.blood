@@ -14,6 +14,13 @@ priv fn studio_graph_files(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) 
         studio_button(pa, mut v, "open", if hs.confirm == "import" { "Replace draft" } else { "Import" }, .Open)
         studio_button(pa, mut v, "export", "Export", .Export, true, hs.confirm == "import")
     }
+    studio_rule(pa, mut v, "bundle-rule")
+    studio_heading(pa, mut v, "bundle-heading", "Runnable bundle")
+    caption(pa, mut v, "bundle-help", "Choose a new absolute folder. The bundle includes this graph and its local runtime, with no credentials or grants.", 13.0, pa.muted)
+    studio_field(pa, mut v, "destination", "New bundle folder", hs.live.destination)
+    if hs.live.busy { caption(pa, mut v, "waiting", hs.live.activity, 14.0, pa.text) }
+    else { studio_button(pa, mut v, "bundle", "Export bundle", .Bundle) }
+    if !hs.live.bundle_note.is_empty() { caption(pa, mut v, "bundle-result", hs.live.bundle_note, 14.0, pa.title) }
     studio_rule(pa, mut v, "rule")
     caption(pa, mut v, "title-label", "Workflow title", 14.0, pa.title)
     studio_field(pa, mut v, "title", "Workflow title", hs.graph.title)
@@ -104,7 +111,7 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
                     }
                 }
                 "approval" => studio_body(pa, hs, node, mut v)
-                "tool" => studio_field(pa, mut v, "capability", "Tool capability", node.capability)
+                "tool" => studio_tool_inspector(pa, hs, node, mut v)
                 _ => ()
             }
             for edge in hs.graph.edges {

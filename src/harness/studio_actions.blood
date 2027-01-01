@@ -1,6 +1,7 @@
 namespace pulse
 
 priv fn studio_changed(mut hs: StudioGraph) {
+    studio_live_changed(mut hs.live)
     hs.dirty = true
     hs.confirm = ""
     hs.trace.clear()
@@ -11,7 +12,7 @@ priv fn studio_changed(mut hs: StudioGraph) {
 }
 
 priv fn studio_select(mut hs: StudioGraph, id: str) {
-    if hs.selected != id { hs.body_id = ""; hs.body = ui.TextField {} }
+    if hs.selected != id { hs.body_id = ""; hs.body = ui.TextField {}; hs.tools_editor = StudioToolEditor {} }
     hs.selected = id.clone()
     hs.page = "Inspect"
     hs.source = ""
@@ -45,11 +46,7 @@ priv fn studio_create(mut hs: StudioGraph, kind: str) {
             }
         }
         "tool" => {
-            if hs.graph.permissions.allow.is_empty() {
-                hs.error = "This graph requests no tool capabilities. Enable a capability in the inspector first."
-                return
-            }
-            node.capability = hs.graph.permissions.allow[0].clone()
+            if !hs.graph.permissions.allow.is_empty() { node.capability = hs.graph.permissions.allow[0].clone() }
         }
         _ => { hs.error = "Each graph already has an input and output."; return }
     }
@@ -131,9 +128,14 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
     hs.note = ""
     hs.error = ""
     match move action {
-        .Open => { studio_file(mut hs, true); return }
+        .Bundle | .Execute => hs.error = "This action requires the desktop worker."
+        .Tool(edit) => studio_tool_update(mut hs, move edit)
+        .Open => {
+            if hs.live.busy { hs.error = "Wait for the running operation before importing."; return }
+            studio_file(mut hs, true); return }
         .Export => { studio_file(mut hs, false); return }
         .Reset => {
+            if hs.live.busy { hs.error = "Wait for the running operation before resetting."; return }
             if hs.dirty && hs.confirm != "reset" { hs.confirm = "reset"; hs.note = "Choose Reset again to discard edits."; return }
             hs = StudioGraph {}
             studio_graph_open(mut hs)
@@ -145,6 +147,8 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
             else { hs.error = parsed.error.clone() }
         }
         .Edit(field, value) => {
+            if field == "destination" { hs.live.destination = move value; hs.live.bundle_note = ""; return }
+            if field == "input" { hs.live.input = move value; hs.live.run = harness.HarnessRun {}; return }
             if field == "path" { hs.path = move value; hs.confirm = ""; return }
             if field == "sample" { hs.sample = move value; hs.trace.clear(); hs.output = ""; hs.approvals.clear(); return }
             if field == "template" || field == "message" { hs.body_id = "" }
