@@ -173,11 +173,11 @@ pub fn center_authorize_apply(mut c: Center, request: CenterStoreRequest) -> str
     } else if request.kind == "apply" {
         let revision = c.revision
         let updated = c.clone()
-        updated.proposals.clear()
         let error = center_apply(mut updated, revision, request.changes)
         if !error.is_empty() { return error }
         updated.revision = revision
         c = move updated
+        return ""
     } else { return "Unsupported permission operation." }
     // An edit after preview requires the agent to submit a fresh proposal.
     c.proposals.clear()

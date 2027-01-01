@@ -66,7 +66,8 @@ test "center roundtrip closed dock receives CLI and MCP writes and refuses a sta
             assert roundtrip_cli(project, granted, 23, "cli-23")
             let common = "\"dashboard\":\"release\",\"project\":${std.json.encode(project)}"
             assert roundtrip_mcp("widget.update", "{$common,\"widget\":\"progress\",\"value\":47,\"expected_revision\":${granted+1},\"request_id\":\"mcp-47\"}")
-            let layout = center_public_view(s.center.workspaces[s.center.selected])
+            let current = std.json.decode<Center>(center_store_get(s.center.base, project, "release").data)?
+            let layout = center_public_view(current)
             layout.title = "Pending"
             assert roundtrip_mcp("workspace.propose_layout", "{$common,\"layout\":${std.json.encode(layout)},\"expected_revision\":${granted+2},\"request_id\":\"propose\"}")
             center_update(mut s, .Toggle)
@@ -83,7 +84,15 @@ test "center roundtrip closed dock receives CLI and MCP writes and refuses a sta
             restart.center.base = center_store_root()
             center_activate(mut restart)
             let saved = restart.center.workspaces[restart.center.selected]
-            assert saved.id == "release" && saved.title == "Original" && saved.widgets[0].value == 58.0 && saved.proposals.is_empty()
+            assert saved.id == "release" && saved.title == "Original" && saved.widgets[0].value == 58.0 && saved.proposals.len() == 1
+            assert saved.proposals[0].id != fresh.proposals[0].id
+            restart.center.page = "permissions"
+            center_permission_action(mut restart, CenterPermissionAction { op: "preview", project: restart.center.project.clone(),
+                workspace: "release", id: saved.proposals[0].id.clone(), revision: saved.revision })
+            assert restart.center.designer.preview.is_some()
+            center_permission_apply(mut restart)
+            let accepted = std.json.decode<Center>(center_store_get(restart.center.base, project, "release").data)?
+            assert accepted.title == "Pending" && accepted.widgets[0].value == 58.0 && accepted.proposals.is_empty()
             let isolated = std.json.decode<Center>(center_store_get(restart.center.base, other, "release").data)?
             assert isolated.revision == peer.revision && isolated.widgets[0].value == 0.0
         }
