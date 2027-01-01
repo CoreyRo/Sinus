@@ -1,0 +1,89 @@
+namespace pulse
+
+priv fn roundtrip_wire(mut hs: StudioGraph, from: str, source: str, to: str, target: str) needs { std.sys.Fs } {
+    studio_graph_update(mut hs, .Source(from.clone(), source.clone()))
+    studio_graph_update(mut hs, .Target(to.clone(), target.clone()))
+    assert hs.error.is_empty()
+}
+
+test "Harness Studio edited graph preserves wiring and simulation across export and reload" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-studio-roundtrip")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("Review with spaces.harness.json")?
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        let title = "Revisión · 雪"
+        let template = "Review \"quoted\" text.\nPreserve C:\\fixture."
+        let sample = "Private sample for this simulation"
+        studio_graph_update(mut hs, .Edit("title", title.clone()))
+        studio_graph_update(mut hs, .Edit("template", template.clone()))
+        studio_graph_update(mut hs, .Allow("workspace.propose_edit"))
+        studio_graph_update(mut hs, .Add("approval"))
+        let review = hs.selected.clone()
+        studio_graph_update(mut hs, .Edit("message", "Inspect the proposal?"))
+        studio_graph_update(mut hs, .Add("tool"))
+        let tool = hs.selected.clone()
+        roundtrip_wire(mut hs, "draft", "text", review, "text")
+        roundtrip_wire(mut hs, review, "text", tool, "text")
+        roundtrip_wire(mut hs, review, "approved", tool, "approved")
+        roundtrip_wire(mut hs, tool, "text", "summary", "text")
+        studio_graph_update(mut hs, .Edit("sample", sample.clone()))
+        studio_graph_update(mut hs, .Simulate)
+        assert hs.output.is_empty() && hs.error == "approval denied: $review"
+        studio_graph_update(mut hs, .Approve(review.clone()))
+        studio_graph_update(mut hs, .Simulate)
+        assert hs.error.is_empty() && hs.output.contains(template) && hs.output.contains(sample)
+        assert hs.trace.len() == 6 && hs.approvals.is_empty()
+        let output = hs.output.clone()
+        let trace = hs.trace.clone()
+        studio_graph_update(mut hs, .Approve(review.clone()))
+        studio_graph_update(mut hs, .Edit("path", path.clone()))
+        studio_graph_update(mut hs, .Export)
+        assert hs.error.is_empty() && !hs.dirty
+        let json = std.sys.Fs.read_text(path)?
+        assert !json.contains(sample) && !json.contains("[simulation") && !json.contains("approvals")
+        let restored = StudioGraph {}
+        studio_graph_update(mut restored, .Edit("path", path.clone()))
+        studio_graph_update(mut restored, .Open)
+        assert restored.error.is_empty() && restored.graph.title == title && restored.graph.nodes[1].template == template
+        assert restored.graph.layout.contains(review) && restored.graph.layout.contains(tool)
+        assert restored.graph.permissions.allow == ["workspace.propose_edit"]
+        assert restored.approvals.is_empty() && restored.trace.is_empty() && restored.output.is_empty()
+        studio_graph_update(mut restored, .Edit("sample", sample.clone()))
+        studio_graph_update(mut restored, .Simulate)
+        assert restored.error == "approval denied: $review" && restored.output.is_empty()
+        studio_graph_update(mut restored, .Approve(review.clone()))
+        studio_graph_update(mut restored, .Simulate)
+        assert restored.error.is_empty() && restored.output == output && restored.trace == trace
+        studio_graph_update(mut restored, .Simulate)
+        assert restored.error == "approval denied: $review" && restored.output.is_empty()
+    }
+}
+
+test "Harness Studio malformed and cyclic imports keep the unsaved draft and its valid preview" {
+    provide { std.sys.MemFs } {
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        studio_graph_update(mut hs, .Edit("template", "Preserve this edit."))
+        studio_graph_update(mut hs, .Edit("sample", "Draft sample"))
+        studio_graph_update(mut hs, .Simulate)
+        assert hs.dirty && hs.output.contains("Preserve this edit.")
+        let original = studio_graph_json(hs.graph)
+        let preview = hs.output.clone()
+        let cycle = hs.graph.clone()
+        for id in ["first", "second"] {
+            cycle.nodes.push(harness.HarnessNode { id: id.clone(), kind: "prompt", template: "Loop" })
+        }
+        cycle.edges.push(studio_link("left", "first", "text", "second", "text"))
+        cycle.edges.push(studio_link("right", "second", "text", "first", "text"))
+        studio_graph_update(mut hs, .Edit("path", "incoming.harness.json"))
+        for raw in ["{", studio_graph_json(cycle)] {
+            std.sys.Fs.write_atomic(hs.path, raw)?
+            studio_graph_update(mut hs, .Open)
+            assert !hs.error.is_empty() && hs.confirm.is_empty() && hs.dirty
+            assert studio_graph_json(hs.graph) == original && hs.output == preview && hs.sample == "Draft sample"
+        }
+        assert hs.error.contains("Cycle")
+    }
+}

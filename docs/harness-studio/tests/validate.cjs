@@ -7,14 +7,7 @@ const directory = path.resolve(__dirname, '..');
 const load = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
 const schema = load('harness.schema.json');
 const ports = load('ports.json').types;
-let Ajv2020;
-try {
-  Ajv2020 = require('ajv/dist/2020');
-} catch {
-  console.error('Validation requires local Ajv 8. Install it on the module search path or set NODE_PATH to its node_modules directory.');
-  process.exit(2);
-}
-const checkShape = new Ajv2020({ allErrors: true }).compile(schema);
+let checkShape;
 
 function index(items, label) {
   const byId = new Map();
@@ -95,12 +88,10 @@ function validate(document) {
   if (visited !== nodes.size) throw new Error('Cycle in harness graph');
 }
 
-function selfTest() {
-  const starter = load('examples/starter.harness.json');
-  const advanced = load('examples/advanced.harness.json');
-  validate(starter);
-  validate(advanced);
-  const variants = [
+// The installed native CLI must reject the same cases as the schema and port
+// validator. Sharing the mutations keeps native CI independent of npm.
+function invalidDesigns() {
+  return [
     [s => { s.version = '1.0'; }, /constant/],
     [s => { s.nodes[0].command = 'unexpected'; }, /additional properties/],
     [s => { s.nodes[2].id = s.nodes[0].id; }, /Duplicate node/],
@@ -119,8 +110,24 @@ function selfTest() {
     [s => { delete s.permissions; }, /requested explicitly/],
     [s => { s.permissions.default = 'allow'; }, /constant/],
     [s => { s.limits.maxSteps = 0; }, /must be >= 1/],
-    [s => { s.layout.missing = {x:0, y:0}; }, /Unknown layout node/]
+    [s => { s.layout.missing = {x:0, y:0}; }, /Unknown layout node/],
+    [s => {
+      // All required inputs are bound, but this component never becomes ready.
+      for (const id of ['left', 'right']) {
+        s.nodes.push({ id, type: 'prompt', template: 'Loop' });
+        s.edges.push({ id: 'cycle-' + id, from: { node: id, port: 'text' },
+          to: { node: id === 'left' ? 'right' : 'left', port: 'text' } });
+      }
+    }, /Cycle/, /cycle/i]
   ];
+}
+
+function selfTest() {
+  const starter = load('examples/starter.harness.json');
+  const advanced = load('examples/advanced.harness.json');
+  validate(starter);
+  validate(advanced);
+  const variants = invalidDesigns();
   for (const [change, expected] of variants) {
     const sample = structuredClone(advanced);
     change(sample);
@@ -131,7 +138,9 @@ function selfTest() {
   console.log(`Validated both examples, the port catalog, and ${variants.length} negative fixtures.`);
 }
 
-try {
+function main() {
+  const Ajv2020 = require('ajv/dist/2020');
+  checkShape = new Ajv2020({ allErrors: true }).compile(schema);
   if (!process.argv[2]) selfTest();
   else {
     for (const filename of process.argv.slice(2)) {
@@ -139,7 +148,20 @@ try {
       console.log('Valid harness design: ' + filename);
     }
   }
-} catch (error) {
-  console.error(error.message);
-  process.exitCode = 1;
 }
+
+if (require.main === module) {
+  try {
+    main();
+  } catch (error) {
+    if (error.code === 'MODULE_NOT_FOUND') {
+      console.error('Validation requires local Ajv 8. Install it on the module search path or set NODE_PATH to its node_modules directory.');
+      process.exitCode = 2;
+    } else {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  }
+}
+
+module.exports = { invalidDesigns };

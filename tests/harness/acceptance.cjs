@@ -6,6 +6,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { invalidDesigns } = require('../../docs/harness-studio/tests/validate.cjs');
 
 const binary = path.resolve(process.argv[2] || '');
 assert.ok(process.argv.length === 3 && fs.statSync(binary).isFile(), 'Pass the built sinus-harness executable.');
@@ -95,24 +96,14 @@ try {
     '{"models":[{"node":"draft","output":"one"},{"node":"draft","output":"two"}]}']) {
     cli(1, 'simulate', graph, '--input', 'fixture', '--fixture', write('invalid fixture.json', invalid));
   }
-  for (const change of [
-    doc => { doc.nodes[2].command = 'invalid'; },
-    doc => { doc.edges[0].to.node = 'missing'; },
-    doc => { doc.edges.find(edge => edge.to.node === 'proposal' && edge.to.port === 'text').from.node = 'draft'; },
-    doc => { doc.edges.pop(); },
-    doc => { doc.credentialRefs = []; },
-    doc => { doc.permissions.allow = []; },
-    doc => { doc.limits.maxSteps = 0; },
-    doc => {
-      doc.nodes.push({ id: 'cycle', type: 'prompt', template: 'cycle' });
-      const end = { node: 'cycle', port: 'text' };
-      doc.edges.push({ id: 'loop', from: end, to: end });
-    },
-  ]) {
+  const cases = invalidDesigns();
+  for (const [index, [change, , nativeDiagnostic]] of cases.entries()) {
     const bad = JSON.parse(original);
     change(bad);
-    const file = write('invalid.harness.json', JSON.stringify(bad));
-    cli(1, 'validate', file);
+    const file = write(`invalid-${index}.harness.json`, JSON.stringify(bad));
+    const failure = cli(1, 'validate', file);
+    if (nativeDiagnostic) assert.match(failure.error, nativeDiagnostic);
+    assert.ok(!failure.error.includes('sample'), 'A rejected credential field must stay private');
     cli(1, 'simulate', file, '--input', 'fixture', '--approve', 'review');
     cli(1, 'export', file, 'never-written.json');
     assert.ok(!fs.existsSync(path.join(root, 'never-written.json')));
@@ -128,7 +119,7 @@ try {
   cli(0, 'validate', 'exported.json');
   cli(1, 'export', starter, 'exported.json');
   assert.deepEqual(fs.readFileSync(path.join(root, 'exported.json')), original);
-  console.log('Harness CLI acceptance passed.');
+  console.log(`Harness CLI acceptance passed, including ${cases.length} shared negative designs.`);
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
