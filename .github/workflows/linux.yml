@@ -9,6 +9,8 @@ permissions:
 
 env:
   BLOOD_CPU: x86-64
+  BLOOD_TOOLCHAIN: local
+  BLOOD_TOOLCHAIN_AUTO: '0'
   AORTA_NO_UPDATE_CHECK: '1'
 
 jobs:
@@ -40,7 +42,7 @@ jobs:
             curl --disable --fail --silent --show-error --location --retry 3 --proto '=https' --proto-redir '=https' "$1" -o "$2"
             printf '%s  %s\n' "$3" "$2" | sha256sum --check --strict
           }
-          fetch https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz blood.tar.gz 6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
+          fetch https://github.com/anomalyco/blood/releases/download/v0.0.29/blood-0.0.29-linux-x86_64.tar.gz blood.tar.gz 9b79537d6096747979ea1d63d92a14aacd4a041ab8e1b4c6e8e74329ab421083
           fetch https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip wgpu.zip 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
           mkdir blood wgpu
           tar -xzf blood.tar.gz -C blood
@@ -52,14 +54,16 @@ jobs:
           echo "$PWD/wgpu/lib" | sudo tee /etc/ld.so.conf.d/blood-wgpu.conf
           sudo ldconfig
           echo "$PWD/blood" >> "$GITHUB_PATH"
+          echo "BLOOD_CACHE_DIR=$RUNNER_TEMP/app-cache-0.0.29" >> "$GITHUB_ENV"
           echo "WGPU_PREFIX=$PWD/wgpu" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$PWD/wgpu/lib" >> "$GITHUB_ENV"
       - name: Test the Linux scanner gate and scan Blood sources locally
         run: bash scripts/scan-blood.sh --test-gate
       - name: Verify and build
         run: |
-          blood --version | grep -E '^blood 0\.0\.28([[:space:]]|$)'
+          blood --version | grep -E '^blood 0\.0\.29([[:space:]]|$)'
           blood pkg fetch
+          blood load .
           node vendor/blood-host/build.cjs verify
           node --test tests/*.test.cjs
           bash Build-Linux.sh

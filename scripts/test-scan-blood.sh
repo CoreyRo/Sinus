@@ -2,7 +2,7 @@
 # Exercise the real gate and pinned scanner using disposable project directories.
 set -euo pipefail
 umask 077
-: "${BLOOD_SCANNER_BIN:?Set an absolute path to the locally provisioned v0.16.1 scanner.}"
+: "${BLOOD_SCANNER_BIN:?Set an absolute path to the locally provisioned v0.19.0 scanner.}"
 gate="$(cd -- "$(dirname -- "$0")" && pwd -P)/scan-blood.sh"
 fixtures=$(mktemp -d)
 trap 'rm -rf -- "$fixtures"' EXIT
@@ -17,9 +17,17 @@ expect() {
     printf 'PASS %s (exit %s)\n' "$label" "$status"
 }
 
+fixture_metadata() {
+    printf '.blood/\n' > "$1/.gitignore"
+    printf 'Temporary scanner gate fixture.\n' > "$1/README.md"
+    printf 'Report scanner test failures to the project maintainers.\n' > "$1/SECURITY.md"
+    cp -- "$(dirname -- "$gate")/../LICENSE" "$1/LICENSE"
+}
+
 mkdir -p "$fixtures/good" "$fixtures/high/.github/workflows" "$fixtures/incomplete" "$fixtures/empty"
-printf 'Package { name: "fixture", version: "1.0.0", entry: "fixture.main" }\n' > "$fixtures/good/package.blood"
+printf 'Package { name: "fixture", version: "1.0.0", toolchain: "0.0.29", entry: "fixture.main" }\n' > "$fixtures/good/package.blood"
 printf 'namespace fixture\npub fn main() -> u8 { 0 }\n' > "$fixtures/good/main.blood"
+for folder in good high incomplete; do fixture_metadata "$fixtures/$folder"; done
 cp -- "$fixtures/good/"{package.blood,main.blood} "$fixtures/high/"
 # The fixture declares broad permissions. It has no jobs and is never submitted to Actions.
 printf 'name: private-fixture-marker\non: [push]\npermissions: write-all\njobs: {}\n' > "$fixtures/high/.github/workflows/fixture.yml"

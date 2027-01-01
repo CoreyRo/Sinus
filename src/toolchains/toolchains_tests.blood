@@ -76,8 +76,13 @@ test "toolchains list each native executable once and explain project dependenci
         assert names.contains(name)
     }
     let web = false
+    let blood = false
     for group in toolchains() {
         assert !group.setup.is_empty()
+        if group.languages.contains("Blood") {
+            blood = true
+            assert group.setup.contains("Blood 0.0.29 to PATH")
+        }
         if group.languages.contains("TSX") {
             web = true
             assert group.names.contains("node")
@@ -85,5 +90,5 @@ test "toolchains list each native executable once and explain project dependenci
             assert group.setup.contains("tsc")
         }
     }
-    assert web
+    assert web && blood
 }

@@ -4,7 +4,7 @@
 
 - Narrowed terminal access to the PTY service and removed unused native permissions from the webview helper.
 - Moved application code into feature folders under `src/`. Native builds now collect sources recursively, and the Serum sync script accepts both flat and nested Serum source trees.
-- Source builds now run Blood 0.0.28 lint with the frozen dependency lock.
+- Source builds now run Blood 0.0.29 lint with the frozen dependency lock.
 
 ## [0.2.0](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0) · 2026-12-31
 

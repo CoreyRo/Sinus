@@ -17,6 +17,8 @@ permissions:
 
 env:
   BLOOD_CPU: x86-64
+  BLOOD_TOOLCHAIN: local
+  BLOOD_TOOLCHAIN_AUTO: '0'
   AORTA_NO_UPDATE_CHECK: '1'
 
 jobs:
@@ -44,27 +46,26 @@ jobs:
               if ((Get-FileHash -LiteralPath $File -Algorithm SHA256).Hash -ne $Sha256) { throw "Unexpected digest for $File" }
           }
           $bloodUrl = 'https://github.com/anomalyco/blood/releases/download'
-          Get-VerifiedFile "$bloodUrl/v0.0.28/blood-0.0.28-windows-x86_64.zip" blood.zip '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
+          Get-VerifiedFile "$bloodUrl/v0.0.29/blood-0.0.29-windows-x86_64.zip" blood.zip 'd171ec135ccffc0ef69a218c25bcb349578775ad614adc26799cbc832d1388bb'
           Expand-Archive -LiteralPath blood.zip -DestinationPath blood
           "$tools/blood/bin" >> $env:GITHUB_PATH
-          Get-VerifiedFile 'https://github.com/CoreyRo/Aorta/releases/download/v0.3.0/aorta-windows-x64.exe' aorta.exe '51eb521073082a094476466901f5237b70bb71deee9466f8b4ccadbd70134b70'
-          $tools.FullName >> $env:GITHUB_PATH
+          "BLOOD_CACHE_DIR=$tools/app-cache-0.0.29" >> $env:GITHUB_ENV
           Get-VerifiedFile 'https://github.com/jrsoftware/issrc/releases/download/is-6_4_3/innosetup-6.4.3.exe' inno.exe 'f3c42116542c4cc57263c5ba6c4feabfc49fe771f2f98a79d2f7628b8762723b'
           $innoDir = Join-Path $tools.FullName 'inno'
           $installer = Start-Process ./inno.exe -ArgumentList "/CURRENTUSER /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$innoDir`"" -Wait -PassThru
           if ($installer.ExitCode -ne 0 -or !(Test-Path "$innoDir/ISCC.exe")) { throw 'Inno Setup installation failed.' }
           $innoDir >> $env:GITHUB_PATH
           # The native scanner uses its own locked compiler and dependency cache.
-          Get-VerifiedFile "$bloodUrl/v0.0.26/blood-0.0.26-windows-x86_64.zip" scanner-compiler.zip '99ce754484151e748bb0a02d67c5e2889c25ba56f1b1a805a28bc4d96d3f3cbb'
+          Get-VerifiedFile "$bloodUrl/v0.0.28/blood-0.0.28-windows-x86_64.zip" scanner-compiler.zip '096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b'
           Expand-Archive -LiteralPath scanner-compiler.zip -DestinationPath scanner-compiler
-          $revision = 'f24dd127c9592539a07bbc48955a4d04eae55b37'
+          $revision = '08f16d57065b7aef035bb7bd31ad53810d2563e6'
           git init -q scanner-src
           git -C scanner-src config core.autocrlf false
           git -C scanner-src fetch --depth 1 https://github.com/hashgraph-online/blood-scanner.git $revision
           git -C scanner-src checkout --quiet --detach FETCH_HEAD
           Set-Location scanner-src
           if ((git rev-parse HEAD) -cne $revision) { throw 'Unexpected scanner source revision.' }
-          $lock = '25e6e42e4e008ff1f78a6561fc7b4b5d899936e405104d44f4c3c3bc96c4570f'
+          $lock = '90a3c62a6cda62d27eb30725cc0c90411952b58992562dd2194afa5d03ca64ee'
           if ((Get-FileHash package.lock).Hash -ne $lock) { throw 'Unexpected scanner lock.' }
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $vs = & $vswhere -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
@@ -72,6 +73,23 @@ jobs:
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64'
           $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
           $env:PATH = "$env:ProgramFiles\LLVM\bin;$env:PATH"
+          # Build the verified Aorta revision with the application compiler.
+          $aortaRevision = 'd2835f458206a149736f25e53ab029f45467d9fb'
+          $aortaSource = Join-Path $tools.FullName 'aorta-src'
+          git init --quiet $aortaSource
+          git -C $aortaSource config core.autocrlf false
+          git -C $aortaSource fetch --depth 1 https://github.com/CoreyRo/Aorta.git $aortaRevision
+          git -C $aortaSource checkout --quiet --detach FETCH_HEAD
+          if ((git -C $aortaSource rev-parse HEAD) -cne $aortaRevision) { throw 'Unexpected Aorta source revision.' }
+          $env:BLOOD_BIN = (Resolve-Path "$tools/blood/bin/blood.exe").Path
+          $env:BLOOD_CACHE_DIR = "$tools/aorta-cache-0.0.29"
+          & "$aortaSource/Build.ps1" -Database "$tools/aorta-db-0.0.29"
+          $aortaBin = Join-Path $aortaSource 'bin'
+          $doctor = & "$aortaBin/aorta.exe" doctor | ConvertFrom-Json -ErrorAction Stop
+          if ($doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.1' -or
+              $doctor.version -cnotmatch '^blood 0\.0\.29(?:\s|$)' -or
+              $doctor.executable -ne $env:BLOOD_BIN) { throw 'Unexpected Aorta bootstrap toolchain.' }
+          $aortaBin >> $env:GITHUB_PATH
           $env:BLOOD_BIN = "$tools/scanner-compiler/bin/blood.exe"
           $env:BLOOD_CACHE_DIR = "$tools/scanner-cache"
           $env:BLOOD_TOOLCHAIN = 'local'
@@ -108,16 +126,17 @@ jobs:
               (Get-Command aorta.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source)
           )
           $H = $candidates | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Leaf) } | Select-Object -First 1
-          if (!$H) { throw 'Install Aorta 0.3.0 for this account or add its verified installation to PATH.' }
+          if (!$H) { throw 'Install Aorta 0.3.1 for this account or add its verified installation to PATH.' }
           $H = (Resolve-Path -LiteralPath $H).Path
           $doctor = & $H doctor | ConvertFrom-Json -ErrorAction Stop
-          if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.0' -or
-              $doctor.version -cnotmatch '^blood 0\.0\.28(?:\s|$)') { throw 'Expected Aorta 0.3.0 with Blood 0.0.28.' }
+          if ($LASTEXITCODE -ne 0 -or $doctor.ok -isnot [bool] -or !$doctor.ok -or $doctor.aorta -cne '0.3.1' -or
+              $doctor.version -cnotmatch '^blood 0\.0\.29(?:\s|$)') { throw 'Expected Aorta 0.3.1 with Blood 0.0.29.' }
           if ((Get-Command blood.exe -CommandType Application -ErrorAction Stop).Source -ne $doctor.executable) {
               throw 'Aorta and PATH must select the same Blood compiler.'
           }
           Write-Output $doctor.version
           & $doctor.executable pkg fetch
+          & $doctor.executable load .
           $env:BLOOD_BIN = $doctor.executable
           # Aorta returns the stage report on stdout even when its child exits nonzero.
           $PSNativeCommandUseErrorActionPreference = $false
@@ -226,7 +245,7 @@ jobs:
           cp ../install.ps1 ../install.sh .
           assets=(Sinus-linux-x86_64.tar.gz "sinus_${VERSION}_amd64.deb" Sinus-windows-x86_64.zip
             Sinus-Setup-windows-x86_64.exe install.sh install.ps1 "Sinus-${VERSION}-source.zip"
-            Blood-0.0.28-source.zip wgpu-native-29.0.1.1-source.tar.gz)
+            Blood-0.0.29-source.zip wgpu-native-29.0.1.1-source.tar.gz)
           sha256sum "${assets[@]}" > SHA256SUMS.txt
           sha256sum --check SHA256SUMS.txt
           pwsh -NoProfile -File ../scripts/verify-release.ps1 -Dist "$PWD" -Version "$VERSION"
@@ -277,4 +296,4 @@ jobs:
             --notes "Corresponding Sinus, Blood and wgpu-native sources are included. Verify downloads with SHA256SUMS.txt." \
             Sinus-linux-x86_64.tar.gz "sinus_${VERSION}_amd64.deb" Sinus-windows-x86_64.zip \
             Sinus-Setup-windows-x86_64.exe install.sh install.ps1 "Sinus-${VERSION}-source.zip" \
-            Blood-0.0.28-source.zip wgpu-native-29.0.1.1-source.tar.gz SHA256SUMS.txt
+            Blood-0.0.29-source.zip wgpu-native-29.0.1.1-source.tar.gz SHA256SUMS.txt

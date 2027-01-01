@@ -1,83 +1,26 @@
-diff --git a/slab/slab.blood b/slab/slab.blood
---- a/slab/slab.blood
-+++ b/slab/slab.blood
-@@ -242,6 +242,7 @@
-     live_boxes: Vec<ui.engine.LiveAt> = []
-     paints: Vec<ui.engine.PaintAt> = []
-     paint_texts: Vec<ui.engine.PaintTextAt> = []
-+    field_inks: Vec<ui.engine.FieldInkAt> = []
-     styles: Vec<ui.Style>
-     /// Style deduplication index owned by `ui.engine`; private so external callers cannot swap it
-     /// out from under `styles` or construct a `Decl` literal outside `ui.engine`.
-@@ -439,6 +440,7 @@
-     d.live_boxes.clear()
-     d.paints.clear()
-     d.paint_texts.clear()
-+    d.field_inks.clear()
-     d.styles.clear()
-     d.palette.reset()
-     d.canvases.clear()
-diff --git a/view.blood b/view.blood
---- a/view.blood
-+++ b/view.blood
-@@ -2848,6 +2848,35 @@
-     if emitted is .Some(next) { v.reply = .Some(send(move next)) }
- }
- 
-+/// Styles committed UTF-8 ranges in a scene-owned source field. The field retains
-+/// its single accessibility identity and owns selection, scrolling and composition.
-+@derive(Copy)
-+pub struct FieldColorRun { start: u64, end: u64, style: ui.StyleId }
-+
-+pub fn View.field_inks<Msg>(mut v: View<Msg>, value: str, spans: Vec<ui.FieldColorRun>) {
-+    if spans.is_empty() || v.fields.is_empty() || v.decl.len() == 0 { return }
-+    let node = v.decl.len() - 1
-+    let field = v.fields[v.fields.len()-1]
-+    if field.node.to_u64() != node || field.input_owner != .Scene || value.len() != field.value_len.to_u64() { return }
-+    let prev: u64 = 0
-+    for span in spans {
-+        if span.start != prev || span.end <= prev || span.end > value.len() || !value.is_char_boundary(span.end) { return }
-+        prev = span.end
-+    }
-+    if prev != value.len() { return }
-+    v.memo.recording = .None
-+    v.memo_poisoned = true
-+    let base = v.decl.font[node]
-+    let left = 0.0f32
-+    for span in spans {
-+        let style = v.lookup_style(span.style)
-+        let width = v.measure_text(value[span.start..span.end], base)
-+        v.decl.field_inks.push(ui.engine.FieldInkAt { node: node.to_u32(), start: span.start.to_u32(), end: span.end.to_u32(),
-+            left, width, fg: style.color, bg: style.bg, face: style.font.face })
-+        left += width
-+    }
-+}
-+
- /// The identity of the last declaration emitted in this pass (during a pruned scratch probe
- /// skipped closure-container bodies emit only their opening node), for linking its paint-only
- /// affordances; across a closed populated container compute descendant `Id`s via
 diff --git a/gpu/encode.blood b/gpu/encode.blood
+index 03d5537..b365a4c 100644
 --- a/gpu/encode.blood
 +++ b/gpu/encode.blood
-@@ -313,7 +313,7 @@
-         if i < shown.style.len() && has_gradient_shadow(shown.style[i]) { grad_shadows += 1 }
+@@ -314,7 +314,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
+         if i < shown.style.len() && needs_companion_shadow(shown.style[i], 1.0) { companion_shadows += 1 }
      }
      // +2 for active/fading focus rings, +MAX_CARDS for optional rotation/stretch card markers.
--    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + grad_shadows + decl.paints.len() + shown.field_paints.len() + 2u64 + MAX_CARDS)
-+    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + grad_shadows + decl.paints.len() + shown.field_paints.len() + decl.field_inks.len() + 2u64 + MAX_CARDS)
+-    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + companion_shadows + decl.paints.len() + shown.field_paints.len() + 2u64 + MAX_CARDS)
++    ui.engine.grow_vec(mut fb.quads, shown.id.len() + grad_borders + companion_shadows + decl.paints.len() + shown.field_paints.len() + decl.field_inks.len() + 2u64 + MAX_CARDS)
      ui.engine.grow_vec(mut fb.live_targets, decl.live_boxes.len())
      let gt_from = shown.ghost_texts_from.to_u64()
      let gi_from = shown.ghost_icons_from.to_u64()
-@@ -333,7 +333,7 @@
+@@ -334,7 +334,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
      }
      if decl.bytes.len() > 0 || shown.field_text.len() > 0 || ghost_runs > 0 || decl.paint_texts.len() > 0 {
          let base_runs = std.u64.saturating_add(std.u64.saturating_add(decl.len(), decl.paint_texts.len()), ghost_runs)
--        ui.engine.grow_vec(mut fb.runs, std.u64.saturating_add(base_runs, locale_marks))
-+        ui.engine.grow_vec(mut fb.runs, std.u64.saturating_add(base_runs, locale_marks + decl.field_inks.len()))
+-        let with_loc = std.u64.saturating_add(base_runs, locale_marks)
++        let with_loc = std.u64.saturating_add(base_runs, locale_marks + decl.field_inks.len())
+         let editor_extra = editor_extra_runs(decl, shown)
+         ui.engine.grow_vec(mut fb.runs, std.u64.saturating_add(with_loc, editor_extra))
      }
-     if shown.field_text.len() > 0 || ghost_bytes > 0 {
-         ui.engine.grow_vec(mut fb.text, std.u64.saturating_add(std.u64.saturating_add(decl.bytes.len(), shown.field_text.len()), ghost_bytes))
-@@ -355,7 +355,7 @@
+@@ -358,7 +358,7 @@ pub fn FrameBuffers.ensure_for(mut fb: FrameBuffers, decl: ui.engine.Decl, shown
      for ck in 0u64..cards.len() {
          if cards[ck].is_stretch() { stretch_clip_n += 1u64 }
      }
@@ -86,7 +29,7 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
      fb.clip_index.ensure()
  }
  
-@@ -1585,6 +1585,7 @@
+@@ -1588,6 +1588,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
          }
          let has_surface = !(k is ui.engine.Kind.Text | ui.engine.Kind.Spacer | ui.engine.Kind.Icon | ui.engine.Kind.Surface { slot: _ })
          let has_preedit = live && shown.field_preedit_node.to_u64() == i && shown.field_text.len() > 0u64
@@ -94,7 +37,7 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
          let ghost_ft = FadeText {}
          let has_ghost_run = false
          if !live && gctx.can_splice && (k is ui.engine.Kind.Text || is_btn) && i >= gctx.exiting_from {
-@@ -1624,7 +1625,7 @@
+@@ -1627,7 +1628,7 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
          } else if live && ui.trace_active(trace) {
              ui.trace_quad(mut trace, i, band_current(bands, shown.style[i].overlay))
          }
@@ -103,7 +46,7 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
              field_paint = emit_field_paints_at(
                  decl, shown, theme, i, field_paint, mut bands, mut fb,
              )
-@@ -1800,6 +1801,10 @@
+@@ -1803,6 +1804,10 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
                  }
                  if !snapped { run.loose = 1.0 }
              }
@@ -114,21 +57,22 @@ diff --git a/gpu/encode.blood b/gpu/encode.blood
              let run_band: u32 = if rgba[3u64] > 0u8 && shifted_tr.w > 0.0 && shifted_tr.h > 0.0 {
                  band_place_rect(mut bands, overlay, RANK_GLYPH, shifted_tr, run_clip)
              } else {
-@@ -1831,7 +1836,11 @@
+@@ -1866,7 +1871,11 @@ priv fn encode_rows(decl: ui.engine.Decl, shown: ui.engine.Shown, theme: ui.toke
+                 if loc_len > 0u32 {
                      fb.runs.push(locale_marker_run(run_at, run_len, loc_at, loc_len))
                  }
+-                fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
++                if ink_start < decl.field_inks.len() {
++                    field_ink_runs(decl, i, ink_start, run, run_clip, run_r, run_band, zoom, zoom_y, alpha, mut fb)
++                } else {
++                    fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
++                }
              }
--            fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
-+            if ink_start < decl.field_inks.len() {
-+                field_ink_runs(decl, i, ink_start, run, run_clip, run_r, run_band, zoom, zoom_y, alpha, mut fb)
-+            } else {
-+                fb.runs.push(apply_run_clip_and_band(run, run_clip, run_r, run_band, mut fb, zoom, f.run_style(), zoom_y))
-+            }
          }
      }
- }
 diff --git a/gpu/field_inks.blood b/gpu/field_inks.blood
 new file mode 100644
+index 0000000..3ecfc38
 --- /dev/null
 +++ b/gpu/field_inks.blood
 @@ -0,0 +1,52 @@
@@ -184,3 +128,63 @@ new file mode 100644
 +        fb.runs.push(apply_run_clip_and_band(run, clip, radii, band, mut fb, scale, 0u32, scale_y))
 +    }
 +}
+diff --git a/slab/slab.blood b/slab/slab.blood
+index 984a377..3d3fc62 100644
+--- a/slab/slab.blood
++++ b/slab/slab.blood
+@@ -242,6 +242,7 @@ pub struct Decl {
+     pub live_boxes: Vec<ui.engine.LiveAt> = []
+     pub paints: Vec<ui.engine.PaintAt> = []
+     pub paint_texts: Vec<ui.engine.PaintTextAt> = []
++    pub field_inks: Vec<ui.engine.FieldInkAt> = []
+     pub styles: Vec<ui.Style>
+     /// Style deduplication index owned by `ui.engine`; private so external callers cannot swap it
+     /// out from under `styles` or construct a `Decl` literal outside `ui.engine`.
+@@ -527,6 +528,7 @@ pub fn Decl.clear(mut d: ui.engine.Decl) {
+     d.live_boxes.clear()
+     d.paints.clear()
+     d.paint_texts.clear()
++    d.field_inks.clear()
+     d.styles.clear()
+     d.palette.reset()
+     d.canvases.clear()
+diff --git a/view.blood b/view.blood
+index f6f5103..bc8ad3c 100644
+--- a/view.blood
++++ b/view.blood
+@@ -2885,6 +2885,35 @@ pub fn View.field<Msg>(mut v: View<Msg>, key: str, label: str, value: str, spec:
+     if emitted is .Some(next) { v.reply = .Some(send(move next)) }
+ }
+ 
++/// Styles committed UTF-8 ranges in a scene-owned source field. The field retains
++/// its single accessibility identity and owns selection, scrolling and composition.
++@derive(Copy)
++pub struct FieldColorRun { start: u64, end: u64, style: ui.StyleId }
++
++pub fn View.field_inks<Msg>(mut v: View<Msg>, value: str, spans: Vec<ui.FieldColorRun>) {
++    if spans.is_empty() || v.fields.is_empty() || v.decl.len() == 0 { return }
++    let node = v.decl.len() - 1
++    let field = v.fields[v.fields.len()-1]
++    if field.node.to_u64() != node || field.input_owner != .Scene || value.len() != field.value_len.to_u64() { return }
++    let prev: u64 = 0
++    for span in spans {
++        if span.start != prev || span.end <= prev || span.end > value.len() || !value.is_char_boundary(span.end) { return }
++        prev = span.end
++    }
++    if prev != value.len() { return }
++    v.memo.recording = .None
++    v.memo_poisoned = true
++    let base = v.decl.font[node]
++    let left = 0.0f32
++    for span in spans {
++        let style = v.lookup_style(span.style)
++        let width = v.measure_text(value[span.start..span.end], base)
++        v.decl.field_inks.push(ui.engine.FieldInkAt { node: node.to_u32(), start: span.start.to_u32(), end: span.end.to_u32(),
++            left, width, fg: style.color, bg: style.bg, face: style.font.face })
++        left += width
++    }
++}
++
+ /// The identity of the last declaration emitted in this pass (during a pruned scratch probe
+ /// skipped closure-container bodies emit only their opening node), for linking its paint-only
+ /// affordances; across a closed populated container compute descendant `Id`s via

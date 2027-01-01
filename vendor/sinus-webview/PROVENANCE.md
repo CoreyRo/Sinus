@@ -6,7 +6,7 @@ The rest of Sinus keeps its own license.
 
 ## Scope of the fork
 
-The compiler is Blood 0.0.28. To verify in a standalone checkout, run
+The compiler is Blood 0.0.29. To verify in a standalone checkout, run
 `blood test --offline` here. From the Sinus root use
 `node scripts/build-webview.cjs` and `node scripts/tests/webview-package.cjs PATH_TO_HELPER`.
 These builds use a private offline workspace and the local toolchain.

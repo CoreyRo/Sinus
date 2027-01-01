@@ -4,9 +4,9 @@ Use a manual harness when you have a trusted local executable that can take one 
 
 ## Use the Aorta tab
 
-Sinus has a dedicated launcher for [Aorta](https://github.com/CoreyRo/Aorta#readme), the interactive Blood coding CLI. The Windows x64 setup uses Aorta 0.3.0. Skip the JSON adapter steps below for this tab.
+Sinus has a dedicated launcher for [Aorta](https://github.com/CoreyRo/Aorta#readme), the interactive Blood coding CLI. The Windows x64 setup uses Aorta 0.3.1. Skip the JSON adapter steps below for this tab.
 
-1. Sinus checks `%LOCALAPPDATA%\Programs\Aorta\aorta.exe`, then the migrated installation at `%LOCALAPPDATA%\Programs\Artery\aorta.exe`, then PATH. In PowerShell, check the default installation with `& "$env:LOCALAPPDATA\Programs\Aorta\aorta.exe" version`. For a PATH install, use `Get-Command aorta.exe -CommandType Application` and `aorta version`. If needed, follow the [official installation instructions](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md). Restart Sinus after changing PATH.
+1. Sinus checks `%LOCALAPPDATA%\Programs\Aorta\aorta.exe`, then the migrated installation at `%LOCALAPPDATA%\Programs\Artery\aorta.exe`, then PATH. In PowerShell, check the default installation with `& "$env:LOCALAPPDATA\Programs\Aorta\aorta.exe" version`. For a PATH install, use `Get-Command aorta.exe -CommandType Application` and `aorta version`. For a local build, follow the [Windows setup](runners.md#windows-provisioning). Restart Sinus after changing PATH.
 2. Start Sinus with the environment you use for Aorta. Check the [provider setup](https://github.com/CoreyRo/Aorta#pick-your-model) before starting a session. Sinus inherits the existing provider configuration. Leave provider credentials in your CLI or provider settings.
 3. In Sinus, enter the full path of a trusted local folder containing `package.blood` or `workspace.blood`. Select **Local**. If the conversation is locked to **Worktrees**, choose **File → New conversation** first.
 4. Open **Agents** and toggle **Aorta** to show its tab. Select the **Aorta** tab to open the panel. Choose **Start chat** when you’re ready to run `aorta chat` in the integrated terminal.

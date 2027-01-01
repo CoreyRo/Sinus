@@ -153,10 +153,10 @@ index 0000000..48c3b7b
 +    s->xdnd.awaiting = false;
 +}
 diff --git a/linux/shell_linux.c b/linux/shell_linux.c
-index 2d96dc3..cc27eff 100644
+index 4770243..6e72503 100644
 --- a/linux/shell_linux.c
 +++ b/linux/shell_linux.c
-@@ -2755,6 +2755,21 @@ UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *tex
+@@ -2881,6 +2881,21 @@ UI_LINUX_INTERNAL uint64_t x11_clipboard_write(LinuxShell *s, const uint8_t *tex
  // Windowed hosts delegate to Wayland wl_data_device or X11 CLIPBOARD (with a per-window local
  // buffer while owning the selection or when the protocol is unavailable). Headless shells return 0
  // to match macOS (!s->window) and Windows (s->headless) data-loss guards.
@@ -178,7 +178,7 @@ index 2d96dc3..cc27eff 100644
  uint64_t blood_ui_clipboard_read(uint64_t host, uint8_t *out, uint64_t cap) {
      BORROW_SHELL(s, host);
      if (!s || s->dead) return 0uLL;
-@@ -3068,6 +3083,10 @@ uint64_t blood_ui_show_alert(
+@@ -3202,6 +3217,10 @@ uint64_t blood_ui_titlebar_insets(uint64_t host, float *out, uint64_t out_len) {
      return 0uLL;
  }
  void blood_ui_wait(uint64_t wait_ms) { (void)wait_ms; }
@@ -190,10 +190,10 @@ index 2d96dc3..cc27eff 100644
      (void)host; (void)out; (void)cap;
      errno = ENOSYS;
 diff --git a/linux/shell_linux.h b/linux/shell_linux.h
-index d545224..9bc74ab 100644
+index d602fa5..6990fde 100644
 --- a/linux/shell_linux.h
 +++ b/linux/shell_linux.h
-@@ -92,7 +92,9 @@ typedef struct LinuxPosts {
+@@ -94,7 +94,9 @@ typedef struct LinuxPosts {
      uint64_t  quit_pending_ns;
  } LinuxPosts;
  
@@ -203,7 +203,7 @@ index d545224..9bc74ab 100644
      UiSurfaceKind kind;
      UiGpu        *gpu;
      uint32_t      w_pt, h_pt;
-@@ -198,6 +200,12 @@ typedef struct LinuxShell {
+@@ -214,6 +216,12 @@ typedef struct LinuxShell {
      xcb_colormap_t    x11_argb_colormap;
      xcb_connection_t *xcb;
      xcb_window_t      xwin;
@@ -214,10 +214,10 @@ index d545224..9bc74ab 100644
 +        bool offered, awaiting;
 +    } xdnd;
      xcb_window_t      xroot;
-     bool              x11_positioned;
-     uint16_t          xscr_w, xscr_h;
+     xcb_window_t      xroot0;             // screen 0 root window (holds RESOURCE_MANAGER)
+     float             x11_env_scale;      // GDK_SCALE / QT_SCALE_FACTOR fallback sampled at open
 diff --git a/linux/wayland_linux.c b/linux/wayland_linux.c
-index 6963041..5c2f2c2 100644
+index 64debaa..32f7718 100644
 --- a/linux/wayland_linux.c
 +++ b/linux/wayland_linux.c
 @@ -69,6 +69,7 @@ uint64_t blood_linux_layer_active(uint64_t handle) {
@@ -341,7 +341,7 @@ index 6963041..5c2f2c2 100644
                      uint8_t *nbuf = realloc(tmp, ncap);
                      if (!nbuf) { failed = true; break; }
                      tmp = nbuf;
-@@ -1965,7 +2007,7 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
+@@ -2173,7 +2215,7 @@ UI_LINUX_INTERNAL uint64_t wayland_clipboard_read(LinuxShell *s, uint8_t *out, u
      close(fds[1]);
      if (!wl_clip_flush_receive(s, fds[0])) return 0uLL;
      size_t got_len = 0u;
@@ -351,7 +351,7 @@ index 6963041..5c2f2c2 100644
      if (!tmp || got_len == 0u) {
          free(tmp);
 diff --git a/linux/x11_linux.c b/linux/x11_linux.c
-index d46ae48..1c647a6 100644
+index b9a8c25..1bc040d 100644
 --- a/linux/x11_linux.c
 +++ b/linux/x11_linux.c
 @@ -390,6 +390,8 @@ static xcb_atom_t intern(xcb_connection_t *c, const char *name) {
@@ -363,7 +363,7 @@ index d46ae48..1c647a6 100644
  static void x11_set_identity(LinuxShell *s) {
      // EWMH §5.13 requires WM_CLIENT_MACHINE (no trailing NUL) whenever _NET_WM_PID is published.
      char host[256];
-@@ -1492,6 +1494,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1545,6 +1547,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
          bool synthetic = (ev->response_type & 0x80u) != 0u;
          if (type == XCB_CLIENT_MESSAGE) {
              const xcb_client_message_event_t *cm = (const xcb_client_message_event_t *)ev;
@@ -371,7 +371,7 @@ index d46ae48..1c647a6 100644
              if (s->wm_protocols != XCB_ATOM_NONE && s->wm_delete != XCB_ATOM_NONE
                  && cm->type == s->wm_protocols && cm->data.data32[0] == s->wm_delete) {
                  ui_linux_push(s, (HostEvent){ .kind = EV_QUIT, .t_ns = mono_ns() });
-@@ -1601,6 +1604,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
+@@ -1658,6 +1661,7 @@ UI_LINUX_INTERNAL void pump_x11(LinuxShell *s) {
              x11_clip_handle_request(s, cs, (const xcb_selection_request_event_t *)ev);
          } else if (type == XCB_SELECTION_NOTIFY) {
              const xcb_selection_notify_event_t *sn = (const xcb_selection_notify_event_t *)ev;
@@ -435,7 +435,7 @@ index 0000000..b6231c3
 +    return ui_drop_read(&s->drop, scope, out, cap);
 +}
 diff --git a/win/shell_win.c b/win/shell_win.c
-index 26e6051..afc9903 100644
+index ff27b1b..82180bb 100644
 --- a/win/shell_win.c
 +++ b/win/shell_win.c
 @@ -24,6 +24,8 @@

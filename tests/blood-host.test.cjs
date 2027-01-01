@@ -46,9 +46,9 @@ test('host stages nested application sources and tests without importing other p
   assert.throws(() => stageApplication(root, checkout), /Nested package/);
 });
 
-test('Blood 0.0.28 lint uses frozen resolution while check, test and build remain offline', () => {
-  assert.deepEqual(compilerArgs('lint'), ['lint', '--frozen']);
-  assert.deepEqual(compilerArgs('lint', ['--dead']), ['lint', '--frozen', '--dead']);
+test('Blood 0.0.29 runs every compiler gate offline and preserves the frozen lint lock', () => {
+  assert.deepEqual(compilerArgs('lint'), ['lint', '--offline', '--frozen']);
+  assert.deepEqual(compilerArgs('lint', ['--dead']), ['lint', '--offline', '--frozen', '--dead']);
   for (const verb of ['check', 'test', 'build']) assert.deepEqual(compilerArgs(verb), [verb, '--offline']);
 });
 
