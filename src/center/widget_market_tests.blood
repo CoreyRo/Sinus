@@ -1,0 +1,95 @@
+namespace pulse
+
+test "widget marketplace exposes catalog and permission review at compact and desktop widths" {
+    let s = layout_fixture()
+    s.panel = "Marketplace"
+    s.center.workspaces = [center_new("sample", "Sample")]
+    s.market.widgets.open = true
+    let root = ui.key("workspace").child("screen").child("panel").child("marketplace")
+    let area = root.child("widgets")
+    for width in [800.0f32, 1280.0f32] {
+        s.market.widgets.review = .None
+        let catalog = layout_scene(s, width)
+        assert inside_frame(catalog, root.child("header").child("widgets"), width)
+        assert inside_frame(catalog, area.child("sample-0"), width)
+        assert inside_frame(catalog, area.child("review"), width)
+        let samples = widget_package_samples()
+        s.market.widgets.review = widget_package_decode(samples[0])
+        let review = layout_scene(s, width)
+        assert inside_frame(review, area.child("permissions"), width)
+        assert inside_frame(review, area.child("decision").child("confirm"), width)
+        assert review.rect_of(area.child("sample-0")).is_none()
+    }
+}
+
+test "widget marketplace rejects excess permissions, bad versions, collisions and downgrades" {
+    let samples = widget_package_samples()
+    for raw in samples { assert widget_package_decode(raw).is_some() }
+    assert widget_package_decode(samples[0].replace("display", "network")).is_none()
+    assert widget_package_decode(samples[2].replace("sandbox", "filesystem")).is_none()
+    assert widget_package_decode(samples[0].replace("1.0.0", "01.0.0")).is_none()
+    assert widget_package_decode(samples[0].replace("1.0.0", "1.0.0-beta")).is_none()
+    assert widget_package_decode(samples[0].replace("82", "false")).is_none()
+    assert widget_package_decode("{").is_none()
+    let c = center_new("sample", "Sample")
+    let .Some(first) = widget_package_decode(samples[0]) else { assert false; return }
+    let .Some(update) = widget_package_decode(samples[1]) else { assert false; return }
+    c.locked = true
+    assert widget_package_plan(c, first).is_none()
+    c.locked = false
+    c.widgets = [CenterWidget { id: first.id.clone(), kind: "text", title: "User data" }]
+    assert widget_package_plan(c, first).is_none()
+    c.widgets.clear()
+    let .Some(installed) = widget_package_plan(c, first) else { assert false; return }
+    installed.widgets[0].content = r#"{"passing":false,"coverage":71}"#
+    installed.widgets[0].y = 10
+    let .Some(upgraded) = widget_package_plan(installed, update) else { assert false; return }
+    assert upgraded.widgets.len() == 1 && upgraded.widgets[0].y == 10
+    assert upgraded.widgets[0].content == installed.widgets[0].content
+    assert upgraded.widgets[0].visualization.components[1].kind == "meter"
+    assert widget_package_plan(upgraded, first).is_none() && widget_package_plan(upgraded, update).is_none()
+}
+
+test "widget marketplace reviews permissions and persists install update and removal against the reviewed revision" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-widget-market")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = layout_fixture()
+        s.path = ""
+        s.panel = "Marketplace"
+        s.center.base = temp.join("store")?
+        center_create_record(mut s, center_new("sample", "Sample"))
+        widget_market_update(mut s, .Open)
+        let samples = widget_package_samples()
+        widget_market_update(mut s, .Review(samples[0].clone()))
+        assert s.market.widgets.review.is_some()
+        assert s.center.workspaces[s.center.selected].widgets.is_empty()
+        let key = widget_market_review_key(s.market.widgets)
+        widget_market_update(mut s, .Cancel)
+        widget_market_update(mut s, .Confirm(key.clone()))
+        assert s.center.workspaces[s.center.selected].widgets.is_empty()
+        widget_market_update(mut s, .Review(samples[0].clone()))
+        widget_market_update(mut s, .Confirm(key.clone()))
+        let saved = center_store_get(s.center.base, "", "sample")
+        let installed = std.json.decode<Center>(saved.data)?
+        assert installed.widgets.len() == 1 && installed.widgets[0].package_version == "1.0.0" && installed.grants.is_empty()
+        widget_market_update(mut s, .Review(samples[1].clone()))
+        let upgrade = widget_market_review_key(s.market.widgets)
+        widget_market_update(mut s, .Confirm(move upgrade))
+        assert s.center.workspaces[s.center.selected].widgets[0].package_version == "1.1.0"
+        widget_market_update(mut s, .Remove("sinus.build"))
+        let removal = widget_market_review_key(s.market.widgets)
+        let other = s.center.workspaces[s.center.selected].clone()
+        other.title = "Changed elsewhere"
+        assert center_store_save(s.center.base, "", other, other.revision, "user").ok
+        widget_market_update(mut s, .Confirm(move removal))
+        assert s.center.workspaces[s.center.selected].widgets.len() == 1
+        assert s.center.workspaces[s.center.selected].title == "Changed elsewhere"
+        widget_market_update(mut s, .Remove("sinus.build"))
+        let reviewed = widget_market_review_key(s.market.widgets)
+        widget_market_update(mut s, .Confirm(move reviewed))
+        let result = center_store_get(s.center.base, "", "sample")
+        let removed = std.json.decode<Center>(result.data)?
+        assert removed.widgets.is_empty() && removed.grants.is_empty()
+    }
+}

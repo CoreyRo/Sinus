@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sinus dashboard widget package v1",
+  "description": "The marketplace also checks the 64 KiB UTF-8 size limit, numeric version range, identity, content types, data compatibility and available layout space.",
+  "type": "object",
+  "required": ["schema", "id", "version", "title", "permissions", "content"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": { "const": 1 },
+    "id": { "$ref": "custom-widget.schema.json#/$defs/id" },
+    "version": { "type": "string", "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$" },
+    "title": { "type": "string", "pattern": "\\S", "maxLength": 256 },
+    "permissions": { "type": "array", "uniqueItems": true, "contains": { "const": "display" }, "items": { "enum": ["display", "sandbox"] } },
+    "visualization": { "$ref": "custom-widget.schema.json" },
+    "content": { "type": "string", "minLength": 1, "maxLength": 16384, "contentMediaType": "application/json" }
+  },
+  "if": { "required": ["visualization"] },
+  "then": { "properties": { "permissions": { "maxItems": 1 } } },
+  "else": {
+    "properties": {
+      "permissions": { "minItems": 2 },
+      "content": {
+        "maxLength": 8192,
+        "contentSchema": {
+          "type": "object", "required": ["html"],
+          "properties": { "html": { "type": "string", "pattern": "\\S" }, "css": { "type": "string" }, "js": { "type": "string" } }
+        }
+      }
+    }
+  }
+}
