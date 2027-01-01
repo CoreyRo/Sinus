@@ -17,7 +17,7 @@ priv fn import_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                     v.field("import-folder", if pulse_windows() { "C:\\Extensions\\my-extension" } else { "/home/user/my-extension" }, s.import_folder,
                         ui.FieldSpec { style: path_style, h: .Fixed { pt: 40.0 } }, { move t => Event.ImportFolder(move t) })
                     v.on_key(.Enter, ui.Mods {}, .ImportPreview)
-                    button(pa, mut v, "import-preview", "Preview", pa.accent, pa.on_accent, .ImportPreview)
+                    button(pa, mut v, "import-preview", "Preview", pa.accent, pa.on_accent, .ImportPreview, .Hug)
                     caption(pa, mut v, "preview-help", "Preview reads extension files without running code.", 13.0, pa.muted)
                 }
             }
