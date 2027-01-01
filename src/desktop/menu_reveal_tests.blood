@@ -1,0 +1,24 @@
+namespace pulse
+
+test "short View menu reveals its keyboard selection when it wraps in either direction" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.menu = "View"
+    let scene = ui.Scene.open<Event>(768, 480.0, 320.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let menu = ui.key("workspace").child("menu-position").child("dropdown")
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    for label in ["Window","Back to Sinus"] {
+        scene.input_with(mut s, .Key { key: if label == "Window" { .Up } else { .Down }, mods: ui.Mods {} }, draw, recipient_menu_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert menu_items(s)[s.menu_index] == label
+        assert reveal_menu_selection(s,mut scene)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        let assert .Some(row) = scene.rect_of(menu.child(label))
+        let assert .Some(control) = scene.control(menu.child(label))
+        assert row.y >= MENU_BAR_HEIGHT && row.y + row.h <= 320.0
+        assert scene.pick(.Control,row.x + row.w/2.0,row.y + row.h/2.0) == .Some(control)
+        assert !reveal_menu_selection(s,mut scene)
+    }
+}

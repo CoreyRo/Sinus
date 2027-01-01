@@ -1,0 +1,28 @@
+namespace pulse
+
+// Pointer scrolling stays free between selection changes. Only reveal the newly
+// selected command, and only when it has crossed the menu viewport.
+priv fn reveal_menu_selection(s: State, mut scene: ui.Scene<Event>) -> bool {
+    if s.menu.is_empty() { return false }
+    let menu = ui.key("workspace").child("menu-position").child("dropdown")
+    let items = menu_items(s)
+    let target = menu.child(items[s.menu_index % items.len()])
+    let .Some(frame) = scene.rect_of(menu) else { return false }
+    let .Some(row) = scene.rect_of(target) else { return false }
+    let top = frame.y + MENU_PAD
+    let bottom = frame.y + frame.h - MENU_PAD
+    let delta = if row.y < top { row.y - top }
+        else if row.y + row.h > bottom { row.y + row.h - bottom }
+        else { return false }
+    let .Some(range) = scene.scroll_range_of(menu) else { return false }
+    let offset = std.num.clamp(scene.scroll_of(menu) + delta, 0.0f32, range.most)
+    scene.set_host_scroll(menu, offset, .Settled, scene.now_ns)
+}
+
+priv fn reveal_window_menu(s: State, mut runner: ui.app.Runner<PulseWindow, Event>) {
+    let .Some(index) = runner.find_slot(.Main) else { return }
+    let .Some(slot) = runner.take_slot(index) else { return }
+    let changed = reveal_menu_selection(s, mut slot.session.scene)
+    runner.restore_slot(index, move slot)
+    if changed { runner.invalidate(.Main) }
+}
