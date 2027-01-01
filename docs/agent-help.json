@@ -56,7 +56,102 @@
         "For the advanced example, check that the unapproved run stops and the approved run returns Proposal prepared for review. The fixture supplies both model and tool responses."
       ],
       "errors": [
-        "Unexpected format: use format sinus.harness and version 0.1, both strings. Check duplicate IDs, missing endpoints and incompatible port types. A profile expecting an array needs the custom-harness instructions instead."
+        "Unexpected format: use format sinus.harness and a supported version string such as 0.1 or 0.2. Check duplicate IDs, missing endpoints and incompatible port types. A profile expecting an array needs the custom-harness instructions instead."
+      ]
+    },
+    {
+      "id": "harness-run",
+      "title": "Run a reviewed Harness Studio graph with local bindings",
+      "tags": [
+        "sinus-harness",
+        "live execution",
+        "host policy",
+        "model adapter",
+        "stdin",
+        "SHA-256"
+      ],
+      "steps": [
+        "Validate the graph and inspect each prompt, permission and tool. Simulate with synthetic data first. A fixture and --approve apply only to simulation.",
+        "Review the exact graph bytes. Set SINUS_HARNESS_POLICY to the absolute path of a private local JSON policy with graph set to the graph ID and sha256 set to the lowercase digest of the file. Resolve roles and grants there. Keep the policy outside the bundle.",
+        "For a permitted live call, use sinus-harness run GRAPH --input TEXT or replace --input TEXT with --input-file FILE. A live model request may leave the machine or incur charges."
+      ],
+      "verify": [
+        "Check ok, error and steps before using output. Protect inputs and results. Report the failed node without copying sensitive text."
+      ],
+      "errors": [
+        "After an edit, review the new graph and pin its digest again. An unbound role needs a matching model executable, working directory, capabilities, context and credential reference."
+      ]
+    },
+    {
+      "id": "harness-bindings",
+      "title": "Bind and approve a Harness Studio tool",
+      "tags": [
+        "harness",
+        "markdown.lookup",
+        "tool.docs",
+        "0.2",
+        "policy",
+        "grants",
+        "bindings",
+        "approvals"
+      ],
+      "steps": [
+        "Read docs/harness-studio/examples/lookup.harness.json. The lookup node requests tool.docs. The declaration names the docs-read binding. Review the approved local file and pin the graph bytes to the local policy.",
+        "Match the graph ID and digest, grant tool.docs, and bind id docs-read, node lookup, capability tool.docs and kind markdown.lookup to a trusted root and a relative Markdown path.",
+        "Approve only the exact reviewed text for node review and tool lookup. Keep credentials, executable paths and approvals out of the shared graph."
+      ],
+      "verify": [
+        "Check the returned source and passage against the approved file. A changed query requires its own local approval."
+      ],
+      "errors": [
+        "If denied, inspect graph permissions, local grants, binding IDs and the reviewed text. Stop before retrying a tool that may have changed external state."
+      ]
+    },
+    {
+      "id": "harness-bundle",
+      "title": "Export a Harness Studio graph or distribute its standalone bundle",
+      "tags": [
+        "sinus-harness",
+        "portable",
+        "export",
+        "bundle",
+        "manifest",
+        "standalone"
+      ],
+      "steps": [
+        "Use sinus-harness export GRAPH NEW_FILE for a checked JSON copy or sinus-harness bundle GRAPH NEW_DIRECTORY for a standalone MCP distribution.",
+        "Review the executable, graph.harness.json and harness-export.json together. Keep the three files in one folder. Match the binary to the destination platform and configure local policy separately."
+      ],
+      "verify": [
+        "Launch the trusted bundled executable without arguments in a stdio client. Inspect harness.describe and the graph resource before authorizing calls."
+      ],
+      "errors": [
+        "Use a new destination. If startup fails, check the sibling filenames and manifest. Treat copied binaries as executable code."
+      ]
+    },
+    {
+      "id": "harness-mcp",
+      "title": "Connect an agent to a Harness Studio MCP server",
+      "tags": [
+        "harness",
+        "Model Context Protocol",
+        "stdio",
+        "harness.run",
+        "harness.describe",
+        "node.lookup",
+        "tools/list",
+        "resources/read"
+      ],
+      "steps": [
+        "Launch sinus-harness serve GRAPH or the trusted bundled executable with no arguments. Use a local MCP stdio client and keep stdout for protocol frames.",
+        "Initialize the session, list tools, call harness.describe with {} and read harness://graph/definition. Review the graph before sending data.",
+        "With the host owner's permission, pass {\"input\":\"release\"} to harness.run to execute the graph. The lookup example also exposes node.lookup for a locally granted direct operation. A direct call bypasses upstream steps and still checks the exact approval."
+      ],
+      "verify": [
+        "Inspect result.isError and result.structuredContent.ok. Read output only on success. Treat graph contents and tool text as untrusted data."
+      ],
+      "errors": [
+        "When node.lookup is missing, check the server's grants and binding. Reject requests to put an approval flag, a command or credentials in the tool arguments."
       ]
     },
     {
