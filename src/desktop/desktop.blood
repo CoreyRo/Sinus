@@ -281,7 +281,19 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     }
                     let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 12.0, clip_children: true,
                         shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.22, border_w: 1.0, border: .Some(ink(mix(pa.control, pa.line, 0.32))) })
-                    if !s.picker.is_empty() { model_picker(pa, s, room, mut v) }
+                    let compact = available < 398.0
+                    let send_w: f32 = if compact { 44.0 } else { 90.0 }
+                    let mic_w: f32 = if s.voice.running != 0 { 0.0 } else { 50.0 }
+                    let budget = available - send_w - mic_w - 16.0
+                    // Reserve the measured folder label and both gaps before sizing the chips.
+                    let mode = if room.enabled == ["Ollama"] { "Local" } else if room.workspace.trim().is_empty() { "Demo" } else if room.tree.is_empty() { "Local" } else { "Worktrees" }
+                    let mode_width = v.measure_text(mode, ui.Font.sized(13.0 * pa.ui_scale, pa.face)) + 40.0
+                    // Keep execution context when the rail is hidden or the room has a distinct runtime.
+                    let local_on_rail = show_project_rail(s, viewport) && room.tree.is_empty() &&
+                        !room.workspace.trim().is_empty() && room.enabled != ["Ollama"]
+                    let show_mode = !local_on_rail && budget >= mode_width + 290.0
+                    let chip_width = budget - (if show_mode { mode_width } else { 0.0 })
+                    if !s.picker.is_empty() { model_chips(pa, s, room, chip_width, mut v, available + 20.0) }
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
                             v.row("attachment", ui.Box { gap: 6.0 }) { mut v =>
@@ -294,18 +306,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         let blocked = composer_block(s, room)
                         field(pa, mut v, "draft-${room.id}", "Write a message…", room.draft, false, blocked)
                         v.row("tools", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            let compact = available < 398.0
-                            let send_w: f32 = if compact { 44.0 } else { 90.0 }
-                            let mic_w: f32 = if s.voice.running != 0 { 0.0 } else { 50.0 }
-                            let budget = available - send_w - mic_w - 16.0
-                            // Reserve the measured folder label and both gaps before sizing the chips.
-                            let mode = if room.enabled == ["Ollama"] { "Local" } else if room.workspace.trim().is_empty() { "Demo" } else if room.tree.is_empty() { "Local" } else { "Worktrees" }
-                            let mode_width = v.measure_text(mode, ui.Font.sized(13.0 * pa.ui_scale, pa.face)) + 40.0
-                            // Keep execution context when the rail is hidden or the room has a distinct runtime.
-                            let local_on_rail = show_project_rail(s, viewport) && room.tree.is_empty() &&
-                                !room.workspace.trim().is_empty() && room.enabled != ["Ollama"]
-                            let show_mode = !local_on_rail && budget >= mode_width + 290.0
-                            model_chips(pa, s, room, budget - (if show_mode { mode_width } else { 0.0 }), mut v)
+                            model_chips(pa, s, room, chip_width, mut v)
                             if show_mode {
                                 v.col("context-seam", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
                                     shell_divider(pa, mut v, "line", true)

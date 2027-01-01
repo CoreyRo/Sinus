@@ -14,18 +14,24 @@ priv fn effort_label(value: str) -> str {
     }
 }
 
-priv fn composer_chip(pa: Palette, mut v: ui.View<Event>, key: str, label: str, fallback: str,
-    detail: str, budget: f32, selected: bool, move event: Event) {
+priv fn chip_size(pa: Palette, mut v: ui.View<Event>, label: str, fallback: str, budget: f32) -> (str, f32) {
     let font = ui.Font.sized(14.0 * pa.ui_scale, pa.face)
     let text = if v.measure_text(label, font) + 40.0 <= budget { label.clone() } else { fallback.clone() }
     let width = std.num.min(budget, v.measure_text(text, font) + 40.0)
+    (move text, width)
+}
+
+priv fn composer_chip(pa: Palette, mut v: ui.View<Event>, key: str, label: str, fallback: str,
+    detail: str, budget: f32, selected: bool, move event: Event) {
+    let (text, width) = chip_size(pa, mut v, label, fallback, budget)
     composer_dropdown(pa, mut v, key, text, width, move event)
     v.describe_label(detail)
     if selected { v.describe(ui.SELECTED, "") }
     composer_help(mut v, detail)
 }
 
-priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.View<Event>) {
+priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.View<Event>, popup_width: f32 = 0.0) {
+    if popup_width > 0.0 && s.picker != "Effort" { model_picker(pa, s, room, mut v); return }
     if room.enabled == ["Ollama"] {
         let tag = choice(room, "Ollama").model
         composer_chip(pa, mut v, "models", tag, "Ollama", "Ollama · $tag", std.num.min(width, 230.0), false, .Panel("Models"))
@@ -44,8 +50,19 @@ priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.Vie
     let identity = if active { model_identity(s, room, room.target, c.model) } else { "Choose model" }
     let tab = if active { room.target.clone() } else { "Codex" }
     let route = composer_recipient(room)
+    let title = if active { "$route  ·  $label" } else { route.clone() }
+    let budget = std.num.min(290.0, space)
+    if popup_width > 0.0 {
+        // Match the actual fallback text, gap and composer inset before clamping against the right edge.
+        let (_, measured) = chip_size(pa, mut v, title, route, budget)
+        let left = std.num.clamp(measured + 18.0, 0.0, std.num.max(0.0, popup_width - 246.0))
+        v.row("effort-anchor", ui.Box { pad: ui.Insets { left } }) { mut v =>
+            model_picker(pa, s, room, mut v)
+        }
+        return
+    }
     let detail = "$route · History: ${room.target} · $identity"
-    composer_chip(pa, mut v, "models", if active { "$route  ·  $label" } else { route }, route, detail, std.num.min(290.0, space),
+    composer_chip(pa, mut v, "models", title, route, detail, budget,
         !s.picker.is_empty() && s.picker != "Effort", .Picker(if s.picker.is_empty() { move tab } else { "" }))
     if show_effort {
         composer_chip(pa, mut v, "level", effort, "Effort", "Reasoning effort · $effort", effort_width,
@@ -177,8 +194,8 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
         } else {
             if room.artery_tab { aorta_tab_button(pa, s, mut v) }
             v.row("lookup", ui.Box.row(6.0)) { mut v =>
-                let filter = composer_style(pa, mut v, false)
-                v.button_box("provider", "${s.picker}  ▾", .Hug, .Fixed { pt: 34.0 }, filter, .Picker("Catalogs"))
+                let filter_width = v.measure_text(s.picker, ui.Font.sized(14.0 * pa.ui_scale, pa.face)) + 40.0
+                composer_dropdown(pa, mut v, "provider", s.picker, filter_width, .Picker("Catalogs"))
                 v.describe_label("Filter models by provider · ${s.picker}")
                 let field_style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 5.0, pad: ui.Insets.xy(9.0, 5.0) })
                 v.field("filter-$agent", "Search models or enter an ID", s.search, ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }, { move t => Event.Search(move t) })

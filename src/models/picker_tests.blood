@@ -50,10 +50,19 @@ test "model picker collapses providers and keeps search and refresh accessible a
     s.picker = "Effort"
     s.history.rooms[0].target = "Codex"
     let reasoning = layout_scene(s, 1600.0)
-    let .Some(levels_box) = reasoning.rect_of(picker) else { assert false; return }
+    let center = ui.key("workspace").child("screen").child("root").child("chat").child("center")
+    let anchored = center.child("effort-anchor").child("model-picker")
+    let .Some(levels_box) = reasoning.rect_of(anchored) else { assert false; return }
+    let composer = center.child("composer")
+    let .Some(trigger) = reasoning.rect_of(composer.child("tools").child("level")) else { assert false; return }
+    assert levels_box.x >= trigger.x - 1.0 && levels_box.x <= trigger.x + 1.0
+    let narrow = layout_scene(s, 420.0)
+    let .Some(edge) = narrow.rect_of(anchored) else { assert false; return }
+    let .Some(card) = narrow.rect_of(composer) else { assert false; return }
+    assert edge.x >= card.x && edge.x + edge.w <= card.x + card.w + 1.0
     assert levels_box.w <= 250.0 && levels_box.h < 232.0
-    assert serum_scene_style(reasoning, picker).radius == 8.0
-    assert inside_frame(reasoning, picker.child("levels").child("Max"), 1600.0)
+    assert serum_scene_style(reasoning, anchored).radius == 8.0
+    assert inside_frame(reasoning, anchored.child("levels").child("Max"), 1600.0)
     s.picker = "Catalogs"
     let menu = layout_scene(s, 800.0)
     for name in ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Unfiltered"] {
