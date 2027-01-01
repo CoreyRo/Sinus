@@ -1,0 +1,31 @@
+namespace pulse
+
+test "dashboard sandbox queues exact widget bytes and replays only visible local controls at the same revision" {
+    let s = native_center_fixture()
+    let source = r#"{"html":"<button id=\"go\">Go</button>"}"#
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "web", kind: "html", source: "sandbox", content: source.clone() })
+    let t = CenterNativeTarget { project: s.center.project.clone(), center: "studio", widget: "web", revision: 0 }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    center_sandbox_queue(mut s, t, 0, "", jobs)
+    let assert .Ok(job) = jobs.try_recv()
+    let assert .Some(req) = job.browser_render
+    assert req.kind == "dashboard" && req.entry == "widget.json" && req.source == source && req.events.is_empty()
+    center_sandbox_queue(mut s, t, 0, "", jobs)
+    assert jobs.try_recv().is_err()
+    let nodes: Vec<BrowserNode> = [BrowserNode { tag: "button", id: "go", action: "go", text: "Go [off]" }]
+    center_sandbox_receive(mut s, BrowserRendered { serial: job.ticket, dashboard_source: "old", ok: true, nodes: nodes.clone() })
+    assert s.center.native.sandboxes[0].busy
+    center_sandbox_receive(mut s, BrowserRendered { serial: job.ticket, dashboard_source: source.clone(), ok: true, nodes: nodes.clone() })
+    center_sandbox_queue(mut s, t, job.ticket, "unknown", jobs)
+    assert jobs.try_recv().is_err()
+    center_sandbox_queue(mut s, t, job.ticket, "go", jobs)
+    let assert .Ok(next) = jobs.try_recv()
+    let assert .Some(replay) = next.browser_render
+    assert replay.events.len() == 1 && replay.events[0] == "go"
+    s.center.workspaces[0].revision += 1
+    center_sandbox_receive(mut s, BrowserRendered { serial: next.ticket, dashboard_source: source.clone(), ok: true, nodes })
+    assert s.center.native.sandboxes.is_empty()
+    center_sandbox_queue(mut s, t, next.ticket, "go", jobs)
+    assert jobs.try_recv().is_err()
+}

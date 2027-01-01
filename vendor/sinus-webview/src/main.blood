@@ -6,7 +6,7 @@ namespace cyclops.html
 struct Request { version: u64, kind: str, entry: str, source: str, command: str = "", events: Vec<str> }
 
 @derive(std.Json)
-struct Node { tag: str, id: str = "", text: str, action: str = "" }
+struct Node { tag: str, id: str = "", text: str, action: str = "", font_size: u64 = 0 }
 
 @derive(std.Json)
 struct Reply { version: u64 = 1, ok: bool = false, nodes: Vec<Node> = [] }
@@ -19,6 +19,7 @@ fn render(raw: str) -> str {
         input.events.len() > 32 || !virtual_entry(input.entry) || !panel_text(input.source) { return deny }
     let output: Option<Vec<Node>> = match input.kind {
         "panel" => if input.command.is_empty() { project(input.source, input.events) } else { .None }
+        "dashboard" => dashboard_project(input)
         "browser" => browser_activate(input)
         _ => .None,
     }
