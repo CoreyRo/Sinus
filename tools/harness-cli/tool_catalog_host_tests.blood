@@ -36,7 +36,7 @@ test "local tool catalog binds MCP and custom runners to distinct host policy sh
 }
 
 test "local tool catalog dispatch uses approved Markdown data and refuses a swapped capability or node" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let temp = std.r#test.TempDir.with_prefix("catalog-lookup")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()

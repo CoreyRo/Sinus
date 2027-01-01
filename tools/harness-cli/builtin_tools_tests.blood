@@ -1,9 +1,10 @@
 namespace harness_cli
 
 test "live builtin tools use exact grants and existing files" {
-    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
-        let root = provide { std.os.Libc } { std.os.temp_dir(std.sys.temp_dir(), "harness-builtin")? }
-        defer { provide { std.os.Libc } { let _ = (try std.os.remove_all(root)).ok() } }
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
+        let temp = std.r#test.TempDir.with_prefix("harness-builtin")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path().clone()
         let file = std.path.join(root, "note.txt")
         std.sys.Fs.write_atomic(file, "before")?
         let grant = BuiltinGrant { workspace: root.clone(), files: ["note.txt", "../note.txt"], capabilities: ["workspace.read", "workspace.propose_edit", "test.run"] }
@@ -29,7 +30,7 @@ test "live builtin tools use exact grants and existing files" {
 
 
 test "live builtin tools run only registered tests on private snapshots" {
-    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
         let temp = std.r#test.TempDir.with_prefix("harness-builtin-test")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()
@@ -54,12 +55,12 @@ test "live builtin tools run only registered tests on private snapshots" {
 }
 
 test "live builtin tools reject link aliases and nonregular files" {
-    provide { HarnessHost, std.os.Libc, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.IndexAdmin, scopedfs.ReadOps } {
         let temp = std.r#test.TempDir.with_prefix("harness-builtin-links")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()
         let dir = temp.join("nested")?
-        assert (try std.os.mkdir(dir,448)).is_ok()
+        assert (try std.sys.Fs.create_dir_mode(dir,448u32)).is_ok()
         let path = std.path.join(dir,"note")
         std.sys.Fs.write_atomic(path,"inside")?
         assert test_scoped_bytes(root,"nested/note",6).is_some()

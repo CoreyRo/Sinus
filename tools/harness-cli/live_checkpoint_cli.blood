@@ -17,7 +17,7 @@ priv fn checkpoint_memory(memory: scopedfs.CheckpointMemory, args: Vec<str>) -> 
 }
 
 priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec<str>, target: Option<StandaloneReportTarget> = .None) -> CliReply
-    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc,
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks,
         scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.SessionInventory, scopedfs.SessionRetirement, scopedfs.CheckpointAdmin, scopedfs.CheckpointOps } {
     if args.len() < 4 || args[2] != "--session-dir" { return rejected("Expected --session-dir DIRECTORY.", 2) }
     let directory = args[3]

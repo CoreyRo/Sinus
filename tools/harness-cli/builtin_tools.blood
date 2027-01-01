@@ -60,7 +60,7 @@ priv fn builtin_read(grant: BuiltinGrant, path: str, reads: PolicyReads) -> Opti
     let .Ok(text) = try std.text.from_utf8(raw) else { return .None }
     .Some(move text)
 }
-priv fn builtin_snapshot(grant: BuiltinGrant, folder: str, reads: PolicyReads) -> bool needs { std.sys.Fs, std.os.Libc, scopedfs.ReadOps } {
+priv fn builtin_snapshot(grant: BuiltinGrant, folder: str, reads: PolicyReads) -> bool needs { std.sys.Fs, scopedfs.ReadOps } {
     if grant.files.len() > 64 { return false }
     let total: u64 = 0
     for path in grant.files {
@@ -69,25 +69,26 @@ priv fn builtin_snapshot(grant: BuiltinGrant, folder: str, reads: PolicyReads) -
         if total > 1048576 { return false }
         let dest = std.path.join(folder, path)
         let .Ok(parent) = try std.path.parent(dest) else { return false }
-        if (try std.os.mkdir_all(parent)).is_err() { return false }
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() { return false }
         if (try std.sys.Fs.write(dest, data)).is_err() { return false }
     }
     true
 }
 
-priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc, scopedfs.ReadOps } {
+priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Process, std.sys.Env, std.sys.Fs, scopedfs.ReadOps } {
     let denied = harness.HarnessReply {}
     let matched: Vec<BuiltinTest> = []
     for item in grant.tests { if item.name == name { matched.push(item.clone()) } }
     if name.is_empty() || matched.len() != 1 || !builtin_absolute(matched[0].executable) { return denied }
     if reads.test_workspace.is_empty() || grant.workspace != reads.test_workspace { return denied }
     let binding = matched[0]
-    let base = std.text.ascii_lower_str(std.path.file_name(binding.executable) ?? "")
+    let base = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(),binding.executable) ?? "")
     for shell in ["sh","bash","dash","zsh","fish","ksh","cmd","cmd.exe","pwsh","pwsh.exe","powershell","powershell.exe"] {
         if base == shell { return denied }
     }
-    let .Ok(snapshot) = try std.os.temp_dir(std.sys.temp_dir(), "sinus-harness-test") else { return denied }
-    defer { let _ = try std.os.remove_all(snapshot) }
+    let .Ok(scratch) = try std.r#test.TempDir.with_prefix("sinus-harness-test") else { return denied }
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let snapshot = scratch.path()
     if !builtin_snapshot(grant, snapshot, reads) { return denied }
     let .Some(cmd) = live_command(binding.executable, binding.args, snapshot, std.num.min(call.remaining_ms, 30000), []) else { return denied }
     cmd.stdout = .Null
@@ -96,7 +97,7 @@ priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str, 
     let passed = result.status == (std.sys.Exit.Code { code: 0 })
     harness.HarnessReply { ok: passed, output: if passed { "Test passed." } else { "Test failed." } }
 }
-priv fn live_builtin_tool(call: harness.HarnessCall, grant: BuiltinGrant, approved_node: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc, scopedfs.ReadOps } {
+priv fn live_builtin_tool(call: harness.HarnessCall, grant: BuiltinGrant, approved_node: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Process, scopedfs.ReadOps } {
     let denied = harness.HarnessReply {}
     if approved_node.is_empty() || approved_node != call.node || call.remaining_ms == 0 || call.text.len() > 131072 ||
         !live_builtin_granted(call.capability, grant) { return denied }
