@@ -71,3 +71,33 @@ test "editor soft wrap moves by visual rows in the focused split without changin
     let p = std.json.decode<Preferences>(std.json.encode(s.history.preferences))?
     assert p.soft_wrap && p.show_whitespace
 }
+
+test "editor soft wrap double-click selects the word under the pointer on a later row" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.history.preferences.soft_wrap = true
+    let line = "word ".repeat(80)
+    s.studio.tabs[s.studio.active] = source_buffer("wrap.go", line)
+    let scene = layout_scene(s, 1000.0)
+    let id = source_field_id(editor_group_scope(false).child("source-area"), s.studio.tabs[s.studio.active], 0)
+    let assert .Some(node) = scene.slab.v.decl.find(id)
+    let i = node.to_u64()
+    let tr = ui.engine.editor_text_rect(scene.slab.shown.presented[i], scene.slab.shown.style[i].pad)
+    let points = scene.slab.shown.wrap_points.view_of()
+    let hit: Option<(u64, f32, f32)> = for k in 1u64..points.len() {
+        let p = points[k - 1]
+        let q = points[k]
+        if p.node == node && q.node == node && p.y > 0.0 && p.y == q.y
+            && p.byte % 5 == 0 && q.byte == p.byte + 1 && q.x > p.x {
+            break Option.Some((p.byte, tr.x + p.x + (q.x - p.x) * 0.25, tr.y + p.y + p.h * 0.5))
+        }
+    } else { .None }
+    let assert .Some((start, x, y)) = hit
+    for (kind, time) in [(ui.engine.EV_DOWN, 100u64), (ui.engine.EV_UP, 110u64), (ui.engine.EV_DOWN, 200u64)] {
+        let ev = ui.engine.HostEvent { kind, mods: 0, a: (x * 16.0).to_i32(), b: (y * 16.0).to_i32(), t_ns: time * 1_000_000 }
+        let _ = ui.engine.dispatch_host_event_with(ev, mut scene, mut s, draw, apply_source_caret_event)
+    }
+    let _ = sync_source_selection(mut s.studio, scene)
+    let selected = s.studio.tabs[s.studio.active].lines[0].selection
+    assert selected.anchor == start && selected.caret == start + 4
+}

@@ -158,7 +158,7 @@ index 8a4d265..9ef24e5 100644
          .Some(provide { ScriptedEditorProbe(adv, 0.0, mode_box) } {
              host_line_measure(ht, font, bytes.view_of(), at, len)
 diff --git a/slab/field.blood b/slab/field.blood
-index a369e83..c9c107d 100644
+index a369e83..199bcdd 100644
 --- a/slab/field.blood
 +++ b/slab/field.blood
 @@ -325,22 +325,32 @@ priv fn field_caret_color(decl: ui.engine.Decl, styles: [ui.Style], node: u64) -
@@ -218,12 +218,27 @@ index a369e83..c9c107d 100644
      let tr = df.text_rect
 +    if df.wrap_count > 0 {
 +        let pts = if w.routing.pointer_frozen { w.routing.pointer_frame.wrap_points.view_of() } else { w.routing.displayed.wrap_points.view_of() }
-+        return .Some(wrapped_hit(pts, df.wrap_first, df.wrap_count, x - tr.x, y - tr.y).to_u32())
++        return .Some(wrapped_hit(pts, df.wrap_first, df.wrap_count, x - tr.x, y - tr.y).0.to_u32())
 +    }
      let base_x = (x - tr.x) - df.slide_dx
      let rstops: [ui.authority.GlyphStop] = if w.routing.pointer_frozen {
          w.routing.pointer_routes.stops.view_of()
-@@ -1394,7 +1412,7 @@ priv fn place_field_hit_at<Msg>(
+@@ -1320,9 +1338,13 @@ priv fn hit_field_offset<Msg>(
+ @budget(max_heap_allocs: 0)
+ priv fn field_hit_past_pointer<Msg>(
+     w: ui.Scene<Msg>, route: ui.authority.FieldRoute, df: DisplayedField,
+-    span: (u32, u32), off: u32, x: f32,
++    span: (u32, u32), off: u32, x: f32, y: f32,
+ ) -> bool {
+     let tr = df.text_rect
++    if df.wrap_count > 0 {
++        let pts = if w.routing.pointer_frozen { w.routing.pointer_frame.wrap_points.view_of() } else { w.routing.displayed.wrap_points.view_of() }
++        return wrapped_hit(pts, df.wrap_first, df.wrap_count, x - tr.x, y - tr.y).1
++    }
+     let base_x = (x - tr.x) - df.slide_dx
+     let rstops: [ui.authority.GlyphStop] = if w.routing.pointer_frozen {
+         w.routing.pointer_routes.stops.view_of()
+@@ -1394,7 +1416,7 @@ priv fn place_field_hit_at<Msg>(
      if route.text_rev != f.text_rev {
          return (sync_field_eph(mut w, id, fallback) || canceled, .None)
      }
@@ -232,7 +247,16 @@ index a369e83..c9c107d 100644
          return (sync_field_eph(mut w, id, fallback) || canceled, .None)
      }
      let sel = ui.doc.Selection { anchor: off.to_u64(), caret: off.to_u64() }
-@@ -1522,7 +1540,7 @@ priv fn drag_field_hit<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
+@@ -1451,7 +1473,7 @@ priv fn place_field_press<Msg>(
+             let past = !had_preedit && caret > 0u64 && if multi {
+                 ml_hit is .Some(h) && h.past_pointer
+             } else {
+-                field_hit_past_pointer(w, route, df, span, c.at, x)
++                field_hit_past_pointer(w, route, df, span, c.at, x, y)
+             }
+             let at = if past {
+                 ui.prev_utf8_cluster(bytes, base, base + caret) - base
+@@ -1522,7 +1544,7 @@ priv fn drag_field_hit<Msg>(mut w: ui.Scene<Msg>, x: f32, y: f32) -> bool {
      } else if fs.pointer.clicks == 3u32 {
          false
      } else {
@@ -255,16 +279,16 @@ index fffe0a8..984a377 100644
      pub field_preedit_node: u32 = ui.NO_NODE
 diff --git a/slab/wrapped_field.blood b/slab/wrapped_field.blood
 new file mode 100644
-index 0000000..e3e5f1c
+index 0000000..a58a895
 --- /dev/null
 +++ b/slab/wrapped_field.blood
-@@ -0,0 +1,149 @@
+@@ -0,0 +1,153 @@
 +namespace ui.engine
 +
 +@derive(Copy)
 +pub struct WrapPoint { node: u32, byte: u64, x: f32, y: f32, h: f32 }
 +
-+fn wrapped_hit(points: [WrapPoint], first: u64, count: u64, x: f32, y: f32) -> u64 {
++fn wrapped_hit(points: [WrapPoint], first: u64, count: u64, x: f32, y: f32) -> (u64, bool) {
 +    let best: u64 = first
 +    let near_y = 3.4e38f32
 +    let near_x = 3.4e38f32
@@ -274,7 +298,11 @@ index 0000000..e3e5f1c
 +        let dx = std.f32.abs(x-p.x)
 +        if dy < near_y || (dy == near_y && dx < near_x) { best = n; near_y = dy; near_x = dx }
 +    }
-+    if best < points.len() { points[best].byte } else { 0 }
++    if best >= points.len() { return (0, false) }
++    let p = points[best]
++    // At a row start, a click in the left padding still belongs to this row.
++    let past = best > first && points[best-1].y == p.y && points[best-1].x <= p.x && p.x > x
++    (p.byte, past)
 +}
 +
 +priv fn wrap_paint(mut shown: Shown, node: u32, x: f32, y: f32, w: f32, h: f32, fill: ui.Color, caret: bool) {
@@ -404,7 +432,7 @@ index 0000000..e3e5f1c
 +    let p = pts[at]
 +    if (down && p.y == pts[last].y) || (!down && p.y == pts[df.wrap_first].y) { return false }
 +    let y = if down { p.y + 1.5*p.h } else { p.y - 0.5*p.h }
-+    let caret = wrapped_hit(pts,df.wrap_first,df.wrap_count,p.x,y)
++    let caret = wrapped_hit(pts,df.wrap_first,df.wrap_count,p.x,y).0
 +    let anchor = if extend { sel.anchor } else { caret }
 +    sync_field_eph(mut w,id,ui.doc.Selection { anchor,caret })
 +}
