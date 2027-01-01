@@ -179,6 +179,14 @@ priv fn edit_source(mut b: Buffer, move action: EditAction, mut cmds: ui.Cmds<Ev
     }
 }
 
+priv fn editor_load_tab(mut ed: Studio, path: str) -> Option<Buffer> needs { std.sys.Fs } {
+    if ed.tabs.len() >= EDITOR_TAB_LIMIT { ed.status = "Close a tab to open another file."; return .None }
+    let .Some(text) = project_read(ed.root, path) else { ed.status = editor_read_issue(ed.root, path); return .None }
+    ed.status = editor_line_issue(text)
+    if !ed.status.is_empty() { return .None }
+    .Some(source_buffer(path, text))
+}
+
 priv fn studio_action(mut ed: Studio, workspace: str, move action: EditAction, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
     ed.suggestions.clear()
     let replace_now = ed.replace_confirm
@@ -289,11 +297,8 @@ priv fn studio_action(mut ed: Studio, workspace: str, move action: EditAction, m
         .File(path) => {
             ed.tab_picker = EditorTabPicker {}
             for i in 0..ed.tabs.len() { if ed.tabs[i].path == path { select_editor_tab(mut ed, i); return } }
-            if ed.tabs.len() >= EDITOR_TAB_LIMIT { ed.status = "Close a tab to open another file."; return }
-            let .Some(text) = project_read(ed.root, path) else { ed.status = editor_read_issue(ed.root, path); return }
-            ed.status = editor_line_issue(text)
-            if !ed.status.is_empty() { return }
-            ed.tabs.push(source_buffer(path, text))
+            let .Some(b) = editor_load_tab(mut ed, path) else { return }
+            ed.tabs.push(move b)
             select_editor_tab(mut ed, ed.tabs.len() - 1)
         }
         .Close => {

@@ -19,6 +19,7 @@ pub struct IntelState {
     locations: Vec<IntelLocation> = [], actions: Vec<IntelAction> = []
     opened: Vec<CompatDocument> = []
     action_docs: Option<Vec<CompatDocument>> = .None
+    rename_origins: Vec<(str, str)> = []
     family: str = "", root: str = "", session: u64 = 0, version: u64 = 0
     issued: u64 = 10, request: u64 = 10, file: str = "", offset: u64 = 0, anchor: u64 = 0
     queued: str = "", argument: str = "", delay: u64 = 0
@@ -36,6 +37,7 @@ priv fn intel_interrupt(mut i: IntelState) {
     i.request = i.issued
     i.actions.clear()
     i.action_docs = .None
+    i.rename_origins.clear()
     i.locations.clear()
     i.completion = ""
     i.original = ""
@@ -237,7 +239,7 @@ priv fn intel_send(mut s: State, commands: std.sync.Channel<LspCommand>) {
     s.intel.anchor = cmd.anchor
     s.intel.file = file.clone()
     s.intel.original = cmd.text.clone()
-    if task == "codeAction" || task == "organizeImports" || task == "resolveAction" || task == "outlinePreview" {
+    if task == "rename" || task == "codeAction" || task == "organizeImports" || task == "resolveAction" || task == "outlinePreview" {
         s.intel.action_docs = .Some(s.intel.opened.clone())
     }
     s.intel.ticks = 0

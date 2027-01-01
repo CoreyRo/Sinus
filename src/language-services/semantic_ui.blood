@@ -18,12 +18,12 @@ priv fn semantic_review(edit: FileEdit) -> SemanticReview {
     SemanticReview { before: old.slice(first, a), after: new.slice(first, b), first }
 }
 
-priv fn semantic_workspace(mut s: State, raw: str, opened: Vec<CompatDocument>, title: str) needs { std.sys.Fs } {
+priv fn semantic_workspace(mut s: State, raw: str, opened: Vec<CompatDocument>, title: str, symbol_rename: bool = false) needs { std.sys.Fs } {
     rename_clear(mut s.refactor)
     s.panel = "Refactor"
-    if resource_preview(mut s, raw, opened, title) { return }
+    if resource_preview(mut s, raw, opened, title, symbol_rename) { return }
     let changes: Vec<WorkspaceChange> = []
-    let error = semantic_plan(s.studio, raw, opened, mut changes)
+    let error = semantic_plan(s.studio, raw, opened, mut changes, symbol_rename)
     if !error.is_empty() { s.refactor.message = move error; return }
     if changes.is_empty() { s.refactor.message = "The server returned no changes."; return }
     s.refactor.review = semantic_review(changes[0].edit)
@@ -55,8 +55,20 @@ priv fn semantic_reply(mut s: State, raw: str) needs { std.sys.Fs } {
     }
     let workspace = std.text.from_utf8_slice(bytes) ?? ""
     if workspace == "null" { semantic_error(mut s, "The server cannot rename the symbol at the caret."); return }
-    let opened = s.intel.opened.clone()
-    semantic_workspace(mut s, workspace, opened, "Preview symbol rename")
+    // A versionless changes map still refers to the drafts the server saw at dispatch.
+    let opened = s.intel.action_docs ?? s.intel.opened.clone()
+    semantic_workspace(mut s, workspace, opened, "Preview symbol rename", true)
+    if s.refactor.plan.is_empty() && s.refactor.resources.is_empty() { return }
+    for (file, id) in s.intel.rename_origins {
+        let relevant = semantic_same_file(file, s.intel.file)
+        for change in s.refactor.plan { if semantic_same_file(change.file, file) { relevant = true; break } }
+        if !relevant { continue }
+        if semantic_tab(s.studio, file).is_none() || id.is_empty() || resource_disk_id(file) != id {
+            rename_clear(mut s.refactor)
+            s.refactor.message = "$file was closed or replaced during the rename request. Request a new preview."
+            return
+        }
+    }
 }
 
 priv fn semantic_undo(mut s: State) needs { std.sys.Fs } {
@@ -115,6 +127,13 @@ priv fn refactor_dispatch(mut s: State, move action: RefactorAction) needs { std
             s.refactor.message = "Requesting a rename preview from the language server…"
             let target = s.refactor.target.clone()
             intel_request(mut s, "rename", target)
+            if s.refactor.pending {
+                for b in s.studio.tabs {
+                    if project_allowed(s.studio.root, b.path, false) {
+                        s.intel.rename_origins.push((b.path.clone(), resource_disk_id(b.path)))
+                    }
+                }
+            }
         }
         .FindRecovery => resource_find(mut s)
         .RecoverResources => resource_recover(mut s)
