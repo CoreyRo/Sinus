@@ -38,6 +38,10 @@ priv fn agent_topics(guide: AgentGuide, query: str) -> AgentGuide {
     let words = needle.split(" ")
     let result = AgentGuide { schema: guide.schema.clone() }
     for topic in guide.topics {
+        // A stable topic ID must still open its own guide when other topics link to it.
+        if std.text.ascii_lower_str(topic.id) == needle {
+            return AgentGuide { schema: guide.schema.clone(), topics: [topic.clone()] }
+        }
         let text = std.text.ascii_lower_str(std.text.join([
             topic.id.clone(), topic.title.clone(), std.text.join(topic.tags, " "),
             std.text.join(topic.steps, " "), std.text.join(topic.verify, " "), std.text.join(topic.errors, " ")
