@@ -41,11 +41,15 @@ test "command center charts draw real charts and distinguish unavailable and emp
         let plot_key = if kind == "burndown" { root.child("plot").child("history") } else { root.child("history") }
         assert scene.rect_of(plot_key).is_some() == history
         assert scene.rect_of(root.child("ticks")).is_some() == (kind == "burndown")
-        assert scene.rect_of(root.child("capacity")).is_some() == !history
+        assert scene.rect_of(root.child("reading").child("capacity")).is_some() == !history
         assert scene.rect_of(root.child("reference")).is_some() == (kind == "burndown")
         assert scene.rect_of(root.child("measure")).is_some() == !history
         let assert .Some(plot) = scene.rect_of(if history { plot_key } else { root.child("measure") })
         assert plot.w > 200.0
+        if !history {
+            let seg = root.child("measure").child("segment-0")
+            assert scene.rect_of(seg).is_some() && scene.rect_of(seg.child("used")).is_none()
+        }
     }
     s.center.workspaces[0].widgets[0].available = false
     scene.invalidate()

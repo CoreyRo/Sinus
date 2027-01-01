@@ -37,13 +37,15 @@ priv fn center_chart_number(value: f64) -> str {
 
 priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Palette, width: f32) {
     let (low, high) = center_chart_range(widget)
+    let grid = mix(pa.surface, pa.muted, 0.23)
+    let series = mix(pa.muted, pa.accent, 0.60)
     if widget.kind == "burndown" && high != low {
         for y in [4.0f32, 32.0f32, 60.0f32] {
-            center_plot_line(mut ctx, 3.0, y, width - 3.0, y, 1.0, pa.line)
+            center_plot_line(mut ctx, 3.0, y, width - 3.0, y, 1.0, grid)
         }
     }
     let zero = center_plot_y(0.0, low, high)
-    center_plot_line(mut ctx, 3.0, zero, width - 3.0, zero, 1.0, pa.line)
+    center_plot_line(mut ctx, 3.0, zero, width - 3.0, zero, 1.0, grid)
     let step = (width - 12.0) / std.num.max(1, widget.points.len()).to_f32()
     if widget.kind == "burndown" && widget.points.len() >= 2 && std.f64.is_finite(widget.points[0].value) {
         let first_y = center_plot_y(widget.points[0].value, low, high)
@@ -54,7 +56,7 @@ priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Pa
             let a = i.to_f32() / 8.0
             let b = (i.to_f32() + 0.5) / 8.0
             center_plot_line(mut ctx, first_x + span * a, first_y + (zero - first_y) * a,
-                first_x + span * b, first_y + (zero - first_y) * b, 1.0, pa.muted)
+                first_x + span * b, first_y + (zero - first_y) * b, 1.0, mix(pa.surface, pa.muted, 0.68))
         }
     }
     let prev_y: f32 = 0.0
@@ -67,9 +69,9 @@ priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Pa
         if widget.kind == "bar" {
             center_plot_line(mut ctx, x, zero, x, y, std.num.clamp(step * 0.6, 1.0, 14.0), pa.blue)
         } else if connected {
-            center_plot_line(mut ctx, x - step, prev_y, x, y, 2.0, pa.accent)
+            center_plot_line(mut ctx, x - step, prev_y, x, y, 2.0, series)
         }
-        center_plot_line(mut ctx, x - 1.5, y, x + 1.5, y, 3.0, if widget.kind == "bar" { pa.blue } else { pa.accent })
+        center_plot_line(mut ctx, x - 1.5, y, x + 1.5, y, 3.0, if widget.kind == "bar" { pa.blue } else { series })
         prev_y = y
         connected = true
     }
@@ -91,20 +93,23 @@ priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mu
         let fill = center_fill(metric.value, widget.maximum)
         let amount = center_chart_number(metric.value)
         let limit = center_chart_number(widget.maximum)
-        caption(pa, mut v, "value", amount, 26.0, pa.title)
-        caption(pa, mut v, "capacity", "of $limit", 12.0, pa.muted)
-        v.canvas("measure", ui.Size { w: width, h: 16.0 }) { mut ctx, _ =>
-            if widget.kind == "meter" {
-                for i in 0..10 {
-                    let x = 2.0 + i.to_f32() * (width - 4.0) / 10.0
-                    let end = x + (width - 4.0) / 10.0 - 2.0
-                    center_plot_line(mut ctx, x, 8.0, end, 8.0, 8.0, pa.line)
-                    let part = std.num.clamp(fill * 10.0 - i.to_f32(), 0.0, 1.0)
-                    if part > 0.0 { center_plot_line(mut ctx, x, 8.0, x + part * (end - x), 8.0, 8.0, pa.accent) }
+        v.row("reading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+            let value_style = v.style(ui.Style { font: ui.Font.sized(22.0 * pa.ui_scale, settings_semibold(pa)), color: .Some(ink(pa.title)) })
+            v.text_box("value", amount, .Hug, .Hug, value_style)
+            caption(pa, mut v, "capacity", "of $limit", 12.0, pa.muted)
+        }
+        let meter = widget.kind == "meter" && width >= 60.0
+        let count = if meter { 10u64 } else { 1u64 }
+        let gap = if meter { 3.0 } else { 0.0 }
+        let segment = (width - (count - 1).to_f32() * gap) / count.to_f32()
+        let used = mix(pa.muted, if widget.kind == "progress" { pa.green } else { pa.accent }, 0.60)
+        v.row("measure", ui.Box { w: .Fixed { pt: width }, gap }) { mut v =>
+            for i in 0..count {
+                let part = std.num.clamp(fill * count.to_f32() - i.to_f32(), 0.0, 1.0)
+                let track = panel(pa, mut v, pa.control, 3.0)
+                v.row("segment-$i", ui.Box { style: track, w: .Fixed { pt: segment }, h: .Fixed { pt: 6.0 } }) { mut v =>
+                    if part > 0.0 { signal_bar(mut v, "used", used, part * segment, 6.0) }
                 }
-            } else {
-                center_plot_line(mut ctx, 2.0, 8.0, width - 2.0, 8.0, 6.0, pa.line)
-                if fill > 0.0 { center_plot_line(mut ctx, 2.0, 8.0, 2.0 + fill * (width - 4.0), 8.0, 6.0, pa.green) }
             }
         }
         return
@@ -128,13 +133,13 @@ priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mu
         v.row("plot", ui.Box { w: .Fill }) { mut v =>
             v.col("scale", ui.Box { w: .Fixed { pt: axis_width }, h: .Fixed { pt: 64.0 }, justify: .Center }) { mut v =>
                 if low != high {
-                    caption(pa, mut v, "high", center_chart_number(high), 11.0, pa.muted)
+                    caption(pa, mut v, "high", center_chart_number(high), 11.0, mix(pa.surface, pa.muted, 0.68))
                     v.spacer("upper", .Fill, .Fill)
                 }
-                caption(pa, mut v, "middle", center_chart_number(high * 0.5 + low * 0.5), 11.0, pa.muted)
+                caption(pa, mut v, "middle", center_chart_number(high * 0.5 + low * 0.5), 11.0, mix(pa.surface, pa.muted, 0.68))
                 if low != high {
                     v.spacer("lower", .Fill, .Fill)
-                    caption(pa, mut v, "low", center_chart_number(low), 11.0, pa.muted)
+                    caption(pa, mut v, "low", center_chart_number(low), 11.0, mix(pa.surface, pa.muted, 0.68))
                 }
             }
             v.canvas("history", ui.Size { w: plot_width, h: 64.0 }) { mut ctx, _ => center_plot_history(mut ctx, widget, pa, plot_width) }
@@ -160,7 +165,7 @@ priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mu
     let point = widget.points[last]
     let suffix = if widget.kind == "burndown" { " remaining" } else { "" }
     if widget.kind == "burndown" && widget.points.len() >= 2 && std.f64.is_finite(widget.points[0].value) {
-        caption(pa, mut v, "reference", "Dashed line · even pace to zero", 11.0, pa.muted)
+        caption(pa, mut v, "reference", "Dashed line · even pace to zero", 11.0, mix(pa.surface, pa.muted, 0.68))
     }
-    caption(pa, mut v, "latest", "${point.label}  ${point.value}$suffix", 12.0, pa.text)
+    caption(pa, mut v, "latest", "${point.label}  ${center_chart_number(point.value)}$suffix", 12.0, pa.text)
 }
