@@ -10,9 +10,114 @@ test "rail keyboard focus distinguishes Serum and every navigation destination" 
         let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
         let style = scene.slab.v.decl.style_of(i.to_u64())
         assert style.border_w >= 2.0 && style.pressed_border.is_some()
+        assert style.border == .Some(ui.Color.clear()) && style.pressed_bg.is_some()
         assert style.pressed_border != style.bg && style.pressed_border != style.border
         assert scene.control(id).is_some()
     }
     let announcement = scene.a11y.speak(rail.child("studio"))
     if !announcement.contains("Open Serum IDE") { std.test.fail_msg("Serum rail action announces [$announcement].") }
+}
+
+
+test "rail selected conversation uses a narrow indicator and aligns with the folder label" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    let thread = ui.key("workspace").child("screen").child("root").child("rail").child("threads")
+    for width in [960.0f32, 1600.0] {
+        let scene = layout_scene(s, width)
+        let selected = thread.child("room-0")
+        let project = thread.child("folder-0")
+        let .Some(icon) = scene.rect_of(project.child("icon")) else { assert false; return }
+        let .Some(folder) = scene.rect_of(project.child("label")) else { assert false; return }
+        let .Some(room) = scene.rect_of(selected.child("label")) else { assert false; return }
+        let .Some(marker) = scene.rect_of(selected.child("indicator")) else { assert false; return }
+        assert icon.w == 16.0 && icon.h == 16.0
+        assert room.x >= folder.x && room.x <= folder.x + 6.0
+        assert marker.w == 3.0 && marker.h >= 25.0
+        assert scene.a11y.speak(selected).contains(s.history.rooms[0].title)
+        assert scene.control(project).is_some() && scene.control(selected).is_some()
+    }
+}
+
+test "rail conversation status keeps a dedicated aligned slot for each pending reply" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    s.history.rooms[0].needs_reply = true
+    s.history.rooms[0].title = "A long title that needs to fit alongside the status"
+    let scene = layout_scene(s, 960.0)
+    let row = ui.key("workspace").child("screen").child("root").child("rail").child("threads").child("room-0")
+    let .Some(mark) = scene.rect_of(row.child("status")) else { assert false; return }
+    let .Some(text) = scene.rect_of(row.child("label")) else { assert false; return }
+    assert mark.x >= text.x + text.w && mark.w == 16.0
+    assert scene.a11y.speak(row).contains("Needs reply")
+}
+
+test "rail suppresses only duplicate local location and preserves isolated and hidden project context" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    s.side.hidden = true
+    let root = ui.key("workspace").child("screen").child("root")
+    let tools = root.child("chat").child("center").child("composer").child("tools")
+    let local = layout_scene(s, 1440.0)
+    assert local.control(root.child("rail").child("execution").child("local")).is_some()
+    assert local.rect_of(tools.child("location")).is_none()
+    assert local.rect_of(tools.child("context-seam")).is_none()
+    s.history.rooms[0].tree = "repo-worktrees"
+    let isolated = layout_scene(s, 1440.0)
+    assert isolated.rect_of(tools.child("location")).is_some()
+    s.history.preferences.sidebar = false
+    s.history.rooms[0].tree = ""
+    let hidden = layout_scene(s, 1440.0)
+    assert hidden.rect_of(root.child("rail")).is_none()
+    assert hidden.rect_of(tools.child("location").child("folder")).is_some()
+}
+
+test "rail project controls keep a flat setup action and a rounded inset mode and path" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    let rail = ui.key("workspace").child("screen").child("root").child("rail")
+    let setup = rail.child("blood")
+    s.history.rooms[0].log = []
+    let track = rail.child("execution")
+    let local = track.child("local")
+    let trees = track.child("trees")
+    let field = rail.child("folder-1")
+    for width in [960.0f32, 1600.0] {
+        for worktrees in [false, true] {
+            s.history.rooms[0].tree = if worktrees { "test-worktrees" } else { "" }
+            let scene = layout_scene(s, width)
+            let .Some(rail_style) = scene.slab.v.decl.find(rail) else { assert false; return }
+            let .Some(setup_style) = scene.slab.v.decl.find(setup) else { assert false; return }
+            let .Some(track_style) = scene.slab.v.decl.find(track) else { assert false; return }
+            let .Some(input_style) = scene.slab.v.decl.find(field) else { assert false; return }
+            let surface = scene.slab.v.decl.style_of(rail_style.to_u64())
+            let action = scene.slab.v.decl.style_of(setup_style.to_u64())
+            let base = scene.slab.v.decl.style_of(track_style.to_u64())
+            let path = scene.slab.v.decl.style_of(input_style.to_u64())
+            assert action.bg == surface.bg && action.border == .Some(ui.Color.clear())
+            assert base.radius == 8.0 && path.radius == 7.0 && path.pad.left == 12.0
+            if worktrees {
+                let .Some(base_field) = scene.slab.v.decl.find(rail.child("tree-base-1")) else { assert false; return }
+                let branch = scene.slab.v.decl.style_of(base_field.to_u64())
+                assert branch.radius == path.radius && branch.bg == path.bg && branch.pad.left == path.pad.left
+            }
+            assert scene.control(field).is_some() && scene.control(setup).is_some()
+            assert scene.rect_of(setup.child("icon")).is_some()
+            let .Some(bar) = scene.rect_of(track) else { assert false; return }
+            let .Some(input) = scene.rect_of(field) else { assert false; return }
+            assert bar.x == input.x && bar.w == input.w && input.h == 38.0
+            for id in [local, trees] {
+                let selected = if worktrees { id == trees } else { id == local }
+                let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
+                let style = scene.slab.v.decl.style_of(i.to_u64())
+                assert style.radius == 6.0 && style.border == .Some(ui.Color.clear())
+                assert style.pressed_border.is_some() && style.pressed_border != style.border
+                assert scene.control(id).is_some()
+                assert scene.rect_of(id.child("check")).is_some() == selected
+                let .Some(slot) = scene.rect_of(id) else { assert false; return }
+                assert slot.y == bar.y + 3.0 && slot.h == bar.h - 6.0
+                assert slot.x > bar.x && slot.x + slot.w < bar.x + bar.w
+            }
+        }
+    }
 }

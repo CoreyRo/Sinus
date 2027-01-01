@@ -140,18 +140,31 @@ priv fn usage_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         if !names.contains("Aorta") { names.push("Aorta") }
         for tool in s.custom { if !names.contains(tool.name) { names.push(tool.name.clone()) } }
         for name in room.enabled { if !names.contains(name) { names.push(name.clone()) } }
+        let destinations = Map.new<str, str>()
         for name in names {
+            let model = choice(room, name).model
+            let links: Vec<UsageLink> = []
+            let shared: Vec<str> = []
+            for link in usage_links(name, model) {
+                if !usage_url(link.url) { continue }
+                if destinations.get_cloned(link.url) is .Some(owner) {
+                    if !shared.contains(owner) { shared.push(owner.clone()) }
+                } else {
+                    destinations.insert(link.url.clone(), name.clone())
+                    links.push(link.clone())
+                }
+            }
             let style = panel(pa, mut v, pa.surface, 10.0)
             v.col("agent-$name", ui.Box { style, pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
                 caption(pa, mut v, "name", name, 16.0, tint(pa, name))
                 caption(pa, mut v, "totals", thread_usage(room, name), 13.0, pa.text)
-                let model = choice(room, name).model
-                let links = usage_links(name, model)
                 if links.is_empty() || name != "Codex" && name != "Claude" {
                     caption(pa, mut v, "unavailable", usage_fallback(name, model), 12.0, pa.muted)
                 }
+                if !shared.is_empty() {
+                    caption(pa, mut v, "shared", "See account links under ${std.text.join(shared, ", ")}.", 12.0, pa.muted)
+                }
                 for link in links {
-                    if !usage_url(link.url) { continue }
                     let action = button_style(pa, mut v, pa.control, pa.accent)
                     v.button_box(link.label, "${link.label} ↗", .Hug, .Fixed { pt: 32.0 }, action, .WebLink(link.url.clone()))
                 }

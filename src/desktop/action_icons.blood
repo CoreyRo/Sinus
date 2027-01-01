@@ -41,8 +41,7 @@ priv fn action_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, la
         bg: .Some(if active { ink(pa.selected) } else { ui.Color.clear() }),
         hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
         pressed_bg: .Some(ink(pa.selected)), pressed_color: .Some(ink(pa.title)),
-        border_w: 2.0, border: .Some(if active { ink(pa.accent) } else { ui.Color.clear() }),
-        hover_border: .Some(ink(if active { pa.accent } else { pa.line })), pressed_border: .Some(ink(pa.title))
+        border_w: 2.0, border: .Some(ui.Color.clear()), hover_border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title))
     })
     v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, style, move event)
     v.describe_label(label)

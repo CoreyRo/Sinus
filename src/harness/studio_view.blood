@@ -1,22 +1,8 @@
 namespace pulse
 
-priv fn studio_button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, move action: StudioGraphAction, active: bool = false) {
-    let primary = key == "simulate" || key == "run" || key == "export"
-    let bg = if primary { pa.accent } else if active { pa.selected } else { pa.control }
-    let style = v.style(ui.Style { bg: .Some(ink(bg)), hover_bg: .Some(ink(if primary { mix(pa.accent, pa.title, 0.14) } else { pa.hover })),
-        pressed_bg: .Some(ink(if primary { mix(pa.accent, pa.on_accent, 0.18) } else { pa.selected })),
-        color: .Some(ink(if primary { pa.on_accent } else if active { pa.title } else { pa.text })),
-        border: .Some(ui.Color.clear()), border_w: 1.0, pressed_border: .Some(ink(pa.title)), radius: 4.0,
-        pad: ui.Insets.xy(10.0, 0.0), text_trim: .Cap, font: ui.Font.aligned(13.0, pa.face, .Center) })
-    v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, style, .StudioGraph(move action))
-    if active && !primary { v.describe(ui.SELECTED, "") }
-}
-
 priv fn studio_field(pa: Palette, mut v: ui.View<Event>, key: str, hint: str, value: str) {
-    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
-        border: .Some(ink(pa.line)), border_w: 1.0, pressed_border: .Some(ink(pa.accent)), radius: 2.0,
-        pad: ui.Insets.xy(9.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
-    v.field(key, hint, value, ui.FieldSpec { style, h: .Fixed { pt: 35.0 } },
+    let style = studio_input_style(pa, mut v)
+    v.field(key, hint, value, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } },
         { move text => Event.StudioGraph(.Edit(key.clone(), move text)) })
     v.describe_label(hint)
 }
@@ -24,8 +10,9 @@ priv fn studio_field(pa: Palette, mut v: ui.View<Event>, key: str, hint: str, va
 priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.View<Event>) {
     let narrow = width < 800.0
     let compact = width < 650.0
+    let tiny = width < 400.0
     let top = panel(pa, mut v, pa.rail, 0.0)
-    let bar = ui.Box { style: top, gap: 7.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(14.0, 0.0) }
+    let bar = ui.Box { style: top, gap: 8.0, align: .Center, h: .Fixed { pt: 56.0 }, pad: ui.Insets.xy(if compact { 10.0 } else { 16.0 }, 0.0) }
     v.col("harness-studio", ui.Box { h: .Fill }) { mut v =>
         v.row("header", bar) { mut v =>
             if width >= 840.0 {
@@ -36,67 +23,69 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                     caption(pa, mut v, "document", "${hs.graph.title}$mark", 14.0, pa.muted)
                 }
             } else {
-                caption(pa, mut v, "title", "Harness Studio", if compact { 16.0 } else { 21.0 }, pa.title)
+                caption(pa, mut v, "title", if width < 330.0 { "Studio" } else { "Harness Studio" }, if compact { 16.0 } else { 20.0 }, pa.title)
             }
             if !compact {
                 studio_button(pa, mut v, "files", "Files", .Page("Files"), hs.page == "Files")
                 studio_button(pa, mut v, "validate", "Validate", .Check)
             }
             studio_button(pa, mut v, "simulate", "Simulate", .Simulate, true)
-            let close = button_style(pa, mut v, pa.rail, pa.text)
-            v.button_box("close", "Close", .Hug, .Fixed { pt: 32.0 }, close, .Panel(""))
+            studio_command(pa, mut v, "close", "Close", .Panel(""), false, width < 400.0)
         }
-        shell_divider(pa, mut v, "header-divider")
+        studio_rule(pa, mut v, "header-divider")
         if compact {
             v.row("compact", bar) { mut v =>
-                studio_button(pa, mut v, "files", "Files", .Page("Files"), hs.page == "Files")
-                studio_button(pa, mut v, "validate", "Validate", .Check)
+                studio_button(pa, mut v, "files", "Files", .Page("Files"), hs.page == "Files", tiny)
+                studio_button(pa, mut v, "validate", "Validate", .Check, false, tiny)
+                v.spacer("space", .Fill, .Fixed { pt: 1.0 })
                 studio_button(pa, mut v, "edit", "Inspector", .Page("Inspect"), hs.page == "Inspect")
-                studio_button(pa, mut v, "canvas", "Graph", .Page("Graph"), hs.page == "Graph")
+                studio_button(pa, mut v, "canvas", "Graph", .Page("Graph"), hs.page == "Graph", tiny)
             }
         }
         let status = if !hs.error.is_empty() { hs.error.clone() } else if !hs.note.is_empty() { hs.note.clone() }
             else if !hs.source.is_empty() { "Wiring ${hs.source}.${hs.pin}  ·  Choose a destination input" }
             else { "${hs.graph.nodes.len()} nodes   /   ${hs.graph.edges.len()} connections     ·     Offline simulation" }
-        let height = std.num.max(160.0f32, v.height() - MENU_BAR_HEIGHT - (if compact { 206.0 } else { 154.0 }))
-        let inspector: f32 = if narrow { 0.0 } else if width < 1120.0 { 274.0 } else { 320.0 }
+        let height = std.num.max(160.0f32, v.height() - MENU_BAR_HEIGHT - (if compact { 214.0 } else { 158.0 }))
+        let inspector: f32 = if narrow { 0.0 } else if width < 1120.0 { 282.0 } else { 340.0 }
         v.row("workbench", ui.Box { h: .Fill }) { mut v =>
             if !narrow || hs.page == "Graph" {
                 v.col("design", ui.Box { h: .Fill, w: .Fill }) { mut v =>
-                    v.row("tools", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+                    v.row("tools", ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                         if !compact {
-                            if width >= 1040.0 {
+                            if width >= 1080.0 {
                                 v.col("add-title", ui.Box { w: .Fixed { pt: 83.0 } }) { mut v =>
                                     caption(pa, mut v, "label", "Add node", 14.0, pa.muted)
                                 }
                             }
-                            for (kind, label) in [("prompt", "+ Prompt"), ("model", "+ Model"), ("approval", "+ Approval"), ("tool", "+ Tool")] {
+                            for (kind, label) in [("prompt", "Prompt"), ("model", "Model"), ("approval", "Approval"), ("tool", "Tool")] {
                                 studio_button(pa, mut v, kind, label, .Add(kind.clone()))
                             }
                             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                             if narrow { studio_button(pa, mut v, "inspect", "Inspector", .Page("Inspect")) }
                         } else {
-                            studio_button(pa, mut v, "add", "+ Add node", .Page("Inspect"))
-                            v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                            caption(pa, mut v, "document", hs.graph.title, 14.0, pa.text)
                         }
-                        studio_button(pa, mut v, "center", "Center view", .Center)
+                        studio_button(pa, mut v, "center", "Center view", .Center, false, (!compact && width < 730.0) || (width >= 800.0 && width < 900.0))
                     }
                     studio_canvas(pa, hs, std.num.max(1.0f32, width - inspector - 1.0), height, mut v)
                 }
             }
             if !narrow || hs.page != "Graph" {
-                if !narrow { shell_divider(pa, mut v, "right-divider", true) }
+                if !narrow {
+                    let edge = panel(pa, mut v, mix(pa.surface, pa.title, 0.12), 0.0)
+                    v.col("right-divider", ui.Box { style: edge, w: .Fixed { pt: 1.0 }, h: .Fill }) { mut _v => () }
+                }
                 let style = panel(pa, mut v, pa.surface, 0.0)
                 v.scroll("inspector", ui.Box { w: if narrow { .Fill } else { .Fixed { pt: inspector } }, h: .Fill,
-                    style, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
-                    if narrow { studio_button(pa, mut v, "done", "Back to graph", .Page("Graph")) }
+                    style, gap: 10.0, pad: ui.Insets.all(18.0) }) { mut v =>
+                    if narrow && !compact { studio_button(pa, mut v, "done", "Back to graph", .Page("Graph")) }
                     if hs.page == "Files" { studio_graph_files(pa, hs, mut v) }
                     else if hs.page == "Simulate" { studio_simulation(pa, hs, mut v) }
                     else { studio_node_inspector(pa, hs, compact, mut v) }
                 }
             }
         }
-        shell_divider(pa, mut v, "status-divider")
+        studio_rule(pa, mut v, "status-divider")
         v.row("status", ui.Box { style: top, gap: 8.0, align: .Center, pad: ui.Insets.xy(14.0, 8.0) }) { mut v =>
             caption(pa, mut v, "line", status, 13.0, if hs.error.is_empty() { pa.muted } else { pa.warning })
             if !hs.source.is_empty() { studio_button(pa, mut v, "cancel", "Cancel wire", .Cancel) }

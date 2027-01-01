@@ -118,3 +118,21 @@ test "Command Center designer draws separate grid columns and stacks in a narrow
     narrow.input_with(mut s, .Up { x, y }, designer_draw, designer_group_event)
     assert s.center.designer.grouping == "a"
 }
+
+test "Command Center designer offers only destinations that change the selected group" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    s.center.editing = true
+    s.center.workspaces = [designer_fixture()]
+    s.center.designer.grouping = "a"
+    let body = ui.key("workspace").child("screen").child("center-dock").child("content").child("body")
+    let root = layout_scene(s,1440.0)
+    assert root.control(body.child("parent-choices").child("outside")).is_none()
+    assert root.control(body.child("inside-p")).is_some() && root.control(body.child("inside-q")).is_some()
+    s.center.workspaces[0].widgets[0].parent = "p"
+    let nested = layout_scene(s,1440.0)
+    assert nested.control(body.child("inside-p")).is_none() && nested.control(body.child("inside-q")).is_some()
+    assert nested.control(body.child("parent-choices").child("outside")).is_some()
+}

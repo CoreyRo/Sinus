@@ -15,6 +15,34 @@ priv fn provider(name: str) -> str {
     }
 }
 
+priv fn agent_switch(pa: Palette, name: str, enabled: bool, reason: str, mut v: ui.View<Event>) {
+    let locked = !reason.is_empty()
+    let base = if enabled { pa.green } else { mix(pa.surface, pa.line, 0.65) }
+    let track = v.style(ui.Style { radius: 11.0, pad: ui.Insets.all(3.0),
+        bg: .Some(ink(if locked { mix(base, pa.surface, 0.45) } else { base })) })
+    let knob = v.style(ui.Style { radius: 8.0, bg: .Some(ink(if locked { pa.muted }
+        else if enabled { readable(base, pa.surface, pa.on_accent) } else { pa.title })) })
+    v.stack("toggle", ui.Box { w: .Fixed { pt: 46.0 }, h: .Fixed { pt: 32.0 } }) { mut v =>
+        let hit = v.style(ui.Style { radius: 12.0, bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(pa.hover)) })
+        if locked {
+            v.text_box("choice", "", .Fill, .Fill, hit)
+            v.describe(ui.DISABLED, reason)
+            hover_help(mut v, reason, false)
+        } else {
+            v.button_box("choice", "", .Fill, .Fill, hit, .Toggle(name.clone()))
+        }
+        v.describe_label("Enable $name")
+        v.describe_switch(enabled)
+        v.row("indicator", ui.Box { h: .Fill, align: .Center, justify: .Center }) { mut v =>
+            v.decorative()
+            v.row("track", ui.Box { style: track, w: .Fixed { pt: 40.0 }, h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                if enabled { v.spacer("offset", .Fixed { pt: 18.0 }, .Fixed { pt: 1.0 }) }
+                v.rect("thumb", ui.Box { style: knob, w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 } })
+            }
+        }
+    }
+}
+
 priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
     let width = pulse_chat_width(s, v.width())
     let compact = width < 610.0
@@ -51,17 +79,9 @@ priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                         caption(pa, mut v, "status", status, 13.0, if ready && !direct { pa.green } else { pa.muted })
                     }
                 }
-                v.col("toggle", ui.Box { w: .Fixed { pt: 100.0 } }) { mut v =>
-                    if limited || required || busy {
-                        let label = if limited { "At limit" } else if enabled { "Enabled" } else { "Inactive" }
-                        let reason = if busy { "Wait for the current turn to finish." } else if limited { "Remove an agent to add another." } else { "Keep at least one agent enabled." }
-                        let badge = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Center), color: .Some(ink(if enabled { pa.accent } else { pa.muted })), pad: ui.Insets.xy(0.0, 7.0) })
-                        v.text_box("choice", label, .Fill, .Fixed { pt: 32.0 }, badge)
-                        hover_help(mut v, reason, false)
-                    } else {
-                        button(pa, mut v, "choice", if enabled { "Enabled" } else { "+  Add" }, if enabled { pa.selected } else { pa.control }, if enabled { pa.accent } else { pa.text }, .Toggle(name.clone()))
-                    }
-                }
+                let reason = if busy { "Wait for the current turn to finish." } else if limited { "Remove an agent to add another." }
+                    else if required { "Keep at least one agent enabled." } else { "" }
+                agent_switch(pa, name, enabled, reason, mut v)
             }
             if enabled && agent_auth_supported(name) { agent_route_picker(pa, room, name, busy, width, mut v) }
         }

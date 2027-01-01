@@ -94,7 +94,7 @@ priv fn center_permission_button(pa: Palette, s: State, mut v: ui.View<Event>, o
     let c = s.center.workspaces[s.center.selected]
     let action = CenterPermissionAction { op: op.clone(), project: s.center.project.clone(),
         workspace: c.id.clone(), revision: c.revision, id: id.clone() }
-    button(pa, mut v, "$op-$id", label, pa.control, pa.title, .CenterPermission(move action))
+    center_form_action(pa, mut v, "$op-$id", label, .CenterPermission(move action))
 }
 
 priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
@@ -114,7 +114,7 @@ priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     if !state.token.is_empty() && state.revision == c.revision {
         caption(pa, mut v, "secret", "Copy once for ${state.widget_id}", 15.0, pa.title)
         caption(pa, mut v, "env", "SINUS_CENTER_TOKEN", 13.0, pa.muted)
-        let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: button_style(pa, mut v, pa.control, pa.title) }
+        let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: center_field_style(pa,mut v) }
         let hide = CenterPermissionAction { op: "dismiss", project: s.center.project.clone(), workspace: c.id.clone(), revision: c.revision }
         v.field("token", "Widget token", state.token, field, { move _text => Event.CenterPermission(hide.clone()) })
         center_permission_button(pa, s, mut v, "dismiss", "Hide token", state.widget_id)

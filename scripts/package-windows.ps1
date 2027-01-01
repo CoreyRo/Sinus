@@ -15,7 +15,7 @@ try {
     $required = @(
         'assets\Aorta-Icon-coral-64x64.png', 'assets\Aorta-Logo-coral-860x256.png',
         'Sinus.exe', 'sinus-webview.exe', 'assets\Sinus.ico', 'assets\Sinus.svg', 'assets\Serum.svg', 'assets\Serum-icon.svg', 'assets\Orbit.svg', 'assets\compat\host.cjs', 'assets\compat\api.cjs', 'assets\compat\types.cjs', 'docs\help.md',
-        'fonts\google\Montserrat\Regular.ttf', 'fonts\google\Montserrat\OFL.txt',
+        'fonts\google\Montserrat\Regular.ttf', 'fonts\google\Montserrat\SemiBold.ttf', 'fonts\google\Montserrat\Bold.ttf', 'fonts\google\Montserrat\OFL.txt',
         'fonts\google\FiraCode\Regular.ttf', 'fonts\google\FiraCode\OFL.txt',
         'fonts\google\FiraMono\Regular.ttf', 'fonts\google\FiraMono\OFL.txt',
         'fonts\google\Kripa\Regular.ttf', 'fonts\google\Kripa\OFL.txt'

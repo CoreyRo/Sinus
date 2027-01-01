@@ -156,7 +156,7 @@ priv fn tree_base_field(pa: Palette, s: State, mut v: ui.View<Event>) {
     let room = s.history.rooms[s.current]
     if room.tree.is_empty() || child_index(s.history, room.id).is_some() { return }
     if room.log.is_empty() && !s.pending.contains(room.id) {
-        let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), font: ui.Font.sized(13.0, pa.face) })
+        let style = rail_input_style(pa, mut v)
         let id = room.id
         v.field("tree-base-$id", "Base branch or full commit ID (default: current branch)", room.tree_base, ui.FieldSpec { style, h: .Fixed { pt: 32.0 } },
             { move value => Event.TreeReview(.Base(id, move value)) })

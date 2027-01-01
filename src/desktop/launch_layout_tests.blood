@@ -23,7 +23,7 @@ test "launch layout keeps both chat composers and their accessible controls insi
     let s = launch_chat_fixture()
     let chat = ui.key("workspace").child("screen").child("root").child("chat")
     let main = chat.child("center").child("composer")
-    let tab = chat.child("tabs-1").child("aorta-tab")
+    let tab = chat.child("center").child("model-picker").child("aorta-tab")
     let harness = chat.child("artery")
     let reply = harness.child("reply-4")
     let presets: Vec<(f32, f32)> = [(960.0, 640.0), (1100.0, 740.0), (1440.0, 900.0)]
@@ -37,12 +37,16 @@ test "launch layout keeps both chat composers and their accessible controls insi
         let send = main.child("tools").child("send")
         assert launch_visible(scene, draft, width, height)
         assert launch_visible(scene, send, width, height)
-        assert scene.a11y.speak(draft).contains("Ask Codex")
+        assert scene.a11y.speak(draft).contains("Write a message")
         assert scene.a11y.speak(send).contains("Send message")
         assert scene.control(draft).is_some() && scene.control(reply.child("line")).is_none()
+        s.picker = "Codex"
+        scene.invalidate()
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
         assert launch_visible(scene, tab.child("mark"), width, height) && launch_visible(scene, tab.child("Aorta"), width, height)
         let icon_name = scene.a11y.speak(tab.child("mark"))
         if !icon_name.contains("Open Aorta chat") { std.test.fail_msg("Aorta tab icon at $width points announces [$icon_name].") }
+        s.picker = ""
         s.artery.selected = true
         scene.invalidate()
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
@@ -73,9 +77,10 @@ priv fn launch_chat_event(mut s: State, move event: Event, move cmds: ui.Cmds<Ev
                 if requests.try_recv() is .Ok(request) { s.warning = "${request.prompt}:${request.input}" }
             }
         }
+        .Picker(name) => s.picker = move name
         .Draft(text) => s.history.rooms[s.current].draft = move text
         .Send => s.warning = "ordinary send"
-        .Target(name) => { s.artery.selected = false; s.history.rooms[s.current].target = move name }
+        .Target(name) => { s.artery.selected = false; s.history.rooms[s.current].target = move name; s.picker = "" }
         _ => ()
     }
     move cmds
@@ -98,13 +103,15 @@ test "launch layout Aorta tab focus and input stay isolated from ordinary chat a
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     let chat = ui.key("workspace").child("screen").child("root").child("chat")
     let ordinary = chat.child("center").child("composer").child("draft-1")
-    let mark = chat.child("tabs-1").child("aorta-tab").child("mark")
+    let mark = chat.child("center").child("model-picker").child("aorta-tab").child("mark")
     let harness = chat.child("artery")
     let reply = harness.child("reply-4")
     assert launch_chat_click(mut scene, mut s, ordinary) && scene.focused() == ordinary
     scene.input_with(mut s, .Commit { text: "main-only" }, draw, launch_chat_event)
     let ordinary_draft = s.history.rooms[0].draft.clone()
     assert ordinary_draft.contains("main-only") && s.artery.terminal.input.is_empty()
+    assert launch_chat_click(mut scene, mut s, chat.child("center").child("composer").child("tools").child("models"))
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     assert launch_chat_click(mut scene, mut s, mark)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     assert s.artery.selected && scene.focused() != ordinary
@@ -141,10 +148,10 @@ test "launch layout Aorta keeps a named tab without artwork and hides input on h
     scene.prefer(.Instant)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     let chat = ui.key("workspace").child("screen").child("root").child("chat")
-    let tab = chat.child("tabs-1").child("aorta-tab")
+    let tab = chat.child("center").child("model-picker").child("aorta-tab")
     let harness = chat.child("artery")
     assert scene.rect_of(tab.child("mark")).is_none()
-    assert scene.a11y.speak(tab.child("Aorta")).contains("Aorta")
+    assert scene.a11y.speak(harness.child("return-to-thread")).contains("Back to")
     assert scene.a11y.speak(harness.child("heading").child("title")).contains("Aorta")
     assert scene.control(harness.child("reply-4").child("line")).is_none()
     assert scene.a11y.speak(harness.child("controls").child("newer")).contains("Later")

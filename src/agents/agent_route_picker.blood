@@ -24,6 +24,14 @@ priv fn agent_route_note(agent: str, route: str) -> str {
     }
 }
 
+priv fn agent_route_button_style(pa: Palette, selected: bool, mut v: ui.View<Event>) -> ui.StyleId {
+    let base = if selected { mix(pa.control, pa.blue, 0.30) } else { mix(pa.surface, pa.control, 0.55) }
+    v.style(ui.Style { radius: 6.0, bg: .Some(ink(base)),
+        hover_bg: .Some(ink(mix(base, pa.title, 0.07))), pressed_bg: .Some(ink(mix(base, pa.blue, 0.18))),
+        color: .Some(ink(if selected { pa.title } else { pa.text })),
+        font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(6.0, 0.0) })
+}
+
 priv fn agent_route_options(pa: Palette, agent: str, route: str, busy: bool, mut v: ui.View<Event>) {
     let login = if agent == "Grok" { ("login-unverified", "CLI login · billing unverified") } else { ("login", "CLI login") }
     let api = match agent {
@@ -33,15 +41,22 @@ priv fn agent_route_options(pa: Palette, agent: str, route: str, busy: bool, mut
     }
     for (id, title) in [("default", "CLI default"), login, api] {
         let selected = id == route
-        let label = if selected { "✓  $title" } else { title.clone() }
-        let style = composer_style(pa, mut v, selected)
+        let billing = match id {
+            "default" => "CLI decides billing"
+            "login" => "Plan usage"
+            "api" => "Billed separately"
+            _ => ""
+        }
+        let choice = if selected && !billing.is_empty() { "$title · $billing" } else { title.clone() }
+        let label = if selected { "✓  $choice" } else { choice.clone() }
+        let style = agent_route_button_style(pa, selected, mut v)
         if busy {
             v.text_box(id, label, .Fill, .Fixed { pt: 34.0 }, style)
             v.describe(ui.DISABLED, "")
         } else {
             v.button_box(id, label, .Fill, .Fixed { pt: 34.0 }, style, .AgentAuthRoute(agent.clone(), id.clone()))
         }
-        v.describe_label("$agent · $title")
+        v.describe_label("$agent · $choice")
         v.describe_radio(selected)
     }
 }

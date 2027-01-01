@@ -80,12 +80,17 @@ priv fn editor_tab_action(mut ed: Studio, move action: EditorTabAction, mut cmds
 
 priv fn editor_tab_picker(pa: Palette, ed: Studio, width: f32, mut v: ui.View<Event>) {
     let matches = editor_tab_matches(ed)
-    v.col("tab-picker", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+    let picker_width = std.num.min(560.0, width - 28.0)
+    let surface = v.style(ui.Style {
+        bg: .Some(ink(pa.surface)), border: .Some(ink(pa.line)), border_w: 1.0, radius: 5.0,
+        shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.24, overlay: true, blocks_input: true
+    })
+    v.col("tab-picker", ui.Box { style: surface, w: .Fixed { pt: picker_width }, h: .Hug, gap: 4.0, pad: ui.Insets.all(10.0) }) { mut v =>
         v.row("heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             caption(pa, mut v, "title", "Open tabs", 18.0, pa.title)
-            button(pa, mut v, "back", "Back", pa.surface, pa.text, .Edit(.PickTab(.Cancel)))
+            editor_button(pa, mut v, "back", "Back", pa.surface, .Edit(.PickTab(.Cancel)))
         }
-        let style = button_style(pa, mut v, pa.control, pa.text)
+        let style = editor_choice_style(pa, mut v, pa.control)
         v.field("query", "Search by filename or path", ed.tab_picker.query, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } },
             { move value => Event.Edit(.PickTab(.Filter(move value))) })
         v.on_key(.Escape, ui.Mods {}, .Edit(.PickTab(.Cancel)))
@@ -100,18 +105,22 @@ priv fn editor_tab_picker(pa: Palette, ed: Studio, width: f32, mut v: ui.View<Ev
             v.on_key(.Down, ui.Mods {}, .Edit(.PickTab(.Move(false, 1))))
             v.on_key(.PageUp, ui.Mods {}, .Edit(.PickTab(.Move(true, 6))))
             v.on_key(.PageDown, ui.Mods {}, .Edit(.PickTab(.Move(false, 6))))
-            v.row("pages", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                if first > 0 { action_icon(pa, mut v, "previous", "\u{e76b}", "Previous results", false, .Edit(.PickTab(.Move(true, 6)))) }
-                caption(pa, mut v, "range", "${first + 1}–$end of ${matches.len()}", 13.0, pa.muted)
-                if end < matches.len() { action_icon(pa, mut v, "next", "\u{e76c}", "Next results", false, .Edit(.PickTab(.Move(false, 6)))) }
+            if matches.len() > 6 {
+                v.row("pages", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                    if first > 0 { action_icon(pa, mut v, "previous", "\u{e76b}", "Previous results", false, .Edit(.PickTab(.Move(true, 6)))) }
+                    caption(pa, mut v, "range", "${first + 1}–$end of ${matches.len()}", 13.0, pa.muted)
+                    if end < matches.len() { action_icon(pa, mut v, "next", "\u{e76c}", "Next results", false, .Edit(.PickTab(.Move(false, 6)))) }
+                }
             }
-            v.scroll("results", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+            let result_height = (end - first).to_f32() * 35.0 - 3.0
+            v.scroll("results", ui.Box { h: .Fixed { pt: result_height }, gap: 3.0 }) { mut v =>
                 for pos in first..end {
                     let i = matches[pos]
                     let tab = ed.tabs[i]
                     let path = editor_tab_path(ed, tab)
-                    let label = editor_tab_label(path, tab.dirty, i == ed.active, width)
-                    button(pa, mut v, "file-$i", label, if pos == selected { pa.selected } else { pa.surface }, pa.title, .Edit(.PickTab(.Choose(tab.path.clone()))))
+                    let label = editor_tab_label(path, tab.dirty, i == ed.active, picker_width - 20.0)
+                    let choice = editor_choice_style(pa, mut v, if pos == selected { pa.selected } else { pa.surface })
+                    v.button_box("file-$i", label, .Fill, .Fixed { pt: 32.0 }, choice, .Edit(.PickTab(.Choose(tab.path.clone()))))
                     let full = if tab.dirty { "$path · Unsaved changes" } else { path.clone() }
                     if i == ed.active { full.push(" · Active") }
                     v.describe_label(full)

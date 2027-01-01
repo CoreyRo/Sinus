@@ -27,8 +27,8 @@ test "embedded Serum redraws menus tabs and both editor panes with the live pare
             main.invalidate()
             let _ = main.step_with(s, mut shell, ui.OutlineText {}, draw)
             let nav = ui.key("workspace").child("screen").child("navigation")
-            assert serum_scene_style(main, nav).bg == .Some(ink(pa.rail))
-            assert serum_scene_style(main, nav.child("File")).color == .Some(ink(pa.muted))
+            assert serum_scene_style(main, nav).bg == .Some(ink(if pa.blood { 0x1d1d20 } else { pa.rail }))
+            assert serum_scene_style(main, nav.child("File")).color == .Some(ink(if pa.blood { 0xecebed } else { pa.muted }))
             if detached {
                 pop.invalidate()
                 let _ = pop.step_with(s, mut shell, ui.OutlineText {}, draw_editor_test_window)

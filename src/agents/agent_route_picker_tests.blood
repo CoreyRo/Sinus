@@ -35,10 +35,40 @@ test "agent route picker dispatches explicit choices per enabled agent without s
                 let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
                 assert agent_auth_route(s.history.rooms[0], agent) == key
                 assert scene.a11y.speak(options.child(key)).contains("checked")
+                let billing = if key.ends_with("-unverified") { "billing unverified" }
+                    else if key == "api" { "Billed separately" } else if key == "login" { "Plan usage" } else { "CLI decides billing" }
+                assert scene.a11y.speak(options.child(key)).contains(billing)
+                if key.ends_with("-unverified") { assert scene.a11y.speak(picker.child("billing")).contains("billing cannot be verified") ||
+                    scene.a11y.speak(picker.child("billing")).contains("Billing cannot be verified") }
                 assert s.pending.is_empty()
             }
         }
     }
+}
+
+test "agent route picker switches expose state and preserve locked room constraints" {
+    let s = layout_fixture()
+    s.settings = true
+    s.history.rooms[0].enabled = ["Codex"]
+    let catalog = ui.key("workspace").child("screen").child("root").child("chat").child("catalog")
+    let codex = catalog.child("Codex").child("toggle")
+    let claude = catalog.child("Claude").child("toggle")
+    let scene = layout_scene(s, 1040.0)
+    let label = scene.a11y.speak(codex.child("choice"))
+    assert label.contains("Codex") && label.contains("checked") && label.contains("dimmed")
+    assert scene.control(codex.child("choice")).is_none()
+    assert scene.control(claude.child("choice")).is_some()
+    assert !scene.a11y.speak(claude.child("choice")).contains("checked")
+    let .Some(on) = scene.rect_of(codex.child("indicator").child("track").child("thumb")) else { assert false; return }
+    let .Some(off) = scene.rect_of(claude.child("indicator").child("track").child("thumb")) else { assert false; return }
+    assert on.x > off.x && on.w == off.w && on.w == on.h
+    s.history.rooms[0].enabled.push("Claude")
+    let active = layout_scene(s, 1040.0)
+    assert active.control(codex.child("choice")).is_some()
+    s.pending.push(s.history.rooms[0].id)
+    let busy = layout_scene(s, 1040.0)
+    assert busy.control(codex.child("choice")).is_none()
+    assert busy.a11y.speak(claude.child("choice")).contains("dimmed")
 }
 
 test "agent route picker locks a busy room and never labels a corrupt choice as CLI default" {

@@ -1,0 +1,10 @@
+namespace pulse
+
+// The composer selector and Send share the same addressing rules. An explicit
+// @mention changes the outgoing turn, while history stays on the current agent.
+priv fn composer_recipient(room: Room) -> str {
+    let route = composer_intent(room)
+    let name = if route.issue.is_empty() { route.target.clone() } else { room.target.clone() }
+    if name == "All agents" { return "Broadcast · ${room.enabled.len()} agents" }
+    "To: $name"
+}

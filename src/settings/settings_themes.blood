@@ -9,38 +9,55 @@ priv fn swatch_bar(mut ctx: ui.canvas.Ctx, x: f32, y: f32, width: f32, height: f
 priv fn settings_swatch(pa: Palette, theme: ThemeItem, selected: bool, width: f32, mut v: ui.View<Event>) {
     let preview = palette(theme, false)
     let name = if theme.name == "One Dark Pro" { "One Dark" } else { theme.name.clone() }
-    let frame = v.style(ui.Style { bg: .Some(ink(preview.bg)), border_w: 1.0, radius: 2.0,
-        border: .Some(ink(if selected { pa.accent } else { mix(pa.bg, pa.text, 0.30) })),
+    let panel = if preview.blood { 0x29262b } else if theme.name == "One Dark Pro" { 0x414755 } else { preview.surface }
+    let rail = width * 0.25
+    let left = rail + 10.0
+    let span = width - left - 13.0
+    let accent = if pa.blood { 0xff465c } else { pa.accent }
+    let edge = if pa.blood { 0x48484f } else { mix(pa.bg, pa.text, 0.30) }
+    // Native strokes sit inside the edge. Allow one point for the stroke
+    // so the inner corner follows the same curve as the filled samples.
+    let frame = v.style(ui.Style { bg: .Some(ink(preview.bg)), border_w: 1.0, radius: 3.0,
+        border: .Some(ink(if selected { accent } else { edge })),
         hover_border: .Some(ink(pa.title)) })
-    let label = v.style(ui.Style { color: .Some(ink(if selected { readable(pa.bg, pa.accent, pa.title) } else { pa.text })),
-        font: ui.Font.sized(13.0, pa.face) })
-    v.col(name, ui.Box { w: .Fixed { pt: width }, gap: 7.0 }) { mut v =>
-        v.col("preview", ui.Box { w: .Fill, h: .Fixed { pt: 90.0 }, style: frame }) { mut v =>
+    let selected_ink = if pa.blood { 0xff7888 } else { readable(pa.bg, pa.accent, pa.title) }
+    let label = v.style(ui.Style { color: .Some(ink(if selected { selected_ink } else { pa.text })),
+        font: ui.Font.sized(13.0 * pa.ui_scale, if selected { settings_semibold(pa) } else { pa.face }), text_trim: .Cap })
+    v.col(name, ui.Box { w: .Fixed { pt: width }, gap: 11.0 }) { mut v =>
+        v.stack("preview", ui.Box { w: .Fill, h: .Fixed { pt: 90.0 }, style: frame }) { mut v =>
             v.canvas("sample", ui.Size { w: width, h: 90.0 }) { mut ctx, _ =>
-                let panel = if preview.blood { 0x29262b } else { preview.surface }
-                let rail = width * 0.25
-                let left = rail + 10.0
-                let span = width - left - 13.0
                 swatch_bar(mut ctx, 2.0, 2.0, rail - 2.0, 86.0, panel)
                 swatch_bar(mut ctx, 8.0, 12.0, rail * 0.55, 3.0, preview.text)
                 swatch_bar(mut ctx, 8.0, 22.0, rail * 0.68, 3.0, preview.accent)
                 swatch_bar(mut ctx, 8.0, 32.0, rail * 0.50, 3.0, preview.text)
                 swatch_bar(mut ctx, 8.0, 42.0, rail * 0.59, 3.0, preview.text)
-                swatch_bar(mut ctx, left, 14.0, span * 0.60, 5.0, preview.text)
-                swatch_bar(mut ctx, left, 26.0, span * 0.90, 3.0, panel)
+                let room = if selected { std.num.min(span, width - 30.0 - left) } else { span }
+                swatch_bar(mut ctx, left, 14.0, std.num.min(room, span * 0.60), 5.0, preview.text)
+                swatch_bar(mut ctx, left, 26.0, std.num.min(room, span * 0.90), 3.0, panel)
                 swatch_bar(mut ctx, left, 34.0, span * 0.74, 3.0, panel)
-                swatch_bar(mut ctx, left, 57.0, span, 22.0, panel)
-                swatch_bar(mut ctx, width - 35.0, 62.0, 16.0, 12.0, preview.accent)
-                if selected {
-                    let x = width - 25.0
-                    swatch_bar(mut ctx, x, 7.0, 18.0, 18.0, pa.accent)
-                    let pen = ui.canvas.StrokeStyle { width: 1.8, ink: ink(pa.on_accent) }
-                    ctx.line(ui.canvas.Pt.new(x+4.0, 16.0), ui.canvas.Pt.new(x+7.0, 19.0), pen)
-                    ctx.line(ui.canvas.Pt.new(x+7.0, 19.0), ui.canvas.Pt.new(x+14.0, 12.0), pen)
+            }
+            v.col("footer", ui.Box { pad: ui.Insets { left, top: 57.0, right: 13.0 } }) { mut v =>
+                let bar = v.style(ui.Style { bg: .Some(ink(panel)), radius: 2.0 })
+                let chip = v.style(ui.Style { bg: .Some(ink(preview.accent)), radius: 2.0 })
+                v.row("bar", ui.Box { h: .Fixed { pt: 22.0 }, style: bar, align: .Center, justify: .End, pad: ui.Insets { right: 6.0 } }) { mut v =>
+                    v.rect("chip", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 12.0 }, style: chip })
+                }
+            }
+            if selected {
+                let badge = v.style(ui.Style { bg: .Some(ink(accent)), radius: 2.0 })
+                v.row("selection", ui.Box { justify: .End, pad: ui.Insets { top: 7.0, right: 7.0 } }) { mut v =>
+                    v.stack("badge", ui.Box { style: badge, w: .Fixed { pt: 18.0 }, h: .Fixed { pt: 18.0 } }) { mut v =>
+                        v.canvas("tick", ui.Size { w: 18.0, h: 18.0 }) { mut ctx, _ =>
+                            let pen = ui.canvas.StrokeStyle { width: 1.8, ink: ink(pa.on_accent) }
+                            let middle = ui.canvas.Pt.new(7.0, 12.0)
+                            ctx.line(ui.canvas.Pt.new(4.0, 9.0), middle, pen)
+                            ctx.line(middle, ui.canvas.Pt.new(14.0, 5.0), pen)
+                        }
+                    }
                 }
             }
         }
-        v.text_box("label", name, .Fill, .Hug, label)
+        v.text_box("label", name, .Fill, .Fixed { pt: 14.0 * pa.ui_scale }, label)
     }
     v.on_click(.Look(.Install(theme.clone())))
     v.describe_label(theme.name)
@@ -54,10 +71,13 @@ priv fn settings_themes(pa: Palette, s: State, mut v: ui.View<Event>, width: f32
     let columns: u64 = if width >= 468.0 { 4 } else { 2 }
     let gap: f32 = if columns == 4 { 15.0 } else { 10.0 }
     let card = (width + gap) / columns.to_f32() - gap
-    v.col("themes", ui.Box { w: .Fill, gap: 12.0 }) { mut v =>
+    v.col("themes", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
         v.row("heading", ui.Box { align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
-            caption(pa, mut v, "title", "Color theme", 19.0, pa.title)
-            let style = button_style(pa, mut v, pa.surface, pa.muted)
+            settings_section_title(pa, mut v, "title", "Color theme")
+            let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(pa.hover)),
+                color: .Some(ink(pa.text)), hover_color: .Some(ink(pa.title)), radius: 2.0,
+                font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap,
+                pad: ui.Insets.xy(8.0, 0.0) })
             v.button_box("catalog", "More themes", .Hug, .Fixed { pt: 26.0 }, style, .SettingsCatalog("Themes"))
         }
         for row in 0..(choices.len() / columns) {

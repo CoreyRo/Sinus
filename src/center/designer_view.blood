@@ -1,9 +1,10 @@
 namespace pulse
 
 priv const DESIGN_ROW: f32 = 64.0
+priv const CENTER_TILE_GAP: f32 = 10.0
 
 priv fn design_button(pa: Palette, s: State, mut v: ui.View<Event>, key: str, text: str, move action: DesignAction) {
-    let style = button_style(pa, mut v, pa.control, pa.title)
+    let style = center_control_style(pa,mut v,false)
     v.button_box(key, text, .Hug, .Fixed { pt: 28.0 }, style, .CenterDesignAt(center_scope(s), move action))
 }
 
@@ -35,12 +36,14 @@ priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
     if d.grouping.is_empty() {
         caption(pa, mut v, "grid-help", "Drag Move or Size to snap to the grid.", 12.0, pa.muted)
     } else {
+        let .Some(index) = center_widget_index(c, d.grouping) else { return }
+        let current = c.widgets[index].parent
         v.row("parent-choices", ui.Box.row(5.0)) { mut v =>
-            design_button(pa, s, mut v, "outside", "Top level", .Parent(d.grouping.clone(), ""))
+            if !current.is_empty() { design_button(pa, s, mut v, "outside", "Top level", .Parent(d.grouping.clone(), "")) }
             design_button(pa, s, mut v, "cancel", "Cancel", .Group(""))
         }
         for item in c.widgets {
-            if (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, d.grouping, item.id) {
+            if item.id != current && (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, d.grouping, item.id) {
                 design_button(pa, s, mut v, "inside-${item.id}", "Inside ${item.title}", .Parent(d.grouping.clone(), item.id.clone()))
             }
         }
@@ -67,7 +70,15 @@ priv fn design_controls(pa: Palette, s: State, w: CenterWidget, step: f32, mut v
     v.row("handles", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
         design_handle(pa, s, mut v, w, step, false)
         design_handle(pa, s, mut v, w, step, true)
-        design_button(pa, s, mut v, "group", "Group", .Group(w.id.clone()))
+        if s.center.designer.grouping != w.id {
+            let c = s.center.workspaces[s.center.selected]
+            let can_group = !w.parent.is_empty()
+            for item in c.widgets {
+                if can_group { break }
+                if (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, w.id, item.id) { can_group = true; break }
+            }
+            if can_group { design_button(pa, s, mut v, "group", "Group", .Group(w.id.clone())) }
+        }
     }
     if s.center.designer.grouping == w.id {
         caption(pa, mut v, "selected", "Choose a group above", 12.0, pa.accent)
@@ -101,11 +112,11 @@ priv fn design_layer(pa: Palette, s: State, c: Center, parent: str, width: f32, 
         extent = std.num.max(extent, w.y + w.h)
     }
     if compact {
-        v.col("compact", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
+        v.col("compact", ui.Box { w: .Fill, gap: CENTER_TILE_GAP }) { mut v =>
             for i in items {
                 let w = c.widgets[i]
                 if preview || center_native_visible(s, w) {
-                    design_tile(pa, s, c, w, width - 6.0, step, preview, mut v)
+                    design_tile(pa, s, c, w, width - CENTER_TILE_GAP, step, preview, mut v)
                 }
             }
         }
@@ -118,21 +129,21 @@ priv fn design_layer(pa: Palette, s: State, c: Center, parent: str, width: f32, 
             let x = w.x.to_f32() * step
             let y = w.y.to_f32() * DESIGN_ROW
             v.col("position-${w.id}", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
-                design_tile(pa, s, c, w, w.w.to_f32() * step - 6.0, step, preview, mut v)
+                design_tile(pa, s, c, w, w.w.to_f32() * step - CENTER_TILE_GAP, step, preview, mut v)
             }
         }
     }
 }
 
 priv fn design_tile(pa: Palette, s: State, c: Center, w: CenterWidget, width: f32, step: f32, preview: bool, mut v: ui.View<Event>) {
-    let height = w.h.to_f32() * DESIGN_ROW - 6.0
-    let style = panel(pa, mut v, pa.surface, 6.0)
+    let height = w.h.to_f32() * DESIGN_ROW - CENTER_TILE_GAP
+    let style = panel(pa, mut v, pa.surface, 10.0)
     v.col("tile-${w.id}", ui.Box { w: .Fixed { pt: width }, h: .Fixed { pt: height }, style, gap: 4.0 }) { mut v =>
         if s.center.editing && designer_writable(s) { design_controls(pa, s, w, step, mut v) }
         v.scroll("body", ui.Box.fill()) { mut v =>
             v.col("inside", ui.Box { w: .Fill, gap: 4.0 }) { mut v =>
                 if preview {
-                    caption(pa, mut v, "title", w.title, 15.0, pa.title)
+                    center_heading(pa, mut v, "title", w.title, 15.0, .Fill)
                     caption(pa, mut v, "size", "${w.kind} · ${w.w} × ${w.h} · ${w.x}, ${w.y}", 12.0, pa.muted)
                     if !w.source.is_empty() { caption(pa, mut v, "source", w.source, 12.0, pa.text) }
                     if !w.formula.is_empty() { caption(pa, mut v, "formula", w.formula, 12.0, pa.text) }
@@ -152,7 +163,7 @@ priv fn design_tile(pa: Palette, s: State, c: Center, w: CenterWidget, width: f3
 }
 
 priv fn center_grid(pa: Palette, s: State, mut v: ui.View<Event>) {
-    let width = center_visible_width(s, v.width()) - 26.0
+    let width = center_visible_width(s, v.width()) - 2.0 * CENTER_GUTTER + CENTER_TILE_GAP
     if s.center.designer.preview is .Some(c) { design_layer(pa, s, c, "", width, true, mut v) }
     else { design_layer(pa, s, s.center.workspaces[s.center.selected], "", width, false, mut v) }
 }

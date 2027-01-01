@@ -427,15 +427,15 @@ priv fn space_doc_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             caption(pa, mut v, "heading", heading, 22.0, pa.title)
             space_doc_editor(pa, s, item, mut v)
         } else {
+            let slides: Vec<SpaceSlide> = if item.kind == "Slides" { space_slides(item.body) } else { [] }
+            let count = slides.len()
+            let first_empty = count == 1 && slides[0].text.is_empty() && slides[0].image.is_empty()
             v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                 v.button_box("back", "Back", .Hug, .Fixed { pt: 32.0 }, chip, .Space(.Back))
                 caption(pa, mut v, "title", item.title, 24.0, pa.title)
-                if !s.space_doc.presenting { v.button_box("edit", "Edit", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Edit)) }
+                if !s.space_doc.presenting && !first_empty { v.button_box("edit", "Edit", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Edit)) }
             }
             if item.kind == "Slides" {
-                let slides = space_slides(item.body)
-                let count = slides.len()
-                let first_empty = count == 1 && slides[0].text.is_empty() && slides[0].image.is_empty()
                 v.row("slides", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     if page > 0 { v.button_box("previous", "Previous", .Hug, .Fixed { pt: 32.0 }, chip, .SpaceDoc(.Page(page-1))) }
                     caption(pa, mut v, "count", "Slide ${page+1} of $count", 14.0, pa.text)
@@ -469,10 +469,10 @@ priv fn space_doc_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             v.row("document-and-comments", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                 v.scroll("detail-$page", ui.Box { w: .Fill, h: .Fill, gap: 8.0 }) { mut v =>
                     if item.kind == "Slides" {
-                        let slide = space_doc_slide(item.body, page)
+                        let slide = slides.get_cloned(page) ?? SpaceSlide {}
                         space_doc_text(pa, s, item, slide.text, page, mut v)
                         if !slide.image.is_empty() { space_image_view(pa, s, item, page, slide.image, mut v) }
-                        if slide.text.is_empty() && slide.image.is_empty() { caption(pa, mut v, "empty", "Edit this slide to add text or a project image.", 14.0, pa.muted) }
+                        if !first_empty && slide.text.is_empty() && slide.image.is_empty() { caption(pa, mut v, "empty", "Edit this slide to add text or a project image.", 14.0, pa.muted) }
                     } else if item.kind == "Image" { space_image_view(pa, s, item, 0, item.body, mut v) }
                     else if item.kind == "Sheet" { space_doc_sheet(pa, item, s.space_doc, mut v) }
                     else if !item.body.is_empty() { space_doc_text(pa, s, item, item.body, 0, mut v) }

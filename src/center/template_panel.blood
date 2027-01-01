@@ -3,11 +3,10 @@ namespace pulse
 priv fn center_templates_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     let library = s.center.templates
     let basis = center_scope(s)
-    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
-        border_w: 1.0, pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(13.0, pa.face) })
+    let style = center_field_style(pa,mut v)
     if !library.ready || library.scope != s.center.project {
         if !library.notice.is_empty() { caption(pa, mut v, "template-error", library.notice, 13.0, pa.warning) }
-        button(pa, mut v, "load-templates", "Load templates", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Refresh))
+        center_form_action(pa, mut v, "load-templates", "Load templates", .CenterTemplateAt(basis.clone(), .Refresh))
         return
     }
     let project = !s.center.project.is_empty()
@@ -19,29 +18,29 @@ priv fn center_templates_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     for i in first..std.num.min(first+4, library.names.len()) {
         let name = library.names[i]
         let source = center_template_origin(library, name)
-        button(pa, mut v, "template-$i", "$name · $source", if name == key { pa.selected } else { pa.control }, pa.text, .CenterTemplateAt(basis.clone(), .Select(name.clone())))
+        center_option(pa, mut v, "template-$i", "$name · $source", name == key, .CenterTemplateAt(basis.clone(), .Select(name.clone())))
     }
     if library.names.len() > 4 {
         v.row("template-pages", ui.Box.row(5.0)) { mut v =>
-            if first > 0 { button(pa, mut v, "previous", "Previous", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Page(library.page-1))) }
-            if first+4 < library.names.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Page(library.page+1))) }
+            if first > 0 { center_form_action(pa, mut v, "previous", "Previous", .CenterTemplateAt(basis.clone(), .Page(library.page-1))) }
+            if first+4 < library.names.len() { center_form_action(pa, mut v, "next", "Next", .CenterTemplateAt(basis.clone(), .Page(library.page+1))) }
         }
     }
     v.field("template-key", "Template ID", library.key, ui.FieldSpec { style, h: .Fixed { pt: 30.0 } },
         { move value => Event.CenterTemplateAt(basis.clone(), .Key(move value)) })
     v.row("template-actions", ui.Box.row(5.0)) { mut v =>
-        button(pa, mut v, "template-preview", "Preview layout", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Preview))
-        button(pa, mut v, "template-save", "Save to $scope", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Save))
+        center_form_action(pa, mut v, "template-preview", "Preview layout", .CenterTemplateAt(basis.clone(), .Preview))
+        center_form_action(pa, mut v, "template-save", "Save to $scope", .CenterTemplateAt(basis.clone(), .Save))
     }
     if library.names.contains(key) && origin == scope {
-        button(pa, mut v, "template-restore", "Remove $scope override", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Restore))
+        center_form_action(pa, mut v, "template-restore", "Remove $scope override", .CenterTemplateAt(basis.clone(), .Restore))
     }
     caption(pa, mut v, "template-transfer", "Layout JSON", 16.0, pa.title)
     v.field("template-json", "Paste a layout or copy an export", library.json, ui.FieldSpec { style, h: .Fixed { pt: 34.0 } },
         { move value => Event.CenterTemplateAt(basis.clone(), .Json(move value)) })
     v.row("template-transfer-actions", ui.Box.row(5.0)) { mut v =>
-        button(pa, mut v, "template-export", "Export current", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Export))
-        button(pa, mut v, "template-import", "Preview import", pa.control, pa.text, .CenterTemplateAt(basis.clone(), .Import))
+        center_form_action(pa, mut v, "template-export", "Export current", .CenterTemplateAt(basis.clone(), .Export))
+        center_form_action(pa, mut v, "template-import", "Preview import", .CenterTemplateAt(basis.clone(), .Import))
     }
     if !library.notice.is_empty() { caption(pa, mut v, "template-notice", library.notice, 13.0, pa.muted) }
 }

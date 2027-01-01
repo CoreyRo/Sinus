@@ -24,11 +24,30 @@ test "settings layout controls expose their labels and change the selected prefe
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
     let layout = ui.key("layout")
     let select = layout.child("panel").child("panel-position").child("action")
+    let .Some(field) = scene.slab.v.decl.find(select) else { assert false; return }
+    let style = scene.slab.v.decl.style_of(field.to_u64())
+    assert style.radius == 3.0 && style.border_w == 1.0
+    for key in ["sidebar", "chat", "compact"] {
+        let mark = layout.child(key).child("indicator").child("box")
+        let .Some(index) = scene.slab.v.decl.find(mark) else { assert false; return }
+        let check = scene.slab.v.decl.style_of(index.to_u64())
+        assert check.radius == 2.0 + check.border_w
+        let .Some(bounds) = scene.rect_of(mark) else { assert false; return }
+        let .Some(target) = scene.rect_of(layout.child(key).child("action")) else { assert false; return }
+        assert bounds.y == target.y + 7.0 && bounds.w == 17.0 && bounds.h == 17.0
+    }
     assert scene.a11y.speak(select).contains("Right")
     scene.input_with(mut s, .Activate { id: select }, settings_layout_test_view, settings_layout_test_event)
     assert s.settings_dropdown == "panel-position"
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
     let left = layout.child("choices").child("positions").child("Left")
+    let .Some(trigger) = scene.rect_of(select) else { assert false; return }
+    let .Some(menu) = scene.rect_of(layout.child("choices").child("positions")) else { assert false; return }
+    assert menu.x == trigger.x && menu.w == trigger.w && menu.h == 73.0
+    assert menu.y >= trigger.y + trigger.h && menu.y - trigger.y - trigger.h <= 11.0
+    let .Some(option) = scene.slab.v.decl.find(left) else { assert false; return }
+    let choice = scene.slab.v.decl.style_of(option.to_u64())
+    assert choice.border_w == 0.0 && choice.radius == 5.0
     scene.input_with(mut s, .Activate { id: left }, settings_layout_test_view, settings_layout_test_event)
     assert s.history.preferences.panel_left && s.settings_dropdown.is_empty()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)

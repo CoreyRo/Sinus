@@ -65,7 +65,7 @@ test "side panel launcher fits search and all four native tiles in the panel" {
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, side_panel_test_view)
     let panel = ui.key("workspace").child("side-panel")
     let toolbar = panel.child("toolbar")
-    for key in ["close", "new-tab", "expand", "hide"] {
+    for key in ["close", "new-tab", "expand"] {
         assert scene.control(toolbar.child(key)) is .Some(_)
         assert inside_side_panel(scene, toolbar.child(key))
     }
@@ -89,7 +89,7 @@ test "side panel keeps the selected tool and actions reachable among many tabs" 
     let window = ui.Window.headless(.Dark)
     let _ = scene.step_with(state, mut window, ui.OutlineText {}, side_panel_test_view)
     let toolbar = ui.key("workspace").child("side-panel").child("toolbar")
-    for name in ["prev", "tab-2", "close", "new-tab", "next", "expand", "hide"] {
+    for name in ["prev", "tab-2", "close", "new-tab", "next", "expand"] {
         let key = toolbar.child(name)
         assert scene.control(key) is .Some(_)
         assert inside_side_panel(scene, key)
@@ -101,9 +101,30 @@ test "side panel keeps the selected tool and actions reachable among many tabs" 
     compact.prefer(.Instant)
     let _ = compact.step_with(state, mut window, ui.OutlineText {}, side_panel_test_view)
     assert compact.control(toolbar.child("expand")) is .None
+    assert compact.control(toolbar.child("hide")).is_some()
     for i in 0..state.side.tabs.len() {
         let choice = ui.key("workspace").child("side-panel").child("switcher").child("select-$i")
         assert compact.control(choice) is .Some(_)
         assert inside_frame(compact, choice, 320.0)
+    }
+}
+
+test "side panel and rail share one visible shortcut per destination at each width" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    side_show(mut s.side, "New tab")
+    let screen = ui.key("workspace").child("screen")
+    for (width, expanded) in [(1600.0f32, false), (960.0, false), (1600.0, true), (720.0, false)] {
+        s.side.expanded = expanded
+        let scene = layout_scene(s, width)
+        let root = screen.child("root")
+        let panel = if expanded || width < 785.0 { screen.child("side-panel") } else { root.child("side-panel") }
+        let header_toggle = root.child("chat").child("top").child("side")
+        let panel_toggle = panel.child("toolbar").child("hide")
+        let page = panel.child("launcher").child("second-row").child("Page")
+        let space = root.child("rail").child("destinations").child("Space")
+        assert scene.control(header_toggle).is_some() != scene.control(panel_toggle).is_some()
+        assert scene.control(page).is_some() != scene.control(space).is_some()
+        assert scene.control(panel.child("launcher").child("second-row").child("Files")).is_some()
     }
 }

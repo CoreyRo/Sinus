@@ -43,22 +43,17 @@ priv fn rail_project_name(path: str) -> str {
     std.path.file_name_in(flavor, base) ?? base.clone()
 }
 
-priv fn rail_header_action(pa: Palette, mut v: ui.View<Event>, key: str, label: str, move event: Event) {
+priv fn rail_search(pa: Palette, mut v: ui.View<Event>) {
     let style = rail_action_style(pa, mut v, pa.rail, 2.0)
-    v.row(key, ui.Box { style, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }) { mut v =>
+    let label = "Search conversations"
+    v.row("find", ui.Box { style, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }) { mut v =>
         v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
-            let pen = ui.canvas.StrokeStyle { width: 1.5, ink: ink(pa.text) }
-            if key == "find" {
-                ctx.arc(ui.canvas.Pt { x: 6.5, y: 6.5 }, 4.5, 0.0, 6.283185, pen)
-                ctx.line(ui.canvas.Pt { x: 10.0, y: 10.0 }, ui.canvas.Pt { x: 14.5, y: 14.5 }, pen)
-            } else {
-                ctx.line(ui.canvas.Pt { x: 1.5, y: 3.5 }, ui.canvas.Pt { x: 14.5, y: 3.5 }, pen)
-                ctx.line(ui.canvas.Pt { x: 4.0, y: 8.0 }, ui.canvas.Pt { x: 12.0, y: 8.0 }, pen)
-                ctx.line(ui.canvas.Pt { x: 6.5, y: 12.5 }, ui.canvas.Pt { x: 9.5, y: 12.5 }, pen)
-            }
+            let pen = ui.canvas.StrokeStyle { width: 1.3, ink: ink(pa.muted) }
+            ctx.arc(ui.canvas.Pt.new(6.5, 6.5), 4.5, 0.0, 6.283185, pen)
+            ctx.line(ui.canvas.Pt.new(10.0, 10.0), ui.canvas.Pt.new(14.5, 14.5), pen)
         }
     }
-    v.on_click(move event)
+    v.on_click(.Panel("ThreadSearch"))
     v.describe_label(label)
     v.describe_click_label(label)
     hover_help(mut v, label, false)
@@ -67,11 +62,11 @@ priv fn rail_header_action(pa: Palette, mut v: ui.View<Event>, key: str, label: 
 priv fn rail_destination(pa: Palette, s: State, name: str, mut v: ui.View<Event>) {
     let active = s.panel == name
     let create = name == "New chat"
-    let row = rail_action_style(pa, mut v, if active { pa.selected } else if create { pa.control } else { pa.rail }, 2.0)
-    let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Left) })
+    let row = rail_action_style(pa, mut v, if active { pa.selected } else { pa.rail }, 2.0)
+    let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left) })
     v.row(if create { "new" } else { name }, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, style: row, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
-            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(if active || create { pa.accent } else { pa.title }) }
+            let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(if active || create { pa.accent } else { pa.muted }) }
             let points: Vec<(f32, f32)> = match name {
                 "Threads" => [(1.5, 2.5), (14.5, 2.5), (14.5, 10.5), (7.0, 10.5), (3.0, 14.0), (3.0, 10.5), (1.5, 10.5), (1.5, 2.5)]
                 "Space" => [(1.5, 2.5), (14.5, 2.5), (14.5, 13.5), (1.5, 13.5), (1.5, 2.5), (1.5, 10.0), (5.5, 6.0), (9.0, 9.5), (11.0, 7.5), (14.5, 11.0)]
@@ -93,6 +88,178 @@ priv fn rail_destination(pa: Palette, s: State, name: str, mut v: ui.View<Event>
     if create { v.on_click(.New) } else { v.on_click(.Panel(name.clone())) }
     v.describe_click_label(if create { name } else { "Open $name" })
     if active { v.describe(ui.SELECTED, "") }
+}
+
+// Use the same 16 pt canvas and inset for glyphs on both desktop platforms.
+// Folder state and unread state remain separate from the displayed name.
+priv fn rail_project(pa: Palette, group: RailGroup, off: u64, mut v: ui.View<Event>) {
+    let style = rail_action_style(pa, mut v, pa.rail, 2.0)
+    let label = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, if pa.face == 19 { 19 } else { 16 }, .Left),
+        color: .Some(ink(if group.active { pa.title } else { pa.text })) })
+    let name = rail_title(pa, group.label, mut v, 14.0, if pa.face == 19 { 19 } else { 16 })
+    v.row("folder-$off", ui.Box { style, h: .Fixed { pt: 31.0 }, w: .Fill, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.3, ink: ink(if group.unread { pa.accent } else { pa.muted }) }
+            let points: Vec<(f32, f32)> = if group.pinned {
+                [(5.0, 2.0), (12.0, 2.0), (11.0, 3.5), (11.0, 7.0), (13.0, 9.5), (3.5, 9.5), (6.0, 7.0), (6.0, 3.5), (5.0, 2.0)]
+            } else {
+                [(1.5, 3.0), (6.0, 3.0), (8.0, 5.0), (14.5, 5.0), (14.5, 13.0), (1.5, 13.0), (1.5, 3.0)]
+            }
+            for i in 1..points.len() {
+                let (x, y) = points[i - 1]
+                let (nx, ny) = points[i]
+                ctx.line(ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(nx, ny), pen)
+            }
+            if group.pinned { ctx.line(ui.canvas.Pt.new(8.0, 9.5), ui.canvas.Pt.new(8.0, 14.5), pen) }
+        }
+        v.text_box("label", name, .Fill, .Hug, label)
+        if group.unread {
+            v.canvas("unread", ui.Size { w: 8.0, h: 8.0 }) { mut ctx, _ =>
+                ctx.arc(ui.canvas.Pt.new(4.0, 4.0), 1.5, 0.0, 6.283185, ui.canvas.StrokeStyle { width: 3.0, ink: ink(pa.accent) })
+            }
+        }
+        v.canvas("toggle", ui.Size { w: 12.0, h: 12.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.3, ink: ink(pa.muted) }
+            let mid = if group.collapsed { ui.canvas.Pt.new(8.0, 6.0) } else { ui.canvas.Pt.new(6.0, 8.0) }
+            ctx.line(ui.canvas.Pt.new(3.0, 3.0), mid, pen)
+            ctx.line(mid, if group.collapsed { ui.canvas.Pt.new(3.0, 9.0) } else { ui.canvas.Pt.new(9.0, 3.0) }, pen)
+        }
+    }
+    let toggle: RailAction = if group.pinned { .TogglePinned } else { .ToggleProject(group.path.clone()) }
+    v.on_click(.Rail(move toggle))
+    v.describe_label(if group.unread { "${group.label}, unread" } else { group.label.clone() })
+    v.describe_click_label(if group.collapsed { "Expand ${group.label}" } else { "Collapse ${group.label}" })
+    hover_help(mut v, if group.path.is_empty() { group.label } else { group.path }, false)
+}
+
+priv fn rail_room(pa: Palette, s: State, i: u64, mut v: ui.View<Event>) {
+    let room = s.history.rooms[i]
+    let selected = i == s.current
+    let bg = if !selected { pa.rail } else if pa.blood { 0x41242b } else { pa.selected }
+    let style = rail_action_style(pa, mut v, bg, 2.0)
+    let tone = if selected { pa.title } else if room.unread || room.needs_reply { pa.accent } else { pa.text }
+    let label = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), color: .Some(ink(tone)) })
+    let title = rail_title(pa, room.title, mut v)
+    let status = if room.needs_reply { "Needs reply" } else if s.pending.contains(room.id) { "In progress" } else if room.unread { "Unread" } else { "" }
+    v.row("room-$i", ui.Box { style, w: .Fill, h: .Fixed { pt: 31.0 }, align: .Center }) { mut v =>
+        let mark = v.style(ui.Style { bg: .Some(if selected { ink(pa.accent) } else { ui.Color.clear() }) })
+        v.col("indicator", ui.Box { style: mark, h: .Fill, w: .Fixed { pt: 3.0 } }) { mut _v => () }
+        v.spacer("inset", .Fixed { pt: 32.0 }, .Fixed { pt: 1.0 })
+        v.text_box("label", title, .Fill, .Hug, label)
+        if !status.is_empty() {
+            v.canvas("status", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle { width: if status == "Unread" { 3.5 } else { 1.5 }, ink: ink(pa.accent) }
+                if room.needs_reply {
+                    ctx.arc(ui.canvas.Pt.new(8.0, 6.0), 2.5, 3.14, 7.5, pen)
+                    ctx.line(ui.canvas.Pt.new(9.0, 8.5), ui.canvas.Pt.new(8.0, 10.5), pen)
+                    ctx.line(ui.canvas.Pt.new(8.0, 12.0), ui.canvas.Pt.new(8.0, 13.5), pen)
+                } else if status == "Unread" {
+                    ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 1.75, 0.0, 6.283185, pen)
+                } else {
+                    ctx.arc(ui.canvas.Pt.new(8.0, 8.0), 5.0, 0.0, 4.7, pen)
+                }
+            }
+        }
+        v.spacer("edge", .Fixed { pt: 7.0 }, .Fixed { pt: 1.0 })
+    }
+    v.on_click(.Open(i))
+    v.describe_label(if status.is_empty() { room.title.clone() } else { "${room.title}, $status" })
+    v.describe_click_label("Open ${room.title}")
+    if selected { v.describe(ui.SELECTED, "") }
+    hover_help(mut v, room.title, false)
+}
+
+priv fn rail_agent(pa: Palette, agent: str, mut v: ui.View<Event>) {
+    let style = rail_action_style(pa, mut v, pa.rail, 2.0)
+    let child = v.style(ui.Style { font: ui.Font.aligned(12.0 * pa.ui_scale, pa.face, .Left), color: .Some(ink(tint(pa, agent))) })
+    v.row("child-$agent", ui.Box { style, h: .Fixed { pt: 24.0 }, w: .Fill, align: .Center, gap: 6.0, pad: ui.Insets { left: 35.0, right: 6.0 } }) { mut v =>
+        v.canvas("branch", ui.Size { w: 12.0, h: 12.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.25, ink: ink(pa.muted) }
+            ctx.line(ui.canvas.Pt.new(2.5, 0.0), ui.canvas.Pt.new(2.5, 7.5), pen)
+            ctx.line(ui.canvas.Pt.new(2.5, 7.5), ui.canvas.Pt.new(11.0, 7.5), pen)
+        }
+        v.text_box("label", agent, .Fill, .Hug, child)
+    }
+    v.on_click(.Target(agent.clone()))
+    v.describe_label(agent)
+    v.describe_click_label("View replies from $agent")
+}
+
+priv fn rail_heading(pa: Palette, mut v: ui.View<Event>, key: str, title: str, size: f32) {
+    let style = v.style(ui.Style { font: ui.Font.aligned(size * pa.ui_scale, if pa.face == 19 { 19 } else { 16 }, .Left),
+        text_trim: .Cap, color: .Some(ink(pa.title)), pad: ui.Insets.xy(8.0, 0.0) })
+    v.text_box(key, title, .Fill, .Fixed { pt: 23.0 }, style)
+}
+
+priv fn rail_input_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    let fill = mix(pa.rail, pa.title, 0.055)
+    v.style(ui.Style { bg: .Some(ink(fill)), color: .Some(ink(pa.title)), pad: ui.Insets.xy(12.0, 7.0),
+        border: .Some(ink(mix(fill, pa.line, 0.25))), border_w: 1.0, radius: 7.0, font: ui.Font.sized(13.0 * pa.ui_scale, pa.face) })
+}
+
+priv fn rail_blood(pa: Palette, mut v: ui.View<Event>, label: str, enabled: bool) {
+    let style = rail_action_style(pa, mut v, pa.rail, 6.0)
+    let text = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left),
+        text_trim: .Cap, color: .Some(ink(pa.text)) })
+    v.row("blood", ui.Box { style, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.3, ink: ink(if enabled { pa.green } else { pa.muted }) }
+            if enabled {
+                ctx.line(ui.canvas.Pt.new(2.0, 8.0), ui.canvas.Pt.new(6.0, 12.0), pen)
+                ctx.line(ui.canvas.Pt.new(6.0, 12.0), ui.canvas.Pt.new(14.0, 4.0), pen)
+            } else {
+                ctx.line(ui.canvas.Pt.new(8.0, 1.0), ui.canvas.Pt.new(8.0, 10.0), pen)
+                ctx.line(ui.canvas.Pt.new(4.0, 6.0), ui.canvas.Pt.new(8.0, 10.0), pen)
+                ctx.line(ui.canvas.Pt.new(8.0, 10.0), ui.canvas.Pt.new(12.0, 6.0), pen)
+                ctx.line(ui.canvas.Pt.new(1.5, 10.0), ui.canvas.Pt.new(1.5, 13.5), pen)
+                ctx.line(ui.canvas.Pt.new(1.5, 13.5), ui.canvas.Pt.new(14.5, 13.5), pen)
+                ctx.line(ui.canvas.Pt.new(14.5, 13.5), ui.canvas.Pt.new(14.5, 10.0), pen)
+            }
+        }
+        v.text_box("label", label, .Fill, .Hug, text)
+    }
+    v.on_click(.SetupBlood)
+    v.describe_label(label)
+    v.describe_click_label(label)
+    if enabled { v.describe(ui.SELECTED, "") }
+    hover_help(mut v, help_text("blood", label), true)
+}
+
+priv fn segment_choice(pa: Palette, mut v: ui.View<Event>, key: str, name: str, selected: bool, move action: Event) {
+    let bg = mix(pa.rail, pa.title, 0.145)
+    let style = v.style(ui.Style { bg: .Some(if selected { ink(bg) } else { ui.Color.clear() }),
+        hover_bg: .Some(ink(mix(pa.rail, pa.title, 0.1))), pressed_bg: .Some(ink(bg)),
+        border_w: 2.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)), radius: 6.0 })
+    let label = v.style(ui.Style { color: .Some(ink(if selected { pa.title } else { pa.muted })),
+        text_trim: .Cap, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center) })
+    v.row(key, ui.Box { style, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+        if selected {
+            v.canvas("check", ui.Size { w: 12.0, h: 12.0 }) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(pa.title) }
+                ctx.line(ui.canvas.Pt.new(1.5, 6.0), ui.canvas.Pt.new(4.5, 9.0), pen)
+                ctx.line(ui.canvas.Pt.new(4.5, 9.0), ui.canvas.Pt.new(10.5, 3.0), pen)
+            }
+        }
+        v.text_box("label", name, .Hug, .Hug, label)
+    }
+    v.on_click(move action)
+    v.describe_label(name)
+    v.describe_click_label(name)
+    if selected { v.describe(ui.SELECTED, "") }
+    hover_help(mut v, help_text(key, name), false)
+}
+
+priv fn segment_track(pa: Palette, mut v: ui.View<Event>, width: ui.Sizing) -> ui.Box {
+    let track = panel(pa, mut v, mix(pa.rail, pa.bg, 0.5), 8.0)
+    ui.Box { style: track, w: width, h: .Fixed { pt: 36.0 }, pad: ui.Insets.all(3.0), gap: 2.0 }
+}
+
+priv fn rail_execution(pa: Palette, mut v: ui.View<Event>, local: bool) {
+    let track = segment_track(pa, mut v, .Fill)
+    v.row("execution", track) { mut v =>
+        segment_choice(pa, mut v, "local", "Local", local, if local { .Cancel } else { .Mode })
+        segment_choice(pa, mut v, "trees", "Worktrees", !local, if !local { .Cancel } else { .Mode })
+    }
 }
 
 pub fn rail_groups(s: State) -> Vec<RailGroup> {

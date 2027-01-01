@@ -87,9 +87,13 @@ priv fn center_native_update(mut s: State, move event: CenterNativeAction) -> Op
     .None
 }
 
+priv fn center_field_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink(pa.title)),bg: .Some(ink(pa.control)),border: .Some(ink(mix(pa.control,pa.line,0.32))),
+        border_w: 1.0,pressed_border: .Some(ink(pa.title)),radius: 7.0,pad: ui.Insets.xy(10.0,4.0),font: ui.Font.sized(13.0 * pa.ui_scale,pa.face) })
+}
+
 priv fn center_native_field(pa: Palette, mut v: ui.View<Event>, key: str, label: str, value: str, change: |move str| -> Event) {
-    let style = v.style(ui.Style { color: .Some(ink(pa.title)), bg: .Some(ink(pa.control)), border: .Some(ink(pa.line)),
-        border_w: 1.0, radius: 2.0, pad: ui.Insets.xy(8.0, 3.0), font: ui.Font.sized(13.0, pa.face) })
+    let style = center_field_style(pa,mut v)
     v.field(key, label, value, ui.FieldSpec { style, h: .Fixed { pt: 32.0 } }, change)
     v.describe_label(label)
 }

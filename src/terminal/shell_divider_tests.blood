@@ -19,18 +19,23 @@ test "shell separators use one point and the active palette around open panes" {
         assert serum_scene_style(scene, root).bg == .Some(ink(pa.bg))
         let composer = chat.child("center").child("composer")
         let surface = serum_scene_style(scene, composer)
-        assert surface.radius == 0.0 && surface.border_w == 1.0
+        assert surface.radius == 12.0 && surface.clip_children && surface.border_w == 1.0
         assert surface.shadow_dy > 0.0 && surface.shadow_alpha > 0.0 && surface.shadow_alpha <= 0.25
         assert serum_scene_style(scene, rail).shadow_alpha == 0.0
         let send = serum_scene_style(scene, composer.child("tools").child("send"))
-        assert send.radius >= 2.0 && send.radius <= 3.0 && send.shadow_alpha == 0.0
+        assert send.radius == 7.0 && send.shadow_alpha == 0.0
         assert pa.rail != pa.bg
         for bg in [pa.bg, pa.rail] {
             let lighter = std.num.max(luma(bg), luma(pa.line))
             let darker = std.num.min(luma(bg), luma(pa.line))
             assert (lighter + 0.05) / (darker + 0.05) >= 3.0
         }
-        for id in [screen.child("menu-divider"), chat.child("header-divider"), inspector.child("toolbar-divider"),
+        let menu = screen.child("menu-divider")
+        let assert .Some(menu_rule) = scene.rect_of(menu)
+        assert menu_rule.h == 1.0 && menu_rule.w > 180.0
+        let menu_color: u32 = if pa.blood { 0x141416 } else { pa.line }
+        assert serum_scene_style(scene, menu).bg == .Some(ink(menu_color))
+        for id in [chat.child("header-divider"), inspector.child("toolbar-divider"),
             rail.child("brand-divider"), rail.child("projects-divider"), rail.child("project-controls-divider")] {
             let .Some(line) = scene.rect_of(id) else { assert false; return }
             assert line.h == 1.0 && line.w > 180.0

@@ -8,3 +8,15 @@ Aorta takes priority for every Blood task, including reviews and delegated work.
 4. Build Aorta 0.3.2 from its pinned source with Blood 0.0.30 on Windows x64 or Linux x86_64. Run Linux portability tests with the same compiler. Keep the native CI checks for clean machines.
 
 These instructions govern development of Sinus. The user's selected chat provider and model remain independent.
+
+## Native UI changes
+
+Follow the [project UI design and acceptance rules](docs/ui-design.md) before coding and when reviewing native UI changes.
+
+## Working on any task
+
+Before starting, inspect the existing implementation and prior project decisions. Establish the agreed scope and observable acceptance criteria from the request. Resolve material ambiguities before changing behavior. Preserve approved behavior, placement and removals unless the request explicitly changes them. Keep speculative changes outside the task.
+
+Give each worker the relevant reference, acceptance criteria, file ownership and existing evidence. Reuse verified findings and test results where the inputs still match. Repeat an investigation or check only when something changed or a coverage gap remains. Report the result, evidence and material blockers succinctly.
+
+Automate the checks that establish acceptance. When a dependency is unavailable, use a representative mock where feasible and identify what the mock proves and what remains unverified. Keep corrections to these working rules in this project.

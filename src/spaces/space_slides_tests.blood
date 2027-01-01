@@ -133,6 +133,23 @@ test "Space deck replies stay anchored across duplicate save resolve reopen and 
     }
 }
 
+test "Space action for an empty deck is create first slide and existing slides can be edited" {
+    let s = layout_fixture()
+    s.panel = "Space"
+    s.space.selected = 7
+    s.history.spaces.items = [SpaceItem { id: 7, title: "Launch", kind: "Slides" }]
+    let doc = ui.key("workspace").child("screen").child("panel").child("space-doc-7")
+    let empty = layout_scene(s, 1000.0)
+    assert empty.rect_of(doc.child("header").child("edit")).is_none()
+    assert space_deck_click(mut empty, mut s, doc.child("slides").child("add"))
+    assert s.space_doc.editing && s.space_doc.page == 0
+    s.space_doc = SpaceDocState {}
+    s.history.spaces.items[0].body = "Welcome"
+    let deck = layout_scene(s, 1000.0)
+    assert deck.rect_of(doc.child("header").child("edit")).is_some()
+    assert deck.rect_of(doc.child("slides").child("add")).is_some()
+}
+
 test "Space deck creates the first slide without a phantom page and cancels blank additions" {
     provide { std.sys.MemFs } {
         let s = State { path: "decks.json", history: History {}, panel: "Space" }

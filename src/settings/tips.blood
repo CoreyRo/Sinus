@@ -70,6 +70,8 @@ priv fn help_text(key: str, label: str) -> str {
 priv fn hint_stamp(v: ui.View<Event>, owner: ui.Id) -> ui.Id {
     let .Some(index) = v.decl.find(owner) else { return ui.Id.none() }
     let i = index.to_u64()
+    // Clickable rows can render their name next to a canvas icon.
+    if v.decl.text_len[i] == 0 && v.decl.find(owner.child("label")) is .Some(label) { i = label.to_u64() }
     let start = v.decl.text_at[i].to_u64()
     let bytes: [u8] = v.decl.bytes.view_of()
     owner.child_bytes(bytes[start..start + v.decl.text_len[i].to_u64()])
