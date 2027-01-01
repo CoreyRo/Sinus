@@ -1,0 +1,70 @@
+namespace pulse
+
+test "graph Codex sends no authorization for a late approval or native tool request" {
+    provide { std.sys.Host } {
+        let assert .Some(node)=std.sys.which("node",.BinaryOnly)
+        let temp=std.r#test.TempDir.with_prefix("late-approval")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let turn=codex_fixture_turn()
+        for method in ["item/commandExecution/requestApproval","item/tool/call"] {
+            let receipt=temp.join(if method=="item/tool/call" { "tool.json" } else { "approval.json" })?
+            let cmd=std.sys.command(node)
+            cmd.cwd=temp.path().clone()
+            cmd.timeout_ns=5000000000
+            cmd.env=.Some([])
+            if pulse_windows() {
+                let system=std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+                cmd.env=.Some(["SystemRoot=$system"])
+            }
+            cmd.args=["-e",r#"
+                const fs = require('node:fs');
+                const input = require('node:readline').createInterface({input:process.stdin});
+                const [method, file, thread] = process.argv.slice(1);
+                const send = frame => process.stdout.write(JSON.stringify(frame) + '\n');
+                let emitted = false;
+                let replies = 0;
+                input.on('line', line => {
+                  const request = JSON.parse(line);
+                  if (emitted) {
+                    replies++;
+                    if (request.id === 75 && (request.result?.decision === 'accept' || request.result?.success === true)) {
+                      fs.writeFileSync(file + '.action', 'fixture action', {flag:'wx'});
+                    }
+                    return;
+                  }
+                  switch (request.method) {
+                    case 'initialize': send({id:1,result:{userAgent:'fixture'}}); break;
+                    case 'initialized': break;
+                    case 'account/read': send({id:2,result:{account:{type:'chatgpt'}}}); break;
+                    case 'thread/start': send(JSON.parse(thread)); break;
+                    case 'turn/start': {
+                      const ids = {threadId:'t-1',turnId:'u'};
+                      const frames = [
+                        {id:4,result:{turn:{id:'u',status:'inProgress'}}},
+                        {method:'item/completed',params:{...ids,item:{type:'agentMessage',phase:'final_answer',text:'Finished'}}},
+                        {method:'turn/completed',params:{threadId:'t-1',turn:{id:'u',status:'completed',error:null}}},
+                        {id:75,method,params:{...ids,itemId:'fixture',callId:'fixture',tool:'fixture',arguments:{}}},
+                      ];
+                      process.stdout.write(frames.map(x => JSON.stringify(x)).join('\n') + '\n');
+                      emitted = true;
+                      break;
+                    }
+                    default: process.exit(2);
+                  }
+                });
+                input.on('close', () => fs.writeFileSync(file, JSON.stringify({emitted,replies}), {flag:'wx'}));
+            "#,method.clone(),receipt.clone(),codex_fixture_confirm()]
+            let child=rpc_start(cmd)?
+            defer child.abort()
+            let answer=harness_codex_exchange(mut child,turn,std.sys.Clock.now()+cmd.timeout_ns)?
+            // Either refusing the whole transcript or retaining its completed
+            // text is safe. Observe every response before allowing the peer
+            // to exit, so termination alone cannot hide an authorization.
+            assert answer.is_empty() || answer=="Finished"
+            child.close_stdin()
+            assert child.wait_within(cmd.timeout_ns)? == .Some(std.sys.Exit.Code { code:0 })
+            assert std.sys.Fs.read_text(receipt)? == r#"{"emitted":true,"replies":0}"#
+            assert !std.sys.Fs.exists("$receipt.action")?
+        }
+    }
+}
