@@ -113,7 +113,7 @@ priv fn child_report_controls(pa: Palette, s: State, task: ChildTask, mut v: ui.
     for result in ["Passed", "Failed", "Not applicable"] {
         let selected = check == result
         let style = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Left), pad: ui.Insets.xy(9.0, 5.0),
-            pressed_bg: .Some(ink(pa.hover)), border_w: 1.0, pressed_border: .Some(ink(pa.accent)),
+            hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(mix(pa.hover, pa.text, 0.08))),
             bg: .Some(ink(if selected { pa.selected } else { pa.control })), radius: 6.0, color: .Some(ink(if selected { pa.accent } else { pa.text })) })
         v.button_box("check-$result", if selected { "●   $result" } else { "○   $result" }, .Fill, .Fixed { pt: 28.0 }, style, .Child(.ReviewCheck(id, run, result.clone())))
         v.describe_label(result)

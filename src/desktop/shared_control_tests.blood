@@ -19,6 +19,10 @@ test "shared controls center labels and glyphs across button geometries" {
         let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
         let style = scene.slab.v.decl.style_of(i.to_u64())
         assert style.font.align is .Center
+        if name == "text" || name == "send" {
+            assert style.border_w == 0.0 && style.border is .None && style.pressed_border is .None
+            assert style.bg != style.hover_bg && style.hover_bg != style.pressed_bg && style.pressed_bg is .Some(_)
+        }
         assert style.text_trim is .Cap
         assert style.pad.left == style.pad.right && style.pad.top == style.pad.bottom
         let .Some(bounds) = scene.rect_of(id) else { assert false; return }
