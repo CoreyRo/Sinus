@@ -24,3 +24,28 @@ test "hub tabs fit and saved view preview keeps readable column space at compact
         else { assert last.y == first.y && title.x > filter.x + filter.w }
     }
 }
+
+test "compact hub form actions hug their labels while text inputs retain the available width" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.side.hidden = true
+    s.side.open = false
+    let panel = ui.key("workspace").child("screen").child("panel")
+    for page in ["Context","Custom","Scheduled"] {
+        s.panel = page.clone()
+        let scene = layout_scene(s,480.0)
+        let root = if page == "Context" { panel.child("thread-context-1") }
+            else if page == "Custom" { panel.child("custom-views").child("filters") }
+            else { panel.child("scheduled").child("editor") }
+        let field = if page == "Context" { "instructions" } else if page == "Custom" { "view-search" } else { "prompt" }
+        let ids: Vec<str> = if page == "Context" { ["load"] } else if page == "Custom" { ["new-view","save-view"] } else { ["review"] }
+        let assert .Some(input) = scene.rect_of(root.child(field))
+        assert input.w >= 360.0
+        for id in ids {
+            let key = root.child(id)
+            let assert .Some(action) = scene.rect_of(key)
+            assert action.w > 60.0 && action.w < 180.0 && action.x == input.x
+            assert scene.control(key).is_some()
+        }
+    }
+}

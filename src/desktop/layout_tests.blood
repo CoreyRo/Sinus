@@ -199,6 +199,32 @@ test "layout Help allows recovery from an empty search" {
     assert scene.control(help.child("help-results-xyznomatch").child("reset")) is .Some(_)
 }
 
+test "layout Import and Source Control fit short actions to their labels" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.side.hidden = true
+    let panel = ui.key("workspace").child("screen").child("panel")
+    let source = panel.child("import").child("import-content").child("source")
+    for width in [480.0f32, 960.0] {
+        s.panel = "Import"
+        let importer = layout_scene(s, width)
+        let .Some(folder) = importer.rect_of(source.child("import-folder")) else { assert false; return }
+        let .Some(preview) = importer.rect_of(source.child("import-preview")) else { assert false; return }
+        assert folder.w >= width - 88.0
+        assert preview.x == folder.x && preview.y >= folder.y + folder.h
+        assert preview.h == 32.0 && preview.w >= 66.0 && preview.w <= 110.0
+
+        s.panel = "Source Control"
+        let repo = layout_scene(s, width)
+        let changes = panel.child("source")
+        let .Some(path) = repo.rect_of(changes.child("path")) else { assert false; return }
+        let .Some(load) = repo.rect_of(changes.child("load")) else { assert false; return }
+        assert path.w >= width - 56.0
+        assert load.x == path.x && load.y >= path.y + path.h
+        assert load.h == 32.0 && load.w >= 95.0 && load.w <= 158.0
+    }
+}
+
 test "layout GitHub exposes issue detail and the external link" {
     let state = layout_fixture()
     state.panel = "GitHub"

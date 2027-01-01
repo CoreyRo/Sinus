@@ -113,7 +113,7 @@ pub struct State {
     panel: str = ""
     nav: NavHistory = NavHistory {}
     menu: str = ""
-    menu_index: u64 = 0
+    menu_index: u64 = 0, menu_reveal_pending: bool = false
     help_query: str = ""
     close_error: str = ""
     license_mode: bool = false
@@ -681,7 +681,7 @@ priv fn update(mut s: State, move incoming: Event, mut cmds: ui.Cmds<Event>,
             s.tip = Hint { serial: s.tip.serial + 1 }
             return
         }
-        .MenuIndex(i) => { s.menu_index = i; focus_menu(s, mut cmds); return }
+        .MenuIndex(i) => { s.menu_index = i; s.menu_reveal_pending = true; focus_menu(s, mut cmds); return }
         .Navigate(forward) => {
             s.menu = ""
             s.tip = Hint { serial: s.tip.serial + 1 }
@@ -1667,6 +1667,10 @@ pub fn main() -> u8 {
                 if drawn_theme != state.gallery.theme_revision {
                     drawn_theme = state.gallery.theme_revision
                     runner.invalidate_all()
+                }
+                if state.menu_reveal_pending {
+                    state.menu_reveal_pending = false
+                    reveal_window_menu(state, mut runner)
                 }
                 reconcile_window_hint(mut state, mut runner)
                 let host = editor_window(state.history.preferences.editor_popout)
