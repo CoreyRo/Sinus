@@ -324,7 +324,7 @@ priv fn schedule_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 v.field("runs", "1", s.schedule_editor.runs, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Runs(move t)) })
                 caption(pa, mut v, "check-label", "Stop when a successful reply exactly matches (optional)", 14.0, pa.text)
                 v.field("check", "Ask the agent to reply with this line when done", s.schedule_editor.check, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Check(move t)) })
-                button(pa, mut v, "review", "Review schedule", pa.control, pa.accent, .Schedule(.Review))
+                button(pa, mut v, "review", "Review schedule", pa.control, pa.accent, .Schedule(.Review), .Hug)
                 if !s.history.schedule.entries.is_empty() {
                     button(pa, mut v, "hide", "Hide editor", pa.control, pa.text, .Schedule(.EditPrompt(false)))
                 }

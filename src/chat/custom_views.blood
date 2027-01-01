@@ -146,7 +146,7 @@ priv fn custom_view_filters(pa: Palette, s: State, mut v: ui.View<Event>) {
         border_w: 1.0, radius: 7.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
     let spec = ui.FieldSpec { style, h: .Fixed { pt: 34.0 } }
     caption(pa, mut v, "heading", "Saved views", 16.0, pa.title)
-    button(pa, mut v, "new-view", "+  New view", pa.control, pa.accent, .CustomView(.New))
+    button(pa, mut v, "new-view", "+  New view", pa.control, pa.accent, .CustomView(.New), .Hug)
     for i in 0..s.history.views.items.len() {
         let name = s.history.views.items[i].name
         let selected = name == s.view_editor.selected
@@ -163,7 +163,7 @@ priv fn custom_view_filters(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.field("view-search", "Search threads", draft.query, spec, { move t => Event.CustomView(.Search(move t)) })
     if !s.view_editor.warning.is_empty() { caption(pa, mut v, "warning", s.view_editor.warning, 13.0, pa.orange) }
     let fresh = s.view_editor.selected.is_empty()
-    button(pa, mut v, "save-view", if fresh { "Save view" } else { "Save changes" }, pa.selected, pa.accent, .CustomView(.Save))
+    button(pa, mut v, "save-view", if fresh { "Save view" } else { "Save changes" }, pa.selected, pa.accent, .CustomView(.Save), .Hug)
     if s.view_editor.deleting {
         button(pa, mut v, "confirm-delete", "Confirm deletion", pa.control, pa.orange, .CustomView(.ConfirmDelete))
         button(pa, mut v, "keep", "Cancel", pa.control, pa.text, .CustomView(.Picker("")))

@@ -27,9 +27,9 @@ priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32) -> ui
     })
 }
 
-priv fn button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, fg: u32, move event: Event) {
+priv fn button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, fg: u32, move event: Event, width: ui.Sizing = .Fill) {
     let style = button_style(pa, mut v, bg, fg)
-    v.button_box(key, label.trim(), .Fill, .Fixed { pt: 32.0 }, style, move event)
+    v.button_box(key, label.trim(), width, .Fixed { pt: 32.0 }, style, move event)
     hover_help(mut v, help_text(key, label), key == "blood")
 }
 
