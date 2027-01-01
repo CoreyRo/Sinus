@@ -1531,7 +1531,7 @@ pub fn main() -> u8 {
         index_local(mut state.lib)
         let codex = std.sys.Env.var_non_empty("CODEX_HOME") ?? std.path.join(home, ".codex")
         let cache = std.sys.Fs.read_text(std.path.join(codex, "models_cache.json")) ?? ""
-        for model in read_models("Codex", cache) { state.models.push(Choice { agent: "Codex", model: model.clone() }) }
+        for model in catalog_choices("Codex", cache) { state.models.push(model.clone()) }
         state.artery.installed = !artery_program().is_empty()
         for name in agents() {
             let sample = Turn { tools: state.tools.clone(), agent: name.clone(), workspace: "", prompt: "", session: "" }

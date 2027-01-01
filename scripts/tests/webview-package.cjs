@@ -39,3 +39,19 @@ assert.equal(activation.version, 1);
 assert.equal(activation.ok, true);
 assert.deepEqual(activation.nodes.map(({ tag, text }) => [tag, text]), [['text', 'Ready']]);
 console.log('Installed helper rendered the panel event and ran the synthetic browser.js command.');
+const dashboard = {
+  version: 1, kind: 'dashboard', entry: 'widget.json', events: ['more'],
+  source: JSON.stringify({
+    html: '<button id="more" aria-controls="info">More</button><p id="info" hidden>Ready</p>',
+    css: ':root { font-size: 18px; }',
+    js: "const n = 40 + 2; document.body.append('Checks: ' + n);"
+  })
+};
+const tile = render(dashboard);
+assert.equal(tile.ok, true);
+assert.deepEqual(tile.nodes.map(node => node.text), ['More [on]', 'Ready', 'Checks: 42']);
+assert.equal(tile.nodes[2].font_size, 18);
+const denied = render({ ...dashboard, events: [], source: JSON.stringify({ html: '<p>Ready</p>', js: 'fetch("resource")' }) });
+assert.equal(denied.ok, false);
+assert.deepEqual(denied.nodes, []);
+console.log('Installed helper rendered sandboxed widget content and rejected an unsupported script.');

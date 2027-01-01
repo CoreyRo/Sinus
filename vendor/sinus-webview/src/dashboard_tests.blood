@@ -1,0 +1,32 @@
+namespace cyclops.html
+
+fn dashboard_example(html: str, css: str, js: str, events: Vec<str> = []) -> Reply {
+    let source = std.json.encode(DashboardDocument { html: html.clone(), css: css.clone(), js: js.clone() })
+    let request = Request { version: 1, kind: "dashboard", entry: "widget.json", source: move source, events: events.clone() }
+    std.json.decode<Reply>(render(std.json.encode(request))) ?? Reply {}
+}
+
+test "dashboard sandbox projects HTML CSS and restricted JavaScript with local disclosure replay" {
+    let html = r#"<button id="more" aria-controls="info">Details</button><p hidden id="info">Ready</p>"#
+    let js = "const n = 40 + 2; document.body.append('Total: ' + n);"
+    let before = dashboard_example(html, ":root { font-size: 18px; }", js)
+    assert before.ok && before.nodes.len() == 2 && before.nodes[0].text == "Details [off]"
+    assert before.nodes[1].text == "Total: 42" && before.nodes[1].font_size == 18
+    let after = dashboard_example(html, "", js, ["more"])
+    assert after.ok && after.nodes.len() == 3 && after.nodes[1].text == "Ready"
+    let literal = dashboard_example("<p>Ready</p>", "", "document.body.append('<b>raw</b>');")
+    assert literal.ok && literal.nodes[1].tag == "text" && literal.nodes[1].text == "<b>raw</b>"
+}
+
+test "dashboard sandbox rejects unsupported HTML CSS JS and events before returning any nodes" {
+    for js in ["fetch('example')", "require('fs')", "process.env", "postMessage('host')", "while(true){}",
+        "document.body.append('partial'); fetch('x');"] {
+        let reply = dashboard_example("<p>Ready</p>", "", js)
+        assert !reply.ok && reply.nodes.is_empty()
+    }
+    for css in ["@import 'x';", ":root { background: url(x); }", ":root {font-size:12px; color:red}", ":root{font-size:29px}"] {
+        assert !dashboard_example("<p>Ready</p>", css, "").ok
+    }
+    assert !dashboard_example("<iframe></iframe>", "", "").ok
+    assert !dashboard_example("<p>Ready</p>", "", "", ["unknown"]).ok
+}

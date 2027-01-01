@@ -9,6 +9,7 @@ priv struct CenterTaskRequest {
 }
 
 priv struct CenterNativeState {
+    sandbox_serial: u64 = 0, sandboxes: Vec<CenterSandbox> = []
     folded: Vec<str> = [], target: CenterNativeTarget = CenterNativeTarget {}, draft: str = ""
     ticket: u64 = 0, request: CenterTaskRequest = CenterTaskRequest {}
 }
@@ -144,7 +145,8 @@ priv fn center_native_widget(pa: Palette, s: State, widget: CenterWidget, mut v:
             }
             if widget.cards.is_empty() { caption(pa, mut v, "empty", "No items", 13.0, pa.muted) }
         }
-        "custom" | "html" => center_custom_widget(pa, widget, mut v)
+        "html" => { if widget.source == "sandbox" { center_sandbox_view(pa, s, t, mut v) } else { center_custom_widget(pa, widget, mut v) } }
+        "custom" => center_custom_widget(pa, widget, mut v)
         _ => if !widget.content.is_empty() { chat_body(pa, mut v, widget.content) }
     }
 }

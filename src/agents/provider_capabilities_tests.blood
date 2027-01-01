@@ -1,0 +1,57 @@
+namespace pulse
+
+test "provider capability matrix covers every desktop adapter and every explicit billing route" {
+    let entries = harness.provider_capabilities()
+    assert entries.len() == agents().len() + 1
+    let seen = Set.new<str>()
+    for entry in entries {
+        assert !seen.contains(entry.name)
+        seen.insert(entry.name.clone())
+        if entry.name == "Ollama" { assert entry.graph_routes == ["local"]; continue }
+        assert agents().contains(entry.name) && entry.routes.contains("default")
+        for route in ["login","api","login-unverified","api-unverified"] {
+            assert entry.routes.contains(route) == agent_auth_explicit(entry.name,route)
+        }
+    }
+}
+
+test "provider capabilities distinguish route policy from executable and session evidence" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        let entries = desktop_capabilities(Tools {})
+        let bundled = desktop_capabilities(Tools { node: "/fixture/node", script: "/fixture/pi" })
+        for spec in bundled { if spec.name == "Pi" { assert spec.executable == "bundled-files-located" } }
+        for entry in entries {
+            assert entry.policy_source == "sinus-adapter" && entry.executable == "not-found"
+            assert entry.desktop.len() == entry.routes.len()
+            for route in entry.desktop {
+                if entry.name == "Grok" && route.route == "api" {
+                    assert route.tool_policy == "no-tools" && route.approval == "not-applicable" && route.continuation == "room-history-replay"
+                } else if entry.name == "Grok" {
+                    assert route.tool_policy == "plan-mode" && route.continuation == "cli-session"
+                }
+                if entry.name == "Pi" { assert route.tool_policy == "read-grep-find-ls" && entry.context_source == "cli-model-table-when-reported" }
+                if entry.name == "Devin" { assert route.continuation == "no-cli-session" && entry.context_source == "unknown" }
+            }
+        }
+    }
+}
+
+test "provider capabilities preserve listed Pi context and stale evidence without inventing limits" {
+    let s = State { history: History {}, path: "", available: ["Pi"], scanning: ["Pi"] }
+    receive_models(mut s, message("Pi", "provider model context max thinking images\nacme first 128k 32k yes no\nacme other 32000 8000 no yes\nacme no-limit unknown 8k no no"))
+    assert s.models.len() == 3 && s.models[0].reported_context == "128k" && s.models[1].reported_context == "32000"
+    let room = Room { id: 1, workspace: "", log: [] }
+    assert model_identity(s, room, "Pi", "acme/first").contains("Listed by Pi · 128k context")
+    assert !model_identity(s, room, "Pi", "acme/no-limit").contains("context")
+    assert model_identity(s, room, "Pi", "acme/other").contains("No thinking support")
+    s.scanning = ["Pi"]
+    receive_models(mut s, message("Pi", ""))
+    assert model_identity(s, room, "Pi", "acme/other").contains("Last known list · 32000 context")
+    for bad in ["-1","0","1k?","32kk","unknown"] { assert catalog_context(bad).is_empty() }
+}
+
+test "provider capabilities preserve Codex cache IDs when context metadata is missing or malformed" {
+    let entries = catalog_choices("Codex", r#"{"models":[{"slug":"model-a","context_window":100000},{"slug":"model-b","context_window":"unexpected"},{"slug":"model-c"},{"slug":"hidden","visibility":"hide","context_window":9000}]}"#)
+    assert entries.len() == 3 && entries[0].reported_context == "100000"
+    assert entries[1].reported_context.is_empty() && entries[2].reported_context.is_empty()
+}

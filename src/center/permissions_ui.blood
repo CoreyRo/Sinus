@@ -38,11 +38,12 @@ priv fn center_permission_apply(mut s: State) needs { std.sys.Fs, std.sys.Clock 
         s.center.status = "Preview has changed. Reopen the proposal."
         return
     }
+    let proposal_is_new = center_creation_pending(c)
     let request = CenterStoreRequest { kind: "review", actor: "user", proposal_id: c.proposals[0].id.clone(), enable: true }
     if center_permission_commit(mut s, request) {
         designer_reset(mut s)
         s.center.page = ""
-        s.center.status = "Layout approved. Previous write tokens were revoked."
+        s.center.status = if proposal_is_new { "Dashboard created." } else { "Layout approved. Previous write tokens were revoked." }
     }
 }
 
@@ -65,7 +66,7 @@ priv fn center_permission_action(mut s: State, action: CenterPermissionAction) n
             }
             s.center.permissions.review_id = action.id.clone()
             s.center.page = ""
-            s.center.status = "Review all widgets. Applying this layout revokes existing write tokens."
+            s.center.status = if center_creation_pending(c) { "Review the widgets before creating this dashboard." } else { "Review all widgets. Applying this layout revokes existing write tokens." }
         } else {
             let request = CenterStoreRequest { kind: "review", actor: "user", proposal_id: action.id.clone() }
             if center_permission_commit(mut s, request) { s.center.status = "Layout declined." }
@@ -104,7 +105,8 @@ priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         let proposal = c.proposals[0]
         caption(pa, mut v, "pending", "Agent layout · ${proposal.widgets.len()} widgets", 15.0, pa.title)
         caption(pa, mut v, "pending-title", proposal.title, 14.0, pa.text)
-        caption(pa, mut v, "scope", "Replaces the layout and revokes write tokens.", 12.0, pa.warning)
+        let scope = if proposal.creation { "Creates this dashboard after approval." } else { "Replaces the layout and revokes write tokens." }
+        caption(pa, mut v, "scope", scope, 12.0, pa.warning)
         v.row("review", ui.Box.row(6.0)) { mut v =>
             center_permission_button(pa, s, mut v, "preview", "Preview layout", proposal.id)
             center_permission_button(pa, s, mut v, "reject", "Decline", proposal.id)
@@ -121,7 +123,7 @@ priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     }
     caption(pa, mut v, "heading", "Agent write access", 15.0, pa.title)
     caption(pa, mut v, "scope-info", "A token allows edits and clearing one widget.", 12.0, pa.muted)
-    caption(pa, mut v, "scope-source", "Live sources and controls stay read-only.", 12.0, pa.muted)
+    caption(pa, mut v, "scope-source", "Live sources and task actions require owner review.", 12.0, pa.muted)
     for w in c.widgets {
         if !center_grantable(c, w.id) { continue }
         caption(pa, mut v, "label-${w.id}", "${w.title} · ${w.id}", 14.0, pa.text)

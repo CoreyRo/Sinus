@@ -10,12 +10,12 @@ priv struct BrowserRequest {
 }
 
 @derive(std.Json)
-pub struct BrowserNode { tag: str, id: str = "", text: str, action: str = "" }
+pub struct BrowserNode { tag: str, id: str = "", text: str, action: str = "", font_size: u64 = 0 }
 
 @derive(std.Json)
 priv struct BrowserWireReply { version: u64, ok: bool, nodes: Vec<BrowserNode> = [] }
 
-pub struct BrowserRendered { serial: u64, ok: bool = false, nodes: Vec<BrowserNode> = [] }
+pub struct BrowserRendered { serial: u64, dashboard_source: str = "", ok: bool = false, nodes: Vec<BrowserNode> = [] }
 
 priv struct BrowserReview {
     serial: u64 = 0, ticket: u64 = 0, workspace: str = "", folder: str = ""
@@ -25,7 +25,7 @@ priv struct BrowserReview {
     events: Vec<str> = [], nodes: Vec<BrowserNode> = [], notice: str = ""
 }
 
-priv enum BrowserAction { Review(u64, str), Open(u64), Click(u64, str), Close(u64) }
+priv enum BrowserAction { Dashboard(CenterNativeTarget, u64, str), Review(u64, str), Open(u64), Click(u64, str), Close(u64) }
 
 priv fn browser_proposal_ok(p: BrowserProposal) -> bool {
     plasma_label(p.title) && !p.html.is_empty() && p.html.len() <= 8192 && formatter_text(p.html)
@@ -48,7 +48,7 @@ priv fn browser_decode(raw: str, serial: u64) -> BrowserRendered {
     let size: u64 = 0
     for n in reply.nodes {
         size += n.text.len()
-        if size > 8192 || !formatter_text(n.text) { return denied }
+        if (n.font_size != 0 && (n.font_size < 10 || n.font_size > 28)) || size > 8192 || !formatter_text(n.text) { return denied }
         if n.tag == "button" {
             if !browser_token(n.id) || n.action != n.id || n.text.trim().is_empty() || ids.contains(n.id) { return denied }
             ids.insert(n.id.clone())
@@ -58,10 +58,12 @@ priv fn browser_decode(raw: str, serial: u64) -> BrowserRendered {
 }
 
 priv fn browser_execute(request: BrowserRequest, serial: u64) -> BrowserRendered needs { std.sys.Process, std.sys.Fs } {
-    let denied = BrowserRendered { serial }
+    let denied = BrowserRendered { serial, dashboard_source: if request.kind == "dashboard" { request.source.clone() } else { "" } }
     let .Ok(program) = try std.sys.Process.self_path() else { return denied }
     let .Ok(parent) = try std.path.parent_in(std.path.host_flavor(), program) else { return denied }
-    browser_render_in(parent, request, serial)
+    let result = browser_render_in(parent, request, serial)
+    result.dashboard_source = denied.dashboard_source.clone()
+    move result
 }
 
 priv fn browser_render_in(parent: str, request: BrowserRequest, serial: u64) -> BrowserRendered needs { std.sys.Process, std.sys.Fs } {
@@ -115,8 +117,10 @@ priv fn browser_offer(mut s: State, reply: ResultMessage, edit: FileEdit) needs 
 }
 
 priv fn browser_update(mut s: State, action: BrowserAction, jobs: std.sync.Channel<Job>) needs { std.sys.Fs } {
+    if action is .Dashboard(t, serial, id) { center_sandbox_queue(mut s, t, serial, id, jobs); return }
     if s.panel != "Import" { return }
     match action {
+        .Dashboard(_, _, _) => return
         .Review(serial, command) => { browser_review_entry(mut s, serial, command); return }
         .Close(serial) => { if serial == s.browser.serial { browser_reset(mut s) }; return }
         .Open(serial) => { if serial != s.browser.serial || s.browser.busy || s.browser.opened { return } }
@@ -145,6 +149,7 @@ priv fn browser_update(mut s: State, action: BrowserAction, jobs: std.sync.Chann
 }
 
 priv fn browser_receive(mut s: State, result: BrowserRendered) needs { std.sys.Fs } {
+    if !result.dashboard_source.is_empty() { center_sandbox_receive(mut s, result); return }
     if result.serial != s.browser.serial || !s.browser.busy || s.panel != "Import" { return }
     if !result.ok || !browser_current(s) {
         browser_reset(mut s)

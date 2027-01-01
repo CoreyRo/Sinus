@@ -1,7 +1,7 @@
 namespace pulse
 
 priv fn center_agent_guide() -> str {
-    "Use tools/list for the current argument schemas. Start with workspace.list, workspace.inspect and widget.list. Use widget.describe before sending a write. Copy the current revision into expected_revision and use a stable request_id for retries. Inspect the result before retrying a conflict. Writes require local permission. Use history.query or poll event.subscribe with after_revision to see newer events. See docs/command-center.md for worked examples."
+    "Use tools/list for the current argument schemas. Start with workspace.list, workspace.inspect and widget.list. Use widget.describe before sending a write. Copy the current revision into expected_revision and use a stable request_id for retries. Inspect the result before retrying a conflict. For a new dashboard use workspace.propose_create at revision zero. The owner reviews the proposal in the native permissions panel. For batch.apply set SINUS_CENTER_TOKEN to the comma-separated grants for all targeted widgets. Use history.query or poll event.subscribe with after_revision to see newer events. See docs/command-center.md for worked examples."
 }
 
 priv fn center_mcp_tool(name: str, description: str, required: Vec<str>) -> mcp.Tool fails { mcp.Error } {
@@ -16,6 +16,7 @@ priv fn center_mcp_tool(name: str, description: str, required: Vec<str>) -> mcp.
             "after_revision" => r#"{"type":"integer","minimum":0}"#
             "limit" => r#"{"type":"integer","minimum":1,"maximum":256}"#
             "changes" => r#"{"type":"array","minItems":1,"maxItems":64,"items":{"type":"object","properties":{"expected_revision":{"type":"integer","minimum":0},"op":{"enum":["upsert_card","move_card","remove_card","set_value","append_point","set_content","clear"]},"widget_id":{"type":"string"},"id":{"type":"string"},"lane":{"type":"string"},"title":{"type":"string"},"content":{"type":"string"},"value":{"type":"number"},"label":{"type":"string"}},"required":["op","widget_id"],"additionalProperties":false}}"#
+            "definition" => r#"{"type":"object","description":"Complete replacement widget for owner preview. Keep its stable ID. See the widget layout schema.","required":["id","kind"],"properties":{"id":{"type":"string"},"kind":{"type":"string"}}}"#
             "layout" => r#"{"type":"object","description":"Dashboard proposal. For widget fields see docs/command-center-layout.schema.json#/$defs/widget.","properties":{"id":{"type":"string"},"title":{"type":"string"},"widgets":{"type":"array","items":{"type":"object"}}},"required":["id","title","widgets"],"additionalProperties":false}"#
             "value" => r#"{"type":"number"}"#
             _ => r#"{"type":"string"}"#
@@ -33,6 +34,8 @@ priv fn center_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
         [])?)
     tools.push(center_mcp_tool("workspace.inspect", "Read one dashboard and its revision.",
         [])?)
+    tools.push(center_mcp_tool("workspace.propose_create", "Submit a new dashboard for owner review. Supply revision zero and an unused dashboard ID.",
+        ["dashboard","expected_revision","request_id","layout"])?)
     tools.push(center_mcp_tool("workspace.propose_layout", "Submit a dashboard layout for user review.",
         ["expected_revision","request_id","layout"])?)
     tools.push(center_mcp_tool("widget.list", "List widget IDs, aliases and types on a dashboard.",
@@ -43,6 +46,8 @@ priv fn center_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
         ["widget"])?)
     tools.push(center_mcp_tool("widget.query", "Query widget data without editing the dashboard.",
         ["widget"])?)
+    tools.push(center_mcp_tool("widget.propose", "Submit one replacement widget definition for owner review. Supports every widget type.",
+        ["widget","definition","expected_revision","request_id"])?)
     tools.push(center_mcp_tool("widget.update", "Update an authorized widget at the supplied revision.",
         ["widget","expected_revision","request_id"])?)
     tools.push(center_mcp_tool("widget.append", "Append content or a data point to an authorized widget.",

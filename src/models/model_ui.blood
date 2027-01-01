@@ -82,9 +82,11 @@ priv fn model_identity(s: State, room: Room, agent: str, model: str) -> str {
     if agent == "Claude" && (model == "opus" || model == "sonnet" || model == "haiku") { return "$label · Claude Code alias" }
     for item in s.models {
         if item.agent != agent || item.model != model { continue }
-        if agent == "Codex" { return "$label · Local cache" }
-        if s.stale_catalogs.contains(agent) { return "$label · Last known list" }
-        return "$label · Listed by $agent"
+        let context = if item.reported_context.is_empty() { "" } else { " · ${item.reported_context} context" }
+        let thinking = match item.reported_thinking { "yes" => " · Thinking supported", "no" => " · No thinking support", _ => "" }
+        if agent == "Codex" { return "$label · Local cache$context" }
+        if s.stale_catalogs.contains(agent) { return "$label · Last known list$context$thinking" }
+        return "$label · Listed by $agent$context$thinking"
     }
     for c in room.choices { if c.agent == agent && c.model == model { return "$label · Saved ID outside the list" } }
     if agent == "Codex" { return "$label · Sinus preset outside the cache" }

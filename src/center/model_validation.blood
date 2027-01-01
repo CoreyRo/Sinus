@@ -42,6 +42,8 @@ priv fn center_parent_valid(c: Center, w: CenterWidget) -> bool {
 }
 
 priv fn center_widget_valid(c: Center, w: CenterWidget, slot: u64, mut tasks: Map<str, bool>) -> bool {
+    if !center_visualization_valid(w) { return false }
+    if !widget_package_identity_valid(w) { return false }
     if !center_id_valid(w.id) || center_widget_index(c, w.id) != .Some(slot) { return false }
     if !w.alias.is_empty() && (!center_id_valid(w.alias) || center_widget_index(c, w.alias) != .Some(slot)) { return false }
     if !center_known_kind(w.kind) || w.title.len() > 256 || w.content.len() > 16384 || w.source.len() > 128 || w.formula.len() > 1024 { return false }
