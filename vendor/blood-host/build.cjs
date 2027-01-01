@@ -141,6 +141,17 @@ function compilerArgs(verb, args = []) {
   return [verb, ...resolution, ...args];
 }
 
+function verifyWorkspace(compiler, options, aorta, run = execFileSync) {
+  // Application imports resolve only after the UI and PTY patches are applied.
+  // Keep stdout available for Aorta's JSON report. Preserve load diagnostics on stderr.
+  run(compiler, ['load', '.'], { ...options, stdio: ['ignore', 'ignore', 'inherit'] });
+  if (aorta) {
+    run(aorta, ['finish'], options);
+  } else {
+    for (const verb of ['check', 'lint', 'test']) run(compiler, compilerArgs(verb), options);
+  }
+}
+
 function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!['prepare', 'finish', 'verify', 'build', 'test', 'check', 'lint'].includes(action)) throw Error('Use prepare DIRECTORY, verify, build, test, check or lint');
@@ -159,9 +170,9 @@ function main() {
     const options = prepare(base);
     if (action === 'finish') {
       if (args.length !== 1 || !path.isAbsolute(args[0])) throw Error('Pass the absolute Aorta executable');
-      execFileSync(args[0], ['finish'], options);
+      verifyWorkspace(blood, options, args[0]);
     } else if (action === 'verify') {
-      for (const verb of ['check', 'lint', 'test']) execFileSync(blood, compilerArgs(verb), options);
+      verifyWorkspace(blood, options);
     } else {
       let output;
       if (action === 'build') {
@@ -184,4 +195,4 @@ function main() {
 if (require.main === module) {
   try { main(); } catch (err) { console.error(err.message); process.exitCode = 1; }
 }
-module.exports = { treeHash, stageApplication, compilerArgs, stripTestDependencies };
+module.exports = { treeHash, stageApplication, compilerArgs, stripTestDependencies, verifyWorkspace };

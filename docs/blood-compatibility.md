@@ -10,7 +10,7 @@ Run commands in order from each repository root. Follow the linked setup instruc
 | --- | --- | --- |
 | [Aorta](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md#build-from-source) | `./Test.ps1` rebuilds Aorta and exercises native tests and local model fixtures. | No supported Aorta host for this platform. |
 | [Serum](https://github.com/CoreyRo/Serum#windows-source-build) | `blood pkg fetch`, `./scripts/test-windows.ps1`, `./scripts/build-windows.ps1` | `blood pkg fetch`, `bash scripts/test-linux.sh`, `bash scripts/build-linux.sh` |
-| [Sinus](../README.md#build-on-windows) | `blood pkg fetch`, `node vendor/blood-host/build.cjs finish $H`, `./Build-Windows.ps1` | `blood pkg fetch`, `blood load .`, `node vendor/blood-host/build.cjs verify`, `node --test tests/*.test.cjs`, `bash Build-Linux.sh` |
+| [Sinus](../README.md#build-on-windows) | `blood pkg fetch`, `node vendor/blood-host/build.cjs finish $H`, `./Build-Windows.ps1` | `blood pkg fetch`, `node vendor/blood-host/build.cjs verify`, `node --test tests/*.test.cjs`, `bash Build-Linux.sh` |
 
 Use the Sinus wrapper to stage the patched native host and vendored Serum. Check the Windows finish JSON for successful check, lint and test stages and a positive pass count. Run each project's scanner, packaging and install checks separately where applicable. [Sinus runner setup](runners.md) · [Linux build](../README.md#build-on-linux)
 

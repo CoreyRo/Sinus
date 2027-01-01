@@ -63,7 +63,6 @@ jobs:
         run: |
           blood --version | grep -E '^blood 0\.0\.29([[:space:]]|$)'
           blood pkg fetch
-          blood load .
           node vendor/blood-host/build.cjs verify
           node --test tests/*.test.cjs
           bash Build-Linux.sh
