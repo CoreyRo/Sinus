@@ -12,9 +12,11 @@ pub struct StudioGraph {
     selected: str = ""
     body_id: str = ""
     body: ui.TextField = ui.TextField {}
+    tools_editor: StudioToolEditor = StudioToolEditor {}
     source: str = ""
     pin: str = ""
     path: str = ""
+    live: StudioLive = StudioLive {}
     note: str = ""
     error: str = ""
     dirty: bool = false
@@ -34,7 +36,7 @@ pub struct StudioGraph {
 priv enum StudioGraphAction {
     Add(str), Select(str), Remove, Edit(str, str), Drag(str, ui.DragEvent, i64, i64), Pan(ui.DragEvent), Body(str, ui.FieldChange),
     Source(str, str), Target(str, str), Disconnect(str, str), Cancel,
-    Open, Export, Reset, Check, Simulate, Page(str), Center, Focus(str), Approve(str), Allow(str)
+    Tool(StudioToolAction), Bundle, Execute, Open, Export, Reset, Check, Simulate, Page(str), Center, Focus(str), Approve(str), Allow(str)
 }
 
 priv fn studio_graph_open(mut hs: StudioGraph) {
@@ -73,7 +75,7 @@ priv fn studio_slot(i: u64, columns: u64) -> harness.HarnessPosition {
     harness.HarnessPosition { x: if row % 2 == 0 { slot * 200 } else { (columns.to_i64() - 1 - slot) * 200 }, y: row * 134 }
 }
 
-// Optional fields have no null representation in the v0.1 interchange format.
+// Omit absent extensions so v0.1 graphs can still round-trip unchanged.
 priv fn studio_graph_json(g: harness.HarnessGraph) -> str {
     let items: Vec<str> = ["\"format\":${std.json.encode(g.format)}", "\"version\":${std.json.encode(g.version)}",
         "\"id\":${std.json.encode(g.id)}", "\"title\":${std.json.encode(g.title)}",
@@ -82,6 +84,7 @@ priv fn studio_graph_json(g: harness.HarnessGraph) -> str {
     if !g.schema.is_empty() { items.push("\"$$schema\":${std.json.encode(g.schema)}") }
     if !g.description.is_empty() { items.push("\"description\":${std.json.encode(g.description)}") }
     if !g.credential_refs.is_empty() { items.push("\"credentialRefs\":${std.json.encode(g.credential_refs)}") }
+    if !g.tools.is_empty() { items.push("\"tools\":${std.json.encode(g.tools)}") }
     let models: Vec<str> = []
     for m in g.model_requirements {
         let ref_part = if m.credential_ref.is_empty() { "" } else { ",\"credentialRef\":${std.json.encode(m.credential_ref)}" }
