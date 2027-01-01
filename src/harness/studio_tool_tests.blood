@@ -176,8 +176,9 @@ test "Harness Studio tool catalog authors a portable multiline tool with native 
         tool_test_click(mut scene, mut s, inspector, root.child("kinds").child("text.template"))
         assert s.harness.tools_editor.draft.kind == "text.template" && scene.rect_of(root.child("binding")).is_none()
         for (field, text) in [("id","headline"), ("template","Release\n{input}"), ("sample","First draft"), ("description","Prepare a heading")] {
-            tool_test_click(mut scene, mut s, inspector, root.child(field))
-            assert scene.focused() == root.child(field)
+            let target = if field == "sample" { root.child("local").child(field) } else { root.child(field) }
+            tool_test_click(mut scene, mut s, inspector, target)
+            assert scene.focused() == target
             scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } }, draw, studio_test_event)
             scene.input_with(mut s, .Commit { text: text.clone() }, draw, studio_test_event)
             let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
@@ -185,7 +186,14 @@ test "Harness Studio tool catalog authors a portable multiline tool with native 
         assert s.harness.tools_editor.draft.template == "Release\n{input}" && s.harness.tools_editor.sample == "First draft"
         tool_test_click(mut scene, mut s, inspector, root.child("choose"))
         tool_test_click(mut scene, mut s, inspector, root.child("formats").child("upper"))
-        assert scene.rect_of(root.child("preview")).is_some()
+        let assert .Some(description) = scene.rect_of(root.child("description"))
+        let assert .Some(local) = scene.rect_of(root.child("local"))
+        let assert .Some(sample) = scene.rect_of(root.child("local").child("sample"))
+        let assert .Some(output) = scene.rect_of(root.child("local").child("preview"))
+        let assert .Some(actions) = scene.rect_of(root.child("controls"))
+        assert description.y + description.h < local.y && local.y + local.h < actions.y
+        assert sample.x > local.x && sample.x + sample.w < local.x + local.w
+        assert sample.y + sample.h < output.y && output.y + output.h < local.y + local.h
         tool_test_click(mut scene, mut s, inspector, root.child("controls").child("save"))
         assert s.harness.error.is_empty() && s.harness.graph.tools.len() == 1
         let saved = s.harness.graph.tools[0].clone()
@@ -205,9 +213,16 @@ test "Harness Studio tool catalog authors a portable multiline tool with native 
         let assert .Some(result) = harness.harness_template_render(saved, "First draft", 64)
         assert result == "Release\nFIRST DRAFT"
         tool_test_click(mut scene, mut s, inspector, root.child("edit"))
+        let assert .Some(controls) = scene.rect_of(root.child("controls"))
+        let assert .Some(removal) = scene.rect_of(root.child("removal"))
+        assert removal.y >= controls.y + controls.h + 12.0
         let assert .Some(body) = s.harness.tools_editor.body
         assert body.document.text() == saved.template && s.harness.tools_editor.draft.transform == "upper"
         assert s.harness.tools_editor.sample != "First draft"
+        tool_test_click(mut scene, mut s, inspector, root.child("removal").child("delete"))
+        assert s.harness.tools_editor.removing && s.harness.graph.tools.len() == 1
+        tool_test_click(mut scene, mut s, inspector, root.child("controls").child("cancel"))
+        assert s.harness.tools_editor.owner.is_empty() && s.harness.graph.tools.len() == 1
     }
 }
 
@@ -251,6 +266,11 @@ test "Harness Studio tool catalog runs the native kind picker and save controls 
     let save = root.child("controls").child("save")
     let assert .Some(box) = scene.rect_of(save)
     let assert .Some(stop) = scene.rect_of(root.child("controls").child("cancel"))
+    let assert .Some(title) = scene.rect_of(root.child("editor-heading"))
+    let assert .Some(binding) = scene.rect_of(root.child("binding"))
+    let assert .Some(description) = scene.rect_of(root.child("description"))
+    assert title.y < description.y && description.y + description.h < binding.y && binding.y + binding.h < box.y
+    assert scene.rect_of(root.child("local")).is_none() && scene.rect_of(root.child("removal")).is_none()
     assert box.x + box.w <= stop.x && stop.x + stop.w <= 282.0
     scene.input_with(mut s, .Activate { id: save }, tool_test_draw, studio_test_event)
     assert s.harness.error.is_empty() && s.harness.graph.tools.len() == 1

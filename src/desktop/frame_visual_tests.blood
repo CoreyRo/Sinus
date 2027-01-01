@@ -103,7 +103,7 @@ test "native frame renders the authored template preview and save action inside 
             let assert .Some(control) = scene.rect_of(tool.child("template"))
             scene.input_with(mut s,.Wheel { x:pane.x+pane.w-6.0,y:pane.y+pane.h/2.0,dy:control.y-pane.y-32.0 },draw,studio_test_event)
             let _ = scene.step_with(s,mut window,ui.OutlineText {},draw)
-            let assert .Some(preview) = scene.rect_of(tool.child("preview"))
+            let assert .Some(preview) = scene.rect_of(tool.child("local").child("preview"))
             let assert .Some(save) = scene.rect_of(tool.child("controls").child("save"))
             assert preview.y >= pane.y && save.y+save.h <= pane.y+pane.h
             assert frame_has_text(scene,window,"RELEASE NOTES",preview)

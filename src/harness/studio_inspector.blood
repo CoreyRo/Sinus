@@ -121,6 +121,10 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
                 "tool" => studio_tool_inspector(pa, hs, node, mut v)
                 _ => ()
             }
+            if node.kind == "tool" {
+                studio_rule(pa, mut v, "connection-rule")
+                studio_heading(pa, mut v, "connections", "Node connections")
+            }
             for edge in hs.graph.edges {
                 if edge.to.node != node.id { continue }
                 v.row("link-${edge.id}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
