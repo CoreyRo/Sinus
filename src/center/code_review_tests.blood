@@ -58,11 +58,13 @@ test "Dashboard code review commits only the previewed proposal and supports gua
         center_code_update(mut s,.Preview("edits"))
         center_code_update(mut s,.Confirm(s.center.code_review.ticket))
         assert s.center.code_review.applied
+        let applied_ticket = s.center.code_review.ticket
         std.sys.Fs.write(file,b"independent")?
-        center_code_update(mut s,.Undo(s.center.code_review.ticket))
+        center_code_update(mut s,.Undo(applied_ticket))
         assert std.sys.Fs.read_text(file)? == "independent"
+        assert !s.center.code_review.applied && s.center.code_review.ticket != applied_ticket
         std.sys.Fs.write(file,b"after")?
-        center_code_update(mut s,.Undo(s.center.code_review.ticket))
+        center_code_update(mut s,.Undo(applied_ticket))
         assert std.sys.Fs.read_text(file)? == "after"
         assert center_code_file(root,"../main.txt").is_empty()
         assert center_code_file(root,file).is_empty()

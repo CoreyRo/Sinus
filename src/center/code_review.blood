@@ -118,7 +118,14 @@ priv fn center_code_update(mut s: State, action: CenterCodeAction) needs { std.s
     let replacement = if undo { review.before.clone() } else { review.after.clone() }
     if !reject {
         if path.is_empty() || resource_disk_id(review.project) != review.root_id || resource_disk_id(path) != review.file_id ||
-           project_read(review.project,path) != .Some(old.clone()) { s.center.status = "The file changed. No edit was written."; return }
+           project_read(review.project,path) != .Some(old.clone()) {
+            // A later write can restore the old bytes or reuse the file number.
+            // Once this review observes a conflict, its ticket cannot be reused.
+            s.center.code_review = CenterCodeReview { ticket: ticket + 1 }
+            s.center.page = ""
+            s.center.status = "The file changed. No edit was written."
+            return
+        }
         if semantic_tab(s.studio,path) is .Some(tab) && (s.studio.tabs[tab].dirty || buffer_text(s.studio.tabs[tab]) != old) {
             s.center.status = "Resolve the unsaved editor changes before applying this edit."; return
         }
@@ -141,6 +148,8 @@ priv fn center_code_update(mut s: State, action: CenterCodeAction) needs { std.s
             let _ = center_store_apply(s.center.base,review.project,review.dashboard,s.center.workspaces[s.center.selected].revision,[restore],"user")
             center_reload(mut s)
         }
+        // The locked handle can detect a change after the initial check.
+        s.center.code_review = CenterCodeReview { ticket: ticket + 1 }
         s.center.status = move issue
         return
     }
