@@ -4,7 +4,7 @@ test "image point broadcast rejection preserves a single retry and partial deliv
     let point = ImagePoint { item: 8, page: 1, path: "private.png", number: 4, x: 2200, y: 3400,
         width: 40, height: 30, text: "Check this label" }
     let room = Room { id: 7, target: "All agents", enabled: ["Codex", "Claude", "Pi"], draft: "Review the edge.",
-        image_points: [point.clone()], next_image_point: 5, needs_reply: true }
+        image_points: [point], next_image_point: 5, needs_reply: true }
     let s = State { history: History { rooms: [move room] }, path: "" }
     s.history.preferences.max_workers = 3
     let closed = std.sync.Channel.new<Job>(1)
