@@ -77,7 +77,9 @@ test "syntax active field updates with the line while preserving native mixed te
     assert syntax_field_color(pa, "", [], pa.bg) == pa.text
     b.lines[3].set("\"猫\"")
     let edited = syntax_page(b, 3, 4)
-    assert syntax_field_color(pa, b.lines[3].value, edited[0], pa.bg) == syntax_color(pa, .String)
+    let string_ink = syntax_field_color(pa, b.lines[3].value, edited[0], pa.bg)
+    assert string_ink == syntax_field_ink(pa.bg, syntax_color(pa, .String)) && string_ink != keyword
+    assert syntax_legible(luma(pa.bg), luma(string_ink), 4.5)
     assert b.lines[1].selection.anchor == 10 && b.lines[1].selection.caret == 4
 }
 
