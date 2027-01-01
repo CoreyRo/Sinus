@@ -276,7 +276,9 @@ On Windows, use an absolute executable path such as `C:\\Tools\\reviewer.exe` in
 
 </details>
 
-**Build a portable agent workflow.** Open **View → Harness Studio** to edit a `.harness.json` graph. The standalone `sinus-harness` CLI validates, simulates and exports graphs offline. Try the approval example to see the same request stop before a tool call and complete once approved. [Harness Studio guide](docs/harness-studio/guide.md#run-the-examples-offline)
+**Build a portable agent workflow.** In **View → Harness Studio**, connect a prompt, a model and an approval step. Try the [offline walkthrough](docs/harness-studio/guide.md#run-the-examples-offline), then use `sinus-harness` to [run a Markdown lookup with local permission](docs/harness-studio/guide.md#run-a-live-graph) or [share a standalone MCP server](docs/harness-studio/guide.md#export-a-standalone-bundle).
+
+![Harness Studio showing the approval and text connections to a release note lookup, with the tool binding open in the inspector](docs/harness-studio/inspector.png)
 
 ## Pick a model
 
@@ -312,6 +314,8 @@ Run these commands from the folder containing the executable. They work without 
 [Guide JSON](docs/agent-help.json) · [Log fields and filters](docs/diagnostics.md)
 
 Use the [Command Center agent guide](docs/command-center.md) to discover dashboards, update cards and metrics, and give a thread standing instructions.
+
+![Command Center with the Development board, global templates, layout import and workspace history options](docs/command-center-templates.png)
 
 ### Ask a coding agent to inspect a project
 

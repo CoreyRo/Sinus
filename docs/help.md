@@ -164,9 +164,13 @@ Open the model control beside the composer for Codex, Claude, Grok, Pi or OpenCo
 
 Codex reads its local cache. Claude offers aliases. Use **Models** to refresh Grok, Pi or OpenCode from the installed CLI. For a local server, configure the provider in Pi or OpenCode first. **Unfiltered** groups configured model IDs by words in their names. Account permissions still apply. If a refresh fails, Sinus keeps the last known list. Retry **Refresh** or reopen the tab. A successful refresh replaces that agent’s list and preserves saved thread choices. Verify a saved ID and its supported effort levels in the CLI.
 
-### Build and simulate a portable harness
+### Build and run a portable harness
 
-Open **View → Harness Studio** and import `docs/harness-studio/examples/starter.harness.json`. Follow the connections from input to prompt to model to output. Try a short test input, inspect the simulation result and export a new copy. The standalone `sinus-harness` CLI also validates, simulates and exports these files. Use the advanced example to try an approval decision with local fixture responses. [Harness Studio walkthrough](harness-studio/guide.md#run-the-examples-offline)
+Open **View → Harness Studio**. In **Files**, import `docs/harness-studio/examples/starter.harness.json` from a source checkout. Change its prompt, choose **Validate** and try **Simulate** with a short note. Inspect the step trace and simulated output. Simulation uses fixtures and makes no model or tool requests. [Offline approval walkthrough](harness-studio/guide.md#run-the-examples-offline)
+
+**Run** uses the local host's policy and can read real data, execute programs or incur charges. Before using it, review the graph, the exact input and the programs it may call. In the [local Markdown walkthrough](harness-studio/guide.md#try-a-local-markdown-lookup), a single approved query searches one file without requiring a model account. Open **Run**, enter the input, choose **Run graph**, and inspect the run trace and output. A simulation approval applies only to that simulation.
+
+Choose **Files → Export** to save editable JSON. Under **Runnable bundle**, enter a new absolute directory and choose **Export bundle** to include the native runner. Each recipient configures their own tool bindings and policy. [Bundle contents](harness-studio/guide.md#export-a-standalone-bundle) · [MCP client setup](harness-studio/guide.md#connect-an-mcp-client) · [Tool bindings](harness-studio/guide.md#bind-a-tool)
 
 ### Chat with a local model
 
