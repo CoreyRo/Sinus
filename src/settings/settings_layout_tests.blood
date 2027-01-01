@@ -41,6 +41,13 @@ test "settings layout controls expose their labels and change the selected prefe
     assert s.settings_dropdown == "panel-position"
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)
     let left = layout.child("choices").child("positions").child("Left")
+    let .Some(trigger) = scene.rect_of(select) else { assert false; return }
+    let .Some(menu) = scene.rect_of(layout.child("choices").child("positions")) else { assert false; return }
+    assert menu.x == trigger.x && menu.w == trigger.w && menu.h == 73.0
+    assert menu.y >= trigger.y + trigger.h && menu.y - trigger.y - trigger.h <= 11.0
+    let .Some(option) = scene.slab.v.decl.find(left) else { assert false; return }
+    let choice = scene.slab.v.decl.style_of(option.to_u64())
+    assert choice.border_w == 0.0 && choice.radius == 5.0
     scene.input_with(mut s, .Activate { id: left }, settings_layout_test_view, settings_layout_test_event)
     assert s.history.preferences.panel_left && s.settings_dropdown.is_empty()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, settings_layout_test_view)

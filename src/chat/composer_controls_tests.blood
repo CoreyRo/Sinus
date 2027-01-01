@@ -15,13 +15,15 @@ test "composer controls retain selection on hover and reserve a focus ring for S
         let send = serum_scene_style(scene, tools.child("send"))
         let card = serum_scene_style(scene, ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer"))
         assert card.radius == 12.0 && card.clip_children && card.border_w == 1.0
-        assert card.bg == .Some(ink(pa.control)) && card.border != card.bg
+        assert card.bg == .Some(ink(pa.control)) && card.border == .Some(ink(mix(pa.control, pa.line, 0.32)))
         assert mic.bg == .Some(ink(pa.selected)) && mic.bg != models.bg
         for action in [mic, models, send] {
             assert action.border == .Some(ui.Color.clear()) && action.hover_border.is_none()
             assert action.pressed_border == .Some(ink(pa.title))
         }
-        assert send.radius == 3.0
+        assert send.radius == 7.0 && models.radius == 7.0
+        assert scene.rect_of(tools.child("send").child("arrow")).is_some()
+        assert scene.rect_of(tools.child("send").child("label")).is_some()
         assert mic.hover_bg != models.hover_bg && models.hover_bg != models.bg
         assert send.bg == .Some(ink(pa.accent)) && send.hover_bg != send.bg
         s.history.rooms[0].draft = ""
@@ -32,7 +34,7 @@ test "composer controls retain selection on hover and reserve a focus ring for S
         assert button.w == 44.0 && button.h == dictate.h && button.y == dictate.y
         assert disabled.bg == disabled.hover_bg && disabled.bg == disabled.pressed_bg
         assert disabled.border == .Some(ui.Color.clear()) && disabled.border == disabled.pressed_border
-        assert disabled.radius == 3.0
+        assert disabled.radius == 7.0
         s.history.rooms[0].draft = "Review the changes"
     }
 }
@@ -90,8 +92,14 @@ test "composer controls fit narrow chat and keep model choices compact and Send 
         let .Some(send) = scene.rect_of(tools.child("send")) else { assert false; return }
         let .Some(bar) = scene.rect_of(tools) else { assert false; return }
         let wrap = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer")
-        let .Some(line) = scene.rect_of(wrap.child("divider")) else { assert false; return }
-        assert line.h == 1.0 && line.w >= bar.w - 1.0 && line.y + line.h <= bar.y
+        assert scene.rect_of(wrap.child("divider")).is_none()
+        for key in ["models", "level"] {
+            let .Some(chip) = scene.rect_of(tools.child(key)) else { assert false; return }
+            let .Some(label) = scene.rect_of(tools.child(key).child("label")) else { assert false; return }
+            let .Some(chevron) = scene.rect_of(tools.child(key).child("chevron")) else { assert false; return }
+            assert label.x + label.w < chevron.x && chevron.x + chevron.w <= chip.x + chip.w
+            assert chevron.w == 11.0 && chevron.h == 8.0 && chevron.y + 4.0 == chip.y + chip.h / 2.0
+        }
         assert mic.y + mic.h / 2.0 == send.y + send.h / 2.0
         assert models.y + models.h / 2.0 == send.y + send.h / 2.0
         if width >= 1440.0 {

@@ -21,6 +21,20 @@ priv fn serum_action(pa: Palette, mut v: ui.View<Event>, key: str, label: str, w
     hover_help(mut v, help_text(key, label), false)
 }
 
+priv fn editor_choice_style(pa: Palette, mut v: ui.View<Event>, bg: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(10.0, 4.0), text_trim: .Cap, radius: 2.0,
+        bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(pa.selected)),
+        color: .Some(ink(pa.title)), font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left)
+    })
+}
+
+priv fn editor_button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, move event: Event) {
+    let style = button_style(pa, mut v, bg, pa.text)
+    v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, style, move event)
+    hover_help(mut v, help_text(key, label), false)
+}
+
 priv fn studio_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let ed = s.studio
     let room = s.history.rooms[s.current]

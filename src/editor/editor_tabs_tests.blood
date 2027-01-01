@@ -1,5 +1,47 @@
 namespace pulse
 
+test "editor choices stay compact and reserve only visible completion rows" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = false
+    let editor = editor_group_scope(false)
+    for width in [640.0f32, 1440.0] {
+        s.studio.tab_picker.open = true
+        s.studio.tab_picker.query = "main.blood"
+        let tabs = layout_scene(s, width)
+        let picker = editor.child("tab-picker")
+        let .Some(back) = tabs.rect_of(picker.child("heading").child("back")) else { assert false; return }
+        let .Some(query) = tabs.rect_of(picker.child("query")) else { assert false; return }
+        let .Some(file) = tabs.rect_of(picker.child("results").child("file-1")) else { assert false; return }
+        assert back.w > 0.0 && back.w < 120.0
+        assert query.w <= 560.0 && query.w == file.w && file.x + file.w <= width
+        let .Some(popup) = tabs.rect_of(picker) else { assert false; return }
+        assert popup.h < 155.0 && file.y + file.h <= popup.y + popup.h
+        assert tabs.rect_of(editor.child("behind-picker").child("source-area")).is_some()
+        s.studio.tab_picker.open = false
+        s.studio.suggestions = ["answer"]
+        let single = layout_scene(s, width)
+        for key in ["changes", "comment"] {
+            let .Some(action) = single.rect_of(editor.child("views").child(key)) else { assert false; return }
+            assert action.w > 0.0 && action.w < 150.0
+        }
+        let list = editor.child("suggestions")
+        let .Some(one) = single.rect_of(list) else { assert false; return }
+        let .Some(word) = single.rect_of(list.child("word-0")) else { assert false; return }
+        assert one.h == word.h && one.w <= 420.0 && word.w == one.w
+        s.studio.suggestions = ["answer", "analog", "annotate", "ancestor"]
+        let many = layout_scene(s, width)
+        let .Some(menu) = many.rect_of(list) else { assert false; return }
+        let .Some(third) = many.rect_of(list.child("word-2")) else { assert false; return }
+        assert third.y + third.h == menu.y + menu.h
+        many.input_with(mut s, .Wheel { x: menu.x + 20.0, y: menu.y + 20.0, dy: 100.0 }, draw, tab_picker_test_event)
+        let shell = ui.Window.headless(.Dark)
+        let _ = many.step_with(s, mut shell, ui.OutlineText {}, draw)
+        assert many.control(list.child("word-3")).is_some()
+    }
+}
+
 priv fn tab_picker_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
     if move event is .Edit(action) {
         if move action is .PickTab(pick) { editor_tab_action(mut s.studio, move pick, mut cmds) }
@@ -43,6 +85,7 @@ test "all tabs picker opens from overflow filters duplicate names and selects a 
     let scene = layout_scene(s, 960.0)
     let window = ui.Window.headless(.Dark)
     let .Some(rect) = scene.rect_of(editor.child("tab-pages").child("all-tabs")) else { assert false; return }
+    assert rect.w > 0.0 && rect.w < 120.0
     let x = rect.x + rect.w / 2.0
     let y = rect.y + rect.h / 2.0
     scene.input_with(mut s, .Down { x, y }, draw, tab_picker_test_event)

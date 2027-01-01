@@ -191,16 +191,70 @@ priv fn rail_heading(pa: Palette, mut v: ui.View<Event>, key: str, title: str, s
     v.text_box(key, title, .Fill, .Fixed { pt: 23.0 }, style)
 }
 
-priv fn rail_control(pa: Palette, mut v: ui.View<Event>, key: str, label: str, selected: bool, move event: Event) {
-    let bg = if selected { pa.selected } else { pa.control }
-    let color = if selected || key == "blood" { readable(bg, pa.accent, pa.title) } else { pa.text }
-    let style = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap,
-        bg: .Some(ink(bg)), color: .Some(ink(color)), hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
-        pressed_bg: .Some(ink(pa.selected)), border_w: 2.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
-        radius: 3.0, pad: ui.Insets.xy(6.0, 0.0) })
-    v.button_box(key, label, .Fill, .Fixed { pt: 32.0 }, style, move event)
+priv fn rail_input_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    let fill = mix(pa.rail, pa.title, 0.055)
+    v.style(ui.Style { bg: .Some(ink(fill)), color: .Some(ink(pa.title)), pad: ui.Insets.xy(12.0, 7.0),
+        border: .Some(ink(mix(fill, pa.line, 0.25))), border_w: 1.0, radius: 7.0, font: ui.Font.sized(13.0 * pa.ui_scale, pa.face) })
+}
+
+priv fn rail_blood(pa: Palette, mut v: ui.View<Event>, label: str, enabled: bool) {
+    let style = rail_action_style(pa, mut v, pa.rail, 6.0)
+    let text = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left),
+        text_trim: .Cap, color: .Some(ink(pa.text)) })
+    v.row("blood", ui.Box { style, w: .Fill, h: .Fixed { pt: 32.0 }, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
+        v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.3, ink: ink(if enabled { pa.green } else { pa.muted }) }
+            if enabled {
+                ctx.line(ui.canvas.Pt.new(2.0, 8.0), ui.canvas.Pt.new(6.0, 12.0), pen)
+                ctx.line(ui.canvas.Pt.new(6.0, 12.0), ui.canvas.Pt.new(14.0, 4.0), pen)
+            } else {
+                ctx.line(ui.canvas.Pt.new(8.0, 1.0), ui.canvas.Pt.new(8.0, 10.0), pen)
+                ctx.line(ui.canvas.Pt.new(4.0, 6.0), ui.canvas.Pt.new(8.0, 10.0), pen)
+                ctx.line(ui.canvas.Pt.new(8.0, 10.0), ui.canvas.Pt.new(12.0, 6.0), pen)
+                ctx.line(ui.canvas.Pt.new(1.5, 10.0), ui.canvas.Pt.new(1.5, 13.5), pen)
+                ctx.line(ui.canvas.Pt.new(1.5, 13.5), ui.canvas.Pt.new(14.5, 13.5), pen)
+                ctx.line(ui.canvas.Pt.new(14.5, 13.5), ui.canvas.Pt.new(14.5, 10.0), pen)
+            }
+        }
+        v.text_box("label", label, .Fill, .Hug, text)
+    }
+    v.on_click(.SetupBlood)
+    v.describe_label(label)
+    v.describe_click_label(label)
+    if enabled { v.describe(ui.SELECTED, "") }
+    hover_help(mut v, help_text("blood", label), true)
+}
+
+priv fn rail_mode_choice(pa: Palette, mut v: ui.View<Event>, key: str, name: str, selected: bool) {
+    let bg = mix(pa.rail, pa.title, 0.145)
+    let style = v.style(ui.Style { bg: .Some(if selected { ink(bg) } else { ui.Color.clear() }),
+        hover_bg: .Some(ink(mix(pa.rail, pa.title, 0.1))), pressed_bg: .Some(ink(bg)),
+        border_w: 2.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)), radius: 6.0 })
+    let label = v.style(ui.Style { color: .Some(ink(if selected { pa.title } else { pa.muted })),
+        text_trim: .Cap, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center) })
+    v.row(key, ui.Box { style, w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 5.0 }) { mut v =>
+        if selected {
+            v.canvas("check", ui.Size { w: 12.0, h: 12.0 }) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(pa.title) }
+                ctx.line(ui.canvas.Pt.new(1.5, 6.0), ui.canvas.Pt.new(4.5, 9.0), pen)
+                ctx.line(ui.canvas.Pt.new(4.5, 9.0), ui.canvas.Pt.new(10.5, 3.0), pen)
+            }
+        }
+        v.text_box("label", name, .Hug, .Hug, label)
+    }
+    v.on_click(if selected { .Cancel } else { .Mode })
+    v.describe_label(name)
+    v.describe_click_label(name)
     if selected { v.describe(ui.SELECTED, "") }
-    hover_help(mut v, help_text(key, label), key == "blood")
+    hover_help(mut v, help_text(key, name), false)
+}
+
+priv fn rail_execution(pa: Palette, mut v: ui.View<Event>, local: bool) {
+    let track = panel(pa, mut v, mix(pa.rail, pa.bg, 0.5), 8.0)
+    v.row("execution", ui.Box { style: track, w: .Fill, h: .Fixed { pt: 36.0 }, pad: ui.Insets.all(3.0), gap: 2.0 }) { mut v =>
+        rail_mode_choice(pa, mut v, "local", "Local", local)
+        rail_mode_choice(pa, mut v, "trees", "Worktrees", !local)
+    }
 }
 
 pub fn rail_groups(s: State) -> Vec<RailGroup> {

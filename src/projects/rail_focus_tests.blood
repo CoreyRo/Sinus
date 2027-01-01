@@ -71,3 +71,53 @@ test "rail suppresses only duplicate local location and preserves isolated and h
     assert hidden.rect_of(root.child("rail")).is_none()
     assert hidden.rect_of(tools.child("location").child("folder")).is_some()
 }
+
+test "rail project controls keep a flat setup action and a rounded inset mode and path" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = true
+    let rail = ui.key("workspace").child("screen").child("root").child("rail")
+    let setup = rail.child("blood")
+    s.history.rooms[0].log = []
+    let track = rail.child("execution")
+    let local = track.child("local")
+    let trees = track.child("trees")
+    let field = rail.child("folder-1")
+    for width in [960.0f32, 1600.0] {
+        for worktrees in [false, true] {
+            s.history.rooms[0].tree = if worktrees { "test-worktrees" } else { "" }
+            let scene = layout_scene(s, width)
+            let .Some(rail_style) = scene.slab.v.decl.find(rail) else { assert false; return }
+            let .Some(setup_style) = scene.slab.v.decl.find(setup) else { assert false; return }
+            let .Some(track_style) = scene.slab.v.decl.find(track) else { assert false; return }
+            let .Some(input_style) = scene.slab.v.decl.find(field) else { assert false; return }
+            let surface = scene.slab.v.decl.style_of(rail_style.to_u64())
+            let action = scene.slab.v.decl.style_of(setup_style.to_u64())
+            let base = scene.slab.v.decl.style_of(track_style.to_u64())
+            let path = scene.slab.v.decl.style_of(input_style.to_u64())
+            assert action.bg == surface.bg && action.border == .Some(ui.Color.clear())
+            assert base.radius == 8.0 && path.radius == 7.0 && path.pad.left == 12.0
+            if worktrees {
+                let .Some(base_field) = scene.slab.v.decl.find(rail.child("tree-base-1")) else { assert false; return }
+                let branch = scene.slab.v.decl.style_of(base_field.to_u64())
+                assert branch.radius == path.radius && branch.bg == path.bg && branch.pad.left == path.pad.left
+            }
+            assert scene.control(field).is_some() && scene.control(setup).is_some()
+            assert scene.rect_of(setup.child("icon")).is_some()
+            let .Some(bar) = scene.rect_of(track) else { assert false; return }
+            let .Some(input) = scene.rect_of(field) else { assert false; return }
+            assert bar.x == input.x && bar.w == input.w && input.h == 38.0
+            for id in [local, trees] {
+                let selected = if worktrees { id == trees } else { id == local }
+                let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
+                let style = scene.slab.v.decl.style_of(i.to_u64())
+                assert style.radius == 6.0 && style.border == .Some(ui.Color.clear())
+                assert style.pressed_border.is_some() && style.pressed_border != style.border
+                assert scene.control(id).is_some()
+                assert scene.rect_of(id.child("check")).is_some() == selected
+                let .Some(slot) = scene.rect_of(id) else { assert false; return }
+                assert slot.y == bar.y + 3.0 && slot.h == bar.h - 6.0
+                assert slot.x > bar.x && slot.x + slot.w < bar.x + bar.w
+            }
+        }
+    }
+}

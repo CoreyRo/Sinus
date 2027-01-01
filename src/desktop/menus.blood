@@ -11,6 +11,22 @@ priv fn menu_header_width(width: f32, scale: f32 = 1.0) -> f32 {
     std.num.clamp((width - MENU_START - MENU_INSET) / 4.0, 0.0, MENU_HEADER_WIDTH * std.num.max(1.0, scale))
 }
 
+// Rebuild the destinations on activation as well as display. An agent disabled
+// while the menu was open must never receive the next message.
+priv fn view_recipients(s: State) -> Vec<(str, str)> {
+    let routes: Vec<(str, str)> = []
+    if s.studio.open || s.current >= s.history.rooms.len() { return routes }
+    let room = s.history.rooms[s.current]
+    let enabled: Vec<str> = []
+    for agent in room.enabled {
+        if agent.is_empty() || agent == "All agents" || enabled.contains(agent) || (agent == "Aorta" && room.artery_tab) { continue }
+        enabled.push(agent.clone())
+        routes.push(("View and send to $agent", agent.clone()))
+    }
+    if routes.len() > 1 { routes.push(("Broadcast to all ${routes.len()} agents", "All agents")) }
+    routes
+}
+
 priv fn menu_items(s: State) -> Vec<str> {
     let editor = s.studio.open
     let file = editor && !s.studio.tabs.is_empty()
@@ -57,6 +73,7 @@ priv fn menu_items(s: State) -> Vec<str> {
                 items.push(if s.studio.chat { "Hide chat" } else { "Show chat" })
                 items.push(if p.chat_popout { "Redock chat" } else { "Pop out chat" })
             }
+            for (label, _) in view_recipients(s) { items.push(label.clone()) }
             items.push("Command Center")
             items.push("Harness Studio")
             items.push("Reset layout")
@@ -72,6 +89,12 @@ priv fn menu_items(s: State) -> Vec<str> {
 }
 
 priv fn menu_action(mut s: State, name: str) -> Event {
+    if name.starts_with("View and send to ") || name.starts_with("Broadcast to all ") {
+        for (label, target) in view_recipients(s) {
+            if label == name { s.panel = ""; return .Target(target.clone()) }
+        }
+        return .LeaveHint
+    }
     match name {
         "Command Center" => return .Center(.Toggle)
         "User guide" => return .Panel("Help")
@@ -178,7 +201,8 @@ priv fn focus_menu(s: State, mut cmds: ui.Cmds<Event>) {
 priv fn menu_popup(pa: Palette, s: State, mut v: ui.View<Event>) {
     let column: f32 = match s.menu { "File" => 0.0, "Edit" => 1.0, "View" => 2.0, _ => 3.0 }
     let viewport = v.width()
-    let width = std.num.min(248.0 * std.num.max(1.0, pa.ui_scale), viewport)
+    let base: f32 = if s.menu == "View" && !s.studio.open { 290.0 } else { 248.0 }
+    let width = std.num.min(base * std.num.max(1.0, pa.ui_scale), viewport)
     let x = std.num.min(MENU_START + column * menu_header_width(viewport, pa.ui_scale), viewport - width)
     let items = menu_items(s)
     let height = std.num.min(items.len().to_f32() * MENU_ROW_HEIGHT + 2.0 * MENU_PAD, std.num.max(0.0, v.height() - MENU_BAR_HEIGHT))

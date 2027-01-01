@@ -55,13 +55,46 @@ priv fn settings_checkbox(pa: Palette, mut v: ui.View<Event>, key: str, label: s
     }
 }
 
+priv fn settings_option_list(pa: Palette, mut v: ui.View<Event>, width: f32, count: u64) -> ui.Box {
+    let surface = v.style(ui.Style { bg: .Some(ink(pa.surface)), radius: 8.0, shadow_blur: 10.0,
+        shadow_dy: 3.0, shadow_alpha: 0.23, border_w: 1.0, border: .Some(ink(mix(pa.surface, pa.title, 0.12))) })
+    // Fit short menus to their rows. Keep at most six options visible in longer lists.
+    let height = std.num.min(6u64, count).to_f32() * 32.0 + 9.0
+    ui.Box { style: surface, w: .Fixed { pt: width }, h: .Fixed { pt: height }, gap: 1.0, pad: ui.Insets.all(5.0) }
+}
+
+priv fn settings_option(pa: Palette, mut v: ui.View<Event>, key: str, label: str, selected: bool, move event: Event) {
+    let style = v.style(ui.Style { radius: 5.0, bg: .Some(ink(if selected { mix(pa.surface, pa.title, 0.055) } else { pa.surface })),
+        hover_bg: .Some(ink(mix(pa.surface, pa.title, 0.09))), pressed_bg: .Some(ink(mix(pa.surface, pa.title, 0.14))) })
+    v.row(key, ui.Box { style, h: .Fixed { pt: 31.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+        if selected {
+            v.canvas("tick", ui.Size { w: 12.0, h: 12.0 }) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(pa.accent) }
+                let join = ui.canvas.Pt.new(4.5, 9.0)
+                ctx.line(ui.canvas.Pt.new(1.0, 5.5), join, pen)
+                ctx.line(join, ui.canvas.Pt.new(11.0, 2.0), pen)
+            }
+        } else {
+            v.spacer("tick", .Fixed { pt: 12.0 }, .Fixed { pt: 12.0 })
+        }
+        let text = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left),
+            text_trim: .Cap, color: .Some(ink(if selected { pa.title } else { pa.text })) })
+        v.text_box("label", label, .Fill, .Hug, text)
+    }
+    v.on_click(move event)
+    v.describe_label(label)
+    v.describe_click_label(label)
+    if key != "catalog" { v.describe_radio(selected) }
+}
+
 priv fn settings_layout(pa: Palette, s: State, mut v: ui.View<Event>, width: f32) {
     let prefs = s.history.preferences
     let open = s.settings_dropdown == "panel-position"
     let selector_width = std.num.min(212.0f32, width * 0.42)
     v.col("layout", ui.Box { gap: 9.0 }) { mut v =>
         settings_section_title(pa, mut v, "heading", "Layout")
-        v.row("panel", ui.Box { gap: 12.0, align: .Center, min_h: 61.0 }) { mut v =>
+        v.row("panel", ui.Box { gap: 12.0, align: .Center, min_h: if open { 47.0 } else { 61.0 },
+            pad: ui.Insets { top: if open { 14.0 } else { 0.0 } } }) { mut v =>
             v.col("description", ui.Box { w: .Fill, gap: 3.0 }) { mut v =>
                 caption(pa, mut v, "label", "Panel position", 14.5, pa.title)
                 caption(pa, mut v, "detail", "Open tools on this side of the workspace.", 12.5, pa.muted)
@@ -71,11 +104,12 @@ priv fn settings_layout(pa: Palette, s: State, mut v: ui.View<Event>, width: f32
         }
         if open {
             v.row("choices", ui.Box { justify: .End }) { mut v =>
-                v.col("positions", ui.Box { w: .Fixed { pt: selector_width } }) { mut v =>
+                let menu = settings_option_list(pa, mut v, selector_width, 2)
+                v.col("positions", menu) { mut v =>
                     for position in ["Right", "Left"] {
                         let selected = (position == "Left") == prefs.panel_left
                         let event = if selected { Event.SettingsDropdown("panel-position") } else { Event.Preference(.PanelLeft) }
-                        preference_choice(pa, mut v, position, selected, move event)
+                        settings_option(pa, mut v, position, position, selected, move event)
                     }
                 }
             }

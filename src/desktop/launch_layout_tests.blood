@@ -23,7 +23,7 @@ test "launch layout keeps both chat composers and their accessible controls insi
     let s = launch_chat_fixture()
     let chat = ui.key("workspace").child("screen").child("root").child("chat")
     let main = chat.child("center").child("composer")
-    let tab = chat.child("center").child("model-picker").child("recipients").child("aorta-tab")
+    let tab = chat.child("center").child("model-picker").child("aorta-tab")
     let harness = chat.child("artery")
     let reply = harness.child("reply-4")
     let presets: Vec<(f32, f32)> = [(960.0, 640.0), (1100.0, 740.0), (1440.0, 900.0)]
@@ -40,7 +40,7 @@ test "launch layout keeps both chat composers and their accessible controls insi
         assert scene.a11y.speak(draft).contains("Write a message")
         assert scene.a11y.speak(send).contains("Send message")
         assert scene.control(draft).is_some() && scene.control(reply.child("line")).is_none()
-        s.picker = "Recipients"
+        s.picker = "Codex"
         scene.invalidate()
         let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
         assert launch_visible(scene, tab.child("mark"), width, height) && launch_visible(scene, tab.child("Aorta"), width, height)
@@ -103,7 +103,7 @@ test "launch layout Aorta tab focus and input stay isolated from ordinary chat a
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     let chat = ui.key("workspace").child("screen").child("root").child("chat")
     let ordinary = chat.child("center").child("composer").child("draft-1")
-    let mark = chat.child("center").child("model-picker").child("recipients").child("aorta-tab").child("mark")
+    let mark = chat.child("center").child("model-picker").child("aorta-tab").child("mark")
     let harness = chat.child("artery")
     let reply = harness.child("reply-4")
     assert launch_chat_click(mut scene, mut s, ordinary) && scene.focused() == ordinary
@@ -148,7 +148,7 @@ test "launch layout Aorta keeps a named tab without artwork and hides input on h
     scene.prefer(.Instant)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     let chat = ui.key("workspace").child("screen").child("root").child("chat")
-    let tab = chat.child("center").child("model-picker").child("recipients").child("aorta-tab")
+    let tab = chat.child("center").child("model-picker").child("aorta-tab")
     let harness = chat.child("artery")
     assert scene.rect_of(tab.child("mark")).is_none()
     assert scene.a11y.speak(harness.child("return-to-thread")).contains("Back to")

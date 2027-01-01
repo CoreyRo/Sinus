@@ -27,12 +27,47 @@ test "settings typography fits wide and narrow panes and lists the installed fac
                 assert std.f32.abs(family.y - y) <= 1.0
             }
         }
-        let choices = root.child("editor").child("choices")
+        let choices = root.child("editor").child("anchor").child("choices")
         assert scene.control(choices.child("face-Google:Kripa|Bold")).is_some()
         assert scene.control(choices.child("face-FiraMono")).is_some()
         assert scene.control(choices.child("face-FiraCode")).is_some()
         assert scene.control(choices.child("catalog")).is_some()
         assert scene.control(root.child("ligatures").child("toggle").child("action")).is_some()
+    }
+}
+
+test "settings dropdown lists follow their fields and fit short font choices at desktop and compact widths" {
+    let s = layout_fixture()
+    s.gallery.fonts.clear()
+    for width in [253.0f32, 753.0f32] {
+        for key in ["interface", "editor"] {
+            for control in ["family", "size"] {
+                s.settings_dropdown = "$key-$control"
+                let scene = ui.Scene.open<Event>(512, width, 680.0)
+                let window = ui.Window.headless(.Dark)
+                let _ = scene.step_with(s, mut window, ui.OutlineText {}, { s, mut v =>
+                    settings_typography(workspace_palette(s), s, mut v, width)
+                })
+                let root = ui.key("typography").child(key)
+                let trigger = root.child(if width < 560.0 { "controls" } else { "row" }).child(control)
+                let list = root.child("anchor").child("choices")
+                let .Some(field) = scene.rect_of(trigger) else { assert false; return }
+                let .Some(bounds) = scene.rect_of(list) else { assert false; return }
+                assert bounds.x == field.x && bounds.w == field.w && bounds.x + bounds.w <= width
+                assert bounds.y > field.y + field.h && bounds.y - field.y - field.h <= 10.0
+                let first = if control == "size" { "10 pt" } else if key == "editor" { "face-FiraMono" } else { "face-" }
+                let .Some(option) = scene.slab.v.decl.find(list.child(first)) else { assert false; return }
+                let style = scene.slab.v.decl.style_of(option.to_u64())
+                assert style.border_w == 0.0 && style.radius == 5.0
+                if control == "family" {
+                    let .Some(last) = scene.rect_of(list.child("catalog")) else { assert false; return }
+                    assert last.y + last.h <= bounds.y + bounds.h && bounds.y + bounds.h - last.y - last.h <= 7.0
+                } else {
+                    assert bounds.h == 201.0 && scene.control(list.child("10 pt")).is_some()
+                    assert scene.slab.v.decl.find(list.child("24 pt")).is_some()
+                }
+            }
+        }
     }
 }
 
