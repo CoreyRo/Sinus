@@ -11,6 +11,7 @@ priv fn studio_changed(mut hs: StudioGraph) {
 }
 
 priv fn studio_select(mut hs: StudioGraph, id: str) {
+    if hs.selected != id { hs.body_id = ""; hs.body = ui.TextField {} }
     hs.selected = id.clone()
     hs.page = "Inspect"
     hs.source = ""
@@ -146,6 +147,7 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
         .Edit(field, value) => {
             if field == "path" { hs.path = move value; hs.confirm = ""; return }
             if field == "sample" { hs.sample = move value; hs.trace.clear(); hs.output = ""; hs.approvals.clear(); return }
+            if field == "template" || field == "message" { hs.body_id = "" }
             if field == "title" { hs.graph.title = move value }
             else {
                 for node in mut hs.graph.nodes {
@@ -192,7 +194,32 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
                 break
             }
         }
-        .Pan(x, y) => { hs.pan_x += x; hs.pan_y += y }
+        .Pan(gesture) => {
+            if gesture.kind == .Start {
+                hs.drag_x = hs.pan_x
+                hs.drag_y = hs.pan_y
+            } else {
+                let cancelled = gesture.kind == .Cancel
+                hs.pan_x = if cancelled { hs.drag_x } else { hs.drag_x + gesture.dx.to_i64() }
+                hs.pan_y = if cancelled { hs.drag_y } else { hs.drag_y + gesture.dy.to_i64() }
+            }
+        }
+        .Body(id, change) => {
+            if hs.selected != id { return }
+            for node in mut hs.graph.nodes {
+                if node.id != id || (node.kind != "prompt" && node.kind != "approval") { continue }
+                if hs.body_id != id {
+                    hs.body_id = id.clone()
+                    hs.body = ui.TextField { value: if node.kind == "prompt" { node.template.clone() } else { node.message.clone() } }
+                }
+                if hs.body.apply_change(change) is .Changed {
+                    if node.kind == "prompt" { node.template = hs.body.value.clone() }
+                    else { node.message = hs.body.value.clone() }
+                    studio_changed(mut hs)
+                }
+                break
+            }
+        }
         .Center => { hs.follow = false; hs.pan_x = 0; hs.pan_y = 0 }
         .Focus(id) => { studio_select(mut hs, id); hs.follow = true; hs.pan_x = 0; hs.pan_y = 0; hs.page = "Graph" }
         .Page(page) => hs.page = move page

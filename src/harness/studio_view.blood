@@ -1,8 +1,15 @@
 namespace pulse
 
 priv fn studio_button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, move action: StudioGraphAction, active: bool = false) {
-    let style = button_style(pa, mut v, if active { pa.accent } else { pa.control }, if active { pa.on_accent } else { pa.text })
+    let primary = key == "simulate" || key == "run" || key == "export"
+    let bg = if primary { pa.accent } else if active { pa.selected } else { pa.control }
+    let style = v.style(ui.Style { bg: .Some(ink(bg)), hover_bg: .Some(ink(if primary { mix(pa.accent, pa.title, 0.14) } else { pa.hover })),
+        pressed_bg: .Some(ink(if primary { mix(pa.accent, pa.on_accent, 0.18) } else { pa.selected })),
+        color: .Some(ink(if primary { pa.on_accent } else if active { pa.title } else { pa.text })),
+        border: .Some(ui.Color.clear()), border_w: 1.0, pressed_border: .Some(ink(pa.title)), radius: 4.0,
+        pad: ui.Insets.xy(10.0, 0.0), text_trim: .Cap, font: ui.Font.aligned(13.0, pa.face, .Center) })
     v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, style, .StudioGraph(move action))
+    if active && !primary { v.describe(ui.SELECTED, "") }
 }
 
 priv fn studio_field(pa: Palette, mut v: ui.View<Event>, key: str, hint: str, value: str) {
@@ -21,7 +28,16 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
     let bar = ui.Box { style: top, gap: 7.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(14.0, 0.0) }
     v.col("harness-studio", ui.Box { h: .Fill }) { mut v =>
         v.row("header", bar) { mut v =>
-            caption(pa, mut v, "title", "Harness Studio", if compact { 16.0 } else { 21.0 }, pa.title)
+            if v.width() >= 840.0 {
+                v.row("identity", ui.Box { w: .Fill, align: .Center, gap: 16.0 }) { mut v =>
+                    let title = v.style(ui.Style { font: ui.Font.sized(20.0, 16), color: .Some(ink(pa.title)) })
+                    v.text_box("title", "Harness Studio", .Hug, .Hug, title)
+                    let mark = if hs.dirty { "   ·   Unsaved" } else { "" }
+                    caption(pa, mut v, "document", "${hs.graph.title}$mark", 14.0, pa.muted)
+                }
+            } else {
+                caption(pa, mut v, "title", "Harness Studio", if compact { 16.0 } else { 21.0 }, pa.title)
+            }
             if !compact {
                 studio_button(pa, mut v, "files", "Files", .Page("Files"), hs.page == "Files")
                 studio_button(pa, mut v, "validate", "Validate", .Check)
@@ -49,6 +65,11 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
                 v.col("design", ui.Box { h: .Fill, w: .Fill }) { mut v =>
                     v.row("tools", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                         if !compact {
+                            if v.width() >= 1040.0 {
+                                v.col("add-title", ui.Box { w: .Fixed { pt: 83.0 } }) { mut v =>
+                                    caption(pa, mut v, "label", "Add node", 14.0, pa.muted)
+                                }
+                            }
                             for (kind, label) in [("prompt", "+ Prompt"), ("model", "+ Model"), ("approval", "+ Approval"), ("tool", "+ Tool")] {
                                 studio_button(pa, mut v, kind, label, .Add(kind.clone()))
                             }
@@ -58,7 +79,7 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
                             studio_button(pa, mut v, "add", "+ Add node", .Page("Inspect"))
                             v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
                         }
-                        studio_button(pa, mut v, "center", "Center", .Center)
+                        studio_button(pa, mut v, "center", "Center view", .Center)
                     }
                     studio_canvas(pa, hs, std.num.max(1.0f32, v.width() - inspector - 1.0), height, mut v)
                 }
