@@ -44,7 +44,7 @@ async function withServer(binary, cwd, env, exercise) {
       const reply = await replies.next();
       assert.ok(!reply.done, `server closed during ${method}: ${diagnostics}`);
       const message = JSON.parse(reply.value);
-      assert.equal(message.jsonrpc, '2.0');
+      assert.equal(message.jsonrpc, '2.0', JSON.stringify(message));
       if (message.id === undefined && typeof message.method === 'string') continue;
       assert.equal(message.id, expectedId, method);
       return message;
@@ -73,12 +73,20 @@ function relocateBundle(runtime, root, graph, env) {
   const delivery = path.join(root, 'relocated delivery');
   fs.mkdirSync(author);
   fs.writeFileSync(source, JSON.stringify(graph));
-  cli(runtime, ['bundle', source, bundle], author, env);
+  const privateFile = path.join(author, 'host-only settings.json');
+  const privateMarker = 'unexported-' + randomUUID();
+  fs.writeFileSync(privateFile, JSON.stringify({ graph: graph.id, models: [{ role: privateMarker }] }));
+  fs.writeFileSync(path.join(author, 'private sibling.txt'), privateMarker);
+  cli(runtime, ['bundle', source, bundle], author, { ...env, SINUS_HARNESS_POLICY: privateFile });
   const executable = process.platform === 'win32' ? 'sinus-harness.exe' : 'sinus-harness';
-  for (const name of [executable, 'harness-export.json', 'graph.harness.json', 'mcp.json', 'README.md']) {
-    assert.ok(fs.statSync(path.join(bundle, name)).isFile(), name);
+  const names = [executable, 'harness-export.json', 'graph.harness.json', 'mcp.json', 'README.md'];
+  assert.deepEqual(fs.readdirSync(bundle).sort(), names.sort());
+  for (const name of names) assert.ok(fs.lstatSync(path.join(bundle, name)).isFile(), name);
+  assert.deepEqual(fs.readFileSync(path.join(bundle, 'graph.harness.json')), fs.readFileSync(source));
+  assert.ok(fs.readFileSync(path.join(bundle, executable)).equals(fs.readFileSync(runtime)), 'Bundled executable differs');
+  for (const name of names.filter(name => name !== executable)) {
+    assert.ok(!fs.readFileSync(path.join(bundle, name), 'utf8').includes(privateMarker), name);
   }
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(bundle, 'graph.harness.json'))), graph);
   const manifest = fs.readFileSync(path.join(bundle, 'harness-export.json'), 'utf8');
   assert.deepEqual(JSON.parse(manifest), { format: 'sinus.harness.export', version: '1', graph: 'graph.harness.json', entry: 'mcp-stdio' });
   const client = JSON.parse(fs.readFileSync(path.join(bundle, 'mcp.json'))).mcpServers['sinus-harness'];
@@ -148,9 +156,21 @@ async function checkRetrievalAndCommand(root, testTool) {
   const reference = randomUUID();
   const first = 'Orchard orchard pruning, receipt ' + reference;
   fs.writeFileSync(path.join(folder, 'field.md'), '# Fruit\n' + first + '\n\n# Equipment\nPruning shears.\n');
+  const index = path.join(root, 'private index');
+  fs.mkdirSync(index, { mode: 0o700 });
+  const embedder = path.join(root, 'local embedder.cjs');
+  const batches = path.join(root, 'embedding requests.jsonl');
+  fs.writeFileSync(embedder, [
+    "const fs = require('node:fs');",
+    "const {texts} = JSON.parse(fs.readFileSync(0, 'utf8'));",
+    "fs.appendFileSync(process.argv[2], JSON.stringify(texts) + '\\n');",
+    "process.stdout.write(JSON.stringify({vectors: texts.map(text => /orchard/i.test(text) ? [1,0] : [1,1])}));",
+  ].join('\n'));
+  const binding = { root: folder, path: 'field.md', index_root: index, embedding: 'process-v1:acceptance',
+    embedding_program: process.execPath, embedding_cwd: root, embedding_args: [embedder, batches] };
   for (const kind of ['vector.search', 'rag.retrieve']) {
     const query = 'orchard pruning';
-    await testTool({ id: 'search', kind, input: query, binding: { root: folder, path: 'field.md' },
+    await testTool({ id: 'search', kind, input: query, binding,
       verify(output) {
         const result = JSON.parse(output);
         const hits = Array.isArray(result) ? result : result.passages;
@@ -162,6 +182,9 @@ async function checkRetrievalAndCommand(root, testTool) {
       },
     });
   }
+  const requests = fs.readFileSync(batches, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual(requests.map(batch => batch.length), [2, 1, 1], 'A new server must reuse the corpus index');
+  assert.equal(fs.readdirSync(index).length, 1);
   const script = path.join(root, 'custom command.cjs');
   fs.writeFileSync(script, "const fs = require('node:fs'); process.stdout.write(JSON.stringify({text:fs.readFileSync(0,'utf8'), tag:process.argv[2], cwd:process.cwd()}));");
   const input = 'Two lines\nwith quotes "and spaces" ' + randomUUID();
@@ -259,8 +282,14 @@ async function main(runtime, root) {
     rejected(await callTool(request, 'node.proposal', { input: query }));
   });
   const priorInvocations = fs.readFileSync(receipt, 'utf8');
-  savePolicy({ ...policy, models: [] });
-  assert.equal(JSON.parse(cli(binary, ['run', deliveredGraph, '--input', input], cwd, host, false)).ok, false);
+  for (const disallowed of [
+    { ...policy, models: [] },
+    { ...policy, models: [{ ...policy.models[0], capabilities: [] }] },
+    { ...policy, graph: 'another-design' },
+  ]) {
+    savePolicy(disallowed);
+    assert.equal(JSON.parse(cli(binary, ['run', deliveredGraph, '--input', input], cwd, host, false)).ok, false);
+  }
   const stop = path.join(root, 'stop');
   fs.writeFileSync(stop, 'cancel');
   savePolicy({ ...policy, cancel_file: stop });
