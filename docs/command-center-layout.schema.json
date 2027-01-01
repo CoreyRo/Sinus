@@ -35,6 +35,12 @@
         "value": { "$ref": "#/$defs/number" },
         "maximum": { "$ref": "#/$defs/number", "exclusiveMinimum": 0 },
         "content": { "type": "string", "maxLength": 16384 },
+        "visualization": {
+          "anyOf": [
+            { "$ref": "custom-widget.schema.json" },
+            { "type": "object", "properties": { "id": { "const": "" }, "fields": { "const": [] }, "components": { "const": [] } }, "additionalProperties": false }
+          ]
+        },
         "lanes": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "cards": {
           "type": "array", "maxItems": 256,

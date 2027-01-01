@@ -141,7 +141,15 @@ priv fn center_form(pa:Palette,s:State,width:f32,mut v:ui.View<Event>) {
         "widget" => {
             v.field("title","Widget title",d.title,field,{ move t => Event.CenterAt(basis.clone(),.Title(move t)) })
             v.field("source","Data source",d.binding,field,{ move t => Event.CenterAt(basis.clone(),.Binding(move t)) })
-            v.field("content","Content",d.content,field,{ move t => Event.CenterAt(basis.clone(),.Content(move t)) })
+            let custom = false
+            if d.selected < d.workspaces.len() && center_widget_index(d.workspaces[d.selected], d.widget_id) is .Some(index) {
+                custom = d.workspaces[d.selected].widgets[index].kind == "custom"
+            }
+            if custom {
+                v.field("visualization","Visualization JSON (ID, fields and components)",d.visualization_json,field,
+                    { move t => Event.CenterAt(basis.clone(),.Visualization(move t)) })
+            }
+            v.field("content",if custom && !d.visualization_json.is_empty() { "Widget data JSON" } else { "Content" },d.content,field,{ move t => Event.CenterAt(basis.clone(),.Content(move t)) })
             v.field("lanes","Lanes or choices, separated by commas",d.lanes,field,{ move t => Event.CenterAt(basis.clone(),.Lanes(move t)) })
             v.field("formula","Computed formula",d.formula,field,{ move t => Event.CenterAt(basis.clone(),.Formula(move t)) })
             v.row("buttons",ui.Box.row(5.0)) { mut v =>

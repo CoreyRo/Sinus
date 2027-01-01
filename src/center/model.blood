@@ -17,6 +17,8 @@ pub struct CenterPoint {
 @derive(std.Json)
 pub struct CenterWidget {
     id: str = ""
+    package_id: str = ""
+    package_version: str = ""
     alias: str = ""
     title: str = ""
     kind: str = ""
@@ -34,6 +36,7 @@ pub struct CenterWidget {
     lanes: Vec<str> = []
     cards: Vec<CenterCard> = []
     points: Vec<CenterPoint> = []
+    visualization: CenterVisualization = CenterVisualization {}
 }
 
 @derive(std.Json)
@@ -42,6 +45,9 @@ pub struct Center {
     title: str = ""
     revision: u64 = 0
     locked: bool = false
+    history_limit: u64 = 8
+    audit_limit: u64 = 128
+    point_limit: u64 = 512
     widgets: Vec<CenterWidget> = []
     rules: Vec<CenterRule> = []
     proposals: Vec<CenterProposal> = []

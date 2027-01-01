@@ -147,7 +147,8 @@ priv fn design_tile(pa: Palette, s: State, c: Center, w: CenterWidget, width: f3
                     caption(pa, mut v, "size", "${w.kind} · ${w.w} × ${w.h} · ${w.x}, ${w.y}", 12.0, pa.muted)
                     if !w.source.is_empty() { caption(pa, mut v, "source", w.source, 12.0, pa.text) }
                     if !w.formula.is_empty() { caption(pa, mut v, "formula", w.formula, 12.0, pa.text) }
-                    if !w.content.is_empty() { caption(pa, mut v, "content", w.content, 12.0, pa.text) }
+                    if !w.visualization.id.is_empty() { center_render_visualization(pa, w, mut v) }
+                    else if !w.content.is_empty() { caption(pa, mut v, "content", w.content, 12.0, pa.text) }
                     for task in w.cards {
                         caption(pa, mut v, "task-${task.id}", "${task.lane} · ${task.title}", 12.0, pa.text)
                     }

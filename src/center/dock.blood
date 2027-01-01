@@ -10,11 +10,12 @@ priv struct CenterDock {
     board: CenterBoardDraft = CenterBoardDraft {}, rule_editor: CenterRuleEditor = CenterRuleEditor {}
     designer: DesignState = DesignState {}, permissions: CenterPermissionState = CenterPermissionState {}
     native: CenterNativeState = CenterNativeState {}, templates: CenterTemplateState = CenterTemplateState {}
+    visualization_json: str = ""
     code_review: CenterCodeReview = CenterCodeReview {}
     refreshed: u64 = 0
 }
 
-priv enum CenterAction { Code(CenterCodeAction), Tick, Rule(CenterRuleAction), Content(str), Lanes(str), Toggle, Expand, Page(str), Scope(bool), Switch(u64), Create(str), Add(str), Edit, Widget(str), Title(str), Binding(str), Formula(str), Commit, Remove, Refresh, Resize(ui.DragEvent), Width(bool) }
+priv enum CenterAction { Code(CenterCodeAction), Tick, Visualization(str), Rule(CenterRuleAction), Content(str), Lanes(str), Toggle, Expand, Page(str), Scope(bool), Switch(u64), Create(str), Add(str), Edit, Widget(str), Title(str), Binding(str), Formula(str), Commit, Remove, Refresh, Resize(ui.DragEvent), Width(bool) }
 
 priv fn center_visible_width(s: State, viewport: f32) -> f32 {
     if s.center.expanded || viewport < 800.0 { return viewport }
@@ -55,6 +56,7 @@ priv fn center_reload(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     let result = center_store_list(s.center.base, s.center.project)
     if !result.ok { s.center.status = result.error.clone(); return }
     let .Ok(records) = try std.json.decode<Vec<Center>>(result.data) else { s.center.status = "Could not read workspaces."; return }
+    center_template_sync(mut s, mut records)
     let old = center_current_id(s)
     let id = if old.is_empty() { s.history.center_prefs.workspace.clone() } else { old.clone() }
     let prior_revision = if s.center.selected < s.center.workspaces.len() { s.center.workspaces[s.center.selected].revision } else { 0 }
@@ -71,8 +73,9 @@ priv fn center_reload(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
     let _ = center_monitor_sync(mut s)
 }
 
-priv fn center_create_record(mut s: State, center: Center) needs { std.sys.Fs, std.sys.Clock } {
-    let result = center_store_create(s.center.base, s.center.project, center, "user")
+priv fn center_create_record(mut s: State, center: Center, parent_layout: str = "") needs { std.sys.Fs, std.sys.Clock } {
+    let result = center_store_transaction(s.center.base, s.center.project, center.id, 0,
+        CenterStoreRequest { kind: "create", actor: "user", replacement: .Some(center.clone()) }, parent_layout)
     if !result.ok { s.center.status = result.error.clone(); return }
     center_reload(mut s)
     for i in 0..s.center.workspaces.len() {
@@ -154,6 +157,7 @@ priv fn center_update(mut s: State, action: CenterAction) needs { std.sys.Fs, st
         }
         .Title(text) => { if text.len() <= 256 { s.center.title = text.clone() }; return }
         .Content(text) => { if text.len() <= 16384 { s.center.content = text.clone() }; return }
+        .Visualization(text) => { if text.len() <= 32768 { s.center.visualization_json = text.clone() }; return }
         .Lanes(text) => { if text.len() <= 4096 { s.center.lanes = text.clone() }; return }
         .Binding(text) => { if text.len() <= 128 { s.center.binding = text.clone() }; return }
         .Formula(text) => { if text.len() <= 1024 { s.center.formula = text.clone() }; return }
@@ -163,12 +167,13 @@ priv fn center_update(mut s: State, action: CenterAction) needs { std.sys.Fs, st
             let id = uuid.text()
             let name = if title.is_empty() { template.clone() } else { title }
             let .Some(c) = center_template_resolve(s.center.base,s.center.project,template) else { s.center.status = "Template is unavailable."; return }
+            let .Some(parent_layout) = center_template_export(c) else { s.center.status = "Cannot link this template. Check the layout and 1 MiB size limit."; return }
             c.id = id.clone()
             c.title = name.clone()
             c.revision = 0
             c.proposals.clear()
             c.grants.clear()
-            center_create_record(mut s,c)
+            center_create_record(mut s,c,parent_layout)
             center_remember(mut s)
             return
         }
@@ -188,6 +193,7 @@ priv fn center_update(mut s: State, action: CenterAction) needs { std.sys.Fs, st
             s.center.formula = widget.formula.clone()
             s.center.lanes = std.text.join(widget.lanes,", ")
             s.center.content = widget.content.clone()
+            s.center.visualization_json = if widget.visualization.id.is_empty() { "" } else { std.json.encode(widget.visualization) }
             s.center.page = "widget"
         }
         .Add(kind) => if designer_writable(s) {
@@ -201,7 +207,28 @@ priv fn center_update(mut s: State, action: CenterAction) needs { std.sys.Fs, st
             s.center.page = ""
         }
         .Commit => if designer_writable(s) && !s.center.title.trim().is_empty() && center_widget_index(s.center.workspaces[i],s.center.widget_id) is .Some(j) {
+            let widget = s.center.workspaces[i].widgets[j].clone()
+            if widget.kind == "custom" {
+                let raw = s.center.visualization_json.trim()
+                if raw.is_empty() { widget.visualization = CenterVisualization {} }
+                else {
+                    let .Ok(definition) = try std.json.decode<CenterVisualization>(raw) else {
+                        s.center.status = "Check the visualization JSON."
+                        return
+                    }
+                    if definition.id.is_empty() { s.center.status = "Enter a visualization ID."; return }
+                    widget.visualization = move definition
+                }
+                widget.content = s.center.content.clone()
+                widget.available = widget.visualization.id.is_empty() || !widget.content.is_empty()
+                if !center_visualization_valid(widget) {
+                    s.center.status = "Check the field types, component bindings and widget data."
+                    return
+                }
+            }
             designer_checkpoint(mut s)
+            s.center.workspaces[i].widgets[j].visualization = widget.visualization.clone()
+            s.center.workspaces[i].widgets[j].available = widget.available
             s.center.workspaces[i].widgets[j].title = s.center.title.trim()
             s.center.workspaces[i].widgets[j].content = s.center.content.clone()
             let lanes: Vec<str> = []
