@@ -103,7 +103,7 @@ test "center permissions keep the reviewed layout immutable across observation c
     let layout = c.clone()
     layout.widgets[4].title = "Reviewed meter"
     layout.widgets[4].value = 999.0
-    let propose = CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(layout.clone()) }
+    let propose = CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(layout) }
     assert center_authorize_apply(mut c, propose).is_empty()
     c.revision += 1
     let reviewed = std.json.encode(c.proposals[0].widgets)
@@ -111,7 +111,7 @@ test "center permissions keep the reviewed layout immutable across observation c
     let latest = c.clone()
     latest.widgets[4].value = 72.0
     latest.widgets[4].title = "Do not accept this title"
-    let observe = CenterStoreRequest { actor: "monitor", kind: "observe", replacement: .Some(latest.clone()) }
+    let observe = CenterStoreRequest { actor: "monitor", kind: "observe", replacement: .Some(latest) }
     assert center_authorize_apply(mut c, observe).is_empty()
     c.revision += 1
     assert center_valid(c) && c.widgets[4].value == 72.0

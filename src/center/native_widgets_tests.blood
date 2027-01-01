@@ -117,7 +117,7 @@ test "center native events cannot cross project scope even when IDs and revision
     let _ = center_native_update(mut s, .Request(task.clone(), "assign", s.history.rooms[0].id, 0))
     let ticket = s.center.native.ticket
     s.center.project = "/project-b"
-    let _ = center_native_update(mut s, .Choose(toggle.clone(), "true"))
+    let _ = center_native_update(mut s, .Choose(toggle, "true"))
     assert s.center.workspaces[0].revision == 0 && s.center.workspaces[0].widgets[2].content.is_empty()
     assert center_native_update(mut s, .Confirm(task.clone(), ticket)).is_none()
     let current = CenterNativeTarget { project: "/project-b", center: "studio", widget: "enabled", revision: 0 }
