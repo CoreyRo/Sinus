@@ -70,10 +70,10 @@ Use [starter.harness.json](examples/starter.harness.json) for this exercise. No 
 1. Save a copy as `review.harness.json` beside the starter. On GitHub, open the example's **Raw** view to copy the JSON without page markup.
 2. Open the file in any text editor. Keep `"format": "sinus.harness"` and `"version": "0.1"`. Change the title to `Review a build note`.
 3. Find the node with ID `brief`. Change only its `template` to `Summarize the build time change in two sentences. Say whether the note establishes the cause.` Keep the node's input connection intact.
-4. Save as UTF-8 JSON. [Validate your copy](#validate-a-graph), then trace the example below by hand. A successful check should make no provider calls.
+4. Save as UTF-8 JSON, run `sinus-harness validate review.harness.json`, then run `sinus-harness simulate review.harness.json --input "The build took 12 minutes."`. Inspect the nodes in `steps` and the composed prompt in `output`.
 5. Try the [missing node experiment](#check-the-schema-separately) to see why validation needs more than a JSON parser.
 
-### Trace a request by hand
+### Trace what a model would receive
 
 Use this sample input: **“The build took 12 minutes. Yesterday's build took 8 minutes. We changed the test runner.”**
 
@@ -84,7 +84,7 @@ Use this sample input: **“The build took 12 minutes. Yesterday's build took 8 
 | Model · `draft` | The role responsible for the answer | The model bound to `writer` would receive the composed prompt |
 | Output · `summary` | The answer returned to the caller | “The build took four minutes longer after the test runner changed. These two runs cannot establish the cause.” |
 
-The last line is a sample answer. Your test should check that the answer states the measured difference and avoids an unsupported cause. Different models may phrase it differently.
+The last line illustrates an answer from a bound model. Use the standalone simulator to check the prompt and node order. To test delivery of a particular answer, supply it as the fixture response for `draft`.
 
 ## Validate a graph
 
