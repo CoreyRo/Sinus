@@ -3,6 +3,8 @@ namespace pulse
 @derive(std.Json)
 pub struct Preferences {
     shortcuts: Shortcuts = Shortcuts {}
+    ui_size: u64 = 14
+    editor_font: str = ""
     font_size: u64 = 14
     ligatures: bool = true
     tab_size: u64 = 0
@@ -17,6 +19,7 @@ pub struct Preferences {
     chat: bool = true
     sidebar: bool = true
     sidebar_right: bool = false
+    panel_left: bool = false
     terminal_top: bool = false
     editor_popout: bool = false
     detached_places: Vec<DetachedPlace> = []
@@ -41,13 +44,21 @@ pub enum PrefAction {
     Shortcut(ShortcutAction, str), ResetShortcuts,
     ProjectWorkers(str, u64),
     LanguageTabs(str, u64),
+    UiSize(u64), EditorFont(str),
     FontSize(u64), Ligatures, TabSize(u64), Numbers, Highlight, SoftWrap, Whitespace, Tips, Delay(u64), Chat, Sidebar,
-    SidebarRight, TerminalTop, SidebarPopout, ChatPopout, TerminalPopout, EditorPopout(bool), ResetLayout,
+    SidebarRight, PanelLeft, TerminalTop, SidebarPopout, ChatPopout, TerminalPopout, EditorPopout(bool), ResetLayout,
     ConfirmDelete, MaxWorkers(u64), Window(u64, u64), Compact, AutoIndent, LanguageServices, SemanticRoot(str), AutoSuggest, Shell(str), AutoSave(str), Reset
 }
 
 priv fn sanitize_preferences(mut p: Preferences) {
     p.shortcuts = checked_shortcuts(p.shortcuts)
+    p.ui_size = std.num.max(10, std.num.min(24, p.ui_size))
+    if !p.editor_font.is_empty() {
+        let family = face_family(p.editor_font)
+        let name = if family.starts_with("Google:") { family[7..family.len()].clone() } else { family }
+        if face_style(p.editor_font).is_empty() || !nerd_leaf(name) { p.editor_font = "" }
+        else { p.ligatures = family == "FiraCode" }
+    }
     p.font_size = std.num.max(10, std.num.min(24, p.font_size))
     if p.tab_size != 1 && p.tab_size != 2 && p.tab_size != 4 && p.tab_size != 8 { p.tab_size = 0 }
     p.max_workers = std.num.max(1, std.num.min(3, p.max_workers))
@@ -61,8 +72,13 @@ priv fn set_preference(mut p: Preferences, action: PrefAction) {
     match action {
         .Shortcut(command, binding) => assign_shortcut(mut p.shortcuts, command, binding)
         .ResetShortcuts => { p.shortcuts = Shortcuts {} }
+        .UiSize(size) => { p.ui_size = size }
+        .EditorFont(id) => { p.editor_font = id.clone() }
         .FontSize(size) => { p.font_size = size }
-        .Ligatures => { p.ligatures = !p.ligatures }
+        .Ligatures => {
+            p.editor_font = ""
+            p.ligatures = !p.ligatures
+        }
         .TabSize(size) => { p.tab_size = size }
         .LanguageTabs(name, size) => set_language_tabs(mut p, name, size)
         .Numbers => { p.numbers = !p.numbers }
@@ -74,6 +90,7 @@ priv fn set_preference(mut p: Preferences, action: PrefAction) {
         .Chat => { p.chat = !p.chat }
         .Sidebar => { p.sidebar = !p.sidebar }
         .SidebarRight => { p.sidebar_right = !p.sidebar_right }
+        .PanelLeft => { p.panel_left = !p.panel_left }
         .TerminalTop => { p.terminal_top = !p.terminal_top }
         .EditorPopout(detach) => { p.editor_popout = detach }
         .SidebarPopout => {
@@ -90,6 +107,7 @@ priv fn set_preference(mut p: Preferences, action: PrefAction) {
             p.sidebar = true
             p.chat = true
             p.sidebar_right = false
+            p.panel_left = false
             p.terminal_top = false
             p.editor_popout = false
             p.sidebar_popout = false
