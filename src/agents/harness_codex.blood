@@ -158,7 +158,12 @@ priv fn harness_codex_login(program: str, turn: Turn) -> str needs { std.sys.Env
         "OPENAI_FEDERATION_RULE_ID","OPENAI_IDENTITY_TOKEN","OPENAI_IDENTITY_TOKEN_FILE"] {
         if agent_auth_env_present(cmd,name) { return "" }
     }
-    let .Ok(temp) = try std.r#test.TempDir.with_prefix("sinus-isolated-codex") else { return "" }
+    // The companion inherits an explicit allowlist. Windows' system TEMP
+    // may be unwritable when no per-user temporary path was forwarded.
+    let root = if pulse_windows() { std.sys.Env.var_non_empty("TEMP") ?? std.sys.Env.var_non_empty("USERPROFILE") ?? "" }
+        else { std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp" }
+    if !std.path.OsPath.from_str(root).is_absolute() { return "" }
+    let .Ok(temp) = try std.r#test.TempDir.new_in(root,"sinus-isolated-codex") else { return "" }
     defer temp.close_quiet()
     cmd.cwd = temp.path().clone()
     cmd.args = ["app-server", "--listen", "stdio://"]

@@ -5,7 +5,7 @@ priv fn provider_binding_valid(m: LiveModel) -> bool {
     if !harness.graph_provider_supported(m.provider,m.route,m.model,m.effort) { return false }
     // A named role supplies exactly text. Structured/tool callbacks are separate graph operations.
     if m.capabilities != ["text-generation"] { return false }
-    if m.provider == "Claude" || (m.provider == "Grok" && m.route == "login-unverified") { return m.args.len() == 1 && catalog_local_path(m.args[0]) }
+    if m.provider == "Codex" || m.provider == "Claude" || (m.provider == "Grok" && m.route == "login-unverified") { return m.args.len() == 1 && catalog_local_path(m.args[0]) }
     m.args.is_empty()
 }
 
@@ -26,11 +26,22 @@ priv fn provider_live_command(m: LiveModel, call: harness.HarnessCall) -> Option
         }
         if m.route == "login" && std.sys.Env.var("ANTHROPIC_API_KEY").is_some() { return .None }
     }
+    if m.provider == "Codex" {
+        for key in ["CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_ACCESS_TOKEN","CODEX_EXEC_SERVER_URL","OPENAI_FEDERATION_RULE_ID","OPENAI_IDENTITY_TOKEN","OPENAI_IDENTITY_TOKEN_FILE"] {
+            if std.sys.Env.var(key).is_some() { return .None }
+        }
+    }
     let grok_login = m.provider == "Grok" && m.route == "login-unverified"
-    if grok_login && std.sys.Env.var("XAI_API_KEY").is_some() { return .None }
-    if m.provider == "Claude" || grok_login {
-        let config_key = if grok_login { "GROK_HOME" } else { "CLAUDE_CONFIG_DIR" }
-        for key in ["HOME","USERPROFILE","APPDATA","LOCALAPPDATA",config_key,"XDG_CONFIG_HOME"] {
+    if grok_login {
+        for key in ["XAI_API_KEY","GROK_XAI_API_BASE_URL","GROK_MODELS_BASE_URL"] {
+            if std.sys.Env.var(key).is_some() { return .None }
+        }
+    }
+    if m.provider == "Codex" || m.provider == "Claude" || grok_login {
+        let config_key = if m.provider == "Codex" { "CODEX_HOME" } else if grok_login { "GROK_HOME" } else { "CLAUDE_CONFIG_DIR" }
+        let paths: Vec<str> = ["HOME","USERPROFILE","APPDATA","LOCALAPPDATA",config_key,"XDG_CONFIG_HOME"]
+        if m.provider == "Codex" { paths.push("TEMP"); paths.push("TMP") }
+        for key in paths {
             if std.sys.Env.var_non_empty(key) is .Some(path) {
                 if !catalog_local_path(path) { return .None }
                 env.push("$key=$path")

@@ -54,3 +54,26 @@ test "Orchestration rejects cycles, unresolved roles, and unbounded repetition" 
     let state = flow_start(test_flow(), "input", 1)
     assert flow_ready(mut state).is_empty() && state.failed
 }
+
+test "Orchestration refreshes sibling deadlines and stops after an expired callback" {
+    let g = fixture_document().graph.clone()
+    g.limits.max_steps = 24
+    let outer = HarnessCall { node: "wave", text: "seed", remaining_ms: 100, remaining_tokens: 2048 }
+    let host = synthetic_host()
+    for duration in [30u64, 95u64] {
+        let state = flow_start(test_flow(), outer.text, 20)
+        let batch = flow_ready(mut state)
+        let run = HarnessRun {}
+        let calls = flow_prepare(g, outer, batch, outer.remaining_ms, mut run)
+        let now = std.cell.Cell.new<u64>(105)
+        let invoked = std.cell.Cell.new<u64>(0)
+        let ok = flow_host_wave(batch, calls, 100, 100, host, || { now.get() }, |c| {
+            if invoked.get() == 0 { assert c.remaining_ms == 95; now.set(now.get() + duration) }
+            else { assert c.remaining_ms == 65 }
+            invoked.set(invoked.get() + 1)
+            HarnessReply { ok: true, output: "ready" }
+        }, mut state, mut run)
+        if duration == 95 { assert !ok && run.error == "Orchestration timeout." && invoked.get() == 1 && run.steps.is_empty() }
+        else { assert ok && invoked.get() == 2 && run.steps.len() == 2 }
+    }
+}
