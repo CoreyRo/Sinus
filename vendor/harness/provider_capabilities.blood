@@ -1,0 +1,74 @@
+namespace harness
+
+// Desktop routes describe the installed agent. Named graph models additionally
+// require a text-only adapter whose tools cannot bypass the graph's approvals.
+@derive(std.Json)
+pub struct DesktopRouteCapability {
+    pub route: str
+    pub tool_policy: str
+    pub approval: str
+    pub continuation: str
+}
+
+@derive(std.Json)
+pub struct ProviderCapability {
+    pub name: str
+    pub routes: Vec<str>
+    pub graph_routes: Vec<str> = []
+    pub model: bool = false
+    pub effort: bool = false
+    // Legacy summary: at least one desktop route accepts a CLI session.
+    pub resume: bool = false
+    pub policy_source: str = "sinus-adapter"
+    pub executable: str = "not-checked"
+    pub context_source: str = "unknown"
+    pub desktop: Vec<DesktopRouteCapability> = []
+}
+
+pub fn provider_capabilities() -> Vec<ProviderCapability> {
+    let entries = [
+        ProviderCapability { name: "Codex", routes: ["default","login","api"], graph_routes: ["login"], model: true, effort: true, resume: true },
+        ProviderCapability { name: "Claude", routes: ["default","login","api"], graph_routes: ["login","api"], model: true, effort: true, resume: true },
+        ProviderCapability { name: "Grok", routes: ["default","login-unverified","api"], graph_routes: ["api","login-unverified"], model: true, effort: true, resume: true },
+        ProviderCapability { name: "Cursor", routes: ["default","login","api-unverified"], resume: true },
+        ProviderCapability { name: "Copilot", routes: ["default"], model: true, resume: true },
+        ProviderCapability { name: "Devin", routes: ["default"] },
+        ProviderCapability { name: "OpenCode", routes: ["default"], model: true, effort: true, resume: true },
+        ProviderCapability { name: "Pi", routes: ["default"], model: true, effort: true, resume: true },
+        ProviderCapability { name: "Ollama", routes: ["local"], graph_routes: ["local"], model: true }
+    ].to_vec()
+    for i in 0..entries.len() {
+        let entry = entries[i].clone()
+        if entry.name == "Codex" { entries[i].context_source = "local-model-cache-when-reported" }
+        if entry.name == "Pi" { entries[i].context_source = "cli-model-table-when-reported" }
+        for route in entry.routes {
+            let direct = entry.name == "Ollama" || (entry.name == "Grok" && route == "api")
+            let policy = if direct { "no-tools" } else { match entry.name {
+                "Codex" => "read-only-sandbox",
+                "Claude" | "Grok" | "OpenCode" => "plan-mode",
+                "Copilot" => "view-only",
+                "Pi" => "read-grep-find-ls",
+                "Cursor" | "Devin" => "ask-mode",
+                _ => "unknown"
+            } }
+            entries[i].desktop.push(DesktopRouteCapability { route: route.clone(), tool_policy: policy,
+                approval: if direct { "not-applicable" } else { "no-interactive-approval-channel" },
+                continuation: if entry.name == "Grok" && direct { "room-history-replay" } else if entry.resume { "cli-session" } else { "no-cli-session" } })
+        }
+    }
+    entries
+}
+
+pub fn graph_provider_supported(provider: str, route: str, model: str, effort: str) -> bool {
+    if model.is_empty() || model.len() > 256 || model.starts_with("-") { return false }
+    for i in 0..model.len() {
+        let c = model.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '/' && c != '_' && c != ':' { return false }
+    }
+    for entry in provider_capabilities() {
+        if entry.name != provider || !entry.graph_routes.contains(route) { continue }
+        if effort.is_empty() { return true }
+        return entry.effort && (effort == "low" || effort == "medium" || effort == "high")
+    }
+    false
+}

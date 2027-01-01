@@ -1,10 +1,10 @@
 namespace pulse
 
 @derive(std.Json)
-pub struct Choice { agent: str, model: str = "", effort: str = "" }
+pub struct Choice { agent: str, model: str = "", effort: str = "", reported_context: str = "", reported_thinking: str = "" }
 
 @derive(std.Json)
-priv struct CachedModel { slug: str, visibility: str = "list" }
+priv struct CachedModel { slug: str, visibility: str = "list", @std.Json(raw: true) context_window: str = "null" }
 @derive(std.Json)
 priv struct ModelCache { models: Vec<CachedModel> }
 
@@ -98,20 +98,20 @@ priv fn model_id_allowed(id: str) -> bool {
     std.text.split_whitespace(id).len() == 1 && id.trim() == id
 }
 
-priv fn catalog_add(mut models: Vec<str>, mut seen: Set<str>, id: str) {
+priv fn catalog_add(mut models: Vec<Choice>, mut seen: Set<str>, agent: str, id: str, reported_context: str = "", reported_thinking: str = "") {
     if model_id_allowed(id) && !seen.contains(id) {
         seen.insert(id.clone())
-        models.push(id.clone())
+        models.push(Choice { agent: agent.clone(), model: id.clone(), reported_context: reported_context.clone(), reported_thinking: reported_thinking.clone() })
     }
 }
 
-priv fn read_models(agent: str, raw: str) -> Vec<str> {
-    let models: Vec<str> = []
+priv fn catalog_choices(agent: str, raw: str) -> Vec<Choice> {
+    let models: Vec<Choice> = []
     let seen = Set.new<str>()
     if agent == "Codex" {
         if (try std.json.decode<ModelCache>(raw)) is .Ok(cache) {
             for item in cache.models {
-                if item.visibility == "list" { catalog_add(mut models, mut seen, item.slug) }
+                if item.visibility == "list" { catalog_add(mut models, mut seen, agent, item.slug, catalog_context(item.context_window)) }
             }
         }
         return models
@@ -120,14 +120,28 @@ priv fn read_models(agent: str, raw: str) -> Vec<str> {
     for line in raw.lines() {
         let parts = std.text.split_whitespace(line)
         if agent == "Grok" {
-            if parts.len() >= 2 && (parts[0] == "-" || parts[0] == "*") && parts[1] != "default" { catalog_add(mut models, mut seen, parts[1]) }
+            if parts.len() >= 2 && (parts[0] == "-" || parts[0] == "*") && parts[1] != "default" { catalog_add(mut models, mut seen, agent, parts[1]) }
         } else if agent == "Pi" {
             if parts.len() == 6 && (parts[4] == "yes" || parts[4] == "no") && (parts[5] == "yes" || parts[5] == "no") {
-                catalog_add(mut models, mut seen, "${parts[0]}/${parts[1]}")
+                catalog_add(mut models, mut seen, agent, "${parts[0]}/${parts[1]}", catalog_context(parts[2]), parts[4])
             }
-        } else if parts.len() == 1 && std.text.contains(parts[0], "/") { catalog_add(mut models, mut seen, parts[0]) }
+        } else if parts.len() == 1 && std.text.contains(parts[0], "/") { catalog_add(mut models, mut seen, agent, parts[0]) }
     }
     models
+}
+
+priv fn catalog_context(value: str) -> str {
+    if value.is_empty() || value.len() > 12 { return "" }
+    let count = if value.ends_with("k") || value.ends_with("K") || value.ends_with("m") || value.ends_with("M") { value[0..value.len()-1].clone() } else { value.clone() }
+    if (std.num.parse_u64(count) ?? 0) == 0 { return "" }
+    for c in count.chars() { if c < 48 || c > 57 { return "" } }
+    value.clone()
+}
+
+priv fn read_models(agent: str, raw: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for item in catalog_choices(agent, raw) { ids.push(item.model.clone()) }
+    ids
 }
 
 priv fn discovery_command(agent: str, tools: Tools) -> Option<std.sys.Command> needs { std.sys.Env, std.sys.Fs } {
@@ -185,7 +199,7 @@ priv fn receive_models(mut s: State, entry: Entry) {
     for i in 0..s.scanning.len() {
         if s.scanning[i] == entry.author { let _ = s.scanning.remove(i) ?? ""; break }
     }
-    let found = read_models(entry.author, entry.text)
+    let found = catalog_choices(entry.author, entry.text)
     if found.is_empty() {
         if !s.stale_catalogs.contains(entry.author) { s.stale_catalogs.push(entry.author.clone()) }
         return
@@ -195,6 +209,6 @@ priv fn receive_models(mut s: State, entry: Entry) {
     }
     let kept: Vec<Choice> = []
     for c in s.models { if c.agent != entry.author { kept.push(c.clone()) } }
-    for m in found { kept.push(Choice { agent: entry.author.clone(), model: m.clone() }) }
+    for item in found { kept.push(item.clone()) }
     s.models = move kept
 }
