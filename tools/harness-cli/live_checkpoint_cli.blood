@@ -19,8 +19,8 @@ priv fn checkpoint_memory(directory: str, args: Vec<str>) -> CliReply needs { st
     CliReply { status: 0, json: "{\"ok\":true}" }
 }
 
-priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec<str>) -> CliReply
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
+priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec<str>, target: Option<StandaloneReportTarget> = .None) -> CliReply
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
     if args.len() < 4 || args[2] != "--session-dir" { return rejected("Expected --session-dir DIRECTORY.", 2) }
     let directory = args[3]
     let .Some(policy) = live_policy(graph, raw) else { return rejected("Missing or invalid session host policy.") }
@@ -50,6 +50,8 @@ priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec
         if args[0] == "session-memory" { return checkpoint_memory(directory, args) }
         move saved
     }
+    let id = standalone_start(target)
     let run = harness_live_continue(graph,state.input,raw,state)
+    standalone_finish(target,id,run)
     CliReply { status: if run.ok { 0 } else { 1 }, json: std.json.encode(run) }
 }

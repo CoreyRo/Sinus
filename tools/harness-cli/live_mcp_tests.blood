@@ -1,7 +1,7 @@
 namespace harness_cli
 
 priv fn harness_mcp_fixture(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, frame: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
     if session.feed(frame) is .Some(event) { harness_mcp_event(mut session, graph, raw, move event)? }
     let replies = session.take_outbound()
     if replies.is_empty() { return "" }

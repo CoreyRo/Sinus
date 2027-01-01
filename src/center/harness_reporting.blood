@@ -27,15 +27,7 @@ priv fn center_harness_finish(mut s: State, id: u64, run: harness.HarnessRun) {
     for report in mut s.history.harness_reports {
         if report.id != id || report.phase != "running" { continue }
         report.steps = run.steps.len()
-        report.phase = if run.ok { "completed" } else { "failed" }
-        if !run.ok {
-            if run.error == "missing or invalid host policy" || run.error == "unbound orchestration role" ||
-                run.error.starts_with("unbound role: ") || run.error.starts_with("tool denied: ") { report.phase = "blocked" }
-            for step in run.steps {
-                if step.kind == "approval" && step.status == "denied" { report.phase = "approval"; break }
-                if step.status == "blocked" { report.phase = "blocked"; break }
-            }
-        }
+        report.phase = harness.report_phase(run)
         return
     }
 }
@@ -53,10 +45,7 @@ priv fn center_harness_observe(mut data: CenterObserved, history: History, scope
         let lane = match report.phase {
             "running" => "in_flight", "completed" => "done", _ => "needs_attention"
         }
-        let status = match report.phase {
-            "running" => "Running", "completed" => "Completed", "blocked" => "Blocked",
-            "approval" => "Approval denied", "interrupted" => "Interrupted", _ => "Failed"
-        }
+        let status = harness.report_label(report.phase)
         let id = "harness-${report.id}"
         let title = "Harness run #${report.id}"
         let content = "$status · ${report.steps} traced steps"

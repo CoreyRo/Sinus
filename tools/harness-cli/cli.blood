@@ -1,6 +1,6 @@
 namespace harness_cli
 
-priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE] | run GRAPH (--input TEXT | --input-file FILE) | serve GRAPH | bundle GRAPH NEW_DIRECTORY | session-run GRAPH --session-dir DIR (--input TEXT | --input-file FILE) | session-resume GRAPH --session-dir DIR | session-memory GRAPH --session-dir DIR [--set TEXT | --reset] | propose-graph BASE_OR_- CANDIDATE NEW_PROPOSAL | review-graph BASE_OR_- PROPOSAL | accept-graph BASE_OR_- PROPOSAL REVIEW_SHA256 NEW_GRAPH | agent-run GRAPH --sha256 DIGEST --input TEXT"
+priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE] | run GRAPH (--input TEXT | --input-file FILE) | serve GRAPH | bundle GRAPH NEW_DIRECTORY | session-run GRAPH --session-dir DIR (--input TEXT | --input-file FILE) | session-resume GRAPH --session-dir DIR | session-memory GRAPH --session-dir DIR [--set TEXT | --reset] | propose-graph BASE_OR_- CANDIDATE NEW_PROPOSAL | review-graph BASE_OR_- PROPOSAL | accept-graph BASE_OR_- PROPOSAL REVIEW_SHA256 NEW_GRAPH | agent-run GRAPH --sha256 DIGEST --input TEXT | --report-to PROFILE [run, serve, agent-run, session-run or session-resume]"
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -161,11 +161,36 @@ priv fn write_cli_reply(reply: CliReply) -> u8 needs { std.sys.Stdio } {
 pub fn main() -> u8 {
     provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
         let args = std.os.args()
+        let profile = ""
+        if !args.is_empty() && args[0] == "--report-to" {
+            if args.len() < 2 || !catalog_local_path(args[1]) { std.sys.Stdio.eprintln("Expected an absolute local reporting profile path."); return 2 }
+            profile = args[1].clone()
+            let _ = try args.remove(0)
+            let _ = try args.remove(0)
+            let supported: Vec<str> = ["run","serve","agent-run","session-run","session-resume"]
+            if !args.is_empty() && !supported.contains(args[0]) {
+                std.sys.Stdio.eprintln("Reporting requires a live execution or stdio server."); return 2
+            }
+        }
         if !args.is_empty() && (args[0] == "propose-graph" || args[0] == "review-graph" || args[0] == "accept-graph") {
             return write_cli_reply(graph_proposal_command(args))
         }
         let executable = if args.is_empty() { std.sys.Process.self_path() ?? "" } else { "" }
-        match harness_plan(args, executable) {
+        let plan = harness_plan(args, executable)
+        let target: Option<StandaloneReportTarget> = .None
+        if !profile.is_empty() {
+            let graph_text = match plan {
+                .Run(_, _, document) | .Serve(_, document) | .Session(_, document) => document.clone()
+                _ => ""
+            }
+            if !graph_text.is_empty() {
+                target = report_target(profile, graph_text)
+                if target.is_none() || std.sys.Env.var_non_empty("SINUS_CENTER_TOKEN").is_none() {
+                    std.sys.Stdio.eprintln("Reporting requires a matching local profile and a dashboard widget grant."); return 2
+                }
+            }
+        }
+        match move plan {
             .Reply(reply) => {
                 // Keep the MCP stdout channel reserved for protocol frames.
                 if (args.is_empty() && reply.status != 2) || (!args.is_empty() && (args[0] == "serve" || args[0] == "agent-run")) {
@@ -174,10 +199,12 @@ pub fn main() -> u8 {
                 }
                 write_cli_reply(reply)
             }
-            .Serve(graph, raw) => harness_live_serve(graph, raw)
-            .Session(graph, raw) => write_cli_reply(harness_session_command(graph, raw, args))
+            .Serve(graph, raw) => harness_live_serve(graph, raw, target)
+            .Session(graph, raw) => write_cli_reply(harness_session_command(graph, raw, args, target))
             .Run(graph, input, raw) => {
+                let id = standalone_start(target)
                 let run = harness_live_run(graph, input, raw)
+                standalone_finish(target,id,run)
                 if args[0] == "agent-run" {
                     if !run.ok { std.sys.Stdio.eprintln(run.error); return 1 }
                     if (try std.sys.Stdio.write_out(run.output)).is_err() { return 1 }
