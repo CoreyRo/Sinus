@@ -26,7 +26,7 @@ test "Studio local retrieval ranks sparse term vectors and preserves cited text"
 }
 
 test "Studio local retrieval confines file binding to a bounded Markdown document" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.join("library")?

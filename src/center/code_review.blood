@@ -137,7 +137,7 @@ priv fn center_code_update(mut s: State, action: CenterCodeAction) needs { std.s
     let issue = center_code_write(review,path,old,replacement)
     if !issue.is_empty() {
         if !undo {
-            let restore = CenterMutation { op: "set_content", widget_id: review.widget.clone(), content: source.clone() }
+            let restore = CenterMutation { op: "set_content", widget_id: review.widget.clone(), content: move source }
             let _ = center_store_apply(s.center.base,review.project,review.dashboard,s.center.workspaces[s.center.selected].revision,[restore],"user")
             center_reload(mut s)
         }
