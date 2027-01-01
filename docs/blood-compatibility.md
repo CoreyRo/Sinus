@@ -8,7 +8,7 @@ Run commands in order from each repository root. Follow the linked setup instruc
 
 | Project | Windows x64 | Linux x86_64 |
 | --- | --- | --- |
-| [Aorta](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md#build-from-source) | `./Test.ps1` rebuilds Aorta and exercises native tests and local model fixtures. | No supported Aorta host for this platform. |
+| [Aorta](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md#build-from-source) | `./Test.ps1` rebuilds Aorta and exercises native tests and local model fixtures. | Run `bash test-linux.sh` from a fresh Aorta checkout to build, test and package the Linux x86_64 executable. |
 | [Serum](https://github.com/CoreyRo/Serum#windows-source-build) | `blood pkg fetch`, `./scripts/test-windows.ps1`, `./scripts/build-windows.ps1` | `blood pkg fetch`, `bash scripts/test-linux.sh`, `bash scripts/build-linux.sh` |
 | [Sinus](../README.md#build-on-windows) | `blood pkg fetch`, `node vendor/blood-host/build.cjs finish $H`, `./Build-Windows.ps1` | `blood pkg fetch`, `node vendor/blood-host/build.cjs verify`, `node --test tests/*.test.cjs`, `bash Build-Linux.sh` |
 
