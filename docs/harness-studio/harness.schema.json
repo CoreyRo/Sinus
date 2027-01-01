@@ -1,0 +1,419 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sinus:harness:schema:0.1",
+  "title": "Sinus portable harness design preview v0.1",
+  "description": "A design document for review and exchange. The file describes requirements. A host must resolve credentials locally, decide permissions, and enforce limits before any future execution.",
+  "type": "object",
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "format": {
+      "const": "sinus.harness"
+    },
+    "version": {
+      "const": "0.1"
+    },
+    "id": {
+      "$ref": "#/$defs/id"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2048
+    },
+    "modelRequirements": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/modelRequirement"
+      },
+      "minItems": 0,
+      "maxItems": 32
+    },
+    "credentialRefs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/credentialRef"
+      },
+      "minItems": 0,
+      "maxItems": 32
+    },
+    "permissions": {
+      "$ref": "#/$defs/permissions"
+    },
+    "limits": {
+      "$ref": "#/$defs/limits"
+    },
+    "nodes": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/inputNode"
+          },
+          {
+            "$ref": "#/$defs/promptNode"
+          },
+          {
+            "$ref": "#/$defs/modelNode"
+          },
+          {
+            "$ref": "#/$defs/approvalNode"
+          },
+          {
+            "$ref": "#/$defs/toolNode"
+          },
+          {
+            "$ref": "#/$defs/outputNode"
+          }
+        ]
+      },
+      "minItems": 2,
+      "maxItems": 128
+    },
+    "edges": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/edge"
+      },
+      "minItems": 1,
+      "maxItems": 512
+    },
+    "layout": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "#/$defs/id"
+      },
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "x": {
+            "type": "integer",
+            "minimum": -32768,
+            "maximum": 32768
+          },
+          "y": {
+            "type": "integer",
+            "minimum": -32768,
+            "maximum": 32768
+          }
+        },
+        "required": [
+          "x",
+          "y"
+        ],
+        "additionalProperties": false
+      },
+      "maxProperties": 128
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "id",
+    "title",
+    "limits",
+    "nodes",
+    "edges"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "capability": {
+      "enum": [
+        "workspace.read",
+        "workspace.propose_edit",
+        "test.run"
+      ]
+    },
+    "modelRequirement": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "enum": [
+              "text-generation",
+              "structured-output",
+              "tool-use"
+            ]
+          },
+          "minItems": 1,
+          "maxItems": 3,
+          "uniqueItems": true
+        },
+        "minContextTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "credentialRef": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "id",
+        "capabilities",
+        "minContextTokens"
+      ],
+      "additionalProperties": false
+    },
+    "credentialRef": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "source": {
+          "const": "host.secret"
+        }
+      },
+      "required": [
+        "id",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "permissions": {
+      "description": "The default is deny, including when this object is absent. Listed capabilities are requests for host approval.",
+      "type": "object",
+      "properties": {
+        "default": {
+          "const": "deny"
+        },
+        "allow": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/capability"
+          },
+          "minItems": 0,
+          "maxItems": 3,
+          "uniqueItems": true
+        }
+      },
+      "required": [
+        "default"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "maxSteps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "maxTokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1048576
+        },
+        "timeoutSeconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        }
+      },
+      "required": [
+        "maxSteps",
+        "maxTokens",
+        "timeoutSeconds"
+      ],
+      "additionalProperties": false
+    },
+    "endpoint": {
+      "type": "object",
+      "properties": {
+        "node": {
+          "$ref": "#/$defs/id"
+        },
+        "port": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "node",
+        "port"
+      ],
+      "additionalProperties": false
+    },
+    "edge": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "from": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "to": {
+          "$ref": "#/$defs/endpoint"
+        }
+      },
+      "required": [
+        "id",
+        "from",
+        "to"
+      ],
+      "additionalProperties": false
+    },
+    "inputNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "input"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "promptNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "prompt"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "template": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8192
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "template"
+      ],
+      "additionalProperties": false
+    },
+    "modelNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "model"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "requirement": {
+          "$ref": "#/$defs/id"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "requirement"
+      ],
+      "additionalProperties": false
+    },
+    "approvalNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "approval"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "message"
+      ],
+      "additionalProperties": false
+    },
+    "toolNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "tool"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "capability": {
+          "$ref": "#/$defs/capability"
+        }
+      },
+      "required": [
+        "id",
+        "type",
+        "capability"
+      ],
+      "additionalProperties": false
+    },
+    "outputNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "type": {
+          "const": "output"
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        }
+      },
+      "required": [
+        "id",
+        "type"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

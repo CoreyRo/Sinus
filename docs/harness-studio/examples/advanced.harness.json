@@ -1,0 +1,158 @@
+{
+  "$schema": "../harness.schema.json",
+  "format": "sinus.harness",
+  "version": "0.1",
+  "id": "review-edit",
+  "title": "Review a suggested edit",
+  "modelRequirements": [
+    {
+      "id": "reviewer",
+      "capabilities": [
+        "text-generation"
+      ],
+      "minContextTokens": 8192,
+      "credentialRef": "reviewer-profile"
+    }
+  ],
+  "limits": {
+    "maxSteps": 12,
+    "maxTokens": 4096,
+    "timeoutSeconds": 120
+  },
+  "nodes": [
+    {
+      "id": "request",
+      "type": "input"
+    },
+    {
+      "id": "instructions",
+      "type": "prompt",
+      "template": "Draft a short edit proposal from the request."
+    },
+    {
+      "id": "draft",
+      "type": "model",
+      "requirement": "reviewer"
+    },
+    {
+      "id": "review",
+      "type": "approval",
+      "message": "Approve this edit proposal for submission?"
+    },
+    {
+      "id": "proposal",
+      "type": "tool",
+      "capability": "workspace.propose_edit"
+    },
+    {
+      "id": "result",
+      "type": "output"
+    }
+  ],
+  "edges": [
+    {
+      "id": "request-to-instructions",
+      "from": {
+        "node": "request",
+        "port": "text"
+      },
+      "to": {
+        "node": "instructions",
+        "port": "text"
+      }
+    },
+    {
+      "id": "instructions-to-draft",
+      "from": {
+        "node": "instructions",
+        "port": "text"
+      },
+      "to": {
+        "node": "draft",
+        "port": "prompt"
+      }
+    },
+    {
+      "id": "draft-to-review",
+      "from": {
+        "node": "draft",
+        "port": "text"
+      },
+      "to": {
+        "node": "review",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-text",
+      "from": {
+        "node": "review",
+        "port": "text"
+      },
+      "to": {
+        "node": "proposal",
+        "port": "text"
+      }
+    },
+    {
+      "id": "review-decision",
+      "from": {
+        "node": "review",
+        "port": "approved"
+      },
+      "to": {
+        "node": "proposal",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "proposal-to-result",
+      "from": {
+        "node": "proposal",
+        "port": "text"
+      },
+      "to": {
+        "node": "result",
+        "port": "text"
+      }
+    }
+  ],
+  "credentialRefs": [
+    {
+      "id": "reviewer-profile",
+      "source": "host.secret"
+    }
+  ],
+  "permissions": {
+    "default": "deny",
+    "allow": [
+      "workspace.propose_edit"
+    ]
+  },
+  "layout": {
+    "request": {
+      "x": 0,
+      "y": 0
+    },
+    "instructions": {
+      "x": 200,
+      "y": 0
+    },
+    "draft": {
+      "x": 400,
+      "y": 0
+    },
+    "review": {
+      "x": 600,
+      "y": 0
+    },
+    "proposal": {
+      "x": 800,
+      "y": 0
+    },
+    "result": {
+      "x": 1000,
+      "y": 0
+    }
+  }
+}

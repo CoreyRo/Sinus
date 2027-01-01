@@ -1,0 +1,53 @@
+{
+  "format": "sinus.harness.ports",
+  "version": "0.1",
+  "description": "Every input requires one incoming edge. Outputs can fan out. Ports are intrinsic to each node type.",
+  "types": {
+    "input": {
+      "inputs": {},
+      "outputs": {
+        "text": "text"
+      }
+    },
+    "prompt": {
+      "inputs": {
+        "text": "text"
+      },
+      "outputs": {
+        "text": "text"
+      }
+    },
+    "model": {
+      "inputs": {
+        "prompt": "text"
+      },
+      "outputs": {
+        "text": "text"
+      }
+    },
+    "approval": {
+      "inputs": {
+        "text": "text"
+      },
+      "outputs": {
+        "text": "text",
+        "approved": "approval"
+      }
+    },
+    "tool": {
+      "inputs": {
+        "text": "text",
+        "approved": "approval"
+      },
+      "outputs": {
+        "text": "text"
+      }
+    },
+    "output": {
+      "inputs": {
+        "text": "text"
+      },
+      "outputs": {}
+    }
+  }
+}
