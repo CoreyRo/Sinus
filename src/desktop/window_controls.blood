@@ -52,24 +52,27 @@ priv fn resize_window_viewport(mut runner: ui.app.Runner<PulseWindow, Event>, id
     true
 }
 
+priv fn window_stepper(pa: Palette, mut v: ui.View<Event>, axis: str, title: str, value: u64, other: u64) {
+    // Keep the four steps together even when the label needs a separate line.
+    let compact = v.width() < 460.0 * pa.ui_scale
+    if compact { caption(pa, mut v, "$axis-label", "$title  ·  $value", 14.0, pa.text) }
+    v.row(axis, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        if !compact { caption(pa, mut v, "label", "$title  ·  $value", 14.0, pa.text) }
+        let style = button_style(pa, mut v, pa.control, pa.text)
+        for (label, next) in [("−100", value - 100), ("−10", value - 10), ("+10", value + 10), ("+100", value + 100)] {
+            let event = if axis == "width" { Event.WindowSize(next, other) } else { Event.WindowSize(other, next) }
+            v.button_box(label, label, .Hug, .Fixed { pt: 32.0 }, style, move event)
+            v.describe_label("$title $label points")
+        }
+    }
+}
+
 priv fn window_dimensions(pa: Palette, prefs: Preferences, mut v: ui.View<Event>) {
     let w = prefs.width
     let h = prefs.height
     caption(pa, mut v, "custom", "Custom size in points", 15.0, pa.title)
-    preference_choices(mut v, "width", 560.0) { mut v =>
-        caption(pa, mut v, "label", "Width  ·  $w", 14.0, pa.text)
-        preference_choice(pa, mut v, "−100", false, .WindowSize(w - 100, h))
-        preference_choice(pa, mut v, "−10", false, .WindowSize(w - 10, h))
-        preference_choice(pa, mut v, "+10", false, .WindowSize(w + 10, h))
-        preference_choice(pa, mut v, "+100", false, .WindowSize(w + 100, h))
-    }
-    preference_choices(mut v, "height", 560.0) { mut v =>
-        caption(pa, mut v, "label", "Height  ·  $h", 14.0, pa.text)
-        preference_choice(pa, mut v, "−100", false, .WindowSize(w, h - 100))
-        preference_choice(pa, mut v, "−10", false, .WindowSize(w, h - 10))
-        preference_choice(pa, mut v, "+10", false, .WindowSize(w, h + 10))
-        preference_choice(pa, mut v, "+100", false, .WindowSize(w, h + 100))
-    }
+    window_stepper(pa, mut v, "width", "Width", w, h)
+    window_stepper(pa, mut v, "height", "Height", h, w)
 }
 
 priv fn window_preset(pa: Palette, s: State, mut v: ui.View<Event>, name: str, w: u64, h: u64) {

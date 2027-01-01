@@ -82,3 +82,24 @@ test "harness host cancellation and failing callbacks never release partial data
     assert !tool.ok && tool.error == "adapter failed: proposal" && tool.output.is_empty()
     assert !std.json.encode(tool).contains("Private diagnostic")
 }
+
+test "harness host rejects missing orchestration roles before earlier adapters run" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let graph = parsed.graph.clone()
+    graph.version = "0.3"
+    graph.model_requirements.push(HarnessModelRequirement { id: "critic", capabilities: ["text-generation"], min_context_tokens: 4096 })
+    graph.flow = .Some(FlowPlan { roles: [FlowRole { id: "reviewer", requirement: "critic", responsibility: "Inspect the draft." }],
+        steps: [FlowStep { id: "assess", role: "reviewer" }], result: "assess", parallelism: 1 })
+    for i in 0..graph.nodes.len() {
+        if graph.nodes[i].id == "result" { graph.nodes[i].kind = "orchestrate" }
+    }
+    graph.nodes.push(HarnessNode { id: "output", kind: "output" })
+    graph.edges.push(HarnessEdge { id: "last", from: HarnessEndpoint { node: "result", port: "text" },
+        to: HarnessEndpoint { node: "output", port: "text" } })
+    graph.limits.max_steps = 10
+    assert validate_graph(graph).is_empty()
+    let rejected = execute(graph, "fixture input", synthetic_host())
+    assert !rejected.ok && rejected.error == "unbound orchestration role: reviewer"
+    assert rejected.steps.is_empty() && rejected.output.is_empty() && rejected.tokens == 0
+}

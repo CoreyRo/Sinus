@@ -69,6 +69,11 @@ priv fn validate_bindings(graph: HarnessGraph, driver: Execution) -> str {
         seen.insert(id.clone())
     }
     if driver.adapters is .Some(host) {
+        if graph.flow is .Some(plan) {
+            for role in plan.roles {
+                if !host.roles.contains(role.requirement) { return "unbound orchestration role: ${role.id}" }
+            }
+        }
         for n in graph.nodes {
             if n.kind == "model" && !host.roles.contains(n.requirement) { return "unbound role: ${n.id}" }
             if n.kind == "tool" && !host.grants.contains(n.capability) { return "tool denied: ${n.id}" }

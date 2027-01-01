@@ -75,7 +75,12 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
             }
             value = move prior
         }
-        if harness.execute_request(graph, node, mut value, elapsed, mut run) is .Some(call) {
+        // Exclusive claim creation and durable sync can consume the remaining
+        // deadline. Charge them before constructing any external request.
+        let dispatch_ms = session.elapsed_ms + live_elapsed(start)
+        harness.execute_budget(graph, node, dispatch_ms, live_cancelled(policy.cancel_file), mut run)
+        if !run.error.is_empty() { return move run }
+        if harness.execute_request(graph, node, mut value, dispatch_ms, mut run) is .Some(call) {
             let reply = if node.kind == "orchestrate" {
                 live_orchestrate(graph, policy, call, mut run)
             } else if node.kind == "approval" {

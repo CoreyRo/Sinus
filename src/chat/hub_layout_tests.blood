@@ -1,0 +1,26 @@
+namespace pulse
+
+test "hub tabs fit and saved view preview keeps readable column space at compact and desktop widths" {
+    let s = layout_fixture()
+    s.side.hidden = true
+    s.side.open = false
+    s.studio.open = false
+    s.panel = "Custom"
+    let panel = ui.key("workspace").child("screen").child("panel")
+    let tabs = panel.child("hub").child("tabs")
+    let content = panel.child("custom-views")
+    for width in [480.0f32, 1100.0f32] {
+        let scene = layout_scene(s, width)
+        let assert .Some(first) = scene.rect_of(tabs.child("Threads"))
+        let assert .Some(last) = scene.rect_of(tabs.child("Space"))
+        for name in ["Threads", "Activity", "Context", "Custom", "Scheduled", "Space"] {
+            let assert .Some(tab) = scene.rect_of(tabs.child(name))
+            assert tab.w >= 93.0 && inside_frame(scene, tabs.child(name), width)
+        }
+        let assert .Some(filter) = scene.rect_of(content.child("filters").child("save-view"))
+        let assert .Some(title) = scene.rect_of(content.child("preview").child("thread-1").child("conversation").child("title"))
+        assert title.w > 150.0
+        if width == 480.0 { assert last.y >= first.y + first.h && title.y >= filter.y + filter.h }
+        else { assert last.y == first.y && title.x > filter.x + filter.w }
+    }
+}
