@@ -1,5 +1,89 @@
 namespace pulse
 
+test "Command Center templates restart from profile storage and keep local edits through override removal and parent deletion" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-parent-restart")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.join("workspace")?
+        std.sys.Fs.create_dir_mode(project, 448)?
+        provide { std.sys.Env.Test } {
+            for key in ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_DATA_HOME"] {
+                std.sys.Env.Test.set(key, tmp.path())
+            }
+            let s = State { history: History {}, path: tmp.join("history.json")? }
+            s.history.rooms[0].workspace = project.clone()
+            s.center.base = center_store_root()
+            assert !s.center.base.is_empty() && s.center.base.contains("sinus-parent-restart")
+            center_update(mut s, .Toggle)
+            let library = std.path.join(s.center.base, "templates")
+            let parent = center_new("team", "Shared layout")
+            parent.widgets = [center_template_widget("progress", "meter", "Company", 0, 0, 5, ""),
+                center_template_widget("notes", "text", "Notes", 5, 0, 7, "")]
+            assert center_store_create(library, "", parent, "user").ok
+            center_update(mut s, .Scope(true))
+            center_update(mut s, .Page("create"))
+            center_update(mut s, .Title("Project board"))
+            center_update(mut s, .Create("team"))
+            let first = s.center.selected
+            assert s.center.workspaces[first].title == "Project board"
+            s.center.workspaces[first].widgets[0].title = "Local progress"
+            center_update(mut s, .Page("templates"))
+            center_template_action(mut s, .Key("team"))
+            center_template_action(mut s, .Save)
+            assert s.center.templates.local_records.len() == 1
+            center_update(mut s, .Page("create"))
+            center_update(mut s, .Title("Personal board"))
+            center_update(mut s, .Create("team"))
+            let i = s.center.selected
+            let id = center_current_id(s)
+            s.center.workspaces[i].widgets[1].content = "Private note"
+            s.center.workspaces[i].revision += 1
+            center_save_revision(mut s, 1)
+            center_update(mut s, .Page("templates"))
+            center_template_action(mut s, .Retention("Short"))
+            let revision = s.center.workspaces[i].revision
+            assert revision == 3
+            center_update(mut s, .Toggle)
+            parent.widgets[0].title = "Head office"
+            parent.widgets[0].h = 6
+            parent.widgets[1].title = "Global notes"
+            assert center_store_save(library, "", parent, 1, "user").ok
+
+            let reopened = load(s.path)
+            reopened.center.base = center_store_root()
+            center_activate(mut reopened)
+            let linked = reopened.center.workspaces[reopened.center.selected].clone()
+            assert linked.id == id && linked.revision == revision+1 && linked.history_limit == 2
+            assert linked.widgets[0].title == "Local progress" && linked.widgets[0].h == 6
+            assert linked.widgets[1].title == "Global notes" && linked.widgets[1].content == "Private note"
+            assert !center_store_revision(s.center.base, project, id, 1).ok
+            // Losing the global parent while the project override still exists
+            // must not roll back fields inherited during the previous refresh.
+            assert center_store_delete(library, "", "team", 2, "user").ok
+            center_update(mut reopened, .Refresh)
+            assert std.json.encode(reopened.center.workspaces[reopened.center.selected]) == std.json.encode(linked)
+            let .Some(kept) = center_template_resolve(s.center.base, project, "team") else { assert false; return }
+            assert kept.widgets[0].h == 6 && kept.widgets[1].title == "Global notes"
+            assert center_store_create(library, "", parent, "user").ok
+            center_update(mut reopened, .Page("templates"))
+            center_template_action(mut reopened, .Key("team"))
+            center_template_action(mut reopened, .Restore)
+            assert reopened.center.templates.local_records.is_empty()
+            center_update(mut reopened, .Refresh)
+            let reset = reopened.center.workspaces[reopened.center.selected].clone()
+            assert reset.widgets[0].title == "Head office" && reset.widgets[1].content == "Private note"
+            assert reset.revision == revision+2 && reset.history_limit == 2
+            assert center_store_delete(library, "", "team", 4, "user").ok
+            let orphan = load(s.path)
+            orphan.center.base = center_store_root()
+            center_activate(mut orphan)
+            let last = orphan.center.workspaces[orphan.center.selected]
+            assert center_template_resolve(orphan.center.base, project, "team").is_none()
+            assert std.json.encode(last) == std.json.encode(reset)
+        }
+    }
+}
+
 test "Command Center templates retain legacy workspace defaults without inferring a parent" {
     let old = std.json.decode<CenterDocument>("{\"version\":1,\"center\":{\"id\":\"old\",\"title\":\"Old workspace\",\"revision\":1}}")?
     assert old.parent_layout.is_empty()

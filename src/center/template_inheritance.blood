@@ -55,6 +55,22 @@ priv fn center_template_parent(base: str, project: str, child: Center) -> Option
     center_template_import(doc.parent_layout)
 }
 
+// The resolver projects current global fields onto the saved project layout.
+// Persist that projection before linking a workspace to it. Otherwise removing
+// a global template would expose the project's original, obsolete layout.
+priv fn center_template_checkpoint(base: str, project: str, layout: Center) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if project.is_empty() || layout.revision == 0 { return "" }
+    let library = std.path.join(base, "templates")
+    let .Some(prior) = center_template_parent(library, project, layout) else { return "" }
+    let .Some(global) = center_template_resolve(base, "", prior.id) else { return "" }
+    let .Some(raw) = center_template_export(global) else { return "Cannot save the inherited layout." }
+    if (center_template_export(prior) ?? "") == raw { return "" }
+    let result = center_store_transaction(library, project, layout.id, layout.revision,
+        CenterStoreRequest { kind: "save", actor: "user", replacement: .Some(layout.clone()) }, raw)
+    if !result.ok { return result.error.clone() }
+    ""
+}
+
 // Refresh through the normal optimistic save path, retaining the last good
 // revision if the template disappears, the merge conflicts or the owner edits.
 priv fn center_template_sync(mut s: State, mut records: Vec<Center>) needs { std.sys.Fs, std.sys.Clock } {
@@ -65,6 +81,8 @@ priv fn center_template_sync(mut s: State, mut records: Vec<Center>) needs { std
         if c.locked || !c.proposals.is_empty() || c.revision == 0 { continue }
         let .Some(prior) = center_template_parent(base, project, c) else { continue }
         let .Some(parent) = center_template_resolve(base, project, prior.id) else { continue }
+        let error = center_template_checkpoint(base, project, parent)
+        if !error.is_empty() { s.center.status = move error; continue }
         let .Some(raw) = center_template_export(parent) else { continue }
         if (center_template_export(prior) ?? "") == raw { continue }
         let .Some(merged) = center_inherit_layout(c, prior, parent) else {
