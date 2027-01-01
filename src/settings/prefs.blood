@@ -134,14 +134,35 @@ priv fn set_preference(mut p: Preferences, action: PrefAction) {
     sanitize_preferences(mut p)
 }
 
-priv fn preference_choices(mut v: ui.View<Event>, key: str, min_width: f32, body: |mut ui.View<Event>| -> ()) {
-    if v.width() < min_width { v.col(key, ui.Box.col(6.0), body) }
-    else { v.row(key, ui.Box.row(6.0), body) }
-}
-
 priv fn preference_choice(pa: Palette, mut v: ui.View<Event>, label: str, selected: bool, move event: Event) {
     let style = button_style(pa, mut v, if selected { pa.selected } else { pa.control }, if selected { pa.accent } else { pa.text })
     v.button_box(label, if selected { "✓  $label" } else { label.clone() }, .Fill, .Fixed { pt: 32.0 }, style, move event)
+}
+
+// Size each column for its widest checked label so selection never moves the next target.
+priv fn settings_choices(pa: Palette, mut v: ui.View<Event>, key: str, available: f32, labels: Vec<str>, body: |mut ui.View<Event>| -> ()) {
+    let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+    let sizes: Vec<f32> = []
+    for label in labels {
+        sizes.push(std.num.max(42.0f32, v.measure_text("✓  $label", font) + 24.0))
+    }
+    let count = sizes.len()
+    while count > 0 {
+        let columns: Vec<ui.GridTrack> = []
+        let total: f32 = (count - 1).to_f32() * 6.0
+        for i in 0..count {
+            let cell = sizes[i]
+            let j = i + count
+            while j < sizes.len() { cell = std.num.max(cell, sizes[j]); j += count }
+            columns.push(ui.GridTrack.fixed(cell))
+            total += cell
+        }
+        if total <= available || count == 1 {
+            v.grid(key, ui.Box { gap: 6.0 }, columns, body)
+            return
+        }
+        count -= 1
+    }
 }
 
 priv fn preference_toggle(pa: Palette, mut v: ui.View<Event>, title: str, detail: str, enabled: bool, move event: Event) {
@@ -156,7 +177,7 @@ priv fn preference_toggle(pa: Palette, mut v: ui.View<Event>, title: str, detail
     }
 }
 
-priv fn settings_page(pa: Palette, s: State, mut v: ui.View<Event>) {
+priv fn settings_page(pa: Palette, s: State, mut v: ui.View<Event>, available: f32) {
     let p = s.history.preferences
     let project = repository_root(s)
     let section = ui.Box { gap: 14.0 }
@@ -165,9 +186,12 @@ priv fn settings_page(pa: Palette, s: State, mut v: ui.View<Event>) {
             preference_toggle(pa, mut v, "Tooltips", "Show help when the pointer rests on a control.", p.tips, .Preference(.Tips))
             if p.tips {
                 caption(pa, mut v, "delay", "Tooltip delay  ·  ${p.delay} ms", 14.0, pa.text)
-                preference_choices(mut v, "delays", 660.0) { mut v =>
-                    for ms in [0u64, 300, 700, 1200, 2000] {
-                        preference_choice(pa, mut v, if ms == 0 { "Instant" } else { "$ms ms" }, p.delay == ms, .Preference(.Delay(ms)))
+                let delays = [0u64, 300, 700, 1200, 2000]
+                let labels: Vec<str> = []
+                for ms in delays { labels.push(if ms == 0 { "Instant" } else { "$ms ms" }) }
+                settings_choices(pa, mut v, "delays", available, labels) { mut v =>
+                    for i in 0..delays.len() {
+                        preference_choice(pa, mut v, labels[i], p.delay == delays[i], .Preference(.Delay(delays[i])))
                     }
                 }
             }
@@ -175,28 +199,32 @@ priv fn settings_page(pa: Palette, s: State, mut v: ui.View<Event>) {
                 caption(pa, mut v, "heading", "Window", 19.0, pa.accent)
                 preference_toggle(pa, mut v, "Always on top", "Keep Sinus above other windows.", p.always_on_top, .AlwaysOnTop)
                 caption(pa, mut v, "next", "Saved window size  ·  ${p.width} × ${p.height}", 14.0, pa.text)
-                preference_choices(mut v, "sizes", 520.0) { mut v =>
-                    for (w, h) in [(960u64, 640u64), (1100, 740), (1440, 900)] {
-                        preference_choice(pa, mut v, "$w × $h", p.width == w && p.height == h, .WindowSize(w, h))
+                let sizes = [(960u64, 640u64), (1100, 740), (1440, 900)]
+                let labels: Vec<str> = []
+                for (w, h) in sizes { labels.push("$w × $h") }
+                settings_choices(pa, mut v, "sizes", available, labels) { mut v =>
+                    for i in 0..sizes.len() {
+                        let (w, h) = sizes[i]
+                        preference_choice(pa, mut v, labels[i], p.width == w && p.height == h, .WindowSize(w, h))
                     }
                 }
             }
             v.row("defaults", ui.Box { gap: 12.0, align: .Center }) { mut v =>
                 caption(pa, mut v, "scope", "Reset preferences across categories. Keep your theme and interface font.", 13.0, pa.muted)
-                v.col("reset", ui.Box { w: .Fixed { pt: 160.0 } }) { mut v =>
-                    button(pa, mut v, "restore", "Restore defaults", pa.control, pa.title, .Preference(.Reset))
+                v.col("reset", ui.Box { w: .Hug }) { mut v =>
+                    button(pa, mut v, "restore", "Restore defaults", pa.control, pa.title, .Preference(.Reset), .Hug)
                 }
             }
         }
         "Agents" => {
-            button(pa, mut v, "agents", "Manage agents", pa.control, pa.title, .Settings)
+            button(pa, mut v, "agents", "Manage agents", pa.control, pa.title, .Settings, .Hug)
             caption(pa, mut v, "parallel", "Maximum agent jobs across all projects", 15.0, pa.title)
-            preference_choices(mut v, "workers", 480.0) { mut v =>
+            settings_choices(pa, mut v, "workers", available, ["1", "2", "3"]) { mut v =>
                 for count in [1u64, 2, 3] {
                     preference_choice(pa, mut v, "$count", p.max_workers == count, .Preference(.MaxWorkers(count)))
                 }
             }
-            project_workers_view(pa, p, mut v, project)
+            project_workers_view(pa, p, mut v, project, available)
             caption(pa, mut v, "queue-capacity", "Up to ${AGENT_JOB_CAPACITY} jobs can run or wait. Each selected agent uses one slot.", 13.0, pa.muted)
         }
         "Chat" => {
@@ -206,27 +234,27 @@ priv fn settings_page(pa: Palette, s: State, mut v: ui.View<Event>) {
             preference_toggle(pa, mut v, "Pop out chat", "Open chat in its own window.", p.chat_popout, .Preference(.ChatPopout))
         }
         "Keyboard" => {
-            shortcuts_view(pa, p.shortcuts, mut v)
+            shortcuts_view(pa, p.shortcuts, mut v, available)
         }
         "Models" => {
-            button(pa, mut v, "models", "Manage models", pa.control, pa.title, .Panel("Models"))
+            button(pa, mut v, "models", "Manage models", pa.control, pa.title, .Panel("Models"), .Hug)
         }
         "Source control" => {
-            button(pa, mut v, "source", "Open source control", pa.control, pa.title, .Panel("Source Control"))
-            button(pa, mut v, "github", "GitHub", pa.control, pa.title, .Panel("GitHub"))
+            button(pa, mut v, "source", "Open source control", pa.control, pa.title, .Panel("Source Control"), .Hug)
+            button(pa, mut v, "github", "GitHub", pa.control, pa.title, .Panel("GitHub"), .Hug)
         }
         "Usage" => {
-            button(pa, mut v, "usage", "View usage", pa.control, pa.title, .Panel("Usage"))
+            button(pa, mut v, "usage", "View usage", pa.control, pa.title, .Panel("Usage"), .Hug)
         }
         "Help" => {
-            button(pa, mut v, "guide", "User guide", pa.control, pa.title, .Panel("Help"))
-            button(pa, mut v, "agents", "Agent guide", pa.control, pa.title, .Panel("AgentHelp"))
+            button(pa, mut v, "guide", "User guide", pa.control, pa.title, .Panel("Help"), .Hug)
+            button(pa, mut v, "agents", "Agent guide", pa.control, pa.title, .Panel("AgentHelp"), .Hug)
         }
         _ => ()
     }
 }
 
-priv fn settings_editor(pa: Palette, s: State, mut v: ui.View<Event>) {
+priv fn settings_editor(pa: Palette, s: State, mut v: ui.View<Event>, available: f32) {
     let p = s.history.preferences
     let root = if s.studio.open { s.studio.root.clone() } else { "" }
     let language = if s.studio.open && s.studio.active < s.studio.tabs.len() {
@@ -236,19 +264,21 @@ priv fn settings_editor(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.col("plasma", section) { mut v =>
         caption(pa, mut v, "heading", "Serum IDE", 19.0, pa.accent)
         caption(pa, mut v, "indent", "Indentation", 15.0, pa.title)
-        preference_choices(mut v, "tabs", 700.0) { mut v =>
-            for spaces in [0u64, 1, 2, 4, 8] {
-                let label = match spaces { 0 => "Language", 1 => "Tab", _ => "$spaces spaces" }
-                preference_choice(pa, mut v, label, p.tab_size == spaces, .Preference(.TabSize(spaces)))
+        let indents = [0u64, 1, 2, 4, 8]
+        let labels: Vec<str> = ["Language", "Tab", "2 spaces", "4 spaces", "8 spaces"]
+        settings_choices(pa, mut v, "tabs", available, labels) { mut v =>
+            for i in 0..indents.len() {
+                preference_choice(pa, mut v, labels[i], p.tab_size == indents[i], .Preference(.TabSize(indents[i])))
             }
         }
         if !language.is_empty() {
             caption(pa, mut v, "language-indent", "$language indentation", 15.0, pa.title)
             let chosen = language_tabs(p, language)
-            preference_choices(mut v, "language-tabs", 700.0) { mut v =>
-                for spaces in [0u64, 1, 2, 4, 8] {
-                    let label = match spaces { 0 => "Use editor", 1 => "Tab", _ => "$spaces spaces" }
-                    preference_choice(pa, mut v, label, chosen == spaces, .Preference(.LanguageTabs(language.clone(), spaces)))
+            let local_labels = labels.clone()
+            local_labels[0] = "Use editor"
+            settings_choices(pa, mut v, "language-tabs", available, local_labels) { mut v =>
+                for i in 0..indents.len() {
+                    preference_choice(pa, mut v, local_labels[i], chosen == indents[i], .Preference(.LanguageTabs(language.clone(), indents[i])))
                 }
             }
         }
@@ -271,8 +301,9 @@ priv fn settings_editor(pa: Palette, s: State, mut v: ui.View<Event>) {
         preference_toggle(pa, mut v, "Wrap long lines", "Continue source lines at the pane edge.", p.soft_wrap, .Preference(.SoftWrap))
         preference_toggle(pa, mut v, "Show whitespace", "Mark spaces (·) and tabs (→). The active line shows counts below the editor.", p.show_whitespace, .Preference(.Whitespace))
         caption(pa, mut v, "terminal", "Terminal shell", 15.0, pa.title)
-        preference_choices(mut v, "shells", 620.0) { mut v =>
-            for name in ["Auto", "Bash", "PowerShell", "System"] {
+        let shells: Vec<str> = ["Auto", "Bash", "PowerShell", "System"]
+        settings_choices(pa, mut v, "shells", available, shells) { mut v =>
+            for name in shells {
                 preference_choice(pa, mut v, name, p.shell == name, .Preference(.Shell(name.clone())))
             }
         }
@@ -283,6 +314,6 @@ priv fn settings_editor(pa: Palette, s: State, mut v: ui.View<Event>) {
         preference_toggle(pa, mut v, "Terminal at the top", "Dock the terminal above the editor.", p.terminal_top, .Preference(.TerminalTop))
         preference_toggle(pa, mut v, "Pop out sidebar", "Open the project sidebar in its own window.", p.sidebar_popout, .Preference(.SidebarPopout))
         preference_toggle(pa, mut v, "Pop out terminal", "Open the terminal in its own window.", p.terminal_popout, .Preference(.TerminalPopout))
-        button(pa, mut v, "reset-layout", "Reset layout", pa.control, pa.title, .Preference(.ResetLayout))
+        button(pa, mut v, "reset-layout", "Reset layout", pa.control, pa.title, .Preference(.ResetLayout), .Hug)
     }
 }

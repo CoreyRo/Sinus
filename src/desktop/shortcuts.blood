@@ -55,7 +55,7 @@ priv fn bind_shortcut(mut v: ui.View<Event>, binding: str, move action: Event) {
     }
 }
 
-priv fn shortcuts_view(pa: Palette, keys: Shortcuts, mut v: ui.View<Event>) {
+priv fn shortcuts_view(pa: Palette, keys: Shortcuts, mut v: ui.View<Event>, available: f32) {
     caption(pa, mut v, "heading", "Keyboard shortcuts", 19.0, pa.accent)
     caption(pa, mut v, "scope", "Main window only. Choose Off to free a key for another command.", 13.0, pa.muted)
     for action in [ShortcutAction.Help, .Preferences, .Sidebar] {
@@ -65,21 +65,30 @@ priv fn shortcuts_view(pa: Palette, keys: Shortcuts, mut v: ui.View<Event>) {
             .Sidebar => "Toggle the sidebar"
         }
         let current = shortcut_value(keys, action)
-        v.row(title, ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+        let options: Vec<str> = [shortcut_value(Shortcuts {}, action), "F6", "F7", "F8", "Off"]
+        let labels: Vec<str> = []
+        for value in options {
+            labels.push(if value != current && !shortcut_free(keys, value) { "$value used" } else { value.clone() })
+        }
+        v.col(title, ui.Box { gap: 8.0 }) { mut v =>
             caption(pa, mut v, "command", title, 15.0, pa.title)
-            v.row("options", ui.Box { w: .Fixed { pt: 430.0 }, gap: 6.0 }) { mut v =>
-                for value in [shortcut_value(Shortcuts {}, action), "F6", "F7", "F8", "Off"] {
-                    if value != current && !shortcut_free(keys, value) {
-                        let style = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.aligned(13.0, pa.face, .Center) })
-                        v.text_box(value, "$value used", .Fill, .Hug, style)
+            settings_choices(pa, mut v, "options", available, labels) { mut v =>
+                for i in 0..options.len() {
+                    let value = options[i]
+                    if labels[i] != value {
+                        let style = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center) })
+                        v.row(value, ui.Box { h: .Fixed { pt: 32.0 }, align: .Center }) { mut v =>
+                            v.text_box("used", labels[i], .Fill, .Hug, style)
+                        }
                     } else {
                         preference_choice(pa, mut v, value, current == value, .Preference(.Shortcut(action, value.clone())))
+                        v.describe_label("$title · $value")
                     }
                 }
             }
         }
     }
     if keys.help != "F1" || keys.preferences != "Ctrl + ," || keys.sidebar != "Ctrl + B" {
-        button(pa, mut v, "restore-keys", "Reset shortcuts", pa.control, pa.title, .Preference(.ResetShortcuts))
+        button(pa, mut v, "restore-keys", "Reset shortcuts", pa.control, pa.title, .Preference(.ResetShortcuts), .Hug)
     }
 }
