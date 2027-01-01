@@ -4,7 +4,7 @@ param([string] $Project = (Get-Location).Path)
 
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-$referenceDigest = '30a422b40ccaaeb5af7d6c415e42704ac8c62bb350927c0e97a65b47090917e8'
+$referenceDigest = '5930a1faeeabd9995bb339493c1a9bb8cc969e609a6e49c73ddafad58d0f5f84'
 $scanner = $null
 $status = 2
 $stage = $null
@@ -59,7 +59,7 @@ try {
         if ($status -eq 0) {
             $report = $stdout.Result | ConvertFrom-Json -ErrorAction Stop
             if ($report.schemaVersion -cne 'blood-scan-result.v2' -or $report.tool.name -cne 'blood-scanner' -or
-                $report.tool.version -cne '0.19.0' -or $report.coverage.complete -isnot [bool] -or
+                $report.tool.version -cne '0.20.2' -or $report.coverage.complete -isnot [bool] -or
                 $null -eq $report.severityCounts.high -or $null -eq $report.severityCounts.critical) {
                 throw 'Unexpected native scanner report.'
             }
@@ -77,9 +77,9 @@ try {
     }
 }
 switch ($status) {
-    0 { Write-Output 'Blood Scanner 0.19.0: score at least 90, complete, no high or critical findings.' }
-    1 { [Console]::Error.WriteLine('Blood Scanner 0.19.0: gate blocked. Review findings locally.') }
-    3 { [Console]::Error.WriteLine('Blood Scanner 0.19.0: required coverage is incomplete.') }
-    default { [Console]::Error.WriteLine("Blood Scanner 0.19.0: scanner or provisioning failed (exit $status).") }
+    0 { Write-Output 'Blood Scanner 0.20.2: score at least 90, complete, no high or critical findings.' }
+    1 { [Console]::Error.WriteLine('Blood Scanner 0.20.2: gate blocked. Review findings locally.') }
+    3 { [Console]::Error.WriteLine('Blood Scanner 0.20.2: required coverage is incomplete.') }
+    default { [Console]::Error.WriteLine("Blood Scanner 0.20.2: scanner or provisioning failed (exit $status).") }
 }
 exit $status
