@@ -96,3 +96,35 @@ test "harness studio simulation consumes approval once and never sends user deci
         assert hs.error.contains("denied") && hs.output.is_empty()
     }
 }
+
+test "harness studio native header drag updates only the grabbed node and grid drag pans without editing" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let scene = layout_scene(s, 1480.0)
+    let root = ui.key("workspace").child("screen").child("harness-studio")
+    let board = root.child("workbench").child("design").child("canvas")
+    let handle = board.child("at-brief").child("card").child("heading").child("handle")
+    let .Some(before) = scene.rect_of(handle) else { assert false; return }
+    let x = before.x + before.w * 0.5
+    let y = before.y + before.h * 0.5
+    scene.input_with(mut s, .Down { x, y }, draw, studio_test_event)
+    scene.input_with(mut s, .Move { x: x + 17.0, y: y + 42.0 }, draw, studio_test_event)
+    scene.input_with(mut s, .Up { x: x + 17.0, y: y + 42.0 }, draw, studio_test_event)
+    let .Some(point) = s.harness.graph.layout.get_cloned("brief") else { assert false; return }
+    assert point.x == 217 && point.y == 42 && s.harness.dirty
+    assert s.harness.graph.layout.len() == 1
+    let snapshot = studio_graph_json(s.harness.graph)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    let .Some(after) = scene.rect_of(handle) else { assert false; return }
+    assert after.x == before.x + 17.0 && after.y == before.y + 42.0
+    let .Some(plane) = scene.rect_of(board) else { assert false; return }
+    let px = plane.x + 30.0
+    let py = plane.y + 100.0
+    scene.input_with(mut s, .Down { x: px, y: py }, draw, studio_test_event)
+    scene.input_with(mut s, .Move { x: px + 44.0, y: py - 21.0 }, draw, studio_test_event)
+    scene.input_with(mut s, .Up { x: px + 44.0, y: py - 21.0 }, draw, studio_test_event)
+    assert s.harness.pan_x == 44 && s.harness.pan_y == -21
+    assert studio_graph_json(s.harness.graph) == snapshot
+}
