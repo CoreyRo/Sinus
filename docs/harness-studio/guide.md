@@ -338,6 +338,20 @@ A finished session returns its saved result. After an interruption, resume check
 
 Treat the directory as private plaintext. Inputs, intermediate values and outputs can persist there. Session input and memory each have a 64 KiB limit. A serialized checkpoint must fit in 128 KiB. Memory is a separate scratchpad. Copy relevant text into a prompt explicitly. Resetting it clears the scratchpad and retains the execution history.
 
+### Import an earlier session
+
+New sessions use `checkpoints.bin` for execution records, dispatch claims and memory. An empty `memory.txt` reserves the directory against older runners. Keep the directory private, including any backup. Use only one runner against it.
+
+If a trusted session contains loose `state-N.json` snapshots, stop **all** older runners and make sure nobody can modify the directory. Review the original graph, host policy and external effects first. With those same graph bytes and policy, run this command once.
+
+```sh
+sinus-harness session-resume starter.harness.json --session-dir DIR --import-v1
+```
+
+Import validates the complete snapshot and claim sequence and copies the memory. It also resumes execution, which can start the next authorized task. For an unfinished session with a clean boundary, the importer adds a create-only `claim-N` marker so an older runner cannot win the same dispatch. The original snapshots, memory and claims stay in place. Later scratchpad changes affect the ledger only. A reset does not securely erase earlier revisions or clear the original plaintext `memory.txt`.
+
+If the last claim has no saved result, the new ledger preserves that claim and blocks replay. Reconcile the outcome externally. Use ordinary `session-resume` for an existing ledger. An invalid ledger or interrupted import blocks execution. Keep all records intact while investigating. Removing a ledger, deleting a claim or running an old binary against a restored backup can repeat external work.
+
 ## Reuse a graph in chat
 
 Open **Files → Reusable agent**, enter a unique name and choose **Register current graph**. Select that name in **Agents**. Sinus stores a snapshot and its digest in the local profile. Later edits to the draft leave that snapshot intact. Review the stored graph before granting the matching digest access. The runner receives the chat prompt as input and checks the host policy on each invocation.

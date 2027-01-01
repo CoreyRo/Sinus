@@ -71,17 +71,68 @@ async function checkpoints({ runtime, root, env }) {
   assert.equal(run.output, 'synthetic result');
   assert.deepEqual(call(args('session-resume', finished)), run);
   assert.equal(fs.readFileSync(receipt, 'utf8'), 'called\n');
-  const prefix = makeSession();
-  // Restore the exact committed boundary following the model, before the output node.
-  for (const name of ['memory.txt','state-0.json','claim-0','state-1.json','claim-1','state-2.json','claim-2','state-3.json']) {
-    fs.copyFileSync(path.join(finished, name), path.join(prefix, name));
+  // Synthetic v1 files use the normalized host policy digest, never the
+  // operator's actual policy, projects, model credentials or prior history.
+  function legacyPrefix(next) {
+    const prefix = makeSession();
+    const binding = { graph: graph.id, sha256: policy.sha256, models: [{
+      role: 'writer', executable: process.execPath, cwd: base, args: [adapter, receipt],
+      capabilities: ['text-generation'], context: 8192, credential: '', provider: '', route: '', model: '', effort: ''
+    }], grants: [], bindings: [], tools: { workspace: '', capabilities: [], files: [], tests: [] },
+    approvals: [], cancel_file: cancelFile };
+    const digest = createHash('sha256').update(JSON.stringify(binding)).digest('hex');
+    fs.writeFileSync(path.join(prefix, 'memory.txt'), 'legacy notes');
+    const values = [{}, { note: 'normal' }, { brief: graph.nodes[1].template + '\nnormal' }, { draft: run.output }];
+    for (let i = 0; i <= next; i++) {
+      if (i !== 0) fs.writeFileSync(path.join(prefix, 'claim-' + (i - 1)), 'claimed\n');
+      const state = { format: 'sinus.session.v1', directory: '', graph_hash: policy.sha256,
+        policy_hash: digest, input: i === 0 ? 'normal' : '', next: i, elapsed_ms: i,
+        run: { ok: false, error: '', output: '', steps: run.steps.slice(0,i), tokens: i === 3 ? run.tokens : 0 },
+        values: values[i] };
+      fs.writeFileSync(path.join(prefix, 'state-' + i + '.json'), JSON.stringify(state));
+    }
+    return prefix;
   }
+  const incompatible = legacyPrefix(2);
+  const tail = path.join(incompatible, 'state-2.json');
+  const original = fs.readFileSync(tail, 'utf8');
+  for (const change of [{graph_hash:'wrong'}, {policy_hash:'wrong'}, {next: 1}, {next: 500}, {values:{note:'stale'}}]) {
+    fs.writeFileSync(tail, JSON.stringify({ ...JSON.parse(original), ...change }));
+    assert.equal(call(args('session-resume', incompatible, '--import-v1'), 1).ok, false);
+    assert.equal(fs.existsSync(path.join(incompatible, 'checkpoints.bin')), false);
+    assert.equal(fs.existsSync(path.join(incompatible, 'claim-2')), false);
+  }
+  const unreadable = legacyPrefix(2);
+  fs.writeFileSync(path.join(unreadable, 'memory.txt'), Buffer.alloc(65537, 120));
+  assert.equal(call(args('session-resume', unreadable, '--import-v1'), 1).ok, false);
+  assert.equal(fs.existsSync(path.join(unreadable, 'checkpoints.bin')), false);
+  const prefix = legacyPrefix(3);
+  assert.equal(call(args('session-resume', prefix), 1).ok, false);
+  assert.equal(call(args('session-memory', prefix, '--reset'), 1).ok, false);
+  assert.equal(fs.existsSync(path.join(prefix, 'checkpoints.bin')), false);
+  assert.equal(call(args('session-resume', prefix, '--import-v1')).output, run.output);
+  assert.equal(fs.readFileSync(path.join(prefix, 'claim-3'), 'utf8'), 'claimed\n');
+  assert.equal(call(args('session-memory', prefix)).memory, 'legacy notes');
+  assert.equal(call(args('session-resume', prefix, '--import-v1'), 1).ok, false);
   assert.equal(call(args('session-resume', prefix)).output, run.output);
   assert.equal(fs.readFileSync(receipt, 'utf8'), 'called\n');
   call(args('session-memory', prefix, '--set', 'bounded memory'));
   assert.equal(call(args('session-memory', prefix)).memory, 'bounded memory');
   call(args('session-memory', prefix, '--reset'));
   assert.equal(call(args('session-memory', prefix)).memory, '');
+  assert.equal(fs.readFileSync(path.join(prefix, 'memory.txt'), 'utf8'), 'legacy notes');
+  // A damaged ledger must never fall back to the old prefix, even with opt-in.
+  const damaged = legacyPrefix(3);
+  fs.writeFileSync(path.join(damaged, 'checkpoints.bin'), 'truncated');
+  assert.equal(call(args('session-resume', damaged), 1).ok, false);
+  assert.equal(call(args('session-resume', damaged, '--import-v1'), 1).ok, false);
+  assert.equal(fs.readFileSync(path.join(damaged, 'checkpoints.bin'),'utf8'), 'truncated');
+  // A look-alike memory entry must be refused before creating a ledger.
+  const invalidMemory = legacyPrefix(2);
+  fs.unlinkSync(path.join(invalidMemory, 'memory.txt'));
+  fs.mkdirSync(path.join(invalidMemory, 'memory.txt'));
+  assert.equal(call(args('session-resume', invalidMemory, '--import-v1'), 1).ok, false);
+  assert.equal(fs.existsSync(path.join(invalidMemory, 'checkpoints.bin')), false);
   fs.writeFileSync(policyPath, JSON.stringify({ ...policy, models: [{ ...policy.models[0], context: 9000 }] }));
   assert.equal(call(args('session-resume', finished), 1).ok, false);
   fs.writeFileSync(policyPath, JSON.stringify(policy));
@@ -95,10 +146,26 @@ async function checkpoints({ runtime, root, env }) {
     assert.equal(signal, 'SIGKILL');
   }
   // Restore a clean boundary immediately before the first external effect.
-  const preclaim = makeSession();
-  for (const name of ['memory.txt','state-0.json','claim-0','state-1.json','claim-1','state-2.json']) {
-    fs.copyFileSync(path.join(finished, name), path.join(preclaim, name));
-  }
+  const preclaim = legacyPrefix(2);
+  // A cancellation already present at import must not claim a new native step.
+  fs.writeFileSync(cancelFile, 'cancel', { flag: 'wx' });
+  assert.match(call(args('session-resume', preclaim, '--import-v1'), 1).error, /cancelled/);
+  fs.unlinkSync(cancelFile);
+  const legacyFence = path.join(preclaim, 'claim-2');
+  assert.equal(fs.readFileSync(legacyFence, 'utf8'), 'claimed\n');
+  assert.throws(() => fs.writeFileSync(legacyFence, 'claimed\n', {flag:'wx'}), { code:'EEXIST' });
+  const ambiguous = legacyPrefix(2);
+  fs.writeFileSync(path.join(ambiguous,'claim-2'), 'claimed\n');
+  assert.match(call(args('session-resume', ambiguous, '--import-v1'), 1).error, /claimed/);
+  assert.match(call(args('session-resume', ambiguous), 1).error, /claimed/);
+  const hole = legacyPrefix(2);
+  fs.unlinkSync(path.join(hole, 'claim-0'));
+  assert.equal(call(args('session-resume', hole, '--import-v1'), 1).ok, false);
+  assert.equal(fs.existsSync(path.join(hole, 'checkpoints.bin')), false);
+  const malformed = legacyPrefix(2);
+  fs.writeFileSync(path.join(malformed,'claim-1'), 'unknown\n');
+  assert.equal(call(args('session-resume', malformed, '--import-v1'), 1).ok, false);
+  assert.equal(invocations(), 1);
   const target = path.join(base, 'report.json');
   const reporter = makeBlockingReporter(base);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -126,7 +193,7 @@ async function checkpoints({ runtime, root, env }) {
     assert.match(cancelled.error, /cancelled/);
     fs.unlinkSync(cancelFile);
     assert.ok(fs.existsSync(path.join(preclaim, 'state-2.json')));
-    assert.ok(!fs.existsSync(path.join(preclaim, 'claim-2')));
+    assert.equal(fs.readFileSync(legacyFence, 'utf8'), 'claimed\n');
     assert.equal(invocations(), 1);
   }
   assert.deepEqual(call(args('session-resume', preclaim)), run);
@@ -146,7 +213,7 @@ async function checkpoints({ runtime, root, env }) {
         assert.ok(Date.now() < until && child.exitCode === null, 'synthetic adapter did not start');
         await delay(10);
       }
-      assert.ok(fs.existsSync(path.join(stopped, 'claim-2')));
+      assert.ok(fs.existsSync(path.join(stopped, 'checkpoints.bin')));
       assert.ok(!fs.existsSync(path.join(stopped, 'state-3.json')));
     } finally { await interrupt(child, closed); }
     for (let restart = 0; restart < 2; restart++) {
