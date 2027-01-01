@@ -28,14 +28,14 @@ priv fn shell_hit(page: str, col: u64, row: u64) -> u64 {
     page.len()
 }
 
-priv fn shell_select(mut shell: ShellState, drag: ui.DragEvent, cell: f32) {
+priv fn shell_select(mut shell: ShellState, drag: ui.DragEvent, cell: f32, line_height: f32 = 18.0) {
     if drag.kind is .Cancel || cell <= 0.0 { shell_deselect(mut shell); return }
     let page = shell_page_rows(shell.transcript, shell.offset, shell.rows)
     let x = std.num.max(0.0, drag.x - drag.rect.x)
     let y = std.num.max(0.0, drag.y - drag.rect.y)
     let anchor = shell_hit(page, (std.num.max(0.0, drag.start_x - drag.rect.x) / cell + 0.5).to_u64(),
-        (std.num.max(0.0, drag.start_y - drag.rect.y) / 18.0).to_u64())
-    let caret = shell_hit(page, (x / cell + 0.5).to_u64(), (y / 18.0).to_u64())
+        (std.num.max(0.0, drag.start_y - drag.rect.y) / line_height).to_u64())
+    let caret = shell_hit(page, (x / cell + 0.5).to_u64(), (y / line_height).to_u64())
     shell.selection_start = std.num.min(anchor, caret)
     shell.selection_end = std.num.max(anchor, caret)
 }
@@ -47,7 +47,7 @@ priv fn shell_selected_text(shell: ShellState) -> str {
     page[shell.selection_start..shell.selection_end].clone()
 }
 
-priv fn shell_output(pa: Palette, shell: ShellState, output: ui.StyleId, mut v: ui.View<Event>) {
+priv fn shell_output(pa: Palette, shell: ShellState, output: ui.StyleId, line_height: f32, mut v: ui.View<Event>) {
     let page = shell_page_rows(shell.transcript, shell.offset, shell.rows)
     let font = v.lookup_style(output).font
     let cell = v.measure_text("00000000", font) / 8.0
@@ -55,7 +55,7 @@ priv fn shell_output(pa: Palette, shell: ShellState, output: ui.StyleId, mut v: 
     let selected = v.style(ui.Style { font, color: .Some(ink(pa.on_accent)) })
     v.col("screen", ui.Box { w: .Fill, h: .Hug }) { mut v =>
         v.on_click(.Shell(.Deselect))
-        v.on_drag({ drag => .Some(Event.Shell(.Select(drag, cell))) })
+        v.on_drag({ drag => .Some(Event.Shell(.Select(drag, cell, line_height))) })
         v.on_key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Shell(.Copy))
         v.on_key(.Char { ch: 99 }, ui.Mods { cmd: true, shift: true }, .Shell(.Copy))
         v.on_key(.Escape, ui.Mods {}, .Shell(.Deselect))
@@ -64,7 +64,7 @@ priv fn shell_output(pa: Palette, shell: ShellState, output: ui.StyleId, mut v: 
             let end = start + line.len()
             let left = std.num.clamp(shell.selection_start, start, end) - start
             let right = std.num.clamp(shell.selection_end, start, end) - start
-            v.row("line-$start", ui.Box { w: .Fill, h: .Fixed { pt: 18.0 } }) { mut v =>
+            v.row("line-$start", ui.Box { w: .Fill, h: .Fixed { pt: line_height } }) { mut v =>
                 if left < right {
                     if left > 0 { v.text_box("prefix", line[0..left], .Fixed { pt: v.measure_text(line[0..left], font) }, .Fill, output) }
                     let width = v.measure_text(line[left..right], font)

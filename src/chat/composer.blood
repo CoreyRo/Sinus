@@ -43,7 +43,7 @@ priv fn composer_help(mut v: ui.View<Event>, text: str) {
 }
 
 priv fn composer_location(pa: Palette, mut v: ui.View<Event>, mode: str) {
-    let label = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.sized(13.0, pa.face), text_trim: .Cap })
+    let label = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.sized(13.0 * pa.ui_scale, pa.face), text_trim: .Cap })
     v.row("location", ui.Box { align: .Center, gap: 6.0, h: .Fixed { pt: 22.0 }, w: .Hug }) { mut v =>
         v.canvas("folder", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
             let edge = ui.canvas.StrokeStyle { width: 1.2, ink: ink(pa.muted) }
@@ -66,7 +66,7 @@ priv fn composer_style(pa: Palette, mut v: ui.View<Event>, selected: bool) -> ui
         bg: .Some(ink(base)), hover_bg: .Some(ink(hover)), pressed_bg: .Some(ink(pa.selected)),
         color: .Some(ink(pa.title)), border_w: 1.0, radius: 2.0, border: .Some(ink(edge)),
         hover_border: .Some(ink(if selected { pa.accent } else { pa.muted })), pressed_border: .Some(ink(pa.title)),
-        font: ui.Font.aligned(14.0, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(7.0, 0.0)
+        font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(7.0, 0.0)
     })
 }
 
@@ -80,7 +80,7 @@ priv fn composer_send(pa: Palette, mut v: ui.View<Event>, issue: str, compact: b
         hover_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.09) } else { bg })),
         pressed_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.18) } else { bg })),
         pressed_border: .Some(ink(if enabled { pa.title } else { edge })),
-        font: ui.Font.aligned(if compact { 18.0 } else { 14.0 }, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(0.0, 0.0)
+        font: ui.Font.aligned((if compact { 18.0 } else { 14.0 }) * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(0.0, 0.0)
     })
     let width: f32 = if compact { 44.0 } else { 90.0 }
     let title = if compact { "↑" } else { "↑  Send" }

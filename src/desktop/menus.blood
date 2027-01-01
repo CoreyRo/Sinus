@@ -6,8 +6,8 @@ priv const MENU_START: f32 = 94.0 // Left inset and three 30 pt navigation butto
 priv const MENU_ROW_HEIGHT: f32 = 30.0
 priv const MENU_PAD: f32 = 5.0
 
-priv fn menu_header_width(width: f32) -> f32 {
-    std.num.clamp((width - MENU_START - 4.0) / 4.0, 0.0, MENU_HEADER_WIDTH)
+priv fn menu_header_width(width: f32, scale: f32 = 1.0) -> f32 {
+    std.num.clamp((width - MENU_START - 4.0) / 4.0, 0.0, MENU_HEADER_WIDTH * std.num.max(1.0, scale))
 }
 
 priv fn menu_items(s: State) -> Vec<str> {
@@ -134,7 +134,7 @@ priv fn menu_action(mut s: State, name: str) -> Event {
 priv fn menu_bar(pa: Palette, s: State, bar: ui.StyleId, mut v: ui.View<Event>) {
     let names = ["File", "Edit", "View", "Help"]
     let keys: Vec<u32> = [102, 101, 118, 104]
-    let header_width = menu_header_width(v.width())
+    let header_width = menu_header_width(v.width(), pa.ui_scale)
     v.row("navigation", ui.Box { style: bar, h: .Fixed { pt: MENU_BAR_HEIGHT }, align: .Center, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
         action_icon(pa, mut v, "rail-toggle", if s.history.preferences.sidebar { "\u{e89f}" } else { "\u{e8a0}" }, if s.history.preferences.sidebar { "Hide sidebar" } else { "Show sidebar" }, false, .Sidebar)
         if nav_can(s, false) { action_icon(pa, mut v, "nav-back", "", "Back", false, .Navigate(false)) }
@@ -147,7 +147,7 @@ priv fn menu_bar(pa: Palette, s: State, bar: ui.StyleId, mut v: ui.View<Event>) 
             let style = v.style(ui.Style {
                 bg: .Some(ink(if active { pa.selected } else { pa.rail })), hover_bg: .Some(ink(pa.hover)),
                 color: .Some(ink(if active { pa.title } else { pa.muted })), hover_color: .Some(ink(pa.title)),
-                font: ui.Font.aligned(13.0, pa.face, .Center), radius: 2.0
+                font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), radius: 2.0
             })
             v.button_box(name, name, .Fixed { pt: header_width }, .Fixed { pt: 28.0 }, style, .Menu(name.clone()))
             v.key(.Char { ch: keys[i] }, ui.Mods { opt: true }, .Menu(name.clone()))
@@ -173,8 +173,8 @@ priv fn focus_menu(s: State, mut cmds: ui.Cmds<Event>) {
 priv fn menu_popup(pa: Palette, s: State, mut v: ui.View<Event>) {
     let column: f32 = match s.menu { "File" => 0.0, "Edit" => 1.0, "View" => 2.0, _ => 3.0 }
     let viewport = v.width()
-    let width = std.num.min(248.0, viewport)
-    let x = std.num.min(MENU_START + column * menu_header_width(viewport), viewport - width)
+    let width = std.num.min(248.0 * std.num.max(1.0, pa.ui_scale), viewport)
+    let x = std.num.min(MENU_START + column * menu_header_width(viewport, pa.ui_scale), viewport - width)
     let items = menu_items(s)
     let height = std.num.min(items.len().to_f32() * MENU_ROW_HEIGHT + 2.0 * MENU_PAD, std.num.max(0.0, v.height() - MENU_BAR_HEIGHT))
     let selected = s.menu_index % items.len()
@@ -190,7 +190,7 @@ priv fn menu_popup(pa: Palette, s: State, mut v: ui.View<Event>) {
                     pad: ui.Insets.xy(11.0, 4.0), radius: 2.0,
                     bg: .Some(ink(if i == selected { pa.selected } else { pa.surface })),
                     hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
-                    color: .Some(ink(pa.text)), font: ui.Font.aligned(13.0, pa.face, .Left)
+                    color: .Some(ink(pa.text)), font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left)
                 })
                 let label = match items[i] {
                     "Go to definition" => "Go to definition    F12"
