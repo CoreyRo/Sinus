@@ -1,0 +1,118 @@
+namespace pulse
+
+priv fn grok_fixture_turn() -> Turn {
+    Turn { agent: "Grok", auth_route: "api", session: "", workspace: "", model: "grok-4.7", prompt: "Question" }
+}
+
+test "Grok explicit route uses only the selected audience and drops CLI session identifiers" {
+    let room = Room { id: 1, log: [
+        Entry { author: "You", target: "Claude", text: "Private to Claude", demo: false },
+        Entry { author: "Grok", target: "", text: "Earlier reply", session: "old-cli-id", demo: false },
+        Entry { author: "You", target: "Grok", text: "Question", demo: false }] }
+    let turn = grok_fixture_turn()
+    turn.session = "old-cli-id"
+    turn.model = ""
+    let api = grok_api_request(room, turn)
+    assert api.session.is_empty() && api.model == "grok-4.7"
+    assert api.prompt.contains("Earlier reply") && api.prompt.ends_with("Question")
+    assert !api.prompt.contains("Private to Claude") && !api.prompt.contains("old-cli-id")
+}
+
+test "Grok explicit route requires signed in status and refuses known credential overrides" {
+    let yes = r#"{"status":"authenticated","isAuthenticated":true,"hasAccessToken":true,"hasRefreshToken":true,"email":"private@example.invalid"}"#
+    assert grok_session_confirmed(yes)
+    for raw in [yes.replace("authenticated", "unknown"), yes.replace("true", "false"), "{}", "$yes $yes"] {
+        assert !grok_session_confirmed(raw)
+    }
+    provide { std.sys.Env.Test, std.sys.Process.Test } {
+        let cmd = std.sys.command("/fixture/grok")
+        cmd.cwd = "/fixture"
+        cmd.args = ["--single=private prompt"]
+        cmd.env = .Some(["XAI_API_KEY=synthetic-secret"])
+        let probe = grok_login_probe(cmd)
+        assert probe.program == cmd.program && probe.cwd == cmd.cwd && probe.env == cmd.env
+        assert probe.args == ["whoami", "--format", "json"] && probe.stderr == .Null
+        let issue = grok_auth_issue(cmd, "login-unverified")
+        assert issue.contains("override") && !issue.contains("synthetic-secret")
+        assert !grok_auth_issue(cmd, "login").is_empty() && !grok_auth_issue(cmd, "api").is_empty()
+    }
+}
+
+test "Grok explicit route sends the key and quoted request only through curl stdin to one HTTPS endpoint" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let turn = grok_fixture_turn()
+        turn.prompt = "\"\nurl = https://invalid.example\nC:\\test"
+        let secret = "xai-synthetic"
+        std.sys.Env.Test.set("XAI_API_KEY", secret)
+        let cmd = grok_api_command("/usr/bin/curl")
+        let args = std.text.join(cmd.args, " ")
+        assert !args.contains(secret) && !args.contains("invalid.example")
+        assert cmd.args[0] == "--disable" && args.contains("--proto =https") && args.contains("--max-redirs 0")
+        assert args.ends_with("--config - -- https://api.grok.com/v1/responses")
+        let env = cmd.env ?? []
+        assert !std.text.join(env, "\n").contains(secret)
+        let config = grok_api_input(turn, secret)
+        assert config.starts_with("header = \"Authorization: Bearer xai-synthetic\"\ndata-binary = \"{")
+        assert !config.contains("\nurl =") && config.contains("\\\"store\\\":false") && config.contains("invalid.example")
+        assert grok_api_input(turn, "fake\nCookie: unexpected").is_empty()
+    }
+}
+
+test "Grok explicit route parses only completed assistant output and provider reported usage" {
+    let turn = grok_fixture_turn()
+    let raw = r#"{"status":"completed","output":[{"type":"reasoning","encrypted_content":"hidden"},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"First"},{"type":"output_text","text":"Second"}]}],"usage":{"input_tokens":10,"output_tokens":5,"input_tokens_details":{"cached_tokens":3},"output_tokens_details":{"reasoning_tokens":2},"total_tokens":15}}"#
+    let reply = grok_api_response(turn, "$raw\n200")
+    assert !reply.failed && reply.text == "First\nSecond" && reply.session.is_empty()
+    assert reply.usage.reported && reply.usage.input == 10 && reply.usage.output == 5 && reply.usage.cached == 3 && reply.usage.reasoning == 2
+    let billed = raw.replace("\"total_tokens\":15", "\"total_tokens\":15,\"cost_in_usd_ticks\":158500")
+    assert grok_api_response(turn, "$billed\n200").usage.cost_usd == "0.0000158500"
+    let inconsistent = raw.replace("\"total_tokens\":15", "\"total_tokens\":999")
+    assert !grok_api_response(turn, "$inconsistent\n200").usage.reported
+    for status in ["401", "402", "403", "404", "429", "500"] {
+        let issue = grok_api_response(turn, "private provider diagnostics\n$status")
+        assert issue.failed && !issue.text.contains("private")
+    }
+    assert grok_api_response(turn, "{}\n200").failed
+}
+
+test "Grok explicit route rejects unsupported and missing credentials before a process can start" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move replies)
+        let turn = grok_fixture_turn()
+        assert grok_api_turn(turn, 1, 1, stops, replies).text.contains("XAI_API_KEY")
+        std.sys.Env.Test.set("XAI_API_KEY", "xai-fixture")
+        turn.auth_route = "login"
+        assert grok_api_turn(turn, 1, 1, stops, replies).failed
+        turn.auth_route = "api"
+        turn.image = "local-private-image.png"
+        assert grok_api_turn(turn, 1, 1, stops, replies).text.contains("text turn")
+    }
+}
+
+test "Grok explicit route delivers its private request to a local synthetic process" {
+    provide { std.sys.Host } {
+        let .Some(node) = std.sys.which("node", .BinaryOnly) else { return }
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move replies)
+        let turn = grok_fixture_turn()
+        turn.prompt = "Two lines\n\"quoted\"\\path"
+        let body = grok_api_input(turn, "xai-test-only")
+        let cmd = std.sys.command(node)
+        cmd.env = .Some(isolated_child_env())
+        cmd.timeout_ns = 5000000000
+        cmd.args = ["-e", r#"const fs = require('node:fs');
+const [header, data, end] = fs.readFileSync(0, 'utf8').split('\n');
+if (header !== 'header = "Authorization: Bearer xai-test-only"' || end !== '') process.exit(2);
+const request = JSON.parse(JSON.parse(data.slice('data-binary = '.length)));
+if (request.store !== false || request.input !== 'Two lines\n"quoted"\\path' || request.model !== 'grok-4.7') process.exit(3);
+process.stdout.write('{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture received"}]}]}\n200');"#]
+        let out = agent_stream(cmd, "Grok", 77, 1, stops, replies, body)
+        assert !out.failed && !out.cancelled && out.status == (std.sys.Exit.Code { code: 0 })
+        assert grok_api_response(turn, out.stdout).text == "Fixture received" && replies.try_recv().is_err()
+    }
+}
