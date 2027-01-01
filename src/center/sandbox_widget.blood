@@ -13,7 +13,13 @@ priv fn center_sandbox_current(s: State, t: CenterNativeTarget) -> Option<Center
     let w = c.widgets[i]
     if w.id != t.widget || w.kind != "html" || w.source != "sandbox" || !w.available ||
         w.content.is_empty() || w.content.len() > 8192 || !center_native_visible(s, w) { return .None }
-    .Some(w.clone())
+    let widget = w.clone()
+    if !widget.formula.is_empty() {
+        let measured = center_metric(c, widget.id)
+        if !measured.available { return .None }
+        widget.value = measured.value
+    }
+    .Some(move widget)
 }
 
 priv fn center_sandbox_queue(mut s: State, t: CenterNativeTarget, serial: u64, id: str, jobs: std.sync.Channel<Job>) {
@@ -37,7 +43,8 @@ priv fn center_sandbox_queue(mut s: State, t: CenterNativeTarget, serial: u64, i
         if !found { return }
     } else if !id.is_empty() { return }
     let ticket = s.center.native.sandbox_serial + 1
-    let request = BrowserRequest { kind: "dashboard", entry: "widget.json", source: w.content.clone(), events: events.clone() }
+    let request = BrowserRequest { kind: "dashboard", entry: "widget.json", source: w.content.clone(), events: events.clone(),
+        widget_title: w.title.clone(), value_text: center_chart_number(w.value), maximum_text: center_chart_number(w.maximum) }
     let turn = Turn { agent: "Dashboard widget", session: "", prompt: "", workspace: "" }
     let job = Job { id: 0, ticket, turn: move turn, browser_render: .Some(move request) }
     if jobs.try_send(move job).is_err() { s.center.status = "The widget renderer queue is full. Try again."; return }

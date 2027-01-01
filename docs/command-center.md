@@ -218,7 +218,19 @@ Pair this instruction with the board, burndown and usage widget IDs. Specify whe
 
 ## Sandboxed dashboard widgets
 
-To add a sandboxed widget, propose an HTML widget with `kind` set to `html` and `source` set to `sandbox`. Store the following document as a JSON-encoded string in the widget's `content` field. After reviewing the dashboard, choose **Render widget** on the tile.
+Choose an HTML widget, enter `sandbox` in **Data source**, and paste the following fragment in **Content**. Save and choose **Render widget**. An agent can propose the same definition with `kind: "html"`, `source: "sandbox"` and the raw fragment as the `content` string. If the dashboard has a meter named `completed`, set **Computed formula** to `completed` to display its current measure.
+
+```html
+<style>:root { font-size: 18px; }</style>
+<button id="inspect" aria-controls="detail">Inspect</button>
+<p id="detail" hidden>Each inspection counts one local click.</p>
+<script>
+  const reading = widgetTitle + ' ' + valueText + '/' + maximumText;
+  document.body.append(reading + ' · ' + eventId + ' · clicks ' + eventCount);
+</script>
+```
+
+The raw format accepts an optional leading stylesheet and an optional trailing script. A JSON document in `content` can also carry the three sources separately.
 
 ```json
 {
@@ -230,4 +242,4 @@ To add a sandboxed widget, propose an HTML widget with `kind` set to `html` and 
 
 The packaged helper renders headings, paragraphs, lists and text, and supports panel-local disclosure buttons. The optional CSS sets the text size to a whole number from 10 through 28 px. Buttons use the native theme. The optional JavaScript accepts immutable scalar declarations, integer addition, string concatenation and one `document.body.append(expression)` call. Appended strings appear as literal text. Each click replays the initial document and its local disclosure history, up to 32 clicks before reset.
 
-The helper receives the document and local button IDs over a pipe. Its interpreter exposes no filesystem, network, credentials, host commands or browser globals. Unsupported syntax rejects the entire widget. Keep the JSON document within 8,192 UTF-8 bytes.
+Each render receives a snapshot of this widget. `widgetTitle`, `valueText` and `maximumText` are strings. The value comes from the widget’s numeric value or its configured formula. An unavailable formula displays **Widget unavailable**. `eventId` is the last accepted local button ID or the empty string on first render. `eventCount` is its numeric click count, starting at zero. The helper receives these values over a pipe. Its interpreter exposes no filesystem, network, credentials, host commands or browser globals. Unsupported syntax rejects the entire widget. Keep the raw fragment or JSON document within 8,192 UTF-8 bytes.

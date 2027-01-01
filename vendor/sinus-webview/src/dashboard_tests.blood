@@ -30,3 +30,29 @@ test "dashboard sandbox rejects unsupported HTML CSS JS and events before return
     assert !dashboard_example("<iframe></iframe>", "", "").ok
     assert !dashboard_example("<p>Ready</p>", "", "", ["unknown"]).ok
 }
+
+test "dashboard sandbox raw markup renders the measured snapshot and reacts to verified local clicks" {
+    let raw = r#"<style>:root {font-size: 22px}</style><button id='refresh'>Refresh</button>
+        <script>const count = eventCount + 1;
+        document.body.append(widgetTitle + ' ' + valueText + '/' + maximumText + ' ' + eventId + '#' + count);</script>"#
+    let request = Request { version: 1, kind: "dashboard", entry: "widget.json", source: raw.clone(),
+        widget_title: "<Tasks>", value_text: "2.5", maximum_text: "4", events: [] }
+    let assert .Ok(initial) = try std.json.decode<Reply>(render(std.json.encode(request)))
+    assert initial.ok && initial.nodes[1].text == "<Tasks> 2.5/4 #1" && initial.nodes[1].font_size == 22
+    request.events.push("refresh")
+    let assert .Ok(updated) = try std.json.decode<Reply>(render(std.json.encode(request)))
+    assert updated.ok && updated.nodes[1].text == "<Tasks> 2.5/4 refresh#2"
+    request.events.push("unknown")
+    let assert .Ok(invalid) = try std.json.decode<Reply>(render(std.json.encode(request)))
+    assert !invalid.ok && invalid.nodes.is_empty()
+    request.events.clear()
+    for bad in ["<style>p{background:url(bad)}</style><p>A</p>",
+        "<script src='external'></script><p>A</p>", "<p>A</p><script>document.body.append(widgetTitle);</script><p>after</p>",
+        "<p>A</p><script>document.body.append(process.env);</script>", "<style>:root {font-size: 14px}</style>",
+        "<p>A</p><script>document.body.append('A');</script><script>document.body.append('B');</script>"] {
+        request.source = bad.clone()
+        let assert .Ok(result) = try std.json.decode<Reply>(render(std.json.encode(request)))
+        assert !result.ok && result.nodes.is_empty()
+    }
+    assert dashboard_example("<p>A</p>", "", "const eventCount = 40; document.body.append(eventCount + 2);").nodes[1].text == "42"
+}

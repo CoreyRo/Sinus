@@ -3,7 +3,8 @@ namespace cyclops.html
 // Each process consumes one approved in-memory document. It retains no session
 // state, project paths, ambient JavaScript globals, file layer or network capability.
 @derive(std.Json)
-struct Request { version: u64, kind: str, entry: str, source: str, command: str = "", events: Vec<str> }
+struct Request { version: u64, kind: str, entry: str, source: str, command: str = "", events: Vec<str>
+    widget_title: str = "", value_text: str = "", maximum_text: str = "" }
 
 @derive(std.Json)
 struct Node { tag: str, id: str = "", text: str, action: str = "", font_size: u64 = 0 }

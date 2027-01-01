@@ -29,3 +29,27 @@ test "dashboard sandbox queues exact widget bytes and replays only visible local
     center_sandbox_queue(mut s, t, next.ticket, "go", jobs)
     assert jobs.try_recv().is_err()
 }
+
+test "dashboard sandbox raw authoring passes only the reviewed widget measure and private button history" {
+    let raw = "<button id='next'>Next</button><script>document.body.append(valueText + eventCount);</script>"
+    let pkg = r#"{"schema":1,"id":"local.counter","version":"1.0.0","title":"Builds","permissions":["display","sandbox"],"content":"#.clone()
+    pkg.push(std.json.encode(raw))
+    pkg.push("}")
+    let assert .Some(w) = widget_package_decode(pkg)
+    w.formula = "metric * 2"
+    w.maximum = 99.0
+    let s = native_center_fixture()
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "metric", title: "Private sibling title", kind: "meter", value: 2.25 })
+    s.center.workspaces[0].widgets.push(w.clone())
+    let t = CenterNativeTarget { project: s.center.project.clone(), center: "studio", widget: w.id.clone(), revision: 0 }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    center_sandbox_queue(mut s, t, 0, "", jobs)
+    let assert .Ok(job) = jobs.try_recv()
+    let assert .Some(request) = job.browser_render
+    assert request.source == raw && request.value_text == "4.5" && request.maximum_text == "99" && request.widget_title == "Builds"
+    assert !std.json.encode(request).contains("Private sibling title")
+    let i = center_widget_index(s.center.workspaces[0], "metric") ?? 0
+    s.center.workspaces[0].widgets[i].available = false
+    assert center_sandbox_current(s, t).is_none()
+}

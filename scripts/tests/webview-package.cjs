@@ -56,3 +56,15 @@ const denied = render({ ...dashboard, events: [], source: JSON.stringify({ html:
 assert.equal(denied.ok, false);
 assert.deepEqual(denied.nodes, []);
 console.log('Installed helper rendered sandboxed widget content and rejected an unsupported script.');
+const rawWidget = {
+  version: 1, kind: 'dashboard', entry: 'widget.json', widget_title: 'Builds', value_text: '12.5', maximum_text: '20',
+  source: "<style>:root {font-size: 20px}</style><button id='more'>More</button>" +
+    "<script>document.body.append(widgetTitle + ' ' + valueText + '/' + maximumText + ' ' + eventId + '#' + eventCount);</script>",
+  events: []
+};
+assert.equal(render(rawWidget).nodes[1].text, 'Builds 12.5/20 #0');
+const clickedWidget = render({ ...rawWidget, events: ['more'] });
+assert.equal(clickedWidget.nodes[1].text, 'Builds 12.5/20 more#1');
+assert.equal(clickedWidget.nodes[1].font_size, 20);
+assert.equal(render({ ...rawWidget, events: ['unseen'] }).ok, false);
+console.log('Installed helper rendered raw widget markup with measured data and a local click.');

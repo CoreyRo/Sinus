@@ -136,6 +136,8 @@ priv fn widget_market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                     }
                 } else if (try std.json.decode<WidgetSandboxDocument>(w.content)) is .Ok(doc) {
                     caption(pa, mut v, "data", "Sandbox files · HTML ${doc.html.len()} bytes · CSS ${doc.css.len()} bytes · JavaScript ${doc.js.len()} bytes", 14.0, pa.text)
+                } else {
+                    caption(pa, mut v, "data", "Sandbox HTML document · ${w.content.len()} bytes", 14.0, pa.text)
                 }
             }
             v.row("decision", ui.Box.row(8.0)) { mut v =>
