@@ -1,0 +1,44 @@
+namespace pulse
+
+test "settings themes switch palettes without losing custom namesakes and share colors with Serum" {
+    let custom = ThemeItem { name: "Paper", author: "Studio", background: "#eeeeee", foreground: "#161616", accent: "#664422" }
+    let a = Appearance {}
+    use_theme(mut a, custom)
+    for item in [graphite_theme(), paper_theme(), one_dark(), blood_theme()] {
+        use_theme(mut a, item)
+        let current = active_theme(a)
+        assert current.name == item.name && current.author == item.author
+        assert a.saved.len() == 1 && a.saved[0].author == "Studio"
+        if item.name == "Graphite" || item.name == "Paper" {
+            let .Ok(shared) = try std.json.decode<SerumThemes>(serum_theme_json(a)) else { assert false; return }
+            assert shared.saved.len() == 2 && shared.saved[1].background == item.background
+            assert shared.saved[1].name == item.name && shared.saved[1].author == "Sinus"
+        }
+    }
+    use_theme(mut a, custom)
+    assert active_theme(a).author == "Studio"
+}
+
+test "settings themes keep all four previews clickable across compact and desktop widths" {
+    let s = layout_fixture()
+    use_theme(mut s.history.appearance, paper_theme())
+    for width in [352.0f32, 753.0] {
+        let scene = ui.Scene.open<Event>(256, width, 360.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Light)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+            settings_themes(palette(paper_theme(), false), state, mut v, width)
+        })
+        let root = ui.key("themes")
+        assert scene.control(root.child("heading").child("catalog")).is_some()
+        let names = ["Blood", "One Dark", "Graphite", "Paper"]
+        for i in 0..names.len() {
+            let row = if width < 468.0 { i/2 } else { 0 }
+            let key = root.child("swatches-$row").child(names[i])
+            let .Some(card) = scene.rect_of(key.child("preview")) else { assert false; return }
+            assert card.x >= 0.0 && card.x + card.w <= width + 0.1 && card.h == 90.0
+            let .Some(action) = scene.control(key) else { assert false; return }
+            assert scene.pick(.Control, card.x+card.w/2.0, card.y+45.0) == .Some(action)
+        }
+    }
+}
