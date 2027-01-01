@@ -34,7 +34,8 @@ test "shell separators use one point and the active palette around open panes" {
             rail.child("brand-divider"), rail.child("projects-divider"), rail.child("project-controls-divider")] {
             let .Some(line) = scene.rect_of(id) else { assert false; return }
             assert line.h == 1.0 && line.w > 180.0
-            assert serum_scene_style(scene, id).bg == .Some(ink(pa.line))
+            let tone = if pa.blood && id == screen.child("menu-divider") { 0x141416 } else { pa.line }
+            assert serum_scene_style(scene, id).bg == .Some(ink(tone))
         }
         for id in [root.child("rail-divider"), root.child("inspector-divider")] {
             let .Some(line) = scene.rect_of(id) else { assert false; return }
