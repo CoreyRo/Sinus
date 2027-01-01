@@ -708,7 +708,8 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .OpenImagePoint(point) => { open_image_point(mut s, move point); return }
         .RemoveImagePoint(index) => {
             if s.current < s.history.rooms.len() && index < s.history.rooms[s.current].image_points.len() {
-                s.history.rooms[s.current].image_points.remove(index)
+                let _ = (try s.history.rooms[s.current].image_points.remove(index)).ok()
+                save(mut s)
             }
             return
         }
