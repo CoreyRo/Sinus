@@ -133,6 +133,15 @@ test "rail and tooltip audit displays project leaves and aligned labeled navigat
     let folder = rail.child("threads").child("folder-0")
     assert hint_stamp(scene.slab.v, folder) == folder.child("⌄   專案-Blue")
     assert heading.contains("Blue") && !heading.contains("Workspaces")
+    let actions = rail.child("workspace-heading")
+    for (name, hint) in [("filter", "Show threads by status"), ("find", "Search conversations")] {
+        let action = actions.child(name)
+        let assert .Some(box) = scene.rect_of(action)
+        let assert .Some(mark) = scene.rect_of(action.child("icon"))
+        assert mark.w == 16.0 && mark.h == 16.0
+        assert mark.x + 8.0 == box.x + box.w / 2.0 && mark.y + 8.0 == box.y + box.h / 2.0
+        assert scene.control(action).is_some() && scene.a11y.speak(action).contains(hint)
+    }
     let base = rail.child("destinations")
     let previous: f32 = 0.0
     for name in ["Threads", "Space", "Context", "Scheduled"] {

@@ -47,7 +47,7 @@ priv fn pulse_welcome(pa: Palette, room: Room, trace: ui.ImageId, mut v: ui.View
                         bg: .Some(ink(if active { mix(pa.surface, color, 0.20) } else { pa.surface })),
                         hover_bg: .Some(ink(mix(pa.surface, color, 0.12))), pressed_bg: .Some(ink(pa.selected)),
                         border: .Some(ink(if active { color } else { pa.line })), hover_border: .Some(ink(color)),
-                        border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(12.0, 6.0)
+                        border_w: 1.0, radius: 3.0, pad: ui.Insets.xy(12.0, 6.0)
                     })
                     v.button_box(name, name, .Hug, .Fixed { pt: 36.0 }, style, .Target(name.clone()))
                     hover_help(mut v, "Send your next message to $name.", false)
@@ -94,7 +94,7 @@ priv fn chat_body(pa: Palette, mut v: ui.View<Event>, text: str) {
         let style = v.style(ui.Style {
             font: ui.Font.sized(14.0, ui.FACE_MONO), color: .Some(ink(pa.title)),
             bg: .Some(ink(pa.rail)), border: .Some(ink(pa.line)), border_w: 1.0,
-            pad: ui.Insets.xy(14.0, 12.0), radius: 10.0
+            pad: ui.Insets.xy(14.0, 12.0), radius: 0.0
         })
         v.text_box("code-$fence", text[fence..end], .Fill, .Hug, style)
         if end == text.len() { break }
@@ -111,7 +111,7 @@ priv fn pulse_transcript(pa: Palette, room: Room, compact: bool, mut v: ui.View<
             any = true
             let mine = item.author == "You"
             let color = if mine { pa.text } else { signal_color(pa, item.author) }
-            let style = if mine { panel(pa, mut v, mix(pa.control, pa.accent, 0.06), 16.0) } else { ui.StyleId.none() }
+            let style = if mine { panel(pa, mut v, mix(pa.control, pa.accent, 0.06), 0.0) } else { ui.StyleId.none() }
             v.col("entry-$i", ui.Box { align: if mine { .End } else { .Start } }) { mut v =>
                 v.col("body", ui.Box {
                     style, max_w: if mine { 680.0 } else { 800.0 },

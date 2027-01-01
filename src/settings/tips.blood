@@ -152,7 +152,7 @@ priv fn hint_box(pa: Palette, t: Hint, mut v: ui.View<Event>) {
     let x = std.num.max(0.0, std.num.min(t.rect.x, v.width() - width))
     let height: f32 = if t.link { 96.0 } else { 60.0 }
     let y = if t.rect.y > height + 6.0 { t.rect.y - height - 3.0 } else { t.rect.y + t.rect.h + 3.0 }
-    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.accent)), border_w: 1.0, radius: 9.0 })
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.accent)), border_w: 1.0, shadow_blur: 6.0, shadow_dy: 2.0, shadow_alpha: 0.22 })
     v.col("tip-position", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
         v.col("tip", ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: height }, justify: .Center, gap: 4.0, pad: ui.Insets.xy(12.0, 6.0) }) { mut v =>
             caption(pa, mut v, "help", t.text, 13.0, pa.title)

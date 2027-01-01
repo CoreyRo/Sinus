@@ -94,7 +94,7 @@ priv fn model_row(pa: Palette, s: State, room: Room, agent: str, model: str, key
 
 priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
     let width = pulse_chat_width(s, v.width()) - 94.0
-    let style = panel(pa, mut v, pa.surface, 14.0)
+    let style = panel(pa, mut v, pa.surface, 0.0)
     v.col("model-picker", ui.Box { style, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
         if s.picker == "Effort" {
             caption(pa, mut v, "reason", "Reasoning effort   /   ${room.target}", 17.0, tint(pa, room.target))
@@ -127,7 +127,7 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                 }
             }
             v.row("lookup", ui.Box.row(6.0)) { mut v =>
-                let field_style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 7.0, pad: ui.Insets.xy(9.0, 5.0) })
+                let field_style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 2.0, pad: ui.Insets.xy(9.0, 5.0) })
                 v.field("filter-$agent", if width < 455.0 { "Search or enter ID" } else { "Search models or enter a model ID" }, s.search, ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }, { move t => Event.Search(move t) })
                 hover_help(mut v, "Filter available models or enter an exact model ID.", false)
                 if !special && cli_catalog(agent) && s.available.contains(agent) {

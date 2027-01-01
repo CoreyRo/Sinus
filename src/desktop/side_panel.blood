@@ -137,7 +137,7 @@ priv fn side_update(mut s: State, action: SideAction, mut _cmds: ui.Cmds<Event>,
 priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: str) {
     let tile = v.style(ui.Style {
         bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
-        border: .Some(ink(pa.line)), border_w: 1.0, radius: 8.0
+        border: .Some(ink(pa.line)), border_w: 1.0, radius: 2.0
     })
     v.col(title, ui.Box { w: .Fill, h: .Fixed { pt: 71.0 }, align: .Center, justify: .Center, gap: 4.0, style: tile }) { mut v =>
         glyph(pa, mut v, icon, pa.accent)
@@ -152,7 +152,7 @@ priv fn side_launcher(pa: Palette, s: State, mut v: ui.View<Event>) {
     let tab = s.side.tabs[s.side.active]
     let input = v.style(ui.Style {
         bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
-        border_w: 1.0, radius: 8.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face)
+        border_w: 1.0, radius: 2.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face)
     })
     v.scroll("launcher", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
         let hint = "Search files or enter a URL"
@@ -189,7 +189,7 @@ priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
                 action_icon(pa, mut v, "prev", "\u{e76b}", "Previous tab · ${side.tabs[i - 1].title}", false, .Side(.Select(i - 1)))
             }
             let style = v.style(ui.Style { bg: .Some(ink(pa.selected)), color: .Some(ink(pa.title)),
-                radius: 7.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font.sized(13.0, pa.face) })
+                radius: 2.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font.sized(13.0, pa.face) })
             let label = if title == "Agents" { "Subagents" } else if title == "Terminal" {
                 "Terminal ${side.tabs[i].terminal_number}"
             } else { title.clone() }

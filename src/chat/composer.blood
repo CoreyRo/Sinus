@@ -64,7 +64,7 @@ priv fn composer_style(pa: Palette, mut v: ui.View<Event>, selected: bool) -> ui
     let edge = if selected { pa.accent } else { mix(pa.line, pa.title, 0.12) }
     v.style(ui.Style {
         bg: .Some(ink(base)), hover_bg: .Some(ink(hover)), pressed_bg: .Some(ink(pa.selected)),
-        color: .Some(ink(pa.title)), border_w: 1.0, radius: 9.0, border: .Some(ink(edge)),
+        color: .Some(ink(pa.title)), border_w: 1.0, radius: 2.0, border: .Some(ink(edge)),
         hover_border: .Some(ink(if selected { pa.accent } else { pa.muted })), pressed_border: .Some(ink(pa.title)),
         font: ui.Font.aligned(14.0, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(7.0, 0.0)
     })
@@ -76,7 +76,7 @@ priv fn composer_send(pa: Palette, mut v: ui.View<Event>, issue: str, compact: b
     let fg = if enabled { pa.on_accent } else { pa.muted }
     let edge = if enabled { bg } else { pa.line }
     let style = v.style(ui.Style {
-        bg: .Some(ink(bg)), color: .Some(ink(fg)), radius: 10.0, border_w: 2.0, border: .Some(ink(edge)),
+        bg: .Some(ink(bg)), color: .Some(ink(fg)), radius: 3.0, border_w: 2.0, border: .Some(ink(edge)),
         hover_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.09) } else { bg })),
         pressed_bg: .Some(ink(if enabled { mix(bg, pa.on_accent, 0.18) } else { bg })),
         pressed_border: .Some(ink(if enabled { pa.title } else { edge })),
