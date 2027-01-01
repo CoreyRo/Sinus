@@ -1,0 +1,70 @@
+namespace pulse
+
+// Upstream scan --json encodes ScanReport. Decode only the counts and coverage
+// needed for the advisory so peer filenames and source evidence stay private.
+@derive(std.Json)
+priv struct BdiffCoverage { scanned: u64, partial_reason: Option<str> = .None }
+@derive(std.Json)
+priv struct BdiffAlert { kind: str }
+@derive(std.Json)
+priv struct BdiffStats { parse_incomplete_files: u64 }
+@derive(std.Json)
+priv struct BdiffScan {
+    alerts: Vec<BdiffAlert>, coverage: BdiffCoverage, stats: BdiffStats,
+    omitted_count: u64, error: str = ""
+}
+
+priv fn bdiff_summary(raw: str) -> str {
+    let unavailable = "bdiff-live unavailable. The local scan returned an incomplete or invalid report."
+    let .Ok(scan) = try std.json.decode<BdiffScan>(raw) else { return unavailable }
+    if !scan.error.is_empty() { return unavailable }
+    let report = "bdiff-live found ${scan.alerts.len()} alerts across ${scan.coverage.scanned} scanned peers."
+    if !scan.alerts.is_empty() {
+        let counts: Vec<str> = []
+        let known = 0u64
+        for kind in ["SEMANTIC_BREAK", "EXPORT_BREAK", "FLAG_BREAK", "SCHEMA_BREAK", "MIGRATION_COLLISION",
+                     "MANIFEST_CONTENTION", "LOCKFILE_CONTENTION", "TEXT_CONFLICT", "FILE_OVERLAP"] {
+            let count = 0u64
+            for alert in scan.alerts { if alert.kind == kind { count += 1 } }
+            if count > 0 { counts.push("$kind $count"); known += count }
+        }
+        if known < scan.alerts.len() { counts.push("Other ${scan.alerts.len() - known}") }
+        for i in 0..counts.len() {
+            report.push(if i == 0 { " " } else { ", " })
+            report.push(counts[i])
+        }
+        report.push(".")
+    }
+    if scan.coverage.partial_reason.is_some() || scan.omitted_count > 0 || scan.stats.parse_incomplete_files > 0 {
+        report.push(" Partial coverage.")
+    }
+    report
+}
+
+priv fn bdiff_scan(repo: str, executable: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    if executable.is_empty() { return "" }
+    if !git_tool_path(executable) || !debug_host_tool(executable, repo) || !std.path.OsPath.from_str(repo).is_absolute() {
+        return "bdiff-live unavailable. Configure a trusted absolute executable outside the checkout."
+    }
+    let cmd = std.sys.command(executable)
+    cmd.cwd = std.path.parent(executable) ?? ""
+    cmd.args = ["scan", "--repo", repo.clone(), "--json"]
+    let env: Vec<str> = []
+    append_inherited_env(mut env, ["bloodtools_telemetry"], true)
+    env.push("BLOODTOOLS_TELEMETRY=0")
+    env.push("GIT_ALLOW_PROTOCOL=")
+    env.push("GIT_NO_LAZY_FETCH=1")
+    env.push("GIT_CONFIG_COUNT=1")
+    env.push("GIT_CONFIG_KEY_0=core.fsmonitor")
+    env.push("GIT_CONFIG_VALUE_0=false")
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 3000000000
+    let .Ok(out) = try std.sys.run_bytes(cmd, 262144) else { return "bdiff-live unavailable. Could not start the local scan." }
+    if out.timed_out { return "bdiff-live unavailable. The local scan timed out." }
+    if out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return "bdiff-live unavailable. The local scan was incomplete." }
+    bdiff_summary(std.text.from_utf8_slice(out.stdout.view_of()) ?? "")
+}
+
+priv fn bdiff_advisory(repo: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    bdiff_scan(repo, std.sys.Env.var("SINUS_BDIFF_LIVE") ?? "")
+}

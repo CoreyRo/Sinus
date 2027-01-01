@@ -298,6 +298,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     }
                 }
                 if s.artery.selected && dedicated { artery_view(pa, s, mut v); return }
+                conflict_ui(pa, s, room, mut v)
                 if !s.warning.is_empty() { caption(pa, mut v, "error", s.warning, 13.0, pa.warning) }
                 let inset: f32 = if chat_width > 934.0 { (chat_width - 864.0) / 2.0 } else if chat_width >= 640.0 { 32.0 } else { 2.0 }
                 let available = chat_width - inset * 2.0 - 20.0

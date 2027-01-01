@@ -203,6 +203,14 @@ Open **Agents and side tabs → Subagents → Assign a child task**. Pick an ena
 
 Check the **Child report** and files against the success criteria. Under **Parent check result**, choose **Passed**, **Failed** or **Not applicable** and enter evidence up to 4,000 bytes. Choose **Approve run** for a passing or inapplicable check, or **Return findings** and use **Retry this child** for a revision. Each run needs its own review.
 
+### Check for overlapping changes
+
+In a Worktrees conversation, select **Check worktrees** to compare registered Sinus agent checkouts, including checkouts from other threads in this project. Sinus also checks before a CLI starts, periodically while the visible thread is working, and when a CLI finishes. At launch, Sinus also flags explicitly pinned project files that a peer already changed. An overlap means two checkouts changed the same path. Their edits may still merge cleanly.
+
+Choose the filename to open the project copy in Serum. When the file exists only in an agent checkout, Serum can open that copy. Existing drafts take priority when switching between checkouts. **Next** cycles through the reported files and their owners.
+
+A local tool such as Aorta can run `Sinus --worktree-conflicts <absolute-project-folder>`. Standard output contains a versioned JSON report with the number of checkouts examined, overlapping paths and owners, and the optional semantic advisory. Exit 0 indicates a complete Git scan even when overlaps exist. Exit 1 indicates partial Git coverage or an output failure. Exit 2 indicates invalid arguments. Each scan is bounded to 24 managed checkouts, 8,192 paths per checkout and 256 overlapping paths. Configuring `SINUS_BDIFF_LIVE` to an absolute trusted bdiff-live executable outside the checkout enables an additional local advisory.
+
 ### Review a worktree
 
 Commit the changes in the owner’s checkout. Choose **Review** for that worktree and verify the destination, both revisions and the diff. Split changes if the diff exceeds 128 KiB. Run project checks before **Approve this revision**. Git approval is separate from review of the child report.
