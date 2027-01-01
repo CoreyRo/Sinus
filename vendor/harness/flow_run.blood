@@ -47,6 +47,33 @@ pub fn flow_record(mut state: FlowState, task: FlowTask, call: HarnessCall, repl
     true
 }
 
+priv fn flow_host_wave(batch: Vec<FlowTask>, calls: Vec<HarnessCall>, start: u64, budget: u64,
+    host: HarnessAdapters, clock: || -> u64, model: |HarnessCall| -> HarnessReply,
+    mut state: FlowState, mut run: HarnessRun) -> bool {
+    for i in 0..calls.len() {
+        let child = calls[i].clone()
+        let stop = host.cancelled
+        if stop() { run.error = "Orchestration cancelled."; return false }
+        let before = clock()
+        if before < start || before - start >= budget { run.error = "Orchestration timeout."; return false }
+        child.remaining_ms = budget - (before - start)
+        let reply = HarnessReply { ok: true, output: child.text.clone() }
+        if child.role is .Some(role) {
+            if !host.roles.contains(role.id) { run.error = "Unbound orchestration host role."; return false }
+            reply = model(child)
+            let after = clock()
+            if after < before || after - start >= budget { run.error = "Orchestration timeout."; return false }
+        }
+        if !flow_record(mut state, batch[i], child, reply, mut run) { return false }
+    }
+    true
+}
+priv fn flow_bound_wave(batch: Vec<FlowTask>, calls: Vec<HarnessCall>, start: u64, budget: u64,
+    host: HarnessAdapters, mut state: FlowState, mut run: HarnessRun) -> bool {
+    let clock = host.now_ms
+    let model = host.model
+    flow_host_wave(batch, calls, start, budget, host, || { clock() }, |c| { model(c).clone() }, mut state, mut run)
+}
 pub fn flow_replay(graph: HarnessGraph, call: HarnessCall, mut run: HarnessRun, adapters: Option<HarnessAdapters>) -> HarnessReply {
     let .Some(plan) = graph.flow else { return HarnessReply {} }
     let state = flow_start(plan, call.text, flow_budget_steps(graph, run))
@@ -55,28 +82,18 @@ pub fn flow_replay(graph: HarnessGraph, call: HarnessCall, mut run: HarnessRun, 
     while !state.done {
         let batch = flow_ready(mut state)
         if state.done { break }
-        let elapsed = if adapters is .Some(host) {
-            let clock = host.now_ms
-            let now = clock()
-            if now < start { return HarnessReply {} }
-            now - start
-        } else { waves * 1000 }
+        let elapsed = if adapters.is_some() { 0u64 } else { waves * 1000 }
         if elapsed >= call.remaining_ms { run.error = "Orchestration timeout."; return HarnessReply {} }
         let calls = flow_prepare(graph, call, batch, call.remaining_ms - elapsed, mut run)
         if !run.error.is_empty() { return HarnessReply {} }
-        for i in 0..batch.len() {
-            let child = calls[i]
-            let reply = HarnessReply { ok: true, output: child.text.clone() }
-            if adapters is .Some(host) {
-                let stop = host.cancelled
-                if stop() { run.error = "Orchestration cancelled."; return HarnessReply {} }
-                if child.role is .Some(role) {
-                    if !host.roles.contains(role.id) { run.error = "Unbound orchestration host role."; return HarnessReply {} }
-                    let model = host.model
-                    reply = model(child).clone()
-                }
-            } else if child.role.is_some() { reply.output = "[simulation] ${child.text}" }
-            if !flow_record(mut state, batch[i], child, reply, mut run) { return HarnessReply {} }
+        if adapters is .Some(host) {
+            if !flow_bound_wave(batch, calls, start, call.remaining_ms, host, mut state, mut run) { return HarnessReply {} }
+        } else {
+            for i in 0..batch.len() {
+                let child = calls[i]
+                let output = if child.role.is_some() { "[simulation] ${child.text}" } else { child.text.clone() }
+                if !flow_record(mut state, batch[i], child, HarnessReply { ok: true, output: move output }, mut run) { return HarnessReply {} }
+            }
         }
         waves += 1
     }

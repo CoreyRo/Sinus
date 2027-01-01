@@ -2,6 +2,7 @@ namespace harness_cli
 
 priv fn live_orchestrate(graph: harness.HarnessGraph, policy: LivePolicy, call: harness.HarnessCall, mut run: harness.HarnessRun) -> harness.HarnessReply
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    let start = std.sys.Clock.now()
     let .Some(plan) = graph.flow else { return harness.HarnessReply {} }
     for role in plan.roles {
         let bound = for m in graph.model_requirements {
@@ -9,7 +10,6 @@ priv fn live_orchestrate(graph: harness.HarnessGraph, policy: LivePolicy, call: 
         } else { false }
         if !bound { run.error = "Unbound orchestration host role."; return harness.HarnessReply {} }
     }
-    let start = std.sys.Clock.now()
     let state = harness.flow_start(plan, call.text, harness.flow_budget_steps(graph, run))
     while !state.done {
         let batch = harness.flow_ready(mut state)
@@ -19,7 +19,7 @@ priv fn live_orchestrate(graph: harness.HarnessGraph, policy: LivePolicy, call: 
         if elapsed >= call.remaining_ms { run.error = "Orchestration timeout."; return harness.HarnessReply {} }
         let calls = harness.flow_prepare(graph, call, batch, call.remaining_ms - elapsed, mut run)
         if !run.error.is_empty() { return harness.HarnessReply {} }
-        let replies = live_flow_batch(policy, calls)
+        let replies = live_flow_batch(policy, calls, start, call.remaining_ms * 1000000)
         if live_cancelled(policy.cancel_file) { run.error = "Orchestration cancelled."; return harness.HarnessReply {} }
         if live_elapsed(start) >= call.remaining_ms { run.error = "Orchestration timeout."; return harness.HarnessReply {} }
         for i in 0..batch.len() {
