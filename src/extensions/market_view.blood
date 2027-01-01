@@ -236,6 +236,15 @@ priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel
     } else { s.market.status = "Workers busy. Please retry." }
 }
 
+priv fn market_primary_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ink(pa.accent)), hover_bg: .Some(ink(mix(pa.accent, pa.on_accent, 0.09))),
+        pressed_bg: .Some(ink(mix(pa.accent, pa.on_accent, 0.17))), color: .Some(ink(pa.on_accent)),
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)), radius: 7.0,
+        pad: ui.Insets.xy(10.0, 3.0), font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap
+    })
+}
+
 priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let m = s.market
     let busy = s.scanning.contains("Marketplace")

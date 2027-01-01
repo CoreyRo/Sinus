@@ -65,7 +65,9 @@ For example, the [review-ready batch](../examples/command-center/review-ready.js
 | `review-ready.json` | `batch.apply` | Write access to `in_flight` |
 | `record-usage.json` | `metric.record` | Write access to `usage_meter` |
 
-A grant belongs to one stable widget ID. The owner supplies the token privately to the tool process through `SINUS_CENTER_TOKEN`. For a coordinated `batch.apply`, join the grants for every affected widget with commas and no spaces. Check `widget.describe` for `data.write_mode`. Use the advertised mutations for `grant` and an owner-reviewed definition for `proposal`.
+[Coordinated agent operations](../examples/command-center/agent-operations.json) updates four widgets in a project dashboard. Replace the project placeholder and revision, supply grants for all four target widgets, and read the new revision after the batch succeeds.
+
+A grant belongs to one stable widget ID. The owner supplies the token privately to the tool process through `SINUS_CENTER_TOKEN`. For a coordinated `batch.apply`, join the grants for every affected widget with commas and no spaces. Check `widget.describe` for `data.write_mode`. Use the advertised mutations for `grant` and an owner-reviewed definition for `proposal`. An authorized update to a widget untouched by a pending layout proposal preserves the proposal with the new data. The owner must preview the new revision before accepting. A write targeting a widget changed or removed by the proposal conflicts, and a batch containing that write is rejected in full.
 
 The short CLI also supports `widget update usage_meter --value 72`, `card move task-104 needs_attention` and `metric record burndown --value 3 --label verification-104`. Each command requires the grant for the affected widget. The automatic revision and request ID on short commands suit a one-off interactive update. For repeatable agent calls, pass explicit `--revision` and `--request-id` values or use the JSON form.
 
@@ -173,6 +175,22 @@ Bind measurements to `in-flight`, `needs-attention`, `completed`, `burndown`, `p
 ### Review a proposed file edit
 
 Select **Project** and add a Code review widget. With its grant, an agent can set the widget’s `content` to a JSON-encoded string containing `kind` equal to `edit_proposal`, `path` relative to the project using forward slashes, `base_sha256` as the lowercase hexadecimal SHA-256 of the original file, and `content` as the complete proposed text. Use an existing regular file up to 65,536 bytes. Publishing the proposal updates the widget. The owner selects **Review proposed edit**, checks the project path and changed lines, and chooses **Apply edit** or **Reject**. A changed base requires a fresh proposal. **Undo edit** restores the earlier text when the applied file still matches.
+
+For a coordinated change, set the same widget's content to a JSON-encoded object with this structure. Each digest must match the existing file bytes. The widget accepts up to 16 distinct files within its usual content limit.
+
+~~~json
+{
+  "kind": "edit_set",
+  "files": [
+    {"path": "docs/intro.md", "base_sha256": "<sha256 of current intro.md>", "content": "Introduction\n"},
+    {"path": "docs/index.md", "base_sha256": "<sha256 of current index.md>", "content": "# Index\n"}
+  ]
+}
+~~~
+
+The owner selects **Review proposed edit**, moves through the file diffs with **Next file**, then selects the apply button on the final file (for example, **Apply 2 files**). **Reject** discards the whole proposal and leaves the files on disk as they were. The app locks the entire set and verifies file identities, original text, editor buffers and the dashboard revision before the first write. A stale file requires a fresh review. **Undo reviewed edit** checks the full set before restoring the original text.
+
+If a write fails, the app attempts to restore each affected file and keeps the proposal available. A process or system interruption while writing can leave a partially applied set. Inspect each file before resubmitting a proposal with current base digests.
 
 ## Standing instructions
 

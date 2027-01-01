@@ -22,7 +22,7 @@ test "Dashboard code review commits only the previewed proposal and supports gua
         s.center.workspaces = [std.json.decode<Center>(made.data)?]
         center_code_update(mut s,.Preview("edits"))
         let ticket = s.center.code_review.ticket
-        assert ticket > 0 && s.center.page == "code-review" && s.center.code_review.before == "before" && s.center.code_review.after == "after"
+        assert ticket > 0 && s.center.page == "code-review" && s.center.code_review.files[0].before == "before" && s.center.code_review.files[0].after == "after"
         s.history.rooms[0].workspace = store.clone()
         center_code_update(mut s,.Confirm(ticket))
         assert std.sys.Fs.read_text(file)? == "before" && !s.center.workspaces[0].widgets[0].content.is_empty()
@@ -80,12 +80,162 @@ test "Dashboard code review renders the file comparison and scoped human decisio
     s.center.project = "/project"
     s.center.workspaces = [center_new("work","Work")]
     s.center.page = "code-review"
-    s.center.code_review = CenterCodeReview { project:"/project", dashboard:"work", widget:"edits", relative:"main.txt", before:"old", after:"new", ticket:4 }
-    for width in [680.0f32,1440.0f32] {
+    s.center.code_review = CenterCodeReview { project:"/project", dashboard:"work", widget:"edits", files:[CenterReviewedFile { relative:"main.txt", file_id:"test", before:"old", after:"new\nextra line" }], ticket:4 }
+    for width in [480.0f32,1600.0f32,1920.0f32] {
         let scene = layout_scene(s,width)
         let review = ui.key("workspace").child("screen").child("center-dock").child("review-scroll").child("review-content")
-        assert scene.rect_of(review.child("file")).is_some() && scene.rect_of(review.child("before-0")).is_some()
-        assert scene.rect_of(review.child("after-1")).is_some()
-        assert scene.rect_of(review.child("decision").child("confirm")).is_some() && scene.rect_of(review.child("decision").child("reject")).is_some()
+        assert scene.rect_of(review.child("file")).is_some() && scene.rect_of(review.child("diff").child("before").child("line-0").child("code")).is_some()
+        assert scene.rect_of(review.child("diff").child("after").child("line-0").child("code")).is_some()
+        let assert .Some(original) = scene.rect_of(review.child("diff").child("before"))
+        let assert .Some(proposed) = scene.rect_of(review.child("diff").child("after"))
+        let inset = CENTER_GUTTER + CENTER_TILE_INSET
+        assert original.x == inset && proposed.x + proposed.w == width - inset
+        assert original.w == proposed.w
+        if width >= 850.0 {
+            assert original.x + original.w + 8.0 == proposed.x && original.y == proposed.y && original.h == proposed.h
+        } else {
+            assert original.y + original.h < proposed.y && original.x == proposed.x
+            assert scene.control(review.child("context").child("project")).is_some()
+            assert scene.rect_of(review.child("context").child("full-path")).is_none()
+        }
+        for section in ["context","context-divider","diff","decision-divider","decision"] {
+            let assert .Some(bounds) = scene.rect_of(review.child(section))
+            assert bounds.x == inset && bounds.x + bounds.w == width - inset
+        }
+        let assert .Some(primary) = scene.rect_of(review.child("decision").child("confirm"))
+        assert primary.x + primary.w == width - inset && primary.w < 170.0
+        let assert .Some(header) = scene.rect_of(review.child("context").child("title"))
+        let assert .Some(divider) = scene.rect_of(review.child("decision-divider"))
+        assert header.y < original.y && divider.y >= proposed.y + proposed.h
+        assert inside_frame(scene,review.child("decision").child("confirm"),width)
+        assert inside_frame(scene,review.child("decision").child("reject"),width)
     }
+    s.center.code_review.files.push(CenterReviewedFile { relative:"second.txt",file_id:"second",before:"base",after:"edited" })
+    let review = ui.key("workspace").child("screen").child("center-dock").child("review-scroll").child("review-content")
+    let initial = layout_scene(s,680.0)
+    assert initial.rect_of(review.child("files").child("next-file")).is_some()
+    assert initial.control(review.child("decision").child("confirm")).is_none()
+    s.center.code_review.index = 1
+    let final_page = layout_scene(s,680.0)
+    assert final_page.rect_of(review.child("files").child("previous-file")).is_some()
+    assert final_page.control(review.child("decision").child("confirm")).is_some()
+}
+
+priv layer CenterFailSecondWrite: std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if at == 0 && bytes.len == 1 && bytes[0] == '6' {
+            let _ = std.sys.Fs.write_at(fd,at,bytes)?
+            fail std.sys.io(std.sys.IoKind.BrokenPipe,"fixture write interrupted after first byte")
+        }
+        std.sys.Fs.write_at(fd,at,bytes)?
+    }
+    ..
+}
+
+priv layer CenterFailSecondUndo: std.sys.Fs needs { std.sys.Fs } {
+    fn write_at(fd: std.os.Fd, at: u64, bytes: [u8]) -> u64 fails { std.sys.IoError } {
+        if at == 0 && (std.text.from_utf8_slice(bytes) ?? "") == "def" {
+            let _ = std.sys.Fs.write_at(fd,at,bytes[0..1])?
+            fail std.sys.io(std.sys.IoKind.BrokenPipe,"fixture undo interrupted after first byte")
+        }
+        std.sys.Fs.write_at(fd,at,bytes)?
+    }
+    ..
+}
+
+test "Dashboard code review requires owner review of both files before writing or undoing a real agent edit set" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-edit-set")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let root = project_path(tmp.join("project")?)
+        let base = tmp.join("dashboard")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.create_dir(base)?
+        let first = std.path.join(root,"first.txt")
+        let second = std.path.join(root,"second.txt")
+        std.sys.Fs.write(first,b"abc")?
+        std.sys.Fs.write(second,b"def")?
+        let c = Center { id:"review", widgets:[CenterWidget { id:"edits", kind:"code_review" }] }
+        let made = center_store_create(base,root,c,"user")
+        assert made.ok
+        let token = "00000000-0000-4000-8000-000000000010"
+        let grant = center_store_transaction(base,root,c.id,made.revision,CenterStoreRequest {
+            actor:"user",kind:"grant",enable:true,widget_id:"edits",credential:token.clone() })
+        assert grant.ok
+        let proposal = CenterEditSet { kind:"edit_set", files:[
+            CenterProposedFile { path:"first.txt", base_sha256:std.enc.hex_str(std.crypto.sha256("abc")), content:"12345" },
+            CenterProposedFile { path:"second.txt", base_sha256:std.enc.hex_str(std.crypto.sha256("def")), content:"6" }
+        ] }
+        let json = std.json.encode(proposal)
+        let args = "{\"project\":${std.json.encode(root)},\"dashboard\":\"review\",\"widget\":\"edits\",\"expected_revision\":${grant.revision},\"request_id\":\"agent-edit\",\"content\":${std.json.encode(json)}}"
+        assert !center_command_at(base,"widget.update",args,"").ok
+        let published = center_command_at(base,"widget.update",args,token)
+        assert published.ok
+        let s = State { history:History {}, path:"" }
+        s.history.rooms[0].workspace = root.clone()
+        s.center.base = base.clone()
+        s.center.project = root.clone()
+        s.center.open = true
+        s.center.workspaces = [std.json.decode<Center>(center_store_get(base,root,"review").data)?]
+        let stale_scope = center_scope(s)
+        center_code_update(mut s,.Confirm(1))
+        center_code_update(mut s,.Preview("edits"))
+        let ticket = s.center.code_review.ticket
+        assert s.center.code_review.files.len() == 2
+        center_code_update(mut s,.Confirm(ticket))
+        assert std.sys.Fs.read_text(first)? == "abc" && std.sys.Fs.read_text(second)? == "def"
+        center_code_update(mut s,.File(ticket,1))
+        std.sys.Fs.write(second,b"independent")?
+        center_code_update(mut s,.Confirm(ticket))
+        assert std.sys.Fs.read_text(first)? == "abc" && std.sys.Fs.read_text(second)? == "independent"
+        assert !s.center.workspaces[0].widgets[0].content.is_empty()
+        std.sys.Fs.write(second,b"def")?
+        center_code_update(mut s,.Confirm(ticket))
+        assert std.sys.Fs.read_text(first)? == "abc"
+        center_code_update(mut s,.Preview("edits"))
+        let fresh = s.center.code_review.ticket
+        assert fresh != ticket
+        center_code_update(mut s,.File(fresh,1))
+        provide { CenterFailSecondWrite } { center_code_update(mut s,.Confirm(fresh)) }
+        assert s.center.status.contains("restored")
+        assert std.sys.Fs.read_text(first)? == "abc" && std.sys.Fs.read_text(second)? == "def"
+        assert s.center.workspaces[0].widgets[0].content == json
+        center_code_update(mut s,.Confirm(fresh))
+        assert std.sys.Fs.read_text(first)? == "abc"
+        center_code_update(mut s,.Preview("edits"))
+        fresh = s.center.code_review.ticket
+        center_code_update(mut s,.File(fresh,1))
+        center_code_update(mut s,.Confirm(fresh))
+        assert s.center.code_review.applied && s.center.workspaces[0].widgets[0].content.is_empty()
+        assert std.sys.Fs.read_text(first)? == "12345" && std.sys.Fs.read_text(second)? == "6"
+        s.studio.tabs = [source_buffer(second,"6")]
+        s.studio.tabs[0].dirty = true
+        center_code_update(mut s,.Undo(fresh))
+        assert s.center.code_review.applied && std.sys.Fs.read_text(first)? == "12345"
+        s.studio.tabs[0].dirty = false
+        provide { CenterFailSecondUndo } { center_code_update(mut s,.Undo(fresh)) }
+        assert s.center.status.contains("restored") && s.center.code_review.applied && s.center.code_review.ticket == fresh
+        assert std.sys.Fs.read_text(first)? == "12345" && std.sys.Fs.read_text(second)? == "6"
+        center_code_update(mut s,.Undo(fresh))
+        assert !s.center.code_review.applied
+        assert std.sys.Fs.read_text(first)? == "abc" && std.sys.Fs.read_text(second)? == "def"
+        let restored = center_store_apply(base,root,"review",s.center.workspaces[0].revision,[
+            CenterMutation { widget_id:"edits", op:"set_content", content:json.clone() }],"agent",token,"resubmit")
+        assert restored.ok
+        s.center.workspaces = [std.json.decode<Center>(restored.data)?]
+        center_code_update(mut s,.Dismiss(stale_scope,"edits"))
+        assert !s.center.workspaces[0].widgets[0].content.is_empty()
+        center_code_update(mut s,.Preview("edits"))
+        center_code_update(mut s,.Reject(s.center.code_review.ticket))
+        assert s.center.workspaces[0].widgets[0].content.is_empty()
+        assert std.sys.Fs.read_text(first)? == "abc" && std.sys.Fs.read_text(second)? == "def"
+    }
+}
+
+test "Dashboard code review distinguishes relocated carriage returns in an otherwise identical diff" {
+    let file = CenterReviewedFile { relative:"mixed.txt", file_id:"test", before:"a\r\nb\nc", after:"a\nb\r\nc" }
+    let diff = center_code_diff(file)
+    assert diff.first == 0 && diff.before.len() == 2 && diff.after.len() == 2
+    assert diff.before[0] == std.json.encode("a\r") && diff.after[0] == std.json.encode("a")
+    assert diff.before[1] == std.json.encode("b") && diff.after[1] == std.json.encode("b\r")
 }

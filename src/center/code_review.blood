@@ -4,13 +4,23 @@ namespace pulse
 @std.Json(deny_unknown_fields)
 priv struct CenterEditProposal { kind: str, path: str, base_sha256: str, content: str }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CenterProposedFile { path: str, base_sha256: str, content: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct CenterEditSet { kind: str, files: Vec<CenterProposedFile> }
+
+priv struct CenterReviewedFile { relative: str, file_id: str, before: str, after: str }
+
 priv struct CenterCodeReview {
-    project: str = "", dashboard: str = "", widget: str = "", relative: str = ""
-    root_id: str = "", file_id: str = "", before: str = "", after: str = ""
-    revision: u64 = 0, ticket: u64 = 0, page: u64 = 0, applied: bool = false
+    project: str = "", dashboard: str = "", widget: str = "", root_id: str = ""
+    files: Vec<CenterReviewedFile> = [], index: u64 = 0, revision: u64 = 0
+    ticket: u64 = 0, page: u64 = 0, applied: bool = false, show_path: bool = false
 }
 
-priv enum CenterCodeAction { Preview(str), Dismiss(str), Page(u64, u64), Confirm(u64), Reject(u64), Undo(u64) }
+priv enum CenterCodeAction { Preview(str), Dismiss(CenterScope,str), Path(u64), Page(u64,u64), File(u64,u64), Confirm(u64), Reject(u64), Undo(u64) }
 
 priv fn center_code_file(root: str, relative: str) -> str needs { std.sys.Fs } {
     if root.is_empty() || !std.path.OsPath.from_str(root).is_absolute() || relative.is_empty() || relative.len() > 1024 ||
@@ -25,136 +35,115 @@ priv fn center_code_file(root: str, relative: str) -> str needs { std.sys.Fs } {
     path
 }
 
+priv fn center_code_files(raw: str) -> Vec<CenterProposedFile> {
+    if (try std.json.decode<CenterEditProposal>(raw)) is .Ok(one) && one.kind == "edit_proposal" {
+        return [CenterProposedFile { path: one.path.clone(), base_sha256: one.base_sha256.clone(), content: one.content.clone() }]
+    }
+    let .Ok(set) = try std.json.decode<CenterEditSet>(raw) else { return [] }
+    if set.kind != "edit_set" || set.files.len() > 16 { return [] }
+    set.files.clone()
+}
+
 priv fn center_code_preview(mut s: State, widget_id: str) needs { std.sys.Fs } {
-    let next_ticket = s.center.code_review.ticket + 1
-    if !s.center.code_review.applied { s.center.code_review = CenterCodeReview { ticket: next_ticket } }
+    let ticket = s.center.code_review.ticket + 1
+    if !s.center.code_review.applied { s.center.code_review = CenterCodeReview { ticket } }
     s.center.page = ""
-    s.center.status = "This edit needs a current project and a matching file."
+    s.center.status = "This edit needs a current project and matching files."
     if s.center.project.is_empty() || !semantic_same_file(repository_root(s),s.center.project) || s.center.selected >= s.center.workspaces.len() { return }
     let dashboard = s.center.workspaces[s.center.selected]
     let .Some(i) = center_widget_index(dashboard,widget_id) else { return }
     let widget = dashboard.widgets[i]
-    if widget.id != widget_id || widget.kind != "code_review" || widget.content.is_empty() { return }
-    let .Ok(proposal) = try std.json.decode<CenterEditProposal>(widget.content) else { return }
-    if proposal.kind != "edit_proposal" || !serum.text_issue(proposal.content).is_empty() { return }
-    let path = center_code_file(s.center.project,proposal.path)
-    if path.is_empty() { return }
-    let id = resource_disk_id(path)
+    if widget.id != widget_id || widget.kind != "code_review" { return }
     let root_id = resource_disk_id(s.center.project)
-    let .Some(before) = project_read(s.center.project,path) else { return }
-    if id.is_empty() || id != resource_disk_id(path) || root_id.is_empty() || root_id != resource_disk_id(s.center.project) ||
-       std.enc.hex_str(std.crypto.sha256(before)) != proposal.base_sha256 { s.center.status = "The proposed base file has changed. Request a new edit."; return }
-    if before == proposal.content { s.center.status = "The proposed edit makes no changes."; return }
-    s.center.code_review = CenterCodeReview { project: s.center.project.clone(), dashboard: dashboard.id.clone(), widget: widget_id.clone(),
-        relative: proposal.path.clone(), root_id: move root_id, file_id: move id, before: move before, after: proposal.content.clone(),
-        revision: dashboard.revision, ticket: next_ticket }
+    if root_id.is_empty() { return }
+    let files = center_code_files(widget.content)
+    if files.is_empty() { return }
+    let review = CenterCodeReview { project: s.center.project.clone(), dashboard: dashboard.id.clone(), widget: widget_id.clone(),
+        root_id: root_id.clone(), revision: dashboard.revision, ticket }
+    let ids = Set.new<str>()
+    for file in files {
+        if !serum.text_issue(file.content).is_empty() { return }
+        let path = center_code_file(s.center.project,file.path)
+        if path.is_empty() { return }
+        let id = resource_disk_id(path)
+        let .Some(before) = project_read(s.center.project,path) else { return }
+        if id.is_empty() || !ids.insert(id.clone()) || resource_disk_id(path) != id || resource_disk_id(s.center.project) != root_id ||
+           std.enc.hex_str(std.crypto.sha256(before)) != file.base_sha256 {
+            s.center.status = "A proposed base changed or a file appears twice. Request a new edit."
+            return
+        }
+        if before == file.content { s.center.status = "The proposed file has no changes."; return }
+        review.files.push(CenterReviewedFile { relative: file.path.clone(), file_id: move id, before: move before, after: file.content.clone() })
+    }
+    s.center.code_review = move review
     s.center.status = ""
     s.center.page = "code-review"
 }
 
-priv fn center_code_replace(fd: std.os.Fd, content: str) -> bool needs { std.sys.Fs } {
-    let bytes = std.bytes.of_str(content)
-    let offset: u64 = 0
-    while offset < bytes.len() {
-        let .Ok(n) = try std.sys.Fs.write_at(fd,offset,bytes.view_range(offset,bytes.len()-offset)) else { return false }
-        if n == 0 || n > bytes.len()-offset { return false }
-        offset += n
-    }
-    (try std.sys.Fs.truncate(fd,bytes.len())).is_ok()
-}
-
-// Byte comparison, identity checks and writes use the same locked handle.
-// Neither a final symlink nor a renamed parent redirects the write to a
-// different inode. Updating in place also preserves file mode and ACLs.
-priv fn center_code_write(review: CenterCodeReview, path: str, old: str, replacement: str) -> str needs { std.sys.Fs } {
-    let .Ok(fd) = try std.sys.Fs.open(path,.ReadWriteNoFollow) else { return "Cannot open the reviewed file." }
-    defer std.sys.Fs.close_quiet(move fd)
-    let .Ok(_) = try std.sys.Fs.lock(fd,.ExclusiveNonBlocking) else { return "The reviewed file is in use." }
-    defer { let _ = (try std.sys.Fs.lock(fd,.Unlock)).ok(); }
-    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return "Cannot verify file identity." }
-    if info.kind != .File || info.nlink != 1 || resource_id(.Some(info)) != review.file_id { return "The reviewed file was replaced." }
-    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_fd(fd,65536) else { return "Cannot read the reviewed file." }
-    if (try bytes.to_str()).ok() != .Some(old.clone()) || center_code_file(review.project,review.relative) != path ||
-       resource_disk_id(review.project) != review.root_id || resource_disk_id(path) != review.file_id {
-        return "The file changed before the write."
-    }
-    if center_code_replace(fd,replacement) { return "" }
-    if center_code_replace(fd,old) { return "The write failed. The original contents were restored." }
-    "The write and rollback failed. Inspect the file before retrying."
+priv fn center_code_clear(mut s: State, widget: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let c = s.center.workspaces[s.center.selected]
+    let mutation = CenterMutation { op: "clear", widget_id: widget.clone() }
+    let result = center_store_apply(s.center.base,s.center.project,c.id,c.revision,[mutation],"user")
+    if !result.ok { return false }
+    let .Ok(saved) = try std.json.decode<Center>(result.data) else { return false }
+    s.center.workspaces[s.center.selected] = move saved
+    true
 }
 
 priv fn center_code_update(mut s: State, action: CenterCodeAction) needs { std.sys.Fs, std.sys.Clock } {
     if !s.center.open { return }
     if action is .Preview(id) { center_code_preview(mut s,id); return }
-    if action is .Dismiss(widget_id) {
-        if s.center.project.is_empty() || !semantic_same_file(repository_root(s),s.center.project) || s.center.selected >= s.center.workspaces.len() { return }
-        let dashboard = s.center.workspaces[s.center.selected]
-        let .Some(slot) = center_widget_index(dashboard,widget_id) else { return }
-        if dashboard.widgets[slot].id != widget_id || dashboard.widgets[slot].kind != "code_review" || dashboard.widgets[slot].content.is_empty() { return }
-        let result = center_store_apply(s.center.base,s.center.project,dashboard.id,dashboard.revision,[CenterMutation { widget_id: widget_id.clone(), op: "clear" }],"user")
-        if !result.ok { s.center.status = "The proposal changed. Refresh before rejecting it."; return }
-        let .Ok(saved) = try std.json.decode<Center>(result.data) else { return }
-        s.center.workspaces[s.center.selected] = move saved
-        s.center.status = "Edit rejected."
+    if action is .Dismiss(scope,id) {
+        if !center_action_matches(s,scope) || s.center.project.is_empty() || !semantic_same_file(repository_root(s),s.center.project) || s.center.selected >= s.center.workspaces.len() { return }
+        let c = s.center.workspaces[s.center.selected]
+        let .Some(slot) = center_widget_index(c,id) else { return }
+        if c.widgets[slot].id != id || c.widgets[slot].kind != "code_review" || c.widgets[slot].content.is_empty() { return }
+        s.center.status = if center_code_clear(mut s,id) { "Edit rejected." } else { "The proposal changed. Refresh before rejecting it." }
         return
     }
-    if action is .Page(ticket, n) {
+    if action is .Path(ticket) {
+        if s.center.page == "code-review" && ticket == s.center.code_review.ticket { s.center.code_review.show_path = !s.center.code_review.show_path }
+        return
+    }
+    if action is .Page(ticket,n) {
         if s.center.page == "code-review" && ticket == s.center.code_review.ticket && n <= 4096 { s.center.code_review.page = n }
+        return
+    }
+    if action is .File(ticket,n) {
+        let review = s.center.code_review
+        if s.center.page != "code-review" || ticket != review.ticket || n >= review.files.len() || n > review.index + 1 { return }
+        s.center.code_review.index = n
+        s.center.code_review.page = 0
         return
     }
     let review = s.center.code_review.clone()
     let ticket = match action { .Confirm(n) | .Reject(n) | .Undo(n) => n, _ => 0 }
-    if ticket == 0 || ticket != review.ticket || !semantic_same_file(repository_root(s),review.project) || review.project != s.center.project || review.dashboard != center_current_id(s) { return }
+    if ticket == 0 || ticket != review.ticket || review.files.is_empty() || !semantic_same_file(repository_root(s),review.project) ||
+        review.project != s.center.project || review.dashboard != center_current_id(s) { return }
     let undo = action is .Undo(_)
     if undo != review.applied || (!undo && s.center.page != "code-review") { return }
     let current = s.center.workspaces[s.center.selected]
     let .Some(i) = center_widget_index(current,review.widget) else { return }
     if current.widgets[i].id != review.widget || current.widgets[i].kind != "code_review" { return }
     if !undo && current.revision != review.revision { s.center.status = "The proposal changed. Preview it again."; return }
+    if action is .Reject(_) {
+        if !center_code_clear(mut s,review.widget) { s.center.status = "The proposal changed. Refresh before rejecting it."; return }
+        s.center.code_review = CenterCodeReview { ticket }
+        s.center.page = ""
+        s.center.status = "Edit rejected."
+        return
+    }
+    if !undo && review.index + 1 != review.files.len() { s.center.status = "Review each file before applying the proposal."; return }
+    let retryable = false
     let source = current.widgets[i].content.clone()
-    let reject = action is .Reject(_)
-    let path = center_code_file(review.project,review.relative)
-    let old = if undo { review.after.clone() } else { review.before.clone() }
-    let replacement = if undo { review.before.clone() } else { review.after.clone() }
-    if !reject {
-        if path.is_empty() || resource_disk_id(review.project) != review.root_id || resource_disk_id(path) != review.file_id ||
-           project_read(review.project,path) != .Some(old.clone()) {
-            // A later write can restore the old bytes or reuse the file number.
-            // Once this review observes a conflict, its ticket cannot be reused.
-            s.center.code_review = CenterCodeReview { ticket: ticket + 1 }
-            s.center.page = ""
-            s.center.status = "The file changed. No edit was written."
-            return
-        }
-        if semantic_tab(s.studio,path) is .Some(tab) && (s.studio.tabs[tab].dirty || buffer_text(s.studio.tabs[tab]) != old) {
-            s.center.status = "Resolve the unsaved editor changes before applying this edit."; return
-        }
-    }
-    // Claim this exact dashboard revision before writing. A concurrent agent
-    // update or a second reviewer cannot approve a replaced proposal.
-    if !undo {
-        let change = CenterMutation { op: "clear", widget_id: review.widget.clone() }
-        let result = center_store_apply(s.center.base,review.project,review.dashboard,review.revision,[change],"user")
-        if !result.ok { s.center.status = "The proposal changed. Refresh and review it again."; return }
-        let .Ok(saved) = try std.json.decode<Center>(result.data) else { s.center.status = "Refresh the dashboard to see the proposal status."; return }
-        s.center.workspaces[s.center.selected] = move saved
-    }
+    let issue = center_code_apply_files(mut s,review,source,undo,mut retryable)
     s.center.page = ""
-    if reject { s.center.code_review = CenterCodeReview { ticket }; s.center.status = "Edit rejected."; return }
-    let issue = center_code_write(review,path,old,replacement)
     if !issue.is_empty() {
-        if !undo {
-            let restore = CenterMutation { op: "set_content", widget_id: review.widget.clone(), content: move source }
-            let _ = center_store_apply(s.center.base,review.project,review.dashboard,s.center.workspaces[s.center.selected].revision,[restore],"user")
-            center_reload(mut s)
-        }
-        // The locked handle can detect a change after the initial check.
-        s.center.code_review = CenterCodeReview { ticket: ticket + 1 }
+        if !(undo && retryable) { s.center.code_review = CenterCodeReview { ticket: ticket + 1 } }
         s.center.status = move issue
         return
     }
-    if semantic_tab(s.studio,path) is .Some(tab) { s.studio.tabs[tab] = source_buffer(path,replacement) }
     if undo { s.center.code_review = CenterCodeReview { ticket }; s.center.status = "Edit undone."; return }
     s.center.code_review.applied = true
-    s.center.status = "Edit applied."
+    s.center.status = if center_code_clear(mut s,review.widget) { "Edit applied." } else { "Edit applied. Refresh to see the current proposal." }
 }

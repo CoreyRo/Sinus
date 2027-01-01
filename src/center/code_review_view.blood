@@ -7,45 +7,128 @@ priv fn center_code_tile(pa: Palette, s: State, widget: CenterWidget, mut v: ui.
     }
     if !widget.content.is_empty() {
         center_button(pa,s,mut v,"preview","Review proposed edit",false,.Code(.Preview(widget.id.clone())))
-        center_button(pa,s,mut v,"dismiss","Reject proposal",false,.Code(.Dismiss(widget.id.clone())))
+        center_button(pa,s,mut v,"dismiss","Reject proposal",false,.Code(.Dismiss(center_scope(s),widget.id.clone())))
     } else {
         caption(pa,mut v,"empty","No proposed edit.",13.0,pa.muted)
     }
     let review = s.center.code_review
     if review.applied && review.project == s.center.project && review.dashboard == center_current_id(s) && review.widget == widget.id {
-        center_button(pa,s,mut v,"undo","Undo edit to ${review.relative}",false,.Code(.Undo(review.ticket)))
+        center_button(pa,s,mut v,"undo","Undo reviewed edit",false,.Code(.Undo(review.ticket)))
+    }
+}
+
+priv fn center_code_lines(pa: Palette, mut v: ui.View<Event>, lines: Vec<str>, first: u64,
+    start: u64, end: u64, added: bool, wide: bool) {
+    let key = if added { "after" } else { "before" }
+    let color = if added { pa.green } else { pa.warning }
+    let bg = v.style(ui.Style { bg: .Some(ink(mix(pa.bg,pa.title,0.035))),radius: 3.0 })
+    v.col(key,ui.Box { w: .Fill,h: if wide { .Fill } else { .Hug },gap: 6.0,pad: ui.Insets.all(10.0),style: bg }) { mut v =>
+        center_heading(pa,mut v,"label",if added { "Proposed" } else { "Original" },13.0,.Fill)
+        if lines.is_empty() {
+            caption(pa,mut v,"empty",if added { "No added lines" } else { "No removed lines" },12.0,pa.muted)
+        }
+        for n in start..end {
+            v.row("line-$n",ui.Box { w: .Fill,gap: 8.0 }) { mut v =>
+                let gutter = v.style(ui.Style { font: ui.Font.sized(12.0 * pa.ui_scale,18),color: .Some(ink(color)) })
+                let sign = if added { "+" } else { "−" }
+                v.text_box("number","$sign ${first+n+1}",.Hug,.Hug,gutter)
+                let code = v.style(ui.Style { font: ui.Font.sized(14.0 * pa.ui_scale,18),color: .Some(ink(pa.title)) })
+                v.text_box("code",lines[n],.Fill,.Hug,code)
+            }
+        }
     }
 }
 
 priv fn center_code_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     let review = s.center.code_review
+    let .Some(file) = review.files.get_view(review.index) else { return }
+    let wide = center_visible_width(s,v.width()) >= 850.0
     v.scroll("review-scroll",ui.Box.fill()) { mut v =>
-        v.col("review-content",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(CENTER_TILE_INSET) }) { mut v =>
-            caption(pa,mut v,"file",review.relative,16.0,pa.title)
-            caption(pa,mut v,"project",review.project,12.0,pa.muted)
-            let changes = semantic_review(FileEdit { original: review.before.clone(), content: review.after.clone() })
-            caption(pa,mut v,"line","Changes from line ${changes.first+1}",13.0,pa.text)
-            let total = changes.before.len() + changes.after.len()
-            let start = std.num.min(total,review.page * 24)
-            for n in start..std.num.min(total,start+24) {
-                if n < changes.before.len() { caption(pa,mut v,"before-$n","− ${changes.before[n]}",13.0,pa.warning) }
-                else { caption(pa,mut v,"after-$n","+ ${changes.after[n-changes.before.len()]}",13.0,pa.green) }
-            }
-            if total > 24 {
-                v.row("pages",ui.Box.row(6.0)) { mut v =>
-                    if start > 0 { center_button(pa,s,mut v,"previous","Previous",false,.Code(.Page(review.ticket,review.page-1))) }
-                    caption(pa,mut v,"position","Page ${review.page+1} of ${(total+23)/24}",12.0,pa.muted)
-                    if start+24 < total { center_button(pa,s,mut v,"next","Next",false,.Code(.Page(review.ticket,review.page+1))) }
+        v.col("review-content",ui.Box { w: .Fill,gap: 12.0,pad: ui.Insets.all(CENTER_TILE_INSET) }) { mut v =>
+            v.col("context",ui.Box { w: .Fill,gap: 4.0 }) { mut v =>
+                center_heading(pa,mut v,"title","Review proposed changes",if wide { 24.0 } else { 19.0 },.Fill)
+                if wide { caption(pa,mut v,"project","Project · ${review.project}",13.0,pa.muted) }
+                else {
+                    let name = rail_project_name(review.project)
+                    let label = "Project · …/$name"
+                    let available = center_visible_width(s,v.width()) - 2.0 * (CENTER_GUTTER + CENTER_TILE_INSET)
+                    let limit = name.len()
+                    while limit > 0 && center_picker_width(pa,mut v,label) > available {
+                        limit = name.floor_char_boundary(limit-1)
+                        label = "Project · …/${name[0..limit]}…"
+                    }
+                    let width = std.num.min(available,center_picker_width(pa,mut v,label))
+                    composer_dropdown(pa,mut v,"project",label,width,
+                        .CenterAt(center_scope(s),.Code(.Path(review.ticket))))
+                    v.describe_label("Show or hide full project path: ${review.project}")
+                    if review.show_path { caption(pa,mut v,"full-path",review.project,13.0,pa.text) }
                 }
             }
-            if review.before.contains("\r") || review.after.contains("\r") {
-                caption(pa,mut v,"endings","Original CRLF pairs: ${review.before.split("\r\n").len()-1} · Proposed: ${review.after.split("\r\n").len()-1}",12.0,pa.muted)
+            shell_divider(pa,mut v,"context-divider")
+            center_heading(pa,mut v,"file",file.relative,17.0,.Fill)
+            if review.files.len() > 1 {
+                v.row("files",ui.Box { w: .Fill,align: .Center,gap: 8.0 }) { mut v =>
+                    let text = v.style(ui.Style { font: ui.Font.sized(13.0 * pa.ui_scale,pa.face),color: .Some(ink(pa.muted)) })
+                    v.text_box("file-position","File ${review.index+1} of ${review.files.len()}",.Hug,.Hug,text)
+                    if review.index > 0 { center_button(pa,s,mut v,"previous-file","Previous file",false,.Code(.File(review.ticket,review.index-1))) }
+                    if review.index + 1 < review.files.len() { center_button(pa,s,mut v,"next-file","Next file",false,.Code(.File(review.ticket,review.index+1))) }
+                }
             }
-            v.row("decision",ui.Box.row(6.0)) { mut v =>
-                center_button(pa,s,mut v,"confirm","Apply edit",false,.Code(.Confirm(review.ticket)))
-                center_button(pa,s,mut v,"reject","Reject",false,.Code(.Reject(review.ticket)))
+            let changes = center_code_diff(file)
+            let total = changes.before.len() + changes.after.len()
+            let start = std.num.min(total,review.page * 24)
+            let end = std.num.min(total,start+24)
+            let split = changes.before.len()
+            let before_start = std.num.min(split,start)
+            let before_end = std.num.min(split,end)
+            let after_start = std.num.max(split,start)-split
+            let after_end = std.num.max(split,end)-split
+            if wide {
+                v.row("diff",ui.Box { w: .Fill,gap: 8.0 }) { mut v =>
+                    center_code_lines(pa,mut v,changes.before,changes.first,before_start,before_end,false,wide)
+                    center_code_lines(pa,mut v,changes.after,changes.first,after_start,after_end,true,wide)
+                }
+            } else {
+                v.col("diff",ui.Box { w: .Fill,gap: 5.0 }) { mut v =>
+                    center_code_lines(pa,mut v,changes.before,changes.first,before_start,before_end,false,wide)
+                    center_code_lines(pa,mut v,changes.after,changes.first,after_start,after_end,true,wide)
+                }
+            }
+            if total > 24 {
+                v.row("pages",ui.Box { w: .Fill,align: .Center,gap: 6.0 }) { mut v =>
+                    if start > 0 { center_button(pa,s,mut v,"previous","Previous page",false,.Code(.Page(review.ticket,review.page-1))) }
+                    let text = v.style(ui.Style { font: ui.Font.sized(13.0 * pa.ui_scale,pa.face),color: .Some(ink(pa.muted)) })
+                    v.text_box("position","Page ${review.page+1} of ${(total+23)/24}",.Hug,.Hug,text)
+                    if end < total { center_button(pa,s,mut v,"next","Next page",false,.Code(.Page(review.ticket,review.page+1))) }
+                }
+            }
+            if file.before.contains("\r") || file.after.contains("\r") {
+                caption(pa,mut v,"endings","Original CRLF pairs: ${file.before.split("\r\n").len()-1} · Proposed: ${file.after.split("\r\n").len()-1}",12.0,pa.muted)
+            }
+            shell_divider(pa,mut v,"decision-divider")
+            v.row("decision",ui.Box { w: .Fill,gap: 6.0,align: .Center }) { mut v =>
                 center_button(pa,s,mut v,"back","Back",false,.Page(""))
+                center_button(pa,s,mut v,"reject","Reject",false,.Code(.Reject(review.ticket)))
+                if review.index + 1 == review.files.len() {
+                    v.spacer("action-gap",.Fill,.Fixed { pt: 1.0 })
+                    let primary = market_primary_style(pa,mut v)
+                    v.button_box("confirm",if review.files.len() > 1 { "Apply ${review.files.len()} files" } else { "Apply edit" },
+                        .Hug,.Fixed { pt: 29.0 },primary,.CenterAt(center_scope(s),.Code(.Confirm(review.ticket))))
+                }
             }
         }
     }
+}
+
+priv fn center_code_diff(file: CenterReviewedFile) -> SemanticReview {
+    if !file.before.contains("\r") && !file.after.contains("\r") {
+        return semantic_review(FileEdit { original: file.before.clone(), content: file.after.clone() })
+    }
+    // JSON-encode each physical line to distinguish a carriage return from
+    // both a line ending and the literal two-character sequence backslash-r.
+    let before: Vec<str> = []
+    let after: Vec<str> = []
+    for line in file.before.split("\n") { before.push(std.json.encode(line)) }
+    for line in file.after.split("\n") { after.push(std.json.encode(line)) }
+    semantic_review(FileEdit { original: std.text.join(before,"\n"), content: std.text.join(after,"\n") })
 }
