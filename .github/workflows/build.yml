@@ -190,6 +190,12 @@ jobs:
           if ($LASTEXITCODE) { throw 'Installed harness CLI acceptance failed.' }
           node tests/harness/standalone-live.cjs $harness
           if ($LASTEXITCODE) { throw 'Relocated harness bundle acceptance failed.' }
+          $sinus = "$env:LOCALAPPDATA/Programs/Sinus/Sinus.exe"
+          $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
+          node tests/harness/provider-companion.cjs $sinus $harness
+          if ($LASTEXITCODE) { throw 'Isolated provider bridge acceptance failed.' }
+          node tests/harness/standalone-reporting.cjs $harness $sinus
+          if ($LASTEXITCODE) { throw 'Scoped dashboard reporting acceptance failed.' }
           $guide = & "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" --agent-help worktree | ConvertFrom-Json
           if ($guide.schema -ne 'pulse.help.v1' -or !$guide.topics.Count) { throw 'Agent help smoke failed.' }
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" -PathType Leaf)) { throw 'Missing installed Sinus.exe.' }

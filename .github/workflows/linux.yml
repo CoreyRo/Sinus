@@ -87,6 +87,8 @@ jobs:
           test -x "$app/sinus-harness"
           node tests/harness/acceptance.cjs "$app/sinus-harness"
           node tests/harness/standalone-live.cjs "$app/sinus-harness"
+          node tests/harness/provider-companion.cjs "$app/sinus" "$app/sinus-harness"
+          node tests/harness/standalone-reporting.cjs "$app/sinus-harness" "$app/sinus"
           desktop="$HOME/.local/share/applications/sinus.desktop"
           grep -Fx 'Name=Sinus' "$desktop"
           grep -Fx "Icon=$app/assets/Orbit.svg" "$desktop"
