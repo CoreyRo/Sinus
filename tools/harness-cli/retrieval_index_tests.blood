@@ -1,14 +1,14 @@
 namespace harness_cli
 
 priv fn corpus_test_dispatch(tool:harness.HarnessTool, call:harness.HarnessCall, grants:Vec<str>, bindings:Vec<ToolBinding>) -> harness.HarnessReply
-    needs { std.sys.Fs,std.os.Libc,std.sys.Stdio,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks,scopedfs.Bootstrap,scopedfs.ReadOps,scopedfs.IndexAdmin,scopedfs.IndexOps } {
+    needs { std.sys.Fs,std.sys.Stdio,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks,scopedfs.Bootstrap,scopedfs.ReadOps,scopedfs.IndexAdmin,scopedfs.IndexOps } {
     let session=policy_reads_prepare(BuiltinGrant {},bindings)
     defer policy_reads_close(move session)
     catalog_host_call(tool,call,grants,bindings,"",session.reads)
 }
 
 test "Studio selected document corpus reindexes exact files and fails closed on invalid inputs" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let temp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root=temp.join("corpus")?

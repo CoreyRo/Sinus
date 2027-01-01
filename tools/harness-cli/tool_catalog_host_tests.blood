@@ -79,7 +79,7 @@ test "local tool catalog confines persistent retrieval and embedding processes t
 }
 
 test "local tool catalog renders portable text only inside an exact host grant and byte budget" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let tool = harness.HarnessTool { id: "note", kind: "text.template", description: "Label one note",
             template: "A:{input}", transform: "upper" }
         let call = harness.HarnessCall { node: "label", text: "aç", capability: "tool.note", remaining_ms: 1000, remaining_tokens: 5 }
