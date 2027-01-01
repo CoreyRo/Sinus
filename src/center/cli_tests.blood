@@ -1,0 +1,52 @@
+namespace pulse
+
+test "center command CLI aliases preserve quoted identifiers zero and revision guards" {
+    let .Some(read) = center_cli_parse(["dashboard","inspect","development","--project","/some project"]) else { assert false; return }
+    assert read.op == "workspace.inspect" && read.shorthand
+    let .Ok(a) = try std.json.decode<CenterCommandArgs>(read.raw) else { assert false; return }
+    assert a.project == "/some project" && a.dashboard == "development"
+    let .Some(write) = center_cli_parse(["widget","update","usage_meter","--value","0","--revision","7","--request-id","tick-7"]) else { assert false; return }
+    let .Ok(b) = try std.json.decode<CenterCommandArgs>(write.raw) else { assert false; return }
+    assert b.value == .Some(0.0) && b.expected_revision == .Some(7) && b.request_id == "tick-7"
+    assert center_cli_parse(["widget","update","usage_meter","--value","0","--value","9"]).is_none()
+    assert center_cli_parse(["card","move","a","lane","--actor","user"]).is_none()
+    assert center_cli_parse(["dashboard","propose-layout","development","--layout","{},\"project\":\"other\""]).is_none()
+    let .Some(stdin) = center_cli_parse(["--command-center","batch.apply","--stdin"]) else { assert false; return }
+    assert !stdin.shorthand && stdin.raw == "--stdin"
+    assert !center_valid_fields(r#"{"widget":"a","widget":"b"}"#, ["widget"])
+    assert center_cli_help("").data.contains("metric.record")
+}
+
+test "center command headless writes are scoped atomic retriable and omit credentials" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-cli")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("state")?
+        let blank = center_command_at(base, "workspace.inspect", "{}", "")
+        assert blank.ok && blank.data.contains("usage_meter")
+        let token = "12345678-1234-1234-1234-123456789abc"
+        let granted = center_store_transaction(base, "", "development", blank.revision, CenterStoreRequest {
+            actor: "user", kind: "grant", enable: true, widget_id: "usage_meter", credential: token.clone() })
+        assert granted.ok
+        let body = "{\"widget\":\"usage_meter\",\"value\":72,\"request_id\":\"sample-72\",\"expected_revision\":${granted.revision}}"
+        let denied = center_command_at(base, "widget.update", body, "")
+        assert !denied.ok
+        let result = center_command_at(base, "widget.update", body, token)
+        assert result.ok && result.revision == granted.revision + 1
+        let retry = center_command_at(base, "widget.update", body, token)
+        assert retry.ok && retry.revision == result.revision
+        let saved = std.json.decode<Center>(result.data)?
+        assert saved.grants.is_empty() && saved.proposals.is_empty() && !result.data.contains(center_grant_digest(token))
+        let value = center_command_at(base, "widget.query", r#"{"widget":"usage_meter"}"#, "")
+        assert value.ok && std.json.decode<f64>(value.data)? == 72.0
+        let guarded = center_command_at(base, "widget.update", r#"{"widget":"usage_meter","value":0}"#, token)
+        assert !guarded.ok && guarded.revision == result.revision
+        let batch = "{\"expected_revision\":${result.revision},\"request_id\":\"no-partials\",\"changes\":[{\"widget_id\":\"usage_meter\",\"op\":\"set_value\",\"value\":0},{\"widget_id\":\"burndown\",\"op\":\"append_point\",\"value\":2}]}"
+        assert !center_command_at(base,"batch.apply",batch,token).ok
+        assert center_command_at(base, "widget.query", r#"{"widget":"usage_meter"}"#, "").revision == result.revision
+        let history = center_command_at(base,"history.query","{\"after_revision\":${granted.revision},\"limit\":1}","")
+        assert history.ok && std.json.decode<Vec<CenterAudit>>(history.data)?.len() == 1
+        let listing = center_command_at(base, "workspace.list", "{}", "")
+        assert listing.ok && !listing.data.contains(center_grant_digest(token))
+    }
+}

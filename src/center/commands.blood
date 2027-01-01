@@ -1,0 +1,240 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct CenterCommandArgs {
+    project: str = "", dashboard: str = "development", widget: str = "", id: str = "", lane: str = "",
+    title: str = "", content: Option<str> = .None, value: Option<f64> = .None, label: str = "",
+    expected_revision: Option<u64> = .None, request_id: str = "", changes: Vec<CenterMutation> = [],
+    layout: Option<Center> = .None, after_revision: u64 = 0, limit: u64 = 100
+}
+
+priv fn center_command_operations() -> Vec<str> {
+    ["workspace.list", "workspace.inspect", "workspace.propose_layout", "widget.list", "widget.describe",
+     "widget.read", "widget.query", "widget.update", "widget.append", "card.create", "card.move",
+     "metric.record", "history.query", "batch.apply"]
+}
+
+priv fn center_command_write(op: str) -> bool {
+    op == "workspace.propose_layout" || op == "widget.update" || op == "widget.append" || op == "card.create" ||
+        op == "card.move" || op == "metric.record" || op == "batch.apply"
+}
+
+priv fn center_command_fields(op: str) -> Vec<str> {
+    let fields: Vec<str> = ["project"]
+    if op != "workspace.list" { fields.push("dashboard") }
+    if center_command_write(op) { fields.push("expected_revision"); fields.push("request_id") }
+    let extra: Vec<str> = match op {
+        "workspace.propose_layout" => ["layout"]
+        "widget.describe" | "widget.read" => ["widget"]
+        "widget.query" => ["widget", "lane", "limit"]
+        "widget.update" => ["widget", "content", "value"]
+        "widget.append" => ["widget", "value", "label", "id", "title", "lane", "content"]
+        "card.create" => ["widget", "id", "lane", "title", "content"]
+        "card.move" => ["widget", "id", "lane"]
+        "metric.record" => ["widget", "value", "label"]
+        "batch.apply" => ["changes"]
+        "history.query" => ["after_revision", "limit"]
+        _ => []
+    }
+    for field in extra { fields.push(field.clone()) }
+    fields
+}
+
+priv fn center_valid_fields(raw: str, fields: Vec<str>) -> bool {
+    let stream = std.json.Cursor.new(raw)
+    let .Some(obj) = stream.next_doc() ?? .None else { return false }
+    if !stream.at_end() || (obj.kind() ?? .Null) != .Object { return false }
+    let seen = Set.new<str>()
+    let members = std.json.Cursor.new(raw)
+    loop {
+        let .Ok(field) = try members.next_field() else { return false }
+        let .Some(member) = field else { return true }
+        let .Ok(name) = try member.key_str() else { return false }
+        if !fields.contains(name) || !seen.insert(move name) { return false }
+    }
+}
+
+priv fn center_batch_shape(raw: str, expected: u64) -> bool {
+    let root = std.json.Cursor.new(raw)
+    let .Ok(rows) = try root.field("changes") else { return false }
+    loop {
+        let .Ok(row) = try rows.next_elem() else { return false }
+        let .Some(item) = row else { return true }
+        let .Ok(bytes) = try item.raw() else { return false }
+        let .Ok(text) = try std.text.from_utf8_slice(bytes) else { return false }
+        let op = item.str_or("op", "") ?? ""
+        let fields: Vec<str> = ["op", "widget_id", "expected_revision"]
+        let required: Vec<str> = match op {
+            "set_value" | "append_point" => ["value"]
+            "set_content" => ["content"]
+            "move_card" => ["id", "lane"]
+            "remove_card" => ["id"]
+            "upsert_card" => ["id", "title"]
+            "clear" => []
+            _ => return false
+        }
+        for name in required {
+            if (try item.field(name)).is_err() { return false }
+            fields.push(name.clone())
+        }
+        if op == "append_point" { fields.push("label") }
+        if op == "upsert_card" { fields.push("content"); fields.push("lane") }
+        if !center_valid_fields(text, fields) || (item.u64_or("expected_revision", expected) ?? 0) != expected { return false }
+    }
+}
+priv fn center_command_error(code: str, revision: u64 = 0) -> CenterStoreResult {
+    CenterStoreResult { ok: false, error: code.clone(), revision, data: "null" }
+}
+
+priv fn center_response(r: CenterStoreResult) -> str {
+    let data = if r.ok && !r.data.is_empty() { r.data.clone() } else { "null" }
+    "{\"ok\":${r.ok},\"error\":${std.json.encode(r.error)},\"revision\":${r.revision},\"data\":$data}"
+}
+
+priv fn center_json_result(data: str, revision: u64 = 0) -> CenterStoreResult {
+    CenterStoreResult { ok: true, error: "", revision, data: data.clone() }
+}
+
+priv fn center_safe_result(r: CenterStoreResult) -> CenterStoreResult {
+    if !r.ok { return center_command_error(r.error, r.revision) }
+    let .Ok(c) = try std.json.decode<Center>(r.data) else { return center_command_error("invalid_store_data", r.revision) }
+    center_json_result(std.json.encode(center_public_view(c)), r.revision)
+}
+
+priv fn center_command_widget(c: Center, a: CenterCommandArgs, op: str) -> Option<u64> {
+    if !a.widget.is_empty() { return center_widget_index(c, a.widget) }
+    if op != "card.move" || a.id.is_empty() { return .None }
+    let index: Option<u64> = .None
+    for i in 0..c.widgets.len() {
+        for card in c.widgets[i].cards {
+            if card.id != a.id { continue }
+            if index.is_some() { return .None }
+            index = .Some(i)
+        }
+    }
+    index
+}
+
+priv fn center_read_widget(op: str, w: CenterWidget, a: CenterCommandArgs, revision: u64) -> CenterStoreResult {
+    if op == "widget.read" { return center_json_result(std.json.encode(w), revision) }
+    if op == "widget.describe" {
+        for kind in center_manifest() {
+            if kind.kind == w.kind {
+                let data = "{\"widget\":${std.json.encode(w)},\"manifest\":${std.json.encode(kind)}}"
+                return center_json_result(data, revision)
+            }
+        }
+        return center_command_error("unknown_widget_kind", revision)
+    }
+    if w.kind == "kanban" || w.kind == "table" || w.kind == "list" {
+        let cards: Vec<CenterCard> = []
+        for card in w.cards {
+            if !a.lane.is_empty() && card.lane != a.lane { continue }
+            cards.push(card.clone())
+            if cards.len() >= a.limit { break }
+        }
+        return center_json_result(std.json.encode(cards), revision)
+    }
+    if !a.lane.is_empty() { return center_command_error("invalid_lane_filter", revision) }
+    if w.kind == "line" || w.kind == "bar" || w.kind == "burndown" {
+        let points: Vec<CenterPoint> = []
+        let n = std.num.min(w.points.len(), a.limit)
+        for i in w.points.len() - n..w.points.len() { points.push(w.points[i].clone()) }
+        return center_json_result(std.json.encode(points), revision)
+    }
+    if w.kind == "meter" || w.kind == "progress" { return center_json_result(if w.available { std.json.encode(w.value) } else { "null" }, revision) }
+    center_json_result(std.json.encode(w.content), revision)
+}
+
+priv fn center_command_change(op: str, w: CenterWidget, a: CenterCommandArgs, expected: u64) -> Option<CenterMutation> {
+    let change = CenterMutation { widget_id: w.id.clone(), expected_revision: expected,
+        id: a.id.clone(), lane: a.lane.clone(), title: a.title.clone(), content: (a.content ?? "").clone(), value: a.value ?? 0.0, label: a.label.clone() }
+    if op == "card.move" {
+        if a.id.is_empty() || a.lane.is_empty() { return .None }
+        change.op = "move_card"
+    } else if op == "card.create" || (op == "widget.append" && (w.kind == "kanban" || w.kind == "table" || w.kind == "list")) {
+        if a.id.is_empty() || a.title.is_empty() || (w.kind == "kanban" && a.lane.is_empty()) || a.value.is_some() || !a.label.is_empty() { return .None }
+        change.op = "upsert_card"
+    } else if op == "widget.update" && a.content.is_some() && a.value.is_none() {
+        change.op = "set_content"
+    } else if a.value.is_some() && a.content.is_none() && a.id.is_empty() && a.title.is_empty() && a.lane.is_empty() {
+        if op == "widget.update" || (op == "metric.record" && (w.kind == "meter" || w.kind == "progress")) { change.op = "set_value" }
+        else { change.op = "append_point" }
+    } else { return .None }
+    .Some(move change)
+}
+
+priv fn center_command_at(base: str, op: str, raw: str, credential: str, interactive: bool = false) -> CenterStoreResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    if !center_command_operations().contains(op) { return center_command_error("unknown_operation") }
+    if raw.len() > 262144 || !center_valid_fields(raw, center_command_fields(op)) { return center_command_error("invalid_arguments") }
+    let .Ok(a) = try std.json.decode<CenterCommandArgs>(raw) else { return center_command_error("invalid_arguments") }
+    if a.limit == 0 || a.limit > 256 { return center_command_error("invalid_limit") }
+    if op == "workspace.list" {
+        let result = center_store_list(base, a.project)
+        if !result.ok { return center_command_error(result.error, result.revision) }
+        let .Ok(list) = try std.json.decode<Vec<Center>>(result.data) else { return center_command_error("invalid_store_data") }
+        let safe: Vec<Center> = []
+        for dashboard in list { safe.push(center_public_view(dashboard)) }
+        return center_json_result(std.json.encode(safe), result.revision)
+    }
+    if op == "history.query" {
+        let result = center_store_history(base, a.project, a.dashboard)
+        if !result.ok { return center_command_error(result.error, result.revision) }
+        let .Ok(records) = try std.json.decode<Vec<CenterAudit>>(result.data) else { return center_command_error("invalid_store_data") }
+        let found: Vec<CenterAudit> = []
+        for record in records {
+            if record.revision <= a.after_revision { continue }
+            found.push(record.clone())
+            if found.len() >= a.limit { break }
+        }
+        return center_json_result(std.json.encode(found), result.revision)
+    }
+    let fetched = center_store_get(base, a.project, a.dashboard)
+    if !fetched.ok { return center_command_error(fetched.error, fetched.revision) }
+    let .Ok(c) = try std.json.decode<Center>(fetched.data) else { return center_command_error("invalid_store_data") }
+    if op == "workspace.inspect" { return center_safe_result(fetched) }
+    if op == "widget.list" { return center_json_result(std.json.encode(c.widgets), c.revision) }
+    if !center_command_write(op) {
+        let .Some(i) = center_command_widget(c, a, op) else { return center_command_error("widget_not_found", c.revision) }
+        return center_read_widget(op, c.widgets[i], a, c.revision)
+    }
+    if !interactive && (a.expected_revision.is_none() || a.request_id.is_empty()) { return center_command_error("revision_and_request_id_required", c.revision) }
+    let expected = a.expected_revision ?? c.revision
+    let key = a.request_id.clone()
+    if key.is_empty() {
+        let .Ok(uuid) = try std.Uuid.v4() else { return center_command_error("request_id_unavailable", c.revision) }
+        key = uuid.text()
+    }
+    if op == "workspace.propose_layout" {
+        let .Some(layout) = a.layout else { return center_command_error("layout_required", c.revision) }
+        if layout.id != c.id { return center_command_error("layout_id_mismatch", c.revision) }
+        let proposal = CenterStoreRequest { kind: "propose", actor: "agent", request_id: key.clone(), replacement: .Some(center_public_view(layout)) }
+        return center_safe_result(center_store_transaction(base, a.project, a.dashboard, expected, proposal))
+    }
+    let changes: Vec<CenterMutation> = []
+    if op == "batch.apply" {
+        if a.changes.is_empty() || a.changes.len() > 128 { return center_command_error("invalid_batch_size", c.revision) }
+        if !center_batch_shape(raw, expected) { return center_command_error("invalid_batch_change", c.revision) }
+        for item in a.changes {
+            let .Some(index) = center_widget_index(c, item.widget_id) else { return center_command_error("widget_not_found", c.revision) }
+            let change = item.clone()
+            change.widget_id = c.widgets[index].id.clone()
+            change.expected_revision = expected
+            changes.push(move change)
+        }
+    } else {
+        let .Some(i) = center_command_widget(c, a, op) else { return center_command_error("widget_not_found", c.revision) }
+        if op == "card.create" && expected == c.revision && center_card_index(c.widgets[i], a.id).is_some() {
+            return center_command_error("card_already_exists", c.revision)
+        }
+        let .Some(change) = center_command_change(op, c.widgets[i], a, expected) else { return center_command_error("invalid_mutation", c.revision) }
+        changes.push(move change)
+    }
+    center_safe_result(center_store_apply(base, a.project, a.dashboard, expected, changes, "agent", credential, key))
+}
+
+priv fn center_command(operation: str, raw: str) -> CenterStoreResult
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    center_command_at(center_store_root(), operation, raw, std.sys.Env.var_non_empty("SINUS_CENTER_TOKEN") ?? "")
+}
