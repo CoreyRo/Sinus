@@ -1,0 +1,58 @@
+namespace pulse
+
+// login status never receives a prompt or resume ID. Its stderr may contain a
+// masked key or account identity, so only fixed, recognized statuses leave here.
+priv fn codex_status_route(status: str) -> str {
+    let text = status.trim()
+    if text == "Logged in using ChatGPT" { return "login" }
+    let rows = text.lines()
+    if rows.is_empty() { return "" }
+    let line = rows[0]
+    if rows.len() == 1 && line.trim().starts_with("Logged in using an API key - ") { return "api" }
+    if rows.len() == 2 && line.trim().starts_with("API key configured - ")
+        && rows[1] == "Authentication is checked when you send a request." { return "api" }
+    ""
+}
+
+priv fn codex_status_command(cmd: std.sys.Command) -> std.sys.Command {
+    let probe = std.sys.command(cmd.program)
+    probe.cwd = cmd.cwd.clone()
+    probe.env = cmd.env.clone()
+    probe.args = ["login", "status"]
+    probe.timeout_ns = 5_000_000_000
+    probe
+}
+
+priv const CODEX_AUTH_UNKNOWN: str = "Could not verify the selected Codex sign-in method. Check codex login status in your terminal."
+
+priv fn codex_status_issue(route: str, key: bool, exit_status: std.sys.Exit, report: str) -> str {
+    if route == "api" && key && (exit_status is .Code { code: 1 }) && report == "Not logged in" { return "" }
+    if !(exit_status is .Code { code: 0 }) { return CODEX_AUTH_UNKNOWN }
+    let stored = codex_status_route(report)
+    if stored == route { return "" }
+    if stored == "login" && route == "api" && key { return "" }
+    if stored.is_empty() { return CODEX_AUTH_UNKNOWN }
+    "The Codex CLI sign-in method differs from the selected route. Change your selection or configure Codex in your terminal."
+}
+
+priv fn codex_auth_issue(cmd: std.sys.Command, route: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let unknown = CODEX_AUTH_UNKNOWN
+    if route != "api" && route != "login" { return unknown }
+    if !std.path.is_abs_in(std.path.host_flavor(), cmd.program) { return unknown }
+    if agent_auth_env_present(cmd, "CODEX_ACCESS_TOKEN") || agent_auth_env_present(cmd, "CODEX_EXEC_SERVER_URL") {
+        return "This Codex environment selects another authentication or execution service. Use CLI default or restart Sinus without that override."
+    }
+    if route == "login" && agent_auth_env_present(cmd, "CODEX_API_KEY") {
+        return "CODEX_API_KEY overrides ChatGPT sign-in for codex exec. Remove it from the environment or select API."
+    }
+    let .Ok(out) = try std.sys.run_bytes(codex_status_command(cmd), 4096) else { return unknown }
+    if out.timed_out || out.truncated || !out.stdout.is_empty() { return unknown }
+    let report = std.text.from_utf8_lossy(out.stderr).trim()
+    codex_status_issue(route, route == "api" && agent_auth_env_nonblank(cmd, "CODEX_API_KEY"), out.status, report)
+}
+
+priv fn codex_pin_provider(mut cmd: std.sys.Command) {
+    let args: Vec<str> = ["-c", "model_provider=\"openai\""]
+    for arg in cmd.args { args.push(arg.clone()) }
+    cmd.args = move args
+}
