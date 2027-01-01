@@ -76,7 +76,7 @@ priv fn center_quota(quota: AccountQuota, now: u64) -> Option<QuotaWindow> {
     greatest
 }
 
-priv fn center_observe_room(mut data: CenterObserved, history: History, room: Room, names: Vec<str>, is_task: bool, usage: bool, mut sessions: Map<str, TokenUsage>) {
+priv fn center_observe_room(mut data: CenterObserved, history: History, room: Room, names: Vec<str>, is_task: bool, usage: bool, mut sessions: Map<str, TokenUsage>, mut receipts: Map<str, TokenUsage>) {
     let inherited = center_inherited_entries(history, room)
     let demo = false
     let user_turn = room.log.len()
@@ -101,6 +101,11 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
             center_observe_card(mut data, "reply-${room.id}-$i", lane, "${item.author} · ${room.title}", status)
         }
         if !usage || !item.usage.reported { continue }
+        match usage_receipt(mut receipts, item) {
+            .Duplicate => continue
+            .Conflict => { data.usage_valid = false; data.cost_valid = false; continue }
+            .New => {}
+        }
         if item.author == "Claude" {
             // A resumed Claude session reports cumulative totals. For named
             // sessions shared by rooms retain the largest observed snapshot.
@@ -138,9 +143,10 @@ priv fn center_observe(s: State, scope: str, usage: bool) -> CenterObserved {
         center_observe_card(mut data, "task-${task.room}", lane, title, "${task.owner} · $status")
     }
     let sessions = Map.new<str, TokenUsage>()
+    let receipts = Map.new<str, TokenUsage>()
     for room in s.history.rooms {
         if center_scope_matches(scope, room.workspace) {
-            center_observe_room(mut data, s.history, room, names, child_ids.contains(room.id), usage, mut sessions)
+            center_observe_room(mut data, s.history, room, names, child_ids.contains(room.id), usage, mut sessions, mut receipts)
         }
     }
     for key in sessions.keys_view() {

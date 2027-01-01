@@ -8,6 +8,8 @@ pub struct Entry {
     @std.Json(omit_empty)
     image_points: Vec<ImagePoint> = []
     auth_route: str = "default"
+    @std.Json(omit_empty)
+    usage_response_id: str = ""
     cancelled_run: u64 = 0
     usage: TokenUsage = TokenUsage {}, requested_model: str = "", author: str, target: str, audience: Vec<str> = [], session: str = "", demo: bool, text: str, failed: bool = false
 }

@@ -16,19 +16,47 @@ priv fn reply_usage(item: Entry) -> str {
     line
 }
 
+priv enum UsageReceipt { New, Duplicate, Conflict }
+
+// Identical counters alone cannot identify a replay. Distinct provider receipts are billable separately.
+priv fn usage_receipt(mut seen: Map<str, TokenUsage>, entry: Entry) -> UsageReceipt {
+    if entry.author != "Grok" || entry.usage_response_id.is_empty() { return .New }
+    let usage = entry.usage
+    if seen.lookup(entry.usage_response_id) is .Some(previous) {
+        if previous.input == usage.input && previous.output == usage.output && previous.cached == usage.cached &&
+            previous.reasoning == usage.reasoning && previous.cost_usd == usage.cost_usd { return .Duplicate }
+        return .Conflict
+    }
+    seen.insert(entry.usage_response_id.clone(), usage.clone())
+    .New
+}
+
 priv fn thread_usage(room: Room, agent: str, inherited: u64 = 0) -> str {
     let counts = TokenUsage {}
     let reports: u64 = 0
     let replies: u64 = 0
     let sessions = Set.new<str>()
+    let receipts = Map.new<str, TokenUsage>()
     let anonymous = TokenUsage {}
     let cost: f64 = 0.0
     let known_cost = true
-    for offset in 0..room.log.len() - std.num.min(inherited, room.log.len()) {
+    let prefix = std.num.min(inherited, room.log.len())
+    if agent == "Grok" {
+        for i in 0..prefix {
+            let item = room.log[i]
+            if !item.demo && item.usage.reported { let _ = usage_receipt(mut receipts, item) }
+        }
+    }
+    for offset in 0..room.log.len() - prefix {
         let item = room.log[room.log.len() - 1 - offset]
         if item.author != agent || item.demo { continue }
         replies += 1
         if !item.usage.reported { continue }
+        match usage_receipt(mut receipts, item) {
+            .Duplicate => { replies -= 1; continue }
+            .Conflict => return "Token totals unavailable"
+            .New => {}
+        }
         if agent == "Claude" {
             // Only the newest snapshot for each resumed session contributes.
             if item.session.is_empty() {

@@ -33,7 +33,7 @@ priv fn claude_window(line: str) -> Option<QuotaWindow> {
     let fraction = info.f64_or("utilization", -1.0) ?? -1.0
     if fraction < 0.0 || fraction > 1.0 { return .None }
     .Some(QuotaWindow {
-        label, used: (fraction * 100.0 + 0.5).to_u64(), resets: info.u64_or("resetsAt", 0) ?? 0
+        label, used: (fraction * 100.0 + 0.5).to_u64(), resets: info.u64_or("resetsAt", 0) ?? return .None
     })
 }
 
