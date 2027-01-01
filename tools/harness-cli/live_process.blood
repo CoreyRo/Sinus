@@ -1,0 +1,90 @@
+namespace harness_cli
+
+priv const LIVE_PIPE_LIMIT: u64 = 1048576
+
+priv fn live_cancelled(path: str) -> bool needs { std.sys.Fs } {
+    !path.is_empty() && (std.sys.Fs.exists(path) ?? true)
+}
+
+// Only the trusted host supplies program, argv and cwd. Prompt bytes never enter argv.
+priv fn live_process(program: str, argv: Vec<str>, cwd: str, input: str, timeout_ms: u64, cancel_file: str) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    if !catalog_local_path(program) || !catalog_local_path(cwd) || input.len() > LIVE_PIPE_LIMIT ||
+        timeout_ms == 0 || timeout_ms > 3600000 || argv.len() > 128 || live_cancelled(cancel_file) {
+        return harness.HarnessReply {}
+    }
+    for arg in argv { if arg.contains("\0") || arg.len() > 32767 { return harness.HarnessReply {} } }
+    let cmd = std.sys.command(program)
+    cmd.args = argv.clone()
+    cmd.cwd = cwd.clone()
+    cmd.env = .Some([])
+    if std.os.target() is .Windows {
+        let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+        if !catalog_local_path(system) { return harness.HarnessReply {} }
+        cmd.env = .Some(["SystemRoot=$system"])
+    }
+    cmd.timeout_ns = timeout_ms * 1000000
+    if cancel_file.is_empty() { return live_pipe(cmd, input) }
+
+    // A blocked pipe write on Windows still observes scope cancellation. Watch the
+    // stop marker independently so a tool which never consumes stdin can be stopped.
+    let done = std.sync.Channel.unbounded<bool>()
+    defer std.sync.Channel.release(move done)
+    scope {
+        let token = std.tasks.scope_token()
+        let watcher = fork {
+            while !token.is_cancelled() {
+                if live_cancelled(cancel_file) { token.cancel(); break }
+                if done.recv_timeout(20000000).is_ok() { break }
+            }
+        }
+        let result = live_pipe(cmd, input)
+        let _ = done.try_send(true)
+        let _ = std.tasks.Task.join(move watcher)
+        if live_cancelled(cancel_file) { harness.HarnessReply {} } else { move result }
+    }
+}
+
+priv fn live_pipe(cmd: std.sys.Command, input: str) -> harness.HarnessReply needs { std.sys.Process, std.sys.Clock } {
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    if std.tasks.scope_cancelled() { return harness.HarnessReply {} }
+    let start = std.sys.Clock.now()
+    let .Ok(child) = try std.sys.spawn_io(cmd, options) else { return harness.HarnessReply {} }
+    defer child.abort()
+    let bytes = std.bytes.of_str(input)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let eof = false
+    if bytes.is_empty() { child.close_stdin() }
+    loop {
+        let elapsed = std.sys.Clock.now() - start
+        if std.tasks.scope_cancelled() || elapsed >= cmd.timeout_ns { return harness.HarnessReply {} }
+        if at < bytes.len() {
+            let end = std.num.min(at + 4096, bytes.len())
+            match try child.write_some(bytes[at..end]) {
+                .Ok(count) => { at += count; if at == bytes.len() { child.close_stdin() } }
+                .Err(error) => if error.kind != .WouldBlock { return harness.HarnessReply {} }
+            }
+        }
+        let slice = std.num.min(cmd.timeout_ns - elapsed, if at < bytes.len() { 1000000u64 } else { 20000000u64 })
+        if !eof {
+            match try child.read_stdout_within(mut out, slice) {
+                .Ok(count) => { if out.len() > LIVE_PIPE_LIMIT { return harness.HarnessReply {} }; eof = count == 0 }
+                .Err(error) => if error.kind != .TimedOut { return harness.HarnessReply {} }
+            }
+        } else if at == bytes.len() {
+            match try child.wait_within(slice) {
+                .Ok(.Some(status)) => {
+                    if status != (std.sys.Exit.Code { code: 0 }) { return harness.HarnessReply {} }
+                    let .Ok(text) = try out.to_str() else { return harness.HarnessReply {} }
+                    return harness.HarnessReply { ok: true, output: move text }
+                }
+                .Ok(.None) => ()
+                .Err(_) => return harness.HarnessReply {}
+            }
+        }
+    }
+}
+
+priv fn custom_catalog_call(program: str, args: Vec<str>, cwd: str, call: harness.HarnessCall, cancel_file: str = "") -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    live_process(program, args, cwd, call.text, call.remaining_ms, cancel_file)
+}
