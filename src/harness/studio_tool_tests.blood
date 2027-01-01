@@ -13,7 +13,7 @@ priv fn tool_test_draft(mut hs: StudioGraph, kind: str, id: str, binding: str) n
     tool_test_step(mut hs, .Field("description", "Read a local \"approved\" fixture · 雪"))
 }
 
-test "Harness Studio tool catalog saves all six kinds and round trips only the declared data" {
+test "Harness Studio tool catalog saves every kind and round trips only the declared data" {
     provide { std.sys.MemFs } {
         let hs = StudioGraph {}
         studio_graph_open(mut hs)
@@ -29,11 +29,17 @@ test "Harness Studio tool catalog saves all six kinds and round trips only the d
         roundtrip_wire(mut hs, node, "text", "summary", "text")
         studio_graph_update(mut hs, .Select(node.clone()))
         let kinds = harness.harness_tool_kinds()
-        assert kinds.len() == 6
+        assert kinds.len() == 7 && kinds.contains("text.template")
         for i in 0..kinds.len() {
             let kind = kinds[i]
             let id = "local-$i"
-            tool_test_draft(mut hs, kind, id, "fixture-$i")
+            if kind == "text.template" {
+                tool_test_draft(mut hs, kind, id, "")
+                tool_test_step(mut hs, .Format("upper"))
+                tool_test_step(mut hs, .Field("sample", "private example"))
+            } else {
+                tool_test_draft(mut hs, kind, id, "fixture-$i")
+            }
             assert hs.graph.tools.len() == i
             assert !studio_tool_hint(kind).is_empty() && studio_tool_name(kind) != kind
             hs.approvals.push(review.clone())
@@ -46,10 +52,17 @@ test "Harness Studio tool catalog saves all six kinds and round trips only the d
         }
         let json = studio_graph_json(hs.graph)
         let parsed = harness.harness_parse(json)
-        assert parsed.ok && parsed.graph.tools.len() == 6 && !json.contains("old result")
+        assert parsed.ok && parsed.graph.tools.len() == kinds.len() && !json.contains("old result") && !json.contains("private example")
         for i in 0..kinds.len() {
             let tool = parsed.graph.tools[i]
-            assert tool.id == "local-$i" && tool.kind == kinds[i] && tool.binding == "fixture-$i"
+            assert tool.id == "local-$i" && tool.kind == kinds[i]
+            if tool.kind == "text.template" {
+                assert tool.binding.is_empty() && tool.template == "Result: {input}" && tool.transform == "upper"
+                let assert .Some(result) = harness.harness_template_render(tool, "release", 80)
+                assert result == "Result: RELEASE"
+            } else {
+                assert tool.binding == "fixture-$i" && tool.template.is_empty() && tool.transform.is_empty()
+            }
             assert tool.description == "Read a local \"approved\" fixture · 雪"
         }
         let path = "/graph.harness.json"
@@ -58,7 +71,7 @@ test "Harness Studio tool catalog saves all six kinds and round trips only the d
         assert hs.error.is_empty() && std.sys.Fs.read_text(path)? == json
         let restored = StudioGraph { path: path.clone() }
         studio_graph_update(mut restored, .Open)
-        assert restored.error.is_empty() && restored.graph.tools.len() == 6
+        assert restored.error.is_empty() && restored.graph.tools.len() == kinds.len()
         studio_graph_update(mut restored, .Select(node.clone()))
         tool_test_step(mut restored, .Browse)
         tool_test_step(mut restored, .Use("tool.local-2"))
@@ -94,6 +107,15 @@ test "Harness Studio tool catalog cancels invalid drafts and rejects stale or co
         assert !hs.error.is_empty() && studio_graph_json(hs.graph) == saved
         tool_test_step(mut hs, .Cancel)
         tool_test_step(mut hs, .Edit)
+        tool_test_step(mut hs, .Kind("text.template"))
+        tool_test_step(mut hs, .Format("trim"))
+        tool_test_step(mut hs, .Field("binding", "old-binding"))
+        assert hs.tools_editor.draft.binding.is_empty() && hs.tools_editor.draft.transform == "trim"
+        tool_test_step(mut hs, .Kind("custom.call"))
+        assert hs.tools_editor.draft.template.is_empty() && hs.tools_editor.draft.transform.is_empty()
+        assert hs.tools_editor.body.is_none()
+        tool_test_step(mut hs, .Apply)
+        assert !hs.error.is_empty() && studio_graph_json(hs.graph) == saved
         tool_test_step(mut hs, .Field("binding", "replacement"))
         tool_test_step(mut hs, .Apply)
         assert hs.graph.tools.len() == 1 && hs.graph.tools[0].binding == "replacement"
@@ -110,6 +132,82 @@ test "Harness Studio tool catalog cancels invalid drafts and rejects stale or co
         assert hs.tools_editor.removing && hs.graph.tools.len() == 1
         tool_test_step(mut hs, .Remove)
         assert hs.graph.tools.is_empty() && !hs.graph.permissions.allow.contains("tool.notes")
+    }
+}
+
+priv fn tool_test_click(mut scene: ui.Scene<Event>, mut s: State, inspector: ui.Id, id: ui.Id) {
+    let assert .Some(frame) = scene.rect_of(inspector)
+    let assert .Some(item) = scene.rect_of(id)
+    if item.y < frame.y || item.y + item.h > frame.y + frame.h {
+        scene.input_with(mut s, .Wheel { x: frame.x + 7.0, y: frame.y + 18.0, dy: item.y - frame.y - 24.0 }, draw, studio_test_event)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    }
+    let assert .Some(target) = scene.rect_of(id)
+    assert target.x >= frame.x && target.x + target.w <= frame.x + frame.w
+    assert target.y >= frame.y && target.y + target.h <= frame.y + frame.h
+    studio_test_click(mut scene, mut s, id)
+}
+
+test "Harness Studio tool catalog authors a portable multiline tool with native pointer and keyboard input" {
+    for width in [480.0f32, 960.0, 1600.0] {
+        let s = layout_fixture()
+        s.panel = "Harness Studio"
+        studio_graph_open(mut s.harness)
+        studio_create(mut s.harness, "approval")
+        let approval = s.harness.selected.clone()
+        studio_create(mut s.harness, "tool")
+        let node = s.harness.selected.clone()
+        provide { std.sys.MemFs } {
+            roundtrip_wire(mut s.harness, "draft", "text", approval, "text")
+            roundtrip_wire(mut s.harness, approval, "text", node, "text")
+            roundtrip_wire(mut s.harness, approval, "approved", node, "approved")
+            roundtrip_wire(mut s.harness, node, "text", "summary", "text")
+            studio_graph_update(mut s.harness, .Select(node.clone()))
+        }
+        let inspector = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+        let root = inspector.child("selected-${s.harness.selected}").child("tool")
+        let scene = ui.Scene.open<Event>(1024, width, 680.0)
+        scene.prefer(.Instant)
+        let shell = ui.FakeShell {}
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        tool_test_click(mut scene, mut s, inspector, root.child("actions").child("new"))
+        tool_test_click(mut scene, mut s, inspector, root.child("kind"))
+        tool_test_click(mut scene, mut s, inspector, root.child("kinds").child("text.template"))
+        assert s.harness.tools_editor.draft.kind == "text.template" && scene.rect_of(root.child("binding")).is_none()
+        for (field, text) in [("id","headline"), ("template","Release\n{input}"), ("sample","First draft"), ("description","Prepare a heading")] {
+            tool_test_click(mut scene, mut s, inspector, root.child(field))
+            assert scene.focused() == root.child(field)
+            scene.input_with(mut s, .Key { key: .Char { ch: 97 }, mods: ui.Mods { cmd: true } }, draw, studio_test_event)
+            scene.input_with(mut s, .Commit { text: text.clone() }, draw, studio_test_event)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        }
+        assert s.harness.tools_editor.draft.template == "Release\n{input}" && s.harness.tools_editor.sample == "First draft"
+        tool_test_click(mut scene, mut s, inspector, root.child("choose"))
+        tool_test_click(mut scene, mut s, inspector, root.child("formats").child("upper"))
+        assert scene.rect_of(root.child("preview")).is_some()
+        tool_test_click(mut scene, mut s, inspector, root.child("controls").child("save"))
+        assert s.harness.error.is_empty() && s.harness.graph.tools.len() == 1
+        let saved = s.harness.graph.tools[0].clone()
+        assert saved.id == "headline" && saved.description == "Prepare a heading" && saved.binding.is_empty()
+        let json = studio_graph_json(s.harness.graph)
+        assert !json.contains("First draft") && !json.contains("\"binding\":")
+        provide { std.sys.MemFs } {
+            let path = "/release.harness.json"
+            studio_graph_update(mut s.harness, .Edit("path", path.clone()))
+            studio_graph_update(mut s.harness, .Export)
+            assert s.harness.error.is_empty() && std.sys.Fs.read_text(path)? == json
+            let restored = StudioGraph { path: path.clone() }
+            studio_graph_update(mut restored, .Open)
+            assert restored.error.is_empty() && restored.graph.tools.len() == 1
+            assert restored.graph.tools[0].template == "Release\n{input}" && restored.graph.tools[0].transform == "upper"
+        }
+        let assert .Some(result) = harness.harness_template_render(saved, "First draft", 64)
+        assert result == "Release\nFIRST DRAFT"
+        tool_test_click(mut scene, mut s, inspector, root.child("edit"))
+        let assert .Some(body) = s.harness.tools_editor.body
+        assert body.document.text() == saved.template && s.harness.tools_editor.draft.transform == "upper"
+        assert s.harness.tools_editor.sample != "First draft"
     }
 }
 
