@@ -227,7 +227,7 @@ priv fn rail_title(pa: Palette, title: str, mut v: ui.View<Event>) -> str {
 }
 
 priv fn show_project_rail(s: State, width: f32) -> bool {
-    s.history.preferences.sidebar && width >= 780.0 && (!side_visible(s.side, width) || width >= 1160.0)
+    s.history.preferences.sidebar && (!s.center.open || width - center_visible_width(s,width) >= 900.0) && width >= 780.0 && (!side_visible(s.side, width) || width >= 1160.0)
 }
 
 priv fn project_rail_width(width: f32) -> f32 {
@@ -240,7 +240,7 @@ priv fn chat_gutter(width: f32) -> f32 {
 
 priv fn pulse_chat_width(s: State, width: f32) -> f32 {
     let rail: f32 = if show_project_rail(s, width) { project_rail_width(width) + 1.0 } else { 0.0 }
-    let side: f32 = if side_visible(s.side, width) { 329.0 } else { 0.0 }
+    let side: f32 = if s.center.open { center_visible_width(s,width) + 5.0 } else if side_visible(s.side, width) { 329.0 } else { 0.0 }
     width - rail - side - 2.0 * chat_gutter(width)
 }
 
@@ -250,7 +250,8 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
     let base = panel(pa, mut v, pa.bg, 0.0)
     let viewport = v.width()
     let chat_width = pulse_chat_width(s, viewport)
-    let side = side_visible(s.side, viewport)
+    let side = !s.center.open && side_visible(s.side, viewport)
+    if s.center.open && (s.center.expanded || viewport < 800.0) { center_dock(pa,s,viewport,mut v); return }
     if side && (s.side.expanded || viewport < 785.0) { side_panel(pa, s, mut v); return }
     v.row("root", ui.Box { style: base, h: .Fill }) { mut v =>
         if show_project_rail(s, viewport) {
@@ -262,6 +263,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                 caption(pa, mut v, "title", room.title, 19.0, pa.title)
                 action_icon(pa, mut v, "pin", "\u{e718}", if room.pinned { "Unpin thread" } else { "Pin thread" }, room.pinned, .Board(.Pin(room.id)))
                 action_icon(pa, mut v, "side", "\u{e8a0}", "Agents and side tabs", side, .Side(.Toggle(viewport)))
+                action_icon(pa,mut v,"command-center","▦","Command Center",s.center.open,.Center(.Toggle))
                 v.col("skill-button", ui.Box { w: .Hug }) { mut v =>
                     let title = if s.skills_open { "Back to chat" } else if room.skill.is_empty() { "Extensions" } else { "Extensions · ${room.skill}" }
                     action_icon(pa, mut v, "choose", if s.skills_open { "" } else { "\u{ea86}" }, title, s.skills_open || !room.skill.is_empty(), .Skills)
@@ -355,7 +357,8 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                 }
             }
         }
-        if side {
+        if s.center.open { center_dock(pa,s,viewport,mut v) }
+        else if side {
             shell_divider(pa, mut v, "inspector-divider", true)
             side_panel(pa, s, mut v)
         }

@@ -9,6 +9,7 @@ priv fn pulse_windows_shell(s: State, mut shell: ui.app.Shell<PulseWindow, Event
     shell.window(.Main, title, p.width.to_f32(), p.height.to_f32())
     shell.on_change { info => Event.Shell(.WindowSize(false, info.w, info.h)) }
     shell.on_close(.Quit)
+    if !s.center.base.is_empty() { shell.every("command-center",std.time.millis(5000),.Center(.Tick)) }
     if s.recovery_saved || editor_has_dirty_tabs(s.studio) { shell.every("editor-recovery", std.time.millis(2000), .RecoveryTick) }
     if !s.pending.is_empty() || !s.history.schedule.entries.is_empty() || s.panel == "Scheduled" {
         shell.every("activity", std.time.millis(1000), .ActivityTick)

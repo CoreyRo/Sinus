@@ -37,6 +37,7 @@ pub struct Room {
 
 @derive(std.Json)
 pub struct History {
+    center_prefs: CenterDockPrefs = CenterDockPrefs {}
     legacy_aorta: Option<HarnessBinding> = .None
     children: Vec<ChildTask> = []
     schedule: ScheduledState = ScheduledState {}
@@ -51,6 +52,7 @@ pub struct History {
 }
 
 pub struct State {
+    center: CenterDock = CenterDock {}
     conflicts: ConflictMonitor = ConflictMonitor {},
     recovery_saved: bool = false
     recovery_due: bool = false
@@ -149,7 +151,7 @@ pub struct State {
     path: str
 }
 
-priv enum Event { Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
+priv enum Event { Center(CenterAction), CenterAt(CenterScope,CenterAction), CenterDesignAt(CenterScope,DesignAction), CenterBoard(CenterBoardAction), CenterNative(CenterNativeAction), CenterTemplate(CenterTemplateAction), CenterPermission(CenterPermissionAction), Designer(DesignAction), Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
 pub struct SetupPaths { compiler: str = "", curl: str = "", tar: str = "" }
 priv struct Job { conflict_check: bool = false, browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
 pub struct ResultMessage { conflict: Option<ConflictSnapshot> = .None, browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
@@ -694,6 +696,35 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .Dap(action) => { dap_action(mut s, action, dap_requests, mut cmds); return }
         .Breakpoint(line) => { dap_breakpoint(mut s, line, dap_requests); return }
         .Artery(_) | .RecoveryTick | .ActivityTick | .PaneEdit(_, _) | .PaneSuggest(_) | .PaneBreakpoint(_, _) | .StopChild(_, _) => return
+        .CenterDesignAt(scope,action) => {
+            if center_action_matches(s,scope) && !center_designer_action(mut s,action) { center_save_revision(mut s,scope.revision) }
+            return
+        }
+        .CenterAt(scope,action) => { if center_action_matches(s,scope) { center_update(mut s,action) }; return }
+        .Center(action) => { center_update(mut s,action); return }
+        .CenterPermission(action) => { center_permission_action(mut s,action); return }
+        .CenterTemplate(action) => { center_template_action(mut s,move action); return }
+        .Designer(action) => {
+            if s.center.selected >= s.center.workspaces.len() { return }
+            let before = s.center.workspaces[s.center.selected].revision
+            if !center_designer_action(mut s,action) { center_save_revision(mut s,before) }
+            return
+        }
+        .CenterBoard(action) => {
+            if s.center.selected >= s.center.workspaces.len() { return }
+            let before = s.center.workspaces[s.center.selected].revision
+            center_board_update(mut s,move action)
+            center_save_revision(mut s,before)
+            return
+        }
+        .CenterNative(action) => {
+            if s.center.selected >= s.center.workspaces.len() { return }
+            let before = s.center.workspaces[s.center.selected].revision
+            let next = center_native_update(mut s,move action)
+            center_save_revision(mut s,before)
+            if next is .Some(follow) { cmds.send(follow.clone()) }
+            return
+        }
         .ExtensionManage(action) => extension_update(mut s, move action)
         .Conflict(.Refresh) => { conflict_queue(mut s, jobs, true); return }
         .Conflict(.Open(file)) => { conflict_open(mut s, file, mut cmds); return }
@@ -1319,6 +1350,9 @@ pub fn main() -> u8 {
         let .Some(profile_lock) = lease else { profile_unavailable(pulse_bundle()); return 3 }
         defer std.sys.Fs.Lock.release(move profile_lock)
         let state = load(history_path)
+        state.center.base = center_store_root()
+        center_activate(mut state)
+        state.center.open = state.history.center_prefs.open
         export_serum_themes(mut state)
         if !review_recover(folder) { state.warning.push(" Check the private Space attachment folder for leftover PNGs.") }
         state.voice.openai = std.sys.Env.var_non_empty("OPENAI_API_KEY") is .Some(_)
@@ -1422,6 +1456,7 @@ pub fn main() -> u8 {
                 draw_window,
                 { mut s, move event, mut cmds =>
                     s.now = pulse_seconds()
+                    if event is .Center(.Tick) { center_tick(mut s); return }
                     if event is .IoTick { side_shell_poll(mut s, side_requests, side_updates) }
                     if event is .Quit {
                         s.close_error = ""

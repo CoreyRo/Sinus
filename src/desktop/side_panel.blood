@@ -80,6 +80,7 @@ priv fn side_activate(mut s: State) needs { std.sys.Fs } {
 priv fn side_update(mut s: State, action: SideAction, mut _cmds: ui.Cmds<Event>, requests: std.sync.Channel<ShellRequest>) needs { std.sys.Fs } {
     match action {
         .Toggle(width) => {
+            if s.center.open { s.center.open = false; s.history.center_prefs.open = false; s.side.open = false; s.side.hidden = true }
             side_toggle(mut s.side, width)
             if s.side.open { side_activate(mut s) }
         }

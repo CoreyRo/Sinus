@@ -1,0 +1,69 @@
+namespace pulse
+
+test "command center dock shares width with chat and uses the full narrow window" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.workspaces = [center_new("space","Operations")]
+    let scene = layout_scene(s,1200.0)
+    let root = ui.key("workspace").child("screen").child("root")
+    let assert .Some(dock) = scene.rect_of(root.child("center-dock"))
+    let assert .Some(chat) = scene.rect_of(root.child("chat"))
+    assert dock.w == 420.0 && dock.x >= chat.x + chat.w && dock.x + dock.w <= 1200.0
+    let small = layout_scene(s,640.0)
+    let full = ui.key("workspace").child("screen").child("center-dock")
+    assert inside_frame(small,full,640.0) && small.control(full.child("header").child("hide")).is_some()
+    assert small.rect_of(root.child("chat")).is_none()
+    s.center.expanded = true
+    let big = layout_scene(s,1200.0)
+    assert inside_frame(big,full,1200.0) && big.rect_of(root.child("chat")).is_none()
+}
+
+test "command center dock persists widget editing and detects a competing workspace write" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-dock")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = layout_fixture()
+        s.path = ""
+        s.center.base = temp.join("store")?
+        center_create_record(mut s,center_new("sample","Sample"))
+        assert center_current_id(s) == "sample"
+        center_update(mut s,.Add("text"))
+        assert s.center.workspaces[s.center.selected].widgets.len() == 1
+        center_update(mut s,.Widget("text"))
+        center_update(mut s,.Title("Project notes"))
+        center_update(mut s,.Content("Review the release checklist"))
+        center_update(mut s,.Commit)
+        let saved = center_store_get(s.center.base,"","sample")
+        let current = std.json.decode<Center>(saved.data)?
+        assert current.widgets[0].title == "Project notes" && current.widgets[0].content.contains("checklist")
+        let expected = current.revision
+        current.title = "Externally renamed"
+        assert center_store_save(s.center.base,"",current,expected,"user").ok
+        center_update(mut s,.Add("meter"))
+        assert s.center.status.contains("not saved")
+        assert s.center.workspaces[s.center.selected].title == "Externally renamed" && s.center.workspaces[s.center.selected].widgets.len() == 1
+    }
+}
+
+test "command center dock schedules observation even while the app is idle and the dock is hidden" {
+    let s = layout_fixture()
+    s.center.base = "/private/centers"
+    s.center.open = false
+    let shell = ui.app.Shell.new<PulseWindow,Event>()
+    pulse_windows_shell(s,mut shell)
+    let scheduled = for msg in shell.msgs { if msg is .Center(.Tick) { break true } } else { false }
+    assert scheduled && !shell.everies.is_empty()
+}
+
+test "command center dock rejects widget actions from a previous scope or revision" {
+    let s = layout_fixture()
+    s.center.workspaces = [center_new("development","Development")]
+    let original = center_scope(s)
+    assert center_action_matches(s,original)
+    s.center.project = "/another-project"
+    assert !center_action_matches(s,original)
+    s.center.project = ""
+    s.center.workspaces[0].revision += 1
+    assert !center_action_matches(s,original)
+}
