@@ -81,22 +81,32 @@ priv fn center_sandbox_view(pa: Palette, s: State, t: CenterNativeTarget, mut v:
         if saved.busy { caption(pa, mut v, "loading", "Rendering widget…", 13.0, pa.muted); return }
         if !saved.ok {
             caption(pa, mut v, "failed", "Unsupported widget content or local renderer unavailable.", 13.0, pa.muted)
-            button(pa, mut v, "retry", "Retry", pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, "")))
+            button(pa, mut v, "retry", "Retry", pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, "")), .Hug)
             return
         }
         for i in 0..saved.nodes.len() {
             let n = saved.nodes[i]
-            if n.tag == "button" && saved.events.len() < 32 {
-                button(pa, mut v, "control-$i", n.text, pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, n.action.clone())))
+            if n.tag == "button" {
+                // The helper appends exactly one state suffix after the author's label.
+                let selected = n.text.ends_with(" [on]")
+                let label = if selected { n.text[0..n.text.len()-5].clone() }
+                    else if n.text.ends_with(" [off]") { n.text[0..n.text.len()-6].clone() } else { n.text.clone() }
+                let display = if selected { "✓  $label" } else { label.clone() }
+                if saved.events.len() < 32 {
+                    let style = center_control_style(pa, mut v, selected)
+                    v.button_box("control-$i", display, .Hug, .Fixed { pt: 29.0 }, style, .Browser(.Dashboard(t.clone(), saved.serial, n.action.clone())))
+                    v.describe_label(label)
+                    v.describe_switch(selected)
+                } else { caption(pa, mut v, "text-$i", display, 14.0, pa.muted) }
             } else {
                 let size: f32 = if n.font_size > 0 { n.font_size.to_f32() } else if n.tag == "heading" { 18.0 } else { 14.0 }
                 caption(pa, mut v, "text-$i", n.text, size, pa.text)
             }
         }
         if saved.events.len() >= 32 {
-            button(pa, mut v, "reset", "Reset widget", pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, "")))
+            button(pa, mut v, "reset", "Reset widget", pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, "")), .Hug)
         }
         return
     }
-    button(pa, mut v, "render", "Render widget", pa.control, pa.text, .Browser(.Dashboard(t.clone(), 0, "")))
+    button(pa, mut v, "render", "Render widget", pa.control, pa.text, .Browser(.Dashboard(t.clone(), 0, "")), .Hug)
 }
