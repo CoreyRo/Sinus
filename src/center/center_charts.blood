@@ -152,10 +152,14 @@ priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mu
                 // Each tick names the sample nearest the center of its bucket.
                 let index = (2 * i + 1) * count / (2 * slots)
                 let slot_width = (plot_width - 12.0) / slots.to_f32()
-                let label = serum_label(widget.points[index].label, slot_width - 3.0)
-                v.row("tick-$i", ui.Box { w: .Fixed { pt: slot_width }, justify: .Center }) { mut v =>
-                    let style = v.style(ui.Style { font: ui.Font.sized(11.0, pa.face), color: .Some(ink(pa.muted)) })
-                    v.text_box("label", label, .Hug, .Hug, style)
+                let sample_x = (index.to_f32() + 0.5) * (plot_width - 12.0) / count.to_f32()
+                let within = sample_x - i.to_f32() * slot_width
+                let label_width = 2.0 * std.num.min(within, slot_width - within)
+                let label = serum_label(widget.points[index].label, label_width - 3.0)
+                v.row("tick-$i", ui.Box { w: .Fixed { pt: slot_width } }) { mut v =>
+                    if within > label_width * 0.5 { v.spacer("offset", .Fixed { pt: within - label_width * 0.5 }, .Fixed { pt: 1.0 }) }
+                    let style = v.style(ui.Style { font: ui.Font.aligned(11.0, pa.face, .Center), color: .Some(ink(pa.muted)) })
+                    v.text_box("label", label, .Fixed { pt: label_width }, .Hug, style)
                 }
             }
         }
