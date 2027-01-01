@@ -1,0 +1,163 @@
+namespace pulse
+
+priv struct StudioRegistration {
+    name: str = ""
+    path: str = ""
+    reviewed: str = ""
+    original: str = ""
+    candidate: str = ""
+    offset: u64 = 0
+    show_before: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StudioAgentRecord { name: str, digest: str }
+
+priv fn studio_agent_text(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(body) = try std.sys.Fs.read_regular_bounded_nofollow(path, limit) else { return .None }
+    let .Ok(raw) = try body.to_str() else { return .None }
+    .Some(move raw)
+}
+
+priv fn studio_agent_create(path: str, text: str) -> bool needs { std.sys.Fs } {
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 384) else { return false }
+    let saved = try std.sys.Fs.write_all(fd, text)
+    let closed = try std.sys.Fs.close(move fd)
+    if saved.is_ok() && closed.is_ok() { return true }
+    let _ = try std.sys.Fs.remove(path)
+    false
+}
+
+priv fn studio_agent_name_key(name: str) -> str {
+    "agent-${std.enc.hex_32(std.crypto.sha256(std.text.ascii_lower_str(name)))}.json"
+}
+
+priv fn studio_agent_attach(mut s: State, record: StudioAgentRecord, dir: str) -> bool needs { std.sys.Fs } {
+    if !harness_name(record.name) || record.digest.len() != 64 { return false }
+    for i in 0..record.digest.len() {
+        let c = record.digest.byte(i)
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+    }
+    for h in s.custom { if harness_equal(h.name, record.name) { return false } }
+    let file = std.path.join(dir, "${record.digest}.harness.json")
+    let .Some(raw) = studio_agent_text(file, 2097152) else { return false }
+    if std.enc.hex_32(std.crypto.sha256(raw)) != record.digest || !harness.harness_parse(raw).ok { return false }
+    let helper = std.path.join(s.gallery.bundled, if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })
+    let adapter = Harness { name: record.name.clone(), executable: helper, args: ["agent-run", file, "--sha256", record.digest.clone(), "--input", "{prompt}"] }
+    if !harness_executable(adapter.executable, pulse_windows()) || !harness_args_ok(adapter) { return false }
+    s.custom.push(move adapter)
+    true
+}
+
+priv fn studio_load_agents(mut s: State) needs { std.sys.Fs } {
+    let dir = std.path.join(s.gallery.folder, "studio-agents")
+    let .Ok(folder) = try std.sys.Fs.lstat(dir) else { return }
+    if folder.kind != .Dir { return }
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if entry.kind != .File || !entry.name.starts_with("agent-") || !entry.name.ends_with(".json") { continue }
+        let .Some(raw) = studio_agent_text(std.path.join(dir, entry.name), 1024) else { continue }
+        let .Ok(record) = try std.json.decode<StudioAgentRecord>(raw) else { continue }
+        if entry.name == studio_agent_name_key(record.name) { let _ = studio_agent_attach(mut s, record, dir) }
+    }
+}
+
+priv fn studio_register_agent(mut s: State) needs { std.sys.Fs } {
+    let name = s.harness.registration.name.trim().clone()
+    s.harness.note = ""
+    s.harness.error = "Choose a unique agent name and a valid completed graph."
+    if !harness_name(name) || s.harness.live.busy { return }
+    for h in s.custom { if harness_equal(h.name, name) { return } }
+    let raw = studio_graph_json(s.harness.graph)
+    if !harness.harness_parse(raw).ok { return }
+    let helper = std.path.join(s.gallery.bundled, if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })
+    let .Ok(bin) = try std.sys.Fs.lstat(helper) else { s.harness.error = "Install sinus-harness beside Sinus first."; return }
+    if !harness_executable(helper, pulse_windows()) || bin.kind != .File { return }
+    let digest = std.enc.hex_32(std.crypto.sha256(raw))
+    let record = StudioAgentRecord { name: name.clone(), digest: digest.clone() }
+    let dir = std.path.join(s.gallery.folder, "studio-agents")
+    s.harness.error = "Could not register the agent. Check profile permissions or choose another name."
+    if (try std.sys.Fs.make_dir_all(dir)).is_err() { return }
+    let .Ok(folder) = try std.sys.Fs.lstat(dir) else { return }
+    if folder.kind != .Dir { return }
+    let graph_path = std.path.join(dir, "$digest.harness.json")
+    if !studio_agent_create(graph_path, raw) && studio_agent_text(graph_path, 2097152) != .Some(raw.clone()) { return }
+    if !studio_agent_create(std.path.join(dir, studio_agent_name_key(name)), std.json.encode(record)) { return }
+    if !studio_agent_attach(mut s, record, dir) { return }
+    s.harness.note = "Registered $name. Select it in Agents to use the saved graph."
+    s.harness.error = ""
+}
+
+priv fn studio_review_proposal(mut hs: StudioGraph) needs { std.sys.Fs } {
+    let path = hs.registration.path.clone()
+    hs.registration = StudioRegistration { name: hs.registration.name.clone(), path: path.clone() }
+    hs.error = "Choose a valid graph proposal file."
+    let .Some(raw) = studio_agent_text(path, 16777216) else { return }
+    let .Some(proposal) = harness.graph_proposal_read(raw) else { return }
+    let current = studio_graph_json(hs.graph)
+    if !proposal.base.is_empty() && studio_graph_json(harness.harness_parse(proposal.base).graph) != current {
+        hs.error = "The proposal is based on a different graph. Open its base or request a new proposal."
+        return
+    }
+    hs.registration.reviewed = std.enc.hex_32(std.crypto.sha256(current))
+    hs.registration.original = current.clone()
+    hs.registration.candidate = proposal.candidate.clone()
+    hs.error = ""
+    hs.note = "Review the current and proposed graphs before replacing the draft."
+}
+
+priv fn studio_apply_proposal(mut hs: StudioGraph) {
+    if hs.live.busy || hs.registration.reviewed.is_empty() || hs.registration.reviewed != std.enc.hex_32(std.crypto.sha256(studio_graph_json(hs.graph))) {
+        hs.error = "The draft changed. Review the proposal again."
+        return
+    }
+    let parsed = harness.harness_parse(hs.registration.candidate)
+    if !parsed.ok { hs.error = parsed.error.clone(); return }
+    hs = StudioGraph { graph: parsed.graph.clone(), selected: parsed.graph.nodes[0].id.clone(), dirty: true, page: "Files", note: "Proposal applied to the draft. Export to a new file to save it." }
+}
+
+
+priv fn studio_proposal_page(mut review: StudioRegistration, next: bool) {
+    let text = if review.show_before { review.original.clone() } else { review.candidate.clone() }
+    let at = std.num.min(review.offset, text.len())
+    if next {
+        let end = text.floor_char_boundary(std.num.min(text.len(), at + 512))
+        if end < text.len() { review.offset = end }
+    } else {
+        review.offset = text.floor_char_boundary(if at > 512 { at - 512 } else { 0 })
+    }
+}
+
+priv fn studio_registration_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
+    let review = hs.registration
+    studio_rule(pa, mut v, "agent-rule")
+    studio_heading(pa, mut v, "agent-heading", "Reusable agent")
+    studio_field(pa, mut v, "agent-name", "Agent name", review.name)
+    studio_button(pa, mut v, "register-agent", "Register current graph", .RegisterAgent)
+    studio_rule(pa, mut v, "proposal-rule")
+    studio_heading(pa, mut v, "proposal-heading", "Graph proposal")
+    studio_field(pa, mut v, "proposal-path", "Local proposal file", review.path)
+    studio_button(pa, mut v, "review-proposal", "Review proposal", .ReviewProposal)
+    if review.reviewed.is_empty() { return }
+    let text = if review.show_before { review.original.clone() } else { review.candidate.clone() }
+    let at = std.num.min(review.offset, text.len())
+    let end = text.floor_char_boundary(std.num.min(text.len(), at + 512))
+    v.row("versions", ui.Box.row(6.0)) { mut v =>
+        studio_button(pa, mut v, "before", "Current graph", .ProposalView(true), review.show_before)
+        studio_button(pa, mut v, "after", "Proposed graph", .ProposalView(false), !review.show_before)
+    }
+    caption(pa, mut v, "range", "Bytes ${at + 1}–$end of ${text.len()}", 12.0, pa.muted)
+    // Keep even a minified single-line JSON proposal readable in the narrow inspector.
+    let pos = at
+    while pos < end {
+        let stop = text.floor_char_boundary(std.num.min(end, pos + 28))
+        caption(pa, mut v, "part-$pos", text[pos..stop], 12.0, pa.text)
+        pos = stop
+    }
+    v.row("pages", ui.Box.row(6.0)) { mut v =>
+        if at > 0 { studio_button(pa, mut v, "previous-page", "Previous", .ProposalPage(false)) }
+        if end < text.len() { studio_button(pa, mut v, "next-page", "Next", .ProposalPage(true)) }
+    }
+    studio_button(pa, mut v, "apply-proposal", "Replace draft with reviewed graph", .ApplyProposal)
+    studio_button(pa, mut v, "discard-proposal", "Discard proposal", .DiscardProposal)
+}

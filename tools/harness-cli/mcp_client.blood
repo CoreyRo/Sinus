@@ -4,7 +4,7 @@ namespace harness_cli
 // inherited environment, stderr forwarding or server-provided instructions.
 priv const MCP_FRAME_BYTES: u64 = 65536
 
-priv fn mcp_send(mut child: std.sys.IoChild, mut client: mcp.client.Client) -> bool needs { std.sys.Clock } {
+priv fn mcp_send(mut child: std.sys.IoChild, mut client: mcp.client.Client, deadline: u64) -> bool needs { std.sys.Clock } {
     for frame in move client.take_outbound() {
         if frame.bytes.len() > MCP_FRAME_BYTES { return false }
         let bytes = frame.bytes
@@ -12,7 +12,7 @@ priv fn mcp_send(mut child: std.sys.IoChild, mut client: mcp.client.Client) -> b
         let data: [u8] = bytes
         let at: u64 = 0
         while at < data.len() {
-            if std.tasks.scope_cancelled() { return false }
+            if std.tasks.scope_cancelled() || std.sys.Clock.now() >= deadline { return false }
             let end = std.num.min(at + 4096, data.len())
             match try child.write_some(data[at..end]) {
                 .Ok(n) => { if n == 0 { return false }; at += n }
@@ -52,7 +52,7 @@ priv fn mcp_exchange(mut child: std.sys.IoChild, operation: str, call: harness.H
     let .Ok(framer) = try mcp.LineFramer.new(MCP_FRAME_BYTES) else { return denied }
     let .Ok(args) = try mcp.JsonObject.parse("{\"input\":${std.json.encode(call.text)}}") else { return denied }
     if args.as_bytes().len() > MCP_FRAME_BYTES-512 { return denied }
-    if (try client.start()).is_err() || !mcp_send(mut child, mut client) { return denied }
+    if (try client.start()).is_err() || !mcp_send(mut child, mut client, deadline) { return denied }
 
     let pending: Option<mcp.client.CallId> = .None
     let received: u64 = 0
@@ -86,7 +86,7 @@ priv fn mcp_exchange(mut child: std.sys.IoChild, operation: str, call: harness.H
                     if (tools.kind() ?? .Null) != .Object { return denied }
                     let .Ok(id) = try client.call_tool(operation, .Some(args.clone())) else { return denied }
                     pending = .Some(id)
-                    if !mcp_send(mut child, mut client) { return denied }
+                    if !mcp_send(mut child, mut client, deadline) { return denied }
                 }
                 .Response { call: id, response: .CallTool { outcome: .Complete { result } } } => {
                     if pending != .Some(id) || std.sys.Clock.now() >= deadline || std.tasks.scope_cancelled() { return denied }

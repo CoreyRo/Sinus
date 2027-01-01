@@ -25,7 +25,7 @@ priv fn adapter_command_check(turn: Turn, session: str) needs { std.test.Asserts
     assert cmd.cwd == turn.workspace && cmd.timeout_ns == 300000000000
     assert !args.contains("--dangerously-skip-permissions") && !args.contains("--allow-all-tools")
     assert !args.contains("--force") && !args.contains("--dangerously-bypass-approvals-and-sandbox")
-    if selectable(turn.agent) { assert adapter_pair(args, "--model", "fixture-model") }
+    if selectable(turn.agent) { assert adapter_pair(args, "--model", "fixture/model") }
     match turn.agent {
         "Codex" => {
             assert adapter_pair(args, "--sandbox", "read-only")
@@ -68,7 +68,7 @@ priv fn adapter_command_check(turn: Turn, session: str) needs { std.test.Asserts
 test "adapter matrix builds isolated fresh and resumed turns under each CLI permission policy" {
     provide { std.sys.MemFs } {
         for name in agents() {
-            let room = Room { id: 2, parent_id: 1, workspace: "/project", choices: [Choice { agent: name.clone(), model: "fixture-model" }], log: [
+            let room = Room { id: 2, parent_id: 1, workspace: "/project", choices: [Choice { agent: name.clone(), model: "fixture/model" }], log: [
                 Entry { author: "You", target: name.clone(), demo: false, text: "Earlier" },
                 Entry { author: "You", target: "Other", audience: [name.clone()], demo: false, text: "Private" },
                 Entry { author: "Other", target: "", demo: false, text: "Hidden", session: "foreign-id" },
@@ -86,7 +86,7 @@ test "adapter matrix builds isolated fresh and resumed turns under each CLI perm
             let fixture = AgentOutput { stdout: adapter_fixture(name), status: .Code { code: 0 } }
             let limits = AccountQuota {}
             let reply = adapter_result(first, allocated.clone(), fixture, mut limits)
-            assert !reply.failed && reply.text == "Answer" && reply.author == name && reply.requested_model == "fixture-model"
+            assert !reply.failed && reply.text == "Answer" && reply.author == name && reply.requested_model == "fixture/model"
             assert reply.session == (if name == "Devin" { "" } else { "child-id" })
             room.log.push(move reply)
             room.log.push(Entry { author: "You", target: name.clone(), demo: false, text: "--next & literal" })

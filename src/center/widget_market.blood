@@ -1,0 +1,96 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct WidgetPackage {
+    schema: u64
+    id: str
+    version: str
+    title: str
+    permissions: Vec<str>
+    visualization: CenterVisualization = CenterVisualization {}
+    content: str
+}
+
+priv fn widget_package_version(version: str) -> bool {
+    if version.split(".").len() != 3 { return false }
+    for part in version.split(".") {
+        let n = std.num.parse_u64(part) ?? 0
+        if "$n" != part { return false }
+    }
+    true
+}
+
+priv fn widget_package_identity_valid(w: CenterWidget) -> bool {
+    if w.package_id.is_empty() { return w.package_version.is_empty() }
+    w.package_id == w.id && widget_package_version(w.package_version) &&
+        ((w.kind == "custom" && w.visualization.id == w.id) || (w.kind == "html" && w.source == "sandbox"))
+}
+
+@derive(std.Json)
+priv struct WidgetSandboxDocument { html: str, css: str = "", js: str = "" }
+
+priv fn widget_sandbox_valid(content: str) -> bool {
+    if content.is_empty() || content.len() > 8192 { return false }
+    let .Ok(doc) = try std.json.decode<WidgetSandboxDocument>(content) else { return false }
+    !doc.html.trim().is_empty()
+}
+
+// Only display data crosses this boundary. Packages cannot supply bindings,
+// grants, rules, task IDs, layout coordinates or host extension commands.
+priv fn widget_package_decode(raw: str) -> Option<CenterWidget> {
+    if raw.len() > 65536 { return .None }
+    let .Ok(pkg) = try std.json.decode<WidgetPackage>(raw) else { return .None }
+    if pkg.schema != 1 || !center_id_valid(pkg.id) || !widget_package_version(pkg.version) ||
+        pkg.title.trim().is_empty() || pkg.title.len() > 256 || pkg.content.len() > 16384 { return .None }
+    let w = CenterWidget { id: pkg.id.clone(), package_id: pkg.id.clone(), package_version: pkg.version.clone(),
+        title: pkg.title.clone(), content: pkg.content.clone(), visualization: pkg.visualization.clone() }
+    if pkg.visualization.id.is_empty() {
+        if pkg.permissions.len() != 2 || !pkg.permissions.contains("display") || !pkg.permissions.contains("sandbox") ||
+            !widget_sandbox_valid(pkg.content) { return .None }
+        w.kind = "html"
+        w.source = "sandbox"
+    } else {
+        if pkg.permissions.len() != 1 || pkg.permissions[0] != "display" { return .None }
+        w.kind = "custom"
+    }
+    if !widget_package_identity_valid(w) || !center_visualization_valid(w) { return .None }
+    .Some(move w)
+}
+
+priv fn widget_package_plan(c: Center, package: CenterWidget) -> Option<Center> {
+    if c.locked || c.revision == std.u64.MAX || !widget_package_identity_valid(package) || package.package_id.is_empty() { return .None }
+    let next = c.clone()
+    let w = package.clone()
+    if center_widget_index(c, w.id) is .Some(i) {
+        let old = c.widgets[i]
+        if old.package_id != w.id || old.kind != w.kind || !market_newer(w.package_version, old.package_version) { return .None }
+        w.parent = old.parent.clone()
+        w.alias = old.alias.clone()
+        w.x = old.x
+        w.y = old.y
+        w.w = old.w
+        w.h = old.h
+        if w.kind == "custom" {
+            w.content = old.content.clone()
+            w.available = old.available
+        }
+        next.widgets[i] = move w
+    } else {
+        for existing in c.widgets {
+            if existing.parent.is_empty() { w.y = std.num.max(w.y, existing.y + existing.h) }
+        }
+        next.widgets.push(move w)
+    }
+    next.proposals.clear()
+    if !center_valid(next) { return .None }
+    next.revision += 1
+    .Some(move next)
+}
+
+priv fn widget_package_samples() -> Vec<str> {
+    [
+        r#"{"schema":1,"id":"sinus.build","version":"1.0.0","title":"Build health","permissions":["display"],"visualization":{"id":"sinus.build","fields":[{"name":"passing","kind":"boolean"},{"name":"coverage","kind":"number"}],"components":[{"kind":"status","field":"passing","text":"Build passing"},{"kind":"metric","field":"coverage","text":"Coverage"}]},"content":"{\"passing\":true,\"coverage\":82}"}"#,
+        r#"{"schema":1,"id":"sinus.build","version":"1.1.0","title":"Build health","permissions":["display"],"visualization":{"id":"sinus.build","fields":[{"name":"passing","kind":"boolean"},{"name":"coverage","kind":"number"}],"components":[{"kind":"status","field":"passing","text":"Build passing"},{"kind":"meter","field":"coverage","text":"Coverage"}]},"content":"{\"passing\":true,\"coverage\":82}"}"#,
+        r#"{"schema":1,"id":"sinus.counter","version":"1.0.0","title":"Sandbox counter","permissions":["display","sandbox"],"content":"{\"html\":\"<p>Builds</p>\",\"css\":\":root { font-size: 18px; }\",\"js\":\"const count = 40 + 2; document.body.append('Total: ' + count);\"}"}"#
+    ]
+}

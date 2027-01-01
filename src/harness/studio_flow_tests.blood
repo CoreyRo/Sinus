@@ -1,0 +1,74 @@
+namespace pulse
+
+test "Harness Studio role branches expose editable steps at desktop and compact widths" {
+    for width in [1480.0f32, 520.0] {
+        let s = layout_fixture()
+        s.panel = "Harness Studio"
+        studio_graph_open(mut s.harness)
+        s.harness.page = "Inspect"
+        let scene = layout_scene(s, width)
+        let panel = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+        studio_test_click(mut scene, mut s, panel.child("orchestrate"))
+        assert s.harness.selected == "orchestrate-1" && s.harness.graph.flow.is_some()
+        let editor = panel.child("selected-orchestrate-1")
+        let jobs = editor.child("parallelism")
+        let assert .Some(increase) = scene.rect_of(jobs.child("more"))
+        let assert .Some(panel_rect) = scene.rect_of(panel)
+        assert increase.x + increase.w <= panel_rect.x + panel_rect.w
+        studio_test_click(mut scene, mut s, jobs.child("more"))
+        let assert .Some(plan) = s.harness.graph.flow
+        assert plan.parallelism == 3
+        let role = editor.child("role-author")
+        studio_test_click(mut scene, mut s, role.child("expand"))
+        assert scene.control(role.child("responsibility")).is_some()
+        assert scene.control(role.child("requirement")).is_some()
+    }
+}
+
+test "Harness Studio role branches, recovery and joins survive portable export" {
+    provide { std.sys.Host } {
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        studio_graph_update(mut hs, .Add("orchestrate"))
+        let id = hs.selected.clone()
+        roundtrip_wire(mut hs, "brief", "text", id, "text")
+        roundtrip_wire(mut hs, id, "text", "summary", "text")
+        studio_graph_update(mut hs, .Select("draft"))
+        studio_graph_update(mut hs, .Remove)
+        studio_graph_update(mut hs, .Select(id.clone()))
+        studio_graph_update(mut hs, .Flow(.Responsibility("reviewer", "Find \"ambiguity\" in 雪.")))
+        studio_graph_update(mut hs, .Flow(.Need("review", "draft")))
+        studio_graph_update(mut hs, .Flow(.Branch("review", "draft", "ok")))
+        studio_graph_update(mut hs, .Flow(.Equals("review", .Some("review required"))))
+        studio_graph_update(mut hs, .Flow(.Repeat("review", 4)))
+        studio_graph_update(mut hs, .Flow(.Retries("review", 2)))
+        studio_graph_update(mut hs, .Flow(.Until("review", .Some("approved"))))
+        studio_graph_update(mut hs, .Flow(.AddStep))
+        studio_graph_update(mut hs, .Flow(.Branch("step-1", "combine", "failed")))
+        studio_graph_update(mut hs, .Flow(.Assign("step-1", "author")))
+        assert hs.dirty && hs.graph.version == "0.3"
+        let raw = studio_graph_json(hs.graph)
+        let parsed = harness.harness_parse(raw)
+        assert parsed.ok
+        let .Some(plan) = parsed.graph.flow else { assert false; return }
+        assert plan.parallelism == 2 && plan.roles[1].responsibility == "Find \"ambiguity\" in 雪."
+        assert plan.steps[1].repeat == 4 && plan.steps[1].retries == 2 && plan.steps[1].until == .Some("approved")
+        let .Some(branch) = plan.steps[1].when else { assert false; return }
+        assert branch.step == "draft" && branch.equals == .Some("review required")
+        let .Some(recovery) = plan.steps[3].when else { assert false; return }
+        assert recovery.status == "failed" && plan.result == "step-1"
+        assert studio_graph_json(parsed.graph) == raw
+        studio_graph_update(mut hs, .Add("orchestrate"))
+        assert !hs.error.is_empty() && studio_graph_json(hs.graph) == raw
+        studio_graph_update(mut hs, .Flow(.Need("draft", "review")))
+        studio_graph_update(mut hs, .Check)
+        assert !hs.error.is_empty()
+        studio_graph_update(mut hs, .Flow(.Need("draft", "review")))
+        studio_graph_update(mut hs, .Flow(.Need("review", "draft")))
+        studio_graph_update(mut hs, .Flow(.Repeat("review", 1)))
+        let .Some(updated) = hs.graph.flow else { assert false; return }
+        assert updated.steps[1].when.is_none() && updated.steps[1].until.is_none()
+        studio_graph_update(mut hs, .Remove)
+        assert hs.graph.flow.is_none() && !studio_graph_json(hs.graph).contains("\"flow\"")
+    }
+}

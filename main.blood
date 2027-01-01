@@ -166,8 +166,8 @@ pub struct State {
 
 priv enum Event { StudioGraph(StudioGraphAction), AgentAuthRoute(str, str), Center(CenterAction), CenterAt(CenterScope,CenterAction), CenterDesignAt(CenterScope,DesignAction), CenterBoard(CenterBoardAction), CenterNative(CenterNativeAction), CenterTemplate(CenterTemplateAction), CenterTemplateAt(CenterScope,CenterTemplateAction), CenterPermission(CenterPermissionAction), Designer(DesignAction), OpenImagePoint(ImagePoint), RemoveImagePoint(u64), SettingsTab(str), SettingsQuery(str), SettingsDropdown(str), SettingsCatalog(str), SettingsMenu, Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
 pub struct SetupPaths { compiler: str = "", curl: str = "", tar: str = "" }
-priv struct Job { conflict_check: bool = false, browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
-pub struct ResultMessage { conflict: Option<ConflictSnapshot> = .None, browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
+priv struct Job { harness_request: Option<StudioRequest> = .None, conflict_check: bool = false, browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
+pub struct ResultMessage { harness_result: Option<StudioReply> = .None, conflict: Option<ConflictSnapshot> = .None, browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
 
 priv fn agents() -> Vec<str> { ["Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "OpenCode", "Pi"] }
 
@@ -175,16 +175,23 @@ pub struct Turn { auth_route: str = "default", tree_base: str = "", pins: RoomCo
 
 pub fn request(room: Room, agent: str) -> Turn {
     let id = ""
+    let c = choice(room, agent)
     let route = agent_auth_route(room, agent)
-    for item in room.log {
-        if !item.failed && !item.demo && item.author == agent && item.auth_route == route && !item.session.is_empty() { id = item.session.clone() }
+    for offset in 0..room.log.len() {
+        let item = room.log[room.log.len() - offset - 1]
+        if item.failed || item.demo || item.author != agent || item.auth_route != route { continue }
+        if agent == "Pi" || agent == "OpenCode" {
+            // Only the latest reply can contain all intervening turns.
+            id = if same_model_provider(item.requested_model, c.model) { item.session.clone() } else { "" }
+            break
+        }
+        if !item.session.is_empty() { id = item.session.clone(); break }
     }
     let prompt = image_point_prompt(room.log[room.log.len() - 1])
     if agent == "Ollama" { return local_skill_turn(room, prompt) }
     if id.is_empty() || agent == "Devin" || !agents().contains(agent) { prompt = replay_prompt(room, agent, prompt) }
     let guidance = thread_skill_prompt(room, agent)
     if !guidance.is_empty() { prompt = "$guidance\n\n$prompt" }
-    let c = choice(room, agent)
     let turn = Turn { agent: agent.clone(), auth_route: route.clone(), workspace: room.workspace.trim(), tree: room.tree.clone(), tree_base: room.tree_base.clone(),
         prompt: move prompt, session: move id, model: c.model.clone(), effort: c.effort.clone(), configured: true }
     if agent == "Grok" && route == "api" { return grok_api_request(room, turn) }
@@ -361,6 +368,12 @@ priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.
         let .Ok(job) = try jobs.recv() else { return }
         if job.conflict_check {
             conflict_publish(conflict_snapshot(job.turn.workspace, true), replies)
+            continue
+        }
+        if job.harness_request is .Some(request) {
+            let result = studio_execute(request)
+            let entry = Entry { author: "Harness Studio", target: "", text: "", demo: false }
+            let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, harness_result: .Some(move result) })
             continue
         }
         if job.browser_render is .Some(request) {
@@ -787,6 +800,9 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .SideChat(action) => { side_chat_update(mut s, move action, chat_jobs); return }
         .Context(action) => context_update(mut s, move action)
         .CustomView(action) => view_update(mut s, move action)
+        .StudioGraph(.RegisterAgent) => { studio_register_agent(mut s); return }
+        .StudioGraph(.Bundle) => { studio_queue(mut s.harness, false, jobs); return }
+        .StudioGraph(.Execute) => { studio_run_request(mut s, jobs); return }
         .StudioGraph(action) => { studio_graph_update(mut s.harness, move action); return }
         .Schedule(action) => { schedule_update(mut s, move action, chat_jobs); return }
         .Space(action) => { space_update(mut s, move action); return }
@@ -821,7 +837,11 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             return
         }
         .Git(action) => { git_action(mut s, action, jobs); changed = false }
-        .Market(action) => { market_update(mut s, action, jobs); changed = false }
+        .Market(action) => {
+            if action is .Widgets(edit) { widget_market_update(mut s, edit.clone()) }
+            else { market_update(mut s, action, jobs) }
+            changed = false
+        }
         .Hover(_) | .LeaveHint | .ShowHint(_) | .HideHint(_) => return
         .RescanTools => { s.rescan = true; return }
         .ClearOutput => { s.studio.output = ""; s.studio.status = ""; return }
@@ -1280,6 +1300,17 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             loop {
                 let .Ok(reply) = replies.try_recv() else { break }
                 if reply.conflict is .Some(snapshot) { conflict_accept(mut s, snapshot); continue }
+                if reply.harness_result is .Some(result) {
+                    if result.execute && s.harness.live.report != 0 {
+                        let report = s.harness.live.report
+                        center_harness_finish(mut s, report, result.result)
+                        s.harness.live.report = 0
+                        let _ = center_monitor_sync(mut s)
+                        save(mut s)
+                    }
+                    studio_receive(mut s.harness, result)
+                    continue
+                }
                 log_reply(mut s, reply)
                 if reply.browser_render is .Some(result) { browser_receive(mut s, result); continue }
                 if reply.tree_result is .Some(result) { tree_review_accept(mut s, result); continue }
@@ -1394,6 +1425,8 @@ pub fn main() -> u8 {
         if center_cli(startup_args) is .Some(exit_code) { return exit_code }
         if connector_cli(startup_args) is .Some(exit_code) { return exit_code }
         if conflict_cli(startup_args) is .Some(exit_code) { return exit_code }
+        if startup_args.len() == 1 && startup_args[0] == "--provider-capabilities" { return print_provider_capabilities() }
+        if !startup_args.is_empty() && startup_args[0] == "--harness-provider" { return harness_provider_cli(startup_args) }
         if agent_cli(startup_args) is .Some(exit_code) { return exit_code }
         let dap_requests = std.sync.Channel.new<DapCommand>(32)
         defer std.sync.Channel.release(move dap_requests)
@@ -1506,6 +1539,7 @@ pub fn main() -> u8 {
             if (name == "Pi" && !state.tools.node.is_empty()) || (name == "OpenCode" && !state.tools.opencode.is_empty()) || std.sys.which(executable, .BinaryOnly).is_some() { state.available.push(name.clone()) }
         }
         state.custom = load_harnesses(std.path.join(folder, "harnesses.json"), mut state.custom_warning, mut state.history)
+        studio_load_agents(mut state)
         for adapter in state.custom {
             if std.sys.which(adapter.executable, .BinaryOnly).is_some() { state.available.push(adapter.name.clone()) }
         }

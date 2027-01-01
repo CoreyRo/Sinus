@@ -1,0 +1,56 @@
+namespace harness
+
+priv fn test_flow() -> FlowPlan {
+    FlowPlan { roles: [FlowRole { id: "author", requirement: "writer", responsibility: "Review the supplied text." }],
+        steps: [FlowStep { id: "draft", role: "author", retries: 1 }, FlowStep { id: "critique", role: "author", repeat: 3, until: .Some("ready") },
+            FlowStep { id: "recover", needs: ["draft"], when: .Some(FlowWhen { step: "draft", status: "failed" }) },
+            FlowStep { id: "matched", needs: ["critique"], when: .Some(FlowWhen { step: "critique", equals: .Some("ready") }) },
+            FlowStep { id: "result", needs: ["draft","recover","matched"] }], result: "result", parallelism: 2 }
+}
+
+test "Orchestration scheduler dispatches independent roles, recovers errors, and joins in declared order" {
+    let s = flow_start(test_flow(), "seed", 16)
+    let wave = flow_ready(mut s)
+    assert wave.len() == 2 && wave[0].role == "author" && wave[1].responsibility == "Review the supplied text."
+    assert flow_complete(mut s, wave[1], true, "improve") && flow_complete(mut s, wave[0], false, "private error")
+    let second = flow_ready(mut s)
+    assert second.len() == 2 && second[0].attempt == 2 && second[0].input == "seed"
+    assert second[1].iteration == 2 && second[1].input == "improve"
+    assert !flow_complete(mut s, wave[0], true, "stale")
+    assert flow_complete(mut s, second[0], false, "") && flow_complete(mut s, second[1], true, "ready")
+    let route = flow_ready(mut s)
+    assert route.len() == 2 && route[0].step == "recover" && route[1].step == "matched"
+    assert !route[0].input.contains("private error")
+    assert flow_complete(mut s, route[1], true, "match") && flow_complete(mut s, route[0], true, "recovered")
+    let end = flow_ready(mut s)
+    assert end.len() == 1 && end[0].step == "result"
+    let rows = std.json.decode<Vec<FlowMessage>>(end[0].input)?
+    assert rows.len() == 3 && rows[0].status == "failed" && rows[1].output == "recovered" && rows[2].output == "match"
+    assert flow_complete(mut s, end[0], true, end[0].input)
+    assert flow_ready(mut s).is_empty() && s.done && !s.failed && s.count == 7
+}
+
+test "Orchestration scheduler skips untaken routes and propagates unhandled failure" {
+    let s = flow_start(test_flow(), "seed", 16)
+    let batch = flow_ready(mut s)
+    assert flow_complete(mut s,batch[0],true,"draft") && flow_complete(mut s,batch[1],true,"ready")
+    let route = flow_ready(mut s)
+    assert route.len() == 1 && route[0].step == "matched"
+    assert flow_complete(mut s,route[0],false,"private")
+    assert flow_ready(mut s).is_empty() && s.done && s.failed && !s.error.contains("private")
+}
+
+test "Orchestration rejects cycles, unresolved roles, and unbounded repetition" {
+    let p = test_flow()
+    p.steps[0].needs = ["critique"]
+    p.steps[1].needs = ["draft"]
+    assert !flow_plan_error(p).is_empty()
+    p = test_flow()
+    p.steps[0].repeat = 9
+    assert !flow_plan_error(p).is_empty()
+    p = test_flow()
+    p.steps[0].role = "unbound"
+    assert !flow_plan_error(p).is_empty()
+    let state = flow_start(test_flow(), "input", 1)
+    assert flow_ready(mut state).is_empty() && state.failed
+}

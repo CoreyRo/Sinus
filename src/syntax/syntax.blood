@@ -443,12 +443,16 @@ priv fn syntax_view(pa: Palette, b: Buffer, p: Preferences, ed: Studio, interact
             let row = ui.Box { h: .Fixed { pt: height }, align: .Center }
             if p.highlight && i == b.caret { row.style = active }
             v.row("source-$i", row) { mut v =>
-                if interactive { code_gutter(pa, ed, b, i, p, mut v) }
+                if interactive {
+                    code_gutter(pa, ed, b, i, p, mut v)
+                    v.spacer("code-inset", .Fixed { pt: 9.0 }, .Fill)
+                }
                 else if p.numbers { v.text_box("number", "${i+1}  ", .Fixed { pt: width + 8.0 }, .Hug, gutter) }
                 for paint in syntax_paint_row(themed, b, i, page[i-first], syntax_find_needle(ed), false, provider, size, mut v) {
                     syntax_token(line, paint.run, paint.style, p.show_whitespace, mut v)
                 }
             }
         }
+        if interactive { gutter_tail(pa, ed, p, 0.0, mut v) }
     }
 }

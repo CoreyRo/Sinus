@@ -244,21 +244,35 @@ async function main(runtime, root) {
   const policyPath = path.join(root, 'host policy.json');
   const host = { ...env, SINUS_HARNESS_POLICY: policyPath };
   const savePolicy = value => fs.writeFileSync(policyPath, JSON.stringify(value));
-  const checkPassage = run => {
-    assert.equal(run.ok, true, JSON.stringify(run));
-    const hits = JSON.parse(run.output);
+  const checkOutput = output => {
+    const hits = JSON.parse(output);
     assert.equal(hits.length, 1);
     assert.equal(hits[0].source, 'release.md');
     assert.equal(hits[0].text, passage);
   };
+  const checkPassage = run => {
+    assert.equal(run.ok, true, JSON.stringify(run));
+    checkOutput(run.output);
+  };
   savePolicy(policy);
   await withServer(binary, cwd, host, async request => {
     const names = await listTools(request);
-    assert.deepEqual(names.sort(), ['harness.describe', 'harness.run', 'node.proposal']);
+    assert.deepEqual(names.sort(), ['graph.propose', 'harness.describe', 'harness.run', 'node.proposal']);
     const describe = await callTool(request, 'harness.describe', {});
     assert.equal(describe.result?.structuredContent?.id, graph.id);
     const resource = await request('resources/read', { uri: 'harness://graph/definition' });
     assert.deepEqual(JSON.parse(resource.result.contents[0].text), graph);
+    const reviewed = resource.result.contents[0].text;
+    const candidate = JSON.stringify({ ...graph, title: 'Reviewed orchard notes' });
+    const proposal = await callTool(request, 'graph.propose', { candidate });
+    assert.deepEqual(proposal.result?.structuredContent, { format: 'sinus.graph-proposal/1', base: reviewed, candidate });
+    rejected(await callTool(request, 'graph.propose', { candidate: '{}' }));
+    rejected(await callTool(request, 'graph.propose', { candidate, approval: true }));
+    rejected(await callTool(request, 'graph.apply', { candidate }));
+    const unchanged = await request('resources/read', { uri: 'harness://graph/definition' });
+    assert.equal(unchanged.result.contents[0].text, reviewed);
+    assert.equal(fs.readFileSync(deliveredGraph, 'utf8'), reviewed);
+    assert.ok(!fs.existsSync(receipt));
     rejected(await request('resources/read', { uri: 'harness://graph/missing' }));
     rejected(await callTool(request, 'node.unavailable', { input: query }));
     rejected(await callTool(request, 'harness.run', { input, approval: true }));
@@ -268,9 +282,15 @@ async function main(runtime, root) {
     checkPassage((await callTool(request, 'harness.run', { input })).result.structuredContent);
   });
   checkPassage(JSON.parse(cli(binary, ['run', deliveredGraph, '--input', input], cwd, host)));
+  // Launch the same immutable registration in two separate processes.
+  const registration = ['agent-run', deliveredGraph, '--sha256', policy.sha256, '--input', input];
+  checkOutput(cli(binary, registration, cwd, host));
+  checkOutput(cli(binary, registration, cwd, host));
+  assert.equal(cli(binary, ['agent-run', deliveredGraph, '--sha256', '0'.repeat(64), '--input', input],
+    cwd, host, false), '');
   const expectedPrompt = graph.nodes.find(node => node.type === 'prompt').template + '\n' + input;
   assert.deepEqual(fs.readFileSync(receipt, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)),
-    [expectedPrompt, expectedPrompt]);
+    [expectedPrompt, expectedPrompt, expectedPrompt, expectedPrompt]);
   savePolicy({ ...policy, approvals: [] });
   await withServer(binary, cwd, host, async request => {
     rejected(await callTool(request, 'node.proposal', { input: query }));
@@ -305,6 +325,7 @@ async function main(runtime, root) {
   await require('./standalone-builtins.cjs')({ root, testTool });
   await require('./standalone-database-mcp.cjs')({ root, testTool });
   await require('./standalone-checkpoint.cjs')({ runtime: binary, root, env });
+  await require('./standalone-parallel.cjs')({ runtime: binary, root, env });
 }
 
 async function run() {

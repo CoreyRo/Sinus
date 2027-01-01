@@ -1,5 +1,12 @@
 namespace pulse
 
+priv fn same_model_provider(saved: str, selected: str) -> bool {
+    let old = saved.split("/")
+    let now = selected.split("/")
+    old.len() >= 2 && now.len() >= 2 && !old[0].is_empty() && old[0] == now[0] &&
+        !old[1].is_empty() && !now[1].is_empty()
+}
+
 // Fresh sessions and stateless adapters receive the same per-agent transcript.
 // Account for role labels and separators, and always keep the current question intact.
 priv fn replay_prompt(room: Room, agent: str, prompt: str) -> str {

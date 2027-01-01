@@ -31,7 +31,7 @@ module.exports = async function checkBuiltinTools({ root, testTool }) {
     verify: output => assert.equal(output, original) });
   await testTool({ id: 'workspace.read', input: JSON.stringify({ path: 'private.txt' }), policy, expectError: true });
   await testTool({ id: 'workspace.propose_edit', input: edit, policy, verify(output) {
-    assert.deepEqual(JSON.parse(output), { kind: 'edit_proposal', path: relative, content: 'proposed replacement' });
+    assert.deepEqual(JSON.parse(output), { kind: 'edit_proposal', base_sha256: require('node:crypto').createHash('sha256').update(original).digest('hex'), path: relative, content: 'proposed replacement' });
     assert.equal(fs.readFileSync(path.join(workspace, relative), 'utf8'), original);
   } });
   await testTool({ id: 'test.run', input: JSON.stringify({ test: 'check-note' }), policy,

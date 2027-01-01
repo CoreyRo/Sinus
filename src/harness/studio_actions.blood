@@ -136,6 +136,12 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
     hs.note = ""
     hs.error = ""
     match move action {
+        .RegisterAgent => hs.error = "Registration needs the current profile."
+        .ReviewProposal => studio_review_proposal(mut hs)
+        .ApplyProposal => studio_apply_proposal(mut hs)
+        .DiscardProposal => hs.registration = StudioRegistration { name: hs.registration.name.clone(), path: hs.registration.path.clone() }
+        .ProposalView(before) => { hs.registration.show_before = before; hs.registration.offset = 0 }
+        .ProposalPage(next) => studio_proposal_page(mut hs.registration, next)
         .Bundle | .Execute => hs.error = "This action requires the desktop worker."
         .Flow(edit) => studio_flow_update(mut hs, move edit)
         .Tool(edit) => studio_tool_update(mut hs, move edit)
@@ -158,6 +164,8 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
         .Edit(field, value) => {
             if field == "destination" { hs.live.destination = move value; hs.live.bundle_note = ""; return }
             if field == "input" { hs.live.input = move value; hs.live.run = harness.HarnessRun {}; return }
+            if field == "agent-name" { hs.registration.name = move value; return }
+            if field == "proposal-path" { hs.registration = StudioRegistration { name: hs.registration.name.clone(), path: move value }; return }
             if field == "path" { hs.path = move value; hs.confirm = ""; return }
             if field == "sample" { hs.sample = move value; hs.trace.clear(); hs.output = ""; hs.approvals.clear(); return }
             if field == "template" || field == "message" { hs.body_id = "" }

@@ -42,5 +42,16 @@ priv fn center_templates_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         center_form_action(pa, mut v, "template-export", "Export current", .CenterTemplateAt(basis.clone(), .Export))
         center_form_action(pa, mut v, "template-import", "Preview import", .CenterTemplateAt(basis.clone(), .Import))
     }
+    if s.center.selected < s.center.workspaces.len() {
+        let c = s.center.workspaces[s.center.selected]
+        caption(pa, mut v, "retention", "Workspace history", 16.0, pa.title)
+        caption(pa, mut v, "limits", "${c.history_limit} revisions · ${c.audit_limit} events · ${c.point_limit} points", 12.0, pa.muted)
+        v.row("retention-options", ui.Box.row(4.0)) { mut v =>
+            for label in ["Short", "Standard", "Extended"] {
+                let selected = if label == "Short" { c.history_limit == 2 } else if label == "Extended" { c.history_limit == 32 } else { c.history_limit == 8 }
+                center_option(pa, mut v, label, label, selected, .CenterTemplateAt(basis.clone(), .Retention(label.clone())))
+            }
+        }
+    }
     if !library.notice.is_empty() { caption(pa, mut v, "template-notice", library.notice, 13.0, pa.muted) }
 }

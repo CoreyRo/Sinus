@@ -196,3 +196,29 @@ test "fork inherits explicit instructions and pins while new side chat starts wi
         assert s.history.rooms[0].context.pins.len() == 1
     }
 }
+
+test "multi-provider sessions replay visible history after backend switches and ambiguous legacy choices" {
+    for agent in ["Pi", "OpenCode"] {
+        let room = Room { id: 1, choices: [Choice { agent: agent.clone(), model: "first/new" }], log: [
+            Entry { author: agent.clone(), target: "", text: "Prior answer", demo: false, session: "first-id", requested_model: "first/old" },
+            Entry { author: "You", target: "Other", text: "Hidden question", demo: false },
+            Entry { author: "You", target: agent.clone(), text: "Continue", demo: false }
+        ] }
+        assert request(room, agent).session == "first-id"
+        room.choices[0].model = "second/new"
+        let restored: Room = std.json.decode(std.json.encode(room))?
+        let fresh = request(restored, agent)
+        assert fresh.session.is_empty() && fresh.prompt.contains("Prior answer") && !fresh.prompt.contains("Hidden question")
+        room.log.push(Entry { author: agent.clone(), target: "", text: "Second answer", demo: false, session: "second-id", requested_model: "second/new" })
+        room.log.push(Entry { author: "You", target: agent.clone(), text: "Again", demo: false })
+        assert request(room, agent).session == "second-id"
+        room.choices[0].model = "first/new"
+        let back = request(room, agent)
+        assert back.session.is_empty() && back.prompt.contains("Second answer")
+        for legacy in ["", "alias"] {
+            room.log[3].requested_model = legacy.clone()
+            room.choices[0].model = legacy.clone()
+            assert request(room, agent).session.is_empty()
+        }
+    }
+}

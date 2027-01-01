@@ -13,10 +13,13 @@ pub struct CenterStoreRequest {
 pub struct CenterAudit { revision: u64, time_unix_s: u64, actor: str, operation: str, widgets: Vec<str> }
 
 @derive(std.Json)
-priv struct CenterReceipt { id: str, digest: str, revision: u64, data: str }
+// Legacy documents included the full public dashboard here. Decode it only
+// for compatibility and drop it on the next commit. Replay reads retained data.
+priv struct CenterReceipt { id: str, digest: str, revision: u64, data: str = "" }
 
 @derive(std.Json)
 priv struct CenterDocument {
+    parent_layout: str = ""
     version: u64 = 1, center: Center, deleted: bool = false, audit: Vec<CenterAudit> = [],
     history: Vec<Center> = [], receipts: Vec<CenterReceipt> = []
 }
@@ -134,14 +137,28 @@ priv fn center_store_revision(base: str, project: str, id: str, revision: u64) -
     CenterStoreResult { error: "Revision is outside retained history." }
 }
 
+priv fn center_trim_points(mut c: Center, limit: u64) {
+    for i in 0..c.widgets.len() {
+        while c.widgets[i].points.len() > limit { let _ = (try c.widgets[i].points.remove(0)).ok() }
+    }
+}
+
 priv fn center_store_commit(path: str, mut doc: CenterDocument, request: CenterStoreRequest, digest: str, observed_widgets: Vec<str> = []) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    if doc.center.history_limit > 32 || doc.center.audit_limit > 512 || doc.center.point_limit > 512 {
+        return CenterStoreResult { error: "History limits exceed workspace capacity." }
+    }
+    let limit = doc.center.point_limit
+    while doc.history.len() > doc.center.history_limit { let _ = (try doc.history.remove(0)).ok() }
+    center_trim_points(mut doc.center, limit)
+    for i in 0..doc.history.len() { center_trim_points(mut doc.history[i], limit) }
     let widgets = observed_widgets.clone()
     for change in request.changes { if !widgets.contains(change.widget_id) { widgets.push(change.widget_id.clone()) } }
     if !request.widget_id.is_empty() && !widgets.contains(request.widget_id) { widgets.push(request.widget_id.clone()) }
     doc.audit.push(CenterAudit { revision: doc.center.revision, time_unix_s: pulse_seconds(), actor: request.actor.clone(), operation: request.kind.clone(), widgets: move widgets })
-    if doc.audit.len() > 128 { let _ = (try doc.audit.remove(0)).ok() }
+    while doc.audit.len() > doc.center.audit_limit { let _ = (try doc.audit.remove(0)).ok() }
+    for i in 0..doc.receipts.len() { doc.receipts[i].data = "" }
     if !request.request_id.is_empty() {
-        doc.receipts.push(CenterReceipt { id: request.request_id.clone(), digest: digest.clone(), revision: doc.center.revision, data: std.json.encode(center_public_view(doc.center)) })
+        doc.receipts.push(CenterReceipt { id: request.request_id.clone(), digest: digest.clone(), revision: doc.center.revision })
         if doc.receipts.len() > 128 { let _ = (try doc.receipts.remove(0)).ok() }
     }
     let raw = std.json.encode(doc)
@@ -168,7 +185,7 @@ priv fn center_store_commit(path: str, mut doc: CenterDocument, request: CenterS
     result
 }
 
-pub fn center_store_transaction(base: str, project: str, id: str, expected: u64, request: CenterStoreRequest) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+pub fn center_store_transaction(base: str, project: str, id: str, expected: u64, request: CenterStoreRequest, parent_layout: str = "") -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
     let scope = center_store_scope(base, project)
     if scope.is_empty() || id.is_empty() || id.len() > 256 || request.request_id.len() > 256 { return CenterStoreResult { error: "Invalid dashboard request." } }
     if (try std.sys.Fs.make_dir_all(base)).is_err() { return CenterStoreResult { error: "Cannot open dashboard storage." } }
@@ -183,12 +200,16 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
         return CenterStoreResult { error: "Dashboard damaged. Saved files preserved." }
     }
     let doc = if previous is .Some(saved) { saved.clone() } else { CenterDocument { center: center_store_default() } }
+    if request.kind == "propose_create" {
+        return center_store_propose_create(path, mut doc, previous.is_some(), id, expected, request)
+    }
     if request.kind == "create" {
         if previous.is_some() && !doc.deleted { return CenterStoreResult { error: "Dashboard already exists.", revision: doc.center.revision } }
         let .Some(added) = request.replacement else { return CenterStoreResult { error: "Missing dashboard." } }
         if request.actor != "user" || added.id != id || !center_valid(added) || !added.grants.is_empty() || !added.proposals.is_empty() { return CenterStoreResult { error: "Invalid new dashboard." } }
         let last = if previous.is_some() { doc.center.revision } else { 0u64 }
         if last == std.u64.MAX { return CenterStoreResult { error: "Dashboard revision exhausted." } }
+        doc.parent_layout = parent_layout.clone()
         doc.center = added.clone()
         doc.center.revision = last + 1
         doc.deleted = false
@@ -201,20 +222,34 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
         for receipt in doc.receipts {
             if receipt.id != request.request_id { continue }
             if receipt.digest != fingerprint || !center_can_retry(doc.center, request) { return CenterStoreResult { error: "Request ID unavailable.", revision: current } }
-            return CenterStoreResult { ok: true, revision: receipt.revision, data: receipt.data.clone() }
+            if receipt.revision == current { return center_store_ok(center_public_view(doc.center)) }
+            for prior in doc.history {
+                if prior.revision == receipt.revision { return center_store_ok(center_public_view(prior)) }
+            }
+            // The write is still acknowledged after its response has expired.
+            return CenterStoreResult { ok: true, revision: receipt.revision }
         }
     }
     if expected != current { return CenterStoreResult { error: "Dashboard revision changed. Refresh and retry.", revision: current } }
     if current == std.u64.MAX { return CenterStoreResult { error: "Dashboard revision exhausted.", revision: current } }
+    let pending_creation = center_creation_pending(doc.center)
+    if pending_creation && !(request.actor == "user" && (request.kind == "review" || request.kind == "delete")) {
+        return CenterStoreResult { error: "Dashboard awaiting owner review.", revision: current }
+    }
     let before = doc.center.clone()
     if request.kind == "delete" && request.actor == "user" {
         doc.deleted = true
+        doc.parent_layout = ""
         doc.center = center_new(id, before.title)
         doc.receipts.clear()
     } else {
         let error = center_authorize_apply(mut doc.center, request)
         if !error.is_empty() { return CenterStoreResult { error: move error, revision: current } }
+        if request.actor == "user" && request.kind == "save" && !parent_layout.is_empty() {
+            doc.parent_layout = parent_layout.clone()
+        }
     }
+    if pending_creation && request.kind == "review" && !request.enable { doc.deleted = true }
     doc.center.revision = current + 1
     if doc.center.id != id || !center_valid(doc.center) { return CenterStoreResult { error: "Invalid dashboard.", revision: current } }
     let observed_widgets: Vec<str> = []
@@ -224,7 +259,6 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
         }
     }
     doc.history.push(move before)
-    if doc.history.len() > 8 { let _ = (try doc.history.remove(0)).ok() }
     center_store_commit(path, mut doc, request, fingerprint, observed_widgets)
 }
 

@@ -1,5 +1,35 @@
 namespace pulse
 
+test "document surface and gutter divider continue through the unused viewport in edit and preview" {
+    let state = layout_fixture()
+    state.studio.open = true
+    state.studio.chat = false
+    state.history.preferences.sidebar = false
+    let area = editor_group_scope(false).child("source-area")
+    let b = state.studio.tabs[1]
+    for preview in [false, true] {
+        state.studio.preview = preview
+        let scene = layout_scene(state, 1200.0)
+        let prefix = if preview { "highlight" } else { "source" }
+        let scroll = area.child("$prefix-${b.path}-0")
+        let key = if preview { "source" } else { "row" }
+        let first = scroll.child("$key-0")
+        let last = scroll.child("$key-1")
+        let .Some(view) = scene.rect_of(scroll) else { assert false; return }
+        let .Some(start) = scene.rect_of(first.child("gutter-edge")) else { assert false; return }
+        let .Some(end) = scene.rect_of(last.child("gutter-edge")) else { assert false; return }
+        let .Some(tail) = scene.rect_of(scroll.child("gutter-tail").child("gutter-edge")) else { assert false; return }
+        let .Some(number) = scene.rect_of(first.child("breakpoint")) else { assert false; return }
+        assert start.w == 1.0 && start.x == number.x + number.w && start.x == end.x && end.x == tail.x
+        assert start.y == view.y && start.y + start.h == end.y && end.y + end.h == tail.y
+        assert tail.h > 100.0 && tail.y + tail.h == view.y + view.h
+        let fill = serum_scene_style(scene, area).bg
+        assert fill == .Some(ink(0x111113)) && serum_scene_style(scene, area.child("minimap")).bg == fill
+        assert serum_scene_style(scene, first.child("gutter-edge")).bg == .Some(ink(0x737373))
+        assert serum_scene_style(scene, scroll.child("gutter-tail").child("gutter-edge")).bg == .Some(ink(0x737373))
+    }
+}
+
 test "minimap pointer spans the full file and clamps outside its bounds" {
     assert minimap_line(-2.0, 100.0, 30000) == 0
     assert minimap_line(50.0, 100.0, 30000) == 15000

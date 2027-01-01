@@ -1,5 +1,88 @@
 namespace pulse
 
+test "Command Center templates retain legacy workspace defaults without inferring a parent" {
+    let old = std.json.decode<CenterDocument>("{\"version\":1,\"center\":{\"id\":\"old\",\"title\":\"Old workspace\",\"revision\":1}}")?
+    assert old.parent_layout.is_empty()
+    assert old.center.history_limit == 8 && old.center.audit_limit == 128 && old.center.point_limit == 512
+}
+
+test "Command Center templates propagate global changes through saved project layouts and workspace overrides" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("center-parent")?
+        defer tmp.close_quiet()
+        let s = layout_fixture()
+        s.center.page = "templates"
+        s.center.base = serum.project_path(tmp.join("library")?)
+        let project = serum.project_path(tmp.join("project")?)
+        std.sys.Fs.make_dir_all(project)?
+        s.center.workspaces = [center_development()]
+        center_template_action(mut s, .Refresh)
+        center_template_action(mut s, .Key("team"))
+        center_template_action(mut s, .Save)
+        s.center.project = project.clone()
+        center_template_action(mut s, .Refresh)
+        s.center.workspaces[0].widgets[0].title = "Local board"
+        let _ = (try s.center.workspaces[0].widgets.pop()).ok()
+        center_template_action(mut s, .Key("team"))
+        center_template_action(mut s, .Save)
+        let .Some(layout) = center_template_resolve(s.center.base, project, "team") else { assert false; return }
+        let .Some(snapshot) = center_template_export(layout) else { assert false; return }
+        layout.id = "child"
+        layout.title = "Owner title"
+        layout.widgets[1].title = "Owner card"
+        assert center_store_transaction(s.center.base, project, "child", 0, CenterStoreRequest {
+            kind: "create", actor: "user", replacement: .Some(layout.clone()) }, snapshot).ok
+        let global = center_development()
+        global.id = "team"
+        global.widgets[0].title = "New global board"
+        global.widgets[0].h = 5
+        global.widgets[1].title = "New global card"
+        global.widgets[2].title = "Global usage"
+        global.widgets.push(center_template_widget("added", "text", "Added", 0, 12, 12, ""))
+        assert center_store_save(std.path.join(s.center.base, "templates"), "", global, 1, "user").ok
+        let .Some(updated) = center_template_resolve(s.center.base, project, "team") else { assert false; return }
+        assert updated.widgets[0].title == "Local board" && updated.widgets[0].h == 5
+        assert updated.widgets[1].title == "New global card"
+        assert center_widget_index(updated, "burndown").is_none()
+        assert center_widget_index(updated, "added").is_some()
+        center_reload(mut s)
+        let child = std.json.decode<Center>(center_store_get(s.center.base, project, "child").data)?
+        assert child.revision == 2 && child.title == "Owner title"
+        assert child.widgets[1].title == "Owner card" && child.widgets[2].title == "Global usage"
+        assert child.widgets[0].h == 5 && center_widget_index(child, "added").is_some()
+        center_reload(mut s)
+        assert center_store_get(s.center.base, project, "child").revision == 2
+    }
+}
+
+test "Command Center templates history presets persist and trim oldest revisions events and chart points" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("center-retention")?
+        defer tmp.close_quiet()
+        let s = layout_fixture()
+        s.center.page = "templates"
+        s.center.base = serum.project_path(tmp.join("library")?)
+        let c = center_from_template("usage", "Budget", "Usage")
+        for n in 0..66 { c.widgets[2].points.push(CenterPoint { label: "$n" }) }
+        assert center_store_create(s.center.base, "", c, "user").ok
+        for revision in 1..34 { assert center_store_save(s.center.base, "", c, revision, "user").ok }
+        c.revision = 34
+        s.center.workspaces = [move c]
+        center_template_action(mut s, .Refresh)
+        center_template_action(mut s, .Retention("Short"))
+        let saved = std.json.decode<Center>(center_store_get(s.center.base, "", "usage").data)?
+        assert saved.history_limit == 2 && saved.audit_limit == 32 && saved.point_limit == 64
+        assert saved.widgets[2].points.len() == 64 && saved.widgets[2].points[0].label == "2"
+        assert !center_store_revision(s.center.base, "", "usage", 32).ok
+        assert center_store_revision(s.center.base, "", "usage", 33).ok
+        let events = std.json.decode<Vec<CenterAudit>>(center_store_history(s.center.base, "", "usage").data)?
+        assert events.len() == 32 && events[0].revision == 4
+        center_template_action(mut s, .Retention("Extended"))
+        assert s.center.workspaces[0].history_limit == 32 && s.center.workspaces[0].audit_limit == 512
+        assert !center_store_revision(s.center.base, "", "usage", 32).ok
+    }
+}
+
 test "Command Center templates provide seven distinct validated starter layouts" {
     let seen = Set.new<str>()
     for name in center_templates() {
@@ -84,6 +167,10 @@ test "Command Center templates render native transfer controls and stage JSON be
             v.col("templates", ui.Box.fill()) { mut v => center_templates_panel(palette(blood_theme(), false), s, mut v) }
         })
         let root = ui.key("templates")
+        for preset in ["Short", "Standard", "Extended"] {
+            let control = root.child("retention-options").child(preset)
+            assert scene.control(control).is_some() && inside_frame(scene, control, 300.0)
+        }
         for key in ["template-import", "template-export"] {
             let target = root.child("template-transfer-actions").child(key)
             assert scene.control(target).is_some() && inside_frame(scene, target, 300.0)

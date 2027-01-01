@@ -6,11 +6,17 @@ priv const GRAPH_RESOURCE: str = "harness://graph/definition"
 @std.Json(deny_unknown_fields)
 priv struct GraphCallInput { input: str }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GraphProposalInput { candidate: str }
+
 priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Session
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
     let empty = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
     let input = mcp.Schema.parse(r#"{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}"#)?
+    let proposal = mcp.Schema.parse(r#"{"type":"object","properties":{"candidate":{"type":"string","description":"Complete proposed graph JSON."}},"required":["candidate"],"additionalProperties":false}"#)?
     let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new("graph.propose", "Prepare a validated graph proposal for its owner to review.", move proposal),
         mcp.Tool.new("harness.describe", "Inspect this graph's requirements, permissions and execution limits.", move empty),
         mcp.Tool.new("harness.run", "Run this graph with the local account's configured bindings and approvals.", input.clone())
     ]
@@ -30,6 +36,16 @@ priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Sessio
 
 priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.Call) -> mcp.Tool.Result
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+    if call.name == "graph.propose" {
+        let .Ok(args) = try std.json.decode<GraphProposalInput>(call.arguments_raw) else {
+            return mcp.Tool.Result.error("Expected a single string field named candidate.")
+        }
+        let json = harness.graph_proposal(raw, args.candidate)
+        if json.is_empty() { return mcp.Tool.Result.error("Expected a valid graph document.") }
+        let result = mcp.Tool.Result.text(json.clone())
+        result.structured = .Some(mcp.JsonValue.parse(json)?)
+        return result
+    }
     if call.name == "harness.describe" {
         let .Ok(args) = try std.json.decode<std.json.Value>(call.arguments_raw) else {
             return mcp.Tool.Result.error("Expected an empty arguments object.")

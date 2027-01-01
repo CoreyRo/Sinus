@@ -1,6 +1,7 @@
 namespace pulse
 
 pub struct MarketState {
+    widgets: WidgetMarketState = WidgetMarketState {}
     query: str = ""
     results: MarketResult = MarketResult {}
     detail: Option<MarketItem> = .None
@@ -18,7 +19,7 @@ pub struct MarketState {
     review_text: str = ""
 }
 
-priv enum MarketAction { Query(str), Search, Next, Previous, Details(u64), Browse, Review, Cancel, Install, Preview, Installed, Open(u64), Update(u64), Remove(u64), Uninstall(str), Switch(u64), Activate(str) }
+priv enum MarketAction { Widgets(WidgetMarketAction), Query(str), Search, Next, Previous, Details(u64), Browse, Review, Cancel, Install, Preview, Installed, Open(u64), Update(u64), Remove(u64), Uninstall(str), Switch(u64), Activate(str) }
 
 priv fn market_job(job: Job) -> ResultMessage needs { std.sys.Process, std.sys.Fs } {
     let entry = Entry { author: "Marketplace", target: job.turn.session.clone(), text: "", demo: false }
@@ -85,6 +86,7 @@ priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel
     let offset: u64 = 0
     let prompt = s.market.query.trim()
     match action {
+        .Widgets(_) => return
         .Query(q) => {
             if !s.market.local && s.market.detail.is_none() { s.market.query = q.clone() }
             return
@@ -112,6 +114,7 @@ priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel
             task = "Details"
         }
         .Browse | .Installed => {
+            s.market.widgets = WidgetMarketState {}
             s.market.reviewed_removal = .None
             s.market.confirm = false
             s.market.selected = .None
@@ -245,10 +248,13 @@ priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             if !busy {
                 v.button_box("browse", "Browse", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Browse))
                 v.button_box("installed", "Installed", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Installed))
+                v.button_box("widgets", "Widgets", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Widgets(.Open)))
             }
         }
         if !m.status.is_empty() { caption(pa, mut v, "status", m.status, 14.0, pa.accent) }
-        if m.local && m.confirm && !m.conversion.is_empty() {
+        if m.widgets.open {
+            widget_market_view(pa, s, mut v)
+        } else if m.local && m.confirm && !m.conversion.is_empty() {
             if m.selected is .Some(pkg) {
                 v.scroll("activation", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
                     caption(pa, mut v, "review", m.review_text, 15.0, pa.warning)

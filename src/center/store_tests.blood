@@ -1,5 +1,44 @@
 namespace pulse
 
+test "center store retries use retained history and acknowledge expired snapshots without repeating writes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-expired")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.path()
+        let c = center_new("samples", "Samples")
+        c.widgets.push(CenterWidget { id: "trend", title: "Trend", kind: "line" })
+        assert center_store_create(base, "", c, "user").ok
+        let token = "12345678-1234-1234-1234-123456789abc"
+        assert center_store_transaction(base, "", c.id, 1, CenterStoreRequest {
+            kind: "grant", actor: "user", widget_id: "trend", credential: token.clone(), enable: true }).ok
+        let update = CenterMutation { widget_id: "trend", op: "append_point", label: "expired-marker", value: 7.0 }
+        let result = center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample")
+        assert result.ok && result.revision == 3
+        let path = center_store_path(center_store_scope(base, ""), c.id)
+        let .Some(doc) = center_document_load(path) else { assert false; return }
+        assert doc.receipts.len() == 1 && doc.receipts[0].data.is_empty()
+        // Simulate a document saved before receipts became metadata-only.
+        doc.receipts[0].data = result.data.clone()
+        std.sys.Fs.write_atomic(path, std.json.encode(doc))?
+        let reduced = doc.center.clone()
+        reduced.point_limit = 0
+        reduced.history_limit = 1
+        assert center_store_save(base, "", reduced, 3, "user").ok
+        let retained = center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample")
+        assert retained.ok && retained.revision == 3 && !retained.data.contains("expired-marker")
+        assert center_store_save(base, "", reduced, 4, "user").ok
+        let expired = center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample")
+        assert expired.ok && expired.revision == 3 && expired.data.is_empty()
+        assert center_safe_result(expired).data.contains("snapshot_expired")
+        let .Some(saved) = center_document_load(path) else { assert false; return }
+        assert saved.center.revision == 5 && saved.receipts.len() == 1
+        assert !std.json.encode(saved).contains("expired-marker")
+        assert center_store_transaction(base, "", c.id, 5, CenterStoreRequest {
+            kind: "grant", actor: "user", widget_id: "trend", enable: false }).ok
+        assert !center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample").ok
+    }
+}
+
 test "center store isolates canonical project scope and enforces atomic revisions" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("sinus-center-store")?

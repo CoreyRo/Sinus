@@ -1,0 +1,83 @@
+namespace pulse
+
+// Only the test redirects the approved HTTPS address to a loopback listener.
+// System curl still builds and sends the real multipart request.
+test "Cloud dictation posts synthetic PCM to all three provider protocol fixtures" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-voice-protocol")?
+        defer tmp.close_quiet()
+        let folder = tmp.path().clone()
+        let script = r#"
+const {createServer} = require('node:http');
+const fs = require('node:fs');
+const assert = require('node:assert/strict');
+const wav = Buffer.from('524946462800000057415645666d74201000000001000100803e0000007d00000200100064617461040000000100ffff', 'hex');
+fs.writeFileSync('voice.wav', wav);
+const routes = {
+    '/v1/audio/transcriptions': 'gpt-transcribe',
+    '/v1/stt': 'grok-voice-transcribe-2.0',
+    '/inference/openai/v1/audio/transcriptions': 'gpt-transcribe'
+};
+const server = createServer(async (req,res) => {
+    try {
+        assert.equal(req.method,'POST');
+        const url = new URL(req.url, 'http://127.0.0.1');
+        assert.ok(Object.hasOwn(routes,url.pathname));
+        assert.equal(req.headers.authorization,'Bearer synthetic-voice-key');
+        const boundary = /^multipart\/form-data; boundary=([^;]+)$/.exec(req.headers['content-type'])[1];
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        const parts = Buffer.concat(chunks).toString('latin1').split('--' + boundary);
+        assert.equal(parts.length,4);
+        assert.equal(parts[1], '\r\nContent-Disposition: form-data; name="model"\r\n\r\n' + routes[url.pathname] + '\r\n');
+        const [head,body] = parts[2].split('\r\n\r\n');
+        assert.equal(head,'\r\nContent-Disposition: form-data; name="file"; filename="voice.wav"\r\nContent-Type: audio/wav');
+        assert.deepEqual(Buffer.from(body.slice(0,-2),'latin1'),wav);
+        const denied = url.search === '?denied';
+        res.writeHead(denied ? 403 : 200);
+        res.end(denied ? 'SYNTHETIC_PRIVATE_ERROR' : JSON.stringify({text:'accepted '+url.pathname}));
+    } catch {
+        res.writeHead(422);
+        res.end('fixture rejected multipart');
+    }
+});
+server.listen(0,'127.0.0.1',() => process.stdout.write(String(server.address().port)+'\n'));
+"#
+        std.sys.Fs.write_atomic(tmp.join("server.cjs")?, script)?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let cmd = std.sys.command(node)
+        cmd.cwd = folder.clone()
+        cmd.env = .Some(isolated_child_env())
+        cmd.args = ["server.cjs"]
+        cmd.timeout_ns = 60000000000
+        let server = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        defer server.abort()
+        let ready = std.bytes.Bytes.new()
+        assert server.read_stdout_within(mut ready, 5000000000)? > 0
+        let port = ready.to_str()?.trim()
+        let curl = pulse_system_tool("curl")
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        for provider in ["OpenAI", "Grok", "OpenCode"] {
+            let path = match provider {
+                "OpenAI" => "/v1/audio/transcriptions",
+                "Grok" => "/v1/stt",
+                _ => "/inference/openai/v1/audio/transcriptions"
+            }
+            for query in ["", "?denied"] {
+                let upload = voice_request(curl, provider, folder)
+                assert upload.args[2] == "--proto" && upload.args[3] == "=https"
+                let end = upload.args.len() - 1
+                assert upload.args[end - 1] == "--" && upload.args[end].ends_with(path)
+                upload.args[3] = "=http"
+                upload.args[end] = "http://127.0.0.1:$port$path$query"
+                let out = voice_upload(upload, voice_header("synthetic-voice-key"), provider, 1, stops)
+                if query.is_empty() {
+                    assert !out.failed && out.text == "accepted $path"
+                } else {
+                    assert out.failed && out.text == "Check your $provider transcription permissions."
+                }
+            }
+        }
+    }
+}

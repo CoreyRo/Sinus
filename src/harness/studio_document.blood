@@ -9,6 +9,8 @@ priv fn studio_empty_graph() -> harness.HarnessGraph {
 
 pub struct StudioGraph {
     graph: harness.HarnessGraph = studio_empty_graph()
+    registration: StudioRegistration = StudioRegistration {}
+    flow_focus: str = ""
     selected: str = ""
     body_id: str = ""
     body: ui.TextField = ui.TextField {}
@@ -36,6 +38,7 @@ pub struct StudioGraph {
 priv enum StudioGraphAction {
     Add(str), Select(str), Remove, Edit(str, str), Drag(str, ui.DragEvent, i64, i64), Pan(ui.DragEvent), Body(str, ui.FieldChange),
     Source(str, str), Target(str, str), Disconnect(str, str), Cancel,
+    RegisterAgent, ReviewProposal, ApplyProposal, DiscardProposal, ProposalView(bool), ProposalPage(bool),
     Flow(StudioFlowAction), Tool(StudioToolAction), Bundle, Execute, Open, Export, Reset, Check, Simulate, Page(str), Center, Focus(str), Approve(str), Allow(str)
 }
 

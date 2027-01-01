@@ -1,0 +1,145 @@
+namespace harness
+
+pub fn flow_start(plan: FlowPlan, input: str, max_steps: u64) -> FlowState {
+    let s = FlowState { plan: plan.clone(), input: input.clone(), budget: std.num.min(max_steps, 256) }
+    s.error = flow_plan_error(plan)
+    if input.len() > 1048576 || max_steps == 0 { s.error = "Orchestration budget exceeded." }
+    if !s.error.is_empty() { s.done = true; s.failed = true; return s }
+    for i in 0..plan.steps.len() {
+        s.by_id.insert(plan.steps[i].id.clone(), i)
+        s.status.push("waiting")
+        s.values.push("")
+        s.sent.push("")
+        s.iteration.push(1)
+        s.attempt.push(1)
+        s.handled.push(false)
+    }
+    s
+}
+
+priv fn flow_fail(mut s: FlowState, why: str) {
+    s.done = true
+    s.failed = true
+    s.error = why.clone()
+}
+
+priv fn flow_terminal(status: str) -> bool { status == "ok" || status == "failed" || status == "skipped" }
+
+// Produce no runnable task until every dependency has settled. Failure propagation
+// requires a matching failure handler. A normal join can still collect selected branches.
+priv fn flow_route(s: FlowState, step: FlowStep) -> str {
+    let active = step.needs.is_empty()
+    for dep in step.needs {
+        let i = s.by_id.get_cloned(dep) ?? 0
+        if !flow_terminal(s.status[i]) { return "wait" }
+    }
+    for dep in step.needs {
+        let index = s.by_id.get_cloned(dep) ?? 0
+        let status = s.status[index]
+        if status == "failed" {
+            let recovery = for sibling in step.needs {
+                let j = s.by_id.get_cloned(sibling) ?? 0
+                if s.status[j] == "ok" && s.plan.steps[j].when is .Some(w) && w.step == dep && w.status == "failed" { break true }
+            } else { false }
+            if !recovery && !(step.when is .Some(w) && w.step == dep && w.status == "failed") { return "skip" }
+        }
+        if status != "skipped" { active = true }
+    }
+    if step.when is .Some(w) {
+        let index = s.by_id.get_cloned(w.step) ?? 0
+        if s.status[index] != w.status { return "skip" }
+        if w.equals is .Some(text) && s.values[index] != text { return "skip" }
+        return "run"
+    }
+    if active { "run" } else { "skip" }
+}
+
+priv fn flow_input(s: FlowState, step: FlowStep) -> Option<str> {
+    if step.needs.is_empty() { return .Some(s.input.clone()) }
+    if step.needs.len() == 1 {
+        let i = s.by_id.get_cloned(step.needs[0]) ?? 0
+        if s.status[i] == "ok" { return .Some(s.values[i].clone()) }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for dep in step.needs {
+        let i = s.by_id.get_cloned(dep) ?? 0
+        let message = FlowMessage { step: dep.clone(), role: s.plan.steps[i].role.clone(), status: s.status[i].clone(), output: s.values[i].clone() }
+        let encoded = std.json.encode(message)
+        if out.len() + encoded.len() + 2 > 1048576 { return .None }
+        if out.len() > 1 { out.push_byte(',') }
+        out.push_str(encoded)
+    }
+    out.push_byte(']')
+    .Some(out.into_str_lossy())
+}
+
+pub fn flow_ready(mut s: FlowState) -> Vec<FlowTask> {
+    let batch: Vec<FlowTask> = []
+    if s.done { return batch }
+    let running: u64 = 0
+    for status in s.status { if status == "running" { running += 1 } }
+    loop {
+        let skipped = false
+        for i in 0..s.plan.steps.len() {
+            if running >= s.plan.parallelism { return batch }
+            if s.status[i] != "waiting" { continue }
+            let step = s.plan.steps[i]
+            let route = flow_route(s, step)
+            if route == "wait" { continue }
+            if route == "skip" { s.status[i] = "skipped"; skipped = true; continue }
+            if s.count >= s.budget { flow_fail(mut s, "Orchestration step limit exceeded."); return [] }
+            if s.iteration[i] == 1 && s.attempt[i] == 1 {
+                let .Some(input) = flow_input(s, step) else { flow_fail(mut s, "Orchestration input too large."); return [] }
+                s.sent[i] = move input
+            }
+            let task = FlowTask { index: i, step: step.id.clone(), role: step.role.clone(), input: s.sent[i].clone(),
+                iteration: s.iteration[i], attempt: s.attempt[i] }
+            for role in s.plan.roles {
+                if role.id == step.role { task.requirement = role.requirement.clone(); task.responsibility = role.responsibility.clone(); break }
+            }
+            batch.push(move task)
+            s.status[i] = "running"
+            running += 1
+            s.count += 1
+        }
+        if running > 0 { return batch }
+        if !skipped { break }
+    }
+    let result = s.by_id.get_cloned(s.plan.result) ?? 0
+    for i in 0..s.status.len() {
+        if s.status[i] == "failed" && !s.handled[i] { flow_fail(mut s, "Unhandled orchestration failure."); return [] }
+    }
+    if s.status[result] != "ok" { flow_fail(mut s, "Orchestration result unavailable."); return [] }
+    s.done = true
+    s.output = s.values[result].clone()
+    batch
+}
+
+pub fn flow_complete(mut s: FlowState, task: FlowTask, ok: bool, output: str) -> bool {
+    let i = task.index
+    if s.done || i >= s.status.len() || s.status[i] != "running" || s.plan.steps[i].id != task.step ||
+        s.iteration[i] != task.iteration || s.attempt[i] != task.attempt { return false }
+    if output.len() > 1048576 { flow_fail(mut s, "Orchestration output too large."); return false }
+    let step = s.plan.steps[i]
+    if !ok {
+        if s.attempt[i] <= step.retries { s.attempt[i] += 1; s.status[i] = "waiting" }
+        else { s.status[i] = "failed"; s.sent[i] = ""; s.values[i] = "" }
+        return true
+    }
+    if s.iteration[i] < step.repeat && !(step.until is .Some(stop) && output == stop) {
+        s.iteration[i] += 1
+        s.attempt[i] = 1
+        s.sent[i] = output.clone()
+        s.status[i] = "waiting"
+        return true
+    }
+    s.values[i] = output.clone()
+    s.sent[i] = ""
+    s.status[i] = "ok"
+    if step.when is .Some(w) && w.status == "failed" {
+        let dep = s.by_id.get_cloned(w.step) ?? 0
+        s.handled[dep] = true
+    }
+    true
+}

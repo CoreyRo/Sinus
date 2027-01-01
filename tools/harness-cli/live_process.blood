@@ -8,21 +8,37 @@ priv fn live_cancelled(path: str) -> bool needs { std.sys.Fs } {
 
 // Only the trusted host supplies program, argv and cwd. Prompt bytes never enter argv.
 priv fn live_process(program: str, argv: Vec<str>, cwd: str, input: str, timeout_ms: u64, cancel_file: str) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
-    if !catalog_local_path(program) || !catalog_local_path(cwd) || input.len() > LIVE_PIPE_LIMIT ||
-        timeout_ms == 0 || timeout_ms > 3600000 || argv.len() > 128 || live_cancelled(cancel_file) {
-        return harness.HarnessReply {}
+    live_process_env(program,argv,cwd,input,timeout_ms,cancel_file,[])
+}
+
+priv fn live_process_env(program: str, argv: Vec<str>, cwd: str, input: str, timeout_ms: u64, cancel_file: str, environment: Vec<str>) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    let .Some(cmd) = live_command(program, argv, cwd, timeout_ms, environment) else { return harness.HarnessReply {} }
+    live_command_run(cmd, input, cancel_file)
+}
+
+priv fn live_command(program: str, argv: Vec<str>, cwd: str, timeout_ms: u64, environment: Vec<str>) -> Option<std.sys.Command> needs { std.sys.Env } {
+    if !catalog_local_path(program) || !catalog_local_path(cwd) ||
+        timeout_ms == 0 || timeout_ms > 3600000 || argv.len() > 128 {
+        return .None
     }
-    for arg in argv { if arg.contains("\0") || arg.len() > 32767 { return harness.HarnessReply {} } }
+    for arg in argv { if arg.contains("\0") || arg.len() > 32767 { return .None } }
     let cmd = std.sys.command(program)
     cmd.args = argv.clone()
     cmd.cwd = cwd.clone()
-    cmd.env = .Some([])
+    let env = environment.clone()
     if std.os.target() is .Windows {
         let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
-        if !catalog_local_path(system) { return harness.HarnessReply {} }
-        cmd.env = .Some(["SystemRoot=$system"])
+        if !catalog_local_path(system) { return .None }
+        env.push("SystemRoot=$system")
     }
+    cmd.env = .Some(move env)
     cmd.timeout_ns = timeout_ms * 1000000
+    .Some(move cmd)
+}
+
+priv fn live_command_run(cmd: std.sys.Command, input: str, cancel_file: str) -> harness.HarnessReply
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    if input.len() > LIVE_PIPE_LIMIT || live_cancelled(cancel_file) { return harness.HarnessReply {} }
     if cancel_file.is_empty() { return live_pipe(cmd, input) }
 
     // A blocked pipe write on Windows still observes scope cancellation. Watch the

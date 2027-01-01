@@ -797,9 +797,11 @@
       "tags": ["agent", "dashboard", "widget", "kanban", "burndown", "metric", "MCP", "standing instructions"],
       "steps": [
         "Run Sinus.exe --command-center help for operation discovery or Sinus.exe dashboard list to find dashboards. On Linux use sinus with the same arguments.",
-        "Inspect the target dashboard and describe the widget before updating it. Use the stable IDs or supported aliases and check the current revision.",
+        "Use workspace.propose_create with a matching dashboard and layout.id, expected_revision 0 and a fresh request_id. Wait for the owner to preview and apply the pending dashboard in Permissions. Use workspace.propose_layout for a replacement or widget.propose for one complete widget definition.",
+        "Inspect the approved dashboard and call widget.describe for write_mode. For batch.apply give the local tool a comma-separated SINUS_CENTER_TOKEN containing one grant per targeted widget. Send expected_revision, request_id and changes. Reuse the exact request on a timeout.",
         "For an MCP client, launch the installed executable with --command-center-mcp over stdio. Use tools/list for argument schemas and resources/read with sinus://command-center/guide.",
-        "Use Context → Thread instructions to describe which assignments, lanes and measurements to maintain. Find worked examples in docs/command-center.md."
+        "Set a dashboard board’s source to harness-runs for Studio reports. Read harness-failures, harness-approvals or harness-blocked on dedicated boards. Poll history.query or MCP event.subscribe with after_revision to follow progress.",
+        "Use Context → Thread instructions to specify assignments, lanes and measurements. See docs/command-center.md and examples/command-center/propose-release.json plus update-release.json for a complete setup."
       ],
       "verify": ["Read the target after a successful update. Check the revised value, card lane or sample before reporting completion."],
       "errors": ["If a revision changed, inspect the current state and rebuild only the changes still needed. After a timeout read the target before appending another sample."]

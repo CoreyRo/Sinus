@@ -1,0 +1,198 @@
+namespace pulse
+
+// The simulator and the live host never share input, approval or result state.
+priv struct StudioLive {
+    destination: str = ""
+    bundle_note: str = ""
+    input: str = ""
+    run: harness.HarnessRun = harness.HarnessRun {}
+    activity: str = ""
+    report: u64 = 0
+    busy: bool = false
+    changed: bool = false
+}
+
+priv struct StudioRequest {
+    graph: str
+    id: str
+    execute: bool
+    value: str
+}
+
+priv struct StudioReply {
+    execute: bool
+    value: str
+    result: harness.HarnessRun = harness.HarnessRun {}
+}
+
+@derive(std.Json)
+priv struct StudioReceipt {
+    ok: bool = false
+    id: str = ""
+    error: str = ""
+}
+
+priv fn studio_live_changed(mut live: StudioLive) {
+    live.changed = live.busy
+    live.run = harness.HarnessRun {}
+    live.bundle_note = ""
+}
+
+priv fn studio_prepare_request(mut hs: StudioGraph, execute: bool) -> Option<StudioRequest> {
+    if hs.live.busy { return .None }
+    hs.note = ""
+    hs.error = ""
+    let raw = studio_graph_json(hs.graph)
+    let parsed = harness.harness_parse(raw)
+    if !parsed.ok { hs.error = parsed.error.clone(); return .None }
+    let value = if execute { hs.live.input.clone() } else { hs.live.destination.trim() }
+    if execute {
+        hs.live.run = harness.HarnessRun {}
+        if value.trim().is_empty() { hs.error = "Enter input for this run."; return .None }
+        if value.len() > 65536 { hs.error = "Run input must be at most 64 KiB."; return .None }
+    } else {
+        hs.live.bundle_note = ""
+        if !std.path.OsPath.from_str(value).is_absolute() || value.contains("\0") {
+            hs.error = "Choose an absolute path for a new bundle directory."
+            return .None
+        }
+    }
+    .Some(StudioRequest { graph: move raw, id: hs.graph.id.clone(), execute, value: move value })
+}
+
+priv fn studio_queue(mut hs: StudioGraph, execute: bool, jobs: std.sync.Channel<Job>) {
+    let .Some(request) = studio_prepare_request(mut hs, execute) else { return }
+    let turn = Turn { agent: "Harness Studio", prompt: "", workspace: "", session: "" }
+    if jobs.try_send(Job { id: 0, turn: move turn, harness_request: .Some(move request) }).is_err() {
+        hs.error = "The work queue is full. Try again."
+        return
+    }
+    hs.live.busy = true
+    hs.live.changed = false
+    hs.live.activity = if execute { "Running graph…" } else { "Creating bundle…" }
+}
+
+priv fn studio_run_request(mut s: State, jobs: std.sync.Channel<Job>) needs { std.sys.Fs, std.sys.Clock } {
+    if s.harness.live.busy { return }
+    let .Some(request) = studio_prepare_request(mut s.harness, true) else { return }
+    let workspace = s.history.rooms[s.current].workspace.clone()
+    let ticket = center_harness_start(mut s, workspace)
+    if ticket == 0 { s.harness.error = "No room for another run in Command Center."; return }
+    let turn = Turn { agent: "Harness Studio", prompt: "", workspace: "", session: "" }
+    if jobs.try_send(Job { id: 0, turn: move turn, harness_request: .Some(move request) }).is_err() {
+        s.harness.error = "The work queue is full. Try again."
+        center_harness_finish(mut s, ticket, harness.HarnessRun { error: s.harness.error.clone() })
+    } else {
+        s.harness.live.report = ticket
+        s.harness.live.busy = true
+        s.harness.live.changed = false
+        s.harness.live.activity = "Running graph…"
+    }
+    let _ = center_monitor_sync(mut s)
+    save(mut s)
+}
+
+priv fn studio_receive(mut hs: StudioGraph, result: StudioReply) {
+    if !hs.live.busy { return }
+    hs.live.busy = false
+    hs.live.activity = ""
+    hs.note = ""
+    hs.error = ""
+    if result.execute {
+        if hs.live.changed || hs.live.input != result.value {
+            hs.note = "The earlier run finished after the draft changed."
+            return
+        }
+        hs.live.run = result.result.clone()
+        if result.result.ok { hs.note = "Live run complete  ·  ${result.result.tokens} tokens" }
+        else { hs.error = result.result.error.clone() }
+    } else {
+        if result.result.ok {
+            hs.live.bundle_note = "Bundle created at ${result.value}"
+            if hs.live.changed { hs.live.bundle_note.push(" · Earlier draft") }
+            hs.note = hs.live.bundle_note.clone()
+        } else {
+            hs.error = result.result.error.clone()
+            hs.live.bundle_note = hs.error.clone()
+        }
+    }
+}
+
+priv fn studio_decode_reply(request: StudioRequest, success: bool, text: str) -> harness.HarnessRun {
+    if request.execute {
+        if (try std.json.decode<harness.HarnessRun>(text)) is .Ok(run) {
+            if run.ok && success { return run.clone() }
+            if !run.ok && !run.error.is_empty() { return run.clone() }
+        }
+    }
+    if (try std.json.decode<StudioReceipt>(text)) is .Ok(receipt) {
+        if !request.execute && success && receipt.ok && receipt.id == request.id { return harness.HarnessRun { ok: true } }
+        if !receipt.ok && !receipt.error.is_empty() { return harness.HarnessRun { error: receipt.error.clone() } }
+    }
+    harness.HarnessRun { error: "The Harness runtime returned an invalid result. Check the installed version." }
+}
+
+// Never resolve a program from a graph, the project folder or PATH.
+priv fn studio_execute(request: StudioRequest) -> StudioReply needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let reply = StudioReply { execute: request.execute, value: request.value.clone() }
+    reply.result.error = "Install sinus-harness next to Sinus to enable live runs and bundles."
+    let .Ok(exe) = try std.sys.Process.self_path() else { return reply }
+    let .Ok(root) = try std.path.parent_in(std.path.host_flavor(), exe) else { return reply }
+    if !std.path.OsPath.from_str(root).is_absolute() { return reply }
+    let helper = std.path.join(root, if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })
+    let .Ok(info) = try std.sys.Fs.lstat(helper) else { return reply }
+    if info.kind != .File { return reply }
+    reply.result = studio_invoke(helper, request)
+    move reply
+}
+
+priv fn studio_invoke(helper: str, request: StudioRequest) -> harness.HarnessRun needs { std.sys.Process, std.sys.Fs, std.sys.Env } {
+    let unavailable = harness.HarnessRun { error: "Cannot stage the graph and input in a local temporary folder." }
+    let .Ok(dir) = try std.r#test.TempDir.with_prefix("sinus-harness") else { return unavailable }
+    defer dir.close_quiet()
+    let root = dir.path()
+    let graph = std.path.join(root, "workflow.harness.json")
+    if (try std.sys.Fs.write_atomic(graph, request.graph)).is_err() { return unavailable }
+    let cmd = std.sys.command(helper)
+    cmd.cwd = root.clone()
+    cmd.timeout_ns = 300000000000
+    if request.execute {
+        let input = std.path.join(root, "input.txt")
+        if (try std.sys.Fs.write_atomic(input, request.value)).is_err() { return unavailable }
+        cmd.args = ["run", graph.clone(), "--input-file", move input]
+    } else {
+        cmd.args = ["bundle", graph.clone(), request.value.clone()]
+        cmd.env = .Some([])
+    }
+    let .Ok(out) = try std.sys.Process.run_status(cmd) else {
+        return harness.HarnessRun { error: "Unable to launch sinus-harness. Check the installation." }
+    }
+    if out.timed_out { return harness.HarnessRun { error: "Harness operation timed out. Check the destination before retrying." } }
+    studio_decode_reply(request, out.status == (std.sys.Exit.Code { code: 0 }), out.stdout)
+}
+
+priv fn studio_live_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
+    studio_heading(pa, mut v, "heading", "Run graph")
+    caption(pa, mut v, "detail", "This run uses your configured host policy. It can call models and tools, share input and incur charges.", 13.0, pa.text)
+    caption(pa, mut v, "policy", "The host must grant access. Simulation approvals do not carry over.", 13.0, pa.muted)
+    studio_provider_bindings(pa, hs, mut v)
+    studio_field(pa, mut v, "input", "Input for this run", hs.live.input)
+    if hs.live.busy { caption(pa, mut v, "active", hs.live.activity, 14.0, pa.title) }
+    else { studio_button(pa, mut v, "execute", "Run graph", .Execute) }
+    if !hs.error.is_empty() { caption(pa, mut v, "problem", hs.error, 14.0, pa.warning) }
+    let run = hs.live.run
+    if run.ok { caption(pa, mut v, "complete", "Completed  ·  ${run.tokens} tokens", 14.0, pa.title) }
+    if !run.steps.is_empty() {
+        studio_rule(pa, mut v, "divider")
+        studio_heading(pa, mut v, "trace", "Run trace")
+        for i in 0..run.steps.len() {
+            let step = run.steps[i]
+            caption(pa, mut v, "step-$i", "${i+1}    ${step.node}  ·  ${step.status}", 13.0, pa.text)
+        }
+    }
+    if run.ok && !run.output.is_empty() {
+        studio_heading(pa, mut v, "result", "Output")
+        caption(pa, mut v, "output", run.output, 14.0, pa.text)
+    }
+    studio_button(pa, mut v, "edit", "Inspect nodes", .Page("Inspect"))
+}

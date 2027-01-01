@@ -25,6 +25,33 @@ The Development template includes the `in_flight` Kanban board, `needs_attention
 ./sinus widget describe in_flight
 ```
 
+## Create Release watch with an agent
+
+The [creation request](../examples/command-center/propose-release.json) defines a release board, a meter and an automatically populated Harness runs board. The [update request](../examples/command-center/update-release.json) puts one check in review and records seven passing checks. Both files are CLI or MCP argument objects. Run these steps from a source checkout with a fresh dashboard ID.
+
+1. **Agent** — Use `workspace.list` in the intended scope. Choose an unused `dashboard` equal to `layout.id`, a unique `request_id` and `expected_revision` of zero. For a project, include its absolute path in each request. Submit the example once.
+
+   ```sh
+   ./sinus --command-center workspace.propose_create --stdin < examples/command-center/propose-release.json
+   ```
+
+2. **Owner** — Open the dashboard switcher in that scope and select **release-watch · pending review**. In **Permissions**, choose **Preview layout**. Check the board lanes, meter range and read-only Harness runs binding. Choose **Apply layout** to create it or **Decline** to dismiss it. The agent can inspect the dashboard after approval. If declined, send a revised proposal with a fresh request ID.
+3. **Owner** — Under **Permissions**, grant write access separately to `checks` and `passed`. Supply both tokens privately to this agent’s process as a single comma-separated `SINUS_CENTER_TOKEN` value. Keep credentials out of JSON, prompts, fixtures and logs.
+4. **Agent** — Run `./sinus dashboard inspect release-watch` after both grants. Copy the current revision into `expected_revision` in a working copy of the update. Use an ID unique to the observation. The PowerShell example below fills in the revision for the first sample update.
+
+   ```powershell
+   $state = & $sinus dashboard inspect release-watch | ConvertFrom-Json
+   if (!$state.ok) { throw $state.error }
+   $batch = Get-Content -Raw ./examples/command-center/update-release.json | ConvertFrom-Json
+   $batch.expected_revision = $state.revision
+   $batch | ConvertTo-Json -Depth 10 | & $sinus --command-center batch.apply --stdin
+   ```
+
+5. **Agent** — Inspect again. Expect one `check-42` card in `review` and a meter value of 7. A missing grant rejects the whole batch. On an uncertain response, resend the identical request with its original ID and revision. A repeat of a committed request returns the recorded result. A live run may advance the revision between inspection and submission. Reconcile the new state before building a different request.
+6. **Owner** — Execute a harness in Studio. Inspect `runs` to check the run status and traced step count. The [offline integration test](../src/center/autonomous_tests.blood) runs a local fixture through the Studio graph and checks the persisted dashboard with the same operations.
+
+Use `workspace.propose_layout` to replace an existing layout. Start from `workspace.inspect` and keep the dashboard ID and current revision. For one widget, use `widget.propose` with `dashboard`, `widget`, a complete `definition` containing the same stable ID, `expected_revision` and `request_id`. The owner previews the replacement and grants fresh write access after approval. A stale proposal requires a new review.
+
 ## Send an update
 
 The JSON CLI accepts `--command-center <operation> --stdin`. A response contains `ok`, `error`, `revision` and `data`. Check `ok` before consuming `data`. A write carries the dashboard revision the agent inspected and a stable `request_id` for this logical update. Keep the same ID when resolving whether a request already succeeded.
@@ -36,7 +63,7 @@ For example, the [review-ready batch](../examples/command-center/review-ready.js
 | `review-ready.json` | `batch.apply` | Write access to `in_flight` |
 | `record-usage.json` | `metric.record` | Write access to `usage_meter` |
 
-A grant belongs to one stable widget ID. The owner grants access in Sinus and supplies the token privately to the tool process through `SINUS_CENTER_TOKEN`. Use that ID for every mutation in the batch. To maintain a second widget, use its own grant and the current dashboard revision. A layout proposal goes to the owner for review in Sinus.
+A grant belongs to one stable widget ID. The owner supplies the token privately to the tool process through `SINUS_CENTER_TOKEN`. For a coordinated `batch.apply`, join the grants for every affected widget with commas and no spaces. Check `widget.describe` for `data.write_mode`. Use the advertised mutations for `grant` and an owner-reviewed definition for `proposal`.
 
 The short CLI also supports `widget update usage_meter --value 72`, `card move task-104 needs_attention` and `metric record burndown --value 3 --label verification-104`. Each command requires the grant for the affected widget. The automatic revision and request ID on short commands suit a one-off interactive update. For repeatable agent calls, pass explicit `--revision` and `--request-id` values or use the JSON form.
 
@@ -72,9 +99,50 @@ For example, a client can read the board with the following single-line request.
 | Apply related mutations together | `batch.apply` |
 | Read previous changes | `history.query` |
 | Check for changes since a cursor | `event.subscribe` (one page per poll) |
-| Submit a proposed layout for review | `workspace.propose_layout` |
+| Submit a new dashboard or change a layout | `workspace.propose_create`, `workspace.propose_layout`, `widget.propose` |
 
-For `event.subscribe`, save the last processed event’s revision and pass it as `after_revision` on the next poll. History retains up to 128 audit events. If you have missed older events, inspect current widget state before continuing. A successful layout approval revokes the previous widget grants.
+Poll `event.subscribe` over MCP or `history.query` over the CLI. For example, send `{"dashboard":"release-watch","after_revision":0,"actor":"monitor","operation":"observe","widget":"runs","limit":25}` to follow observed run changes. Save the last processed revision. After an empty page use the response revision. Keep the cursor per dashboard, project and filter set. If retention removed the earlier records, inspect current state before resuming. Successful layout approval revokes previous widget grants.
+
+## Design a layout and choose who supplies the data
+
+Open **Templates → Layout JSON** to preview the [usage layout](../examples/command-center/usage-layout.json). A usage value of 72 leaves 28 by formula. For a second layout, try [Release health](../examples/command-center/release-health.json). For an agent proposal, send the inner layout with matching dashboard and layout IDs. For an import, use the [versioned layout envelope](command-center-layout.schema.json). Exported cards and values may include project details. Review them before sharing.
+
+Under **Templates**, save the parent to **Global**, switch to **Project** and save a variant under the same template ID. Changes to inherited fields follow the parent on refresh. Locally edited fields, new widgets and removed widgets stay project-specific. Check a title change in preview. Choose **Remove Project override** to return to the parent. An invalid merge keeps the last valid layout. Legacy templates without a parent link stay independent.
+
+**Workspace history** controls how far back you can review and how many chart samples survive. Reducing retention drops the oldest records immediately. Copy any evidence you need first.
+
+| Preset | Revisions | Audit events | Points per chart |
+| --- | ---: | ---: | ---: |
+| Short | 2 | 32 | 64 |
+| Standard | 8 | 128 | 512 |
+| Extended | 32 | 512 | 512 |
+
+### Target a widget
+
+Call `widget.describe` for the current definition, write mode and operation list. Use `widget.query` for a lane or bounded set of records. In a batch, use the following operations with `widget_id`. Use stable IDs when a title or alias changes. A formula, source binding or renderer can require owner review even when the kind supports an operation.
+
+| Widget kind | Typical update |
+| --- | --- |
+| `kanban`, `list`, `table` | `upsert_card` with a unique ID and title, `move_card` with the destination lane, or `remove_card` with the card ID |
+| `meter`, `progress` | `set_value` in the units shown by the widget |
+| `line`, `bar`, `burndown` | `append_point` with a measured value and sample label |
+| `text`, `card`, `panel`, `accordion` | `set_content` with a string. Use `parent` to place a child under its container. |
+| `control` | `set_content` with text, a numeric string, `true` or `false` for a toggle, or a declared select choice |
+| `custom` | Propose a typed visualization and publish matching JSON as a content string under a grant. [Build a custom widget](custom-widgets.md) |
+| `html` | Submit the reviewed document through `widget.propose`. [Render a sandboxed widget](#sandboxed-dashboard-widgets) |
+| `code_review` | Publish a proposal in a project workspace. The owner decides whether to write the file. |
+
+In **Extension marketplace → Widgets**, select a bundled widget or paste a local package and choose **Review package**. Verify the version, permissions, initial data and destination. Choose **Install** for the first version or **Update** for its replacement. **Remove… → Confirm removal** removes its data and grants from the selected dashboard. [Package format and examples](widget-packages.md)
+
+### Follow Studio and agent work
+
+For a board, set `source` to `tasks` for all activity or `attention-tasks` for items requiring input. For dedicated queues use `harness-runs`, `harness-blocked`, `harness-failures` or `harness-approvals`. Each Studio report includes a run ID, status and step count. Running work appears in `in_flight`, successful work in `done` and blocked, interrupted, failed or denied work in `needs_attention`. Inspect the affected run and resolve the missing binding, permission or check in Studio before retrying. The dashboard shows the decision and excludes private prompts and replies.
+
+Bind measurements to `in-flight`, `needs-attention`, `completed`, `burndown`, `provider-usage`, `provider-cost`, `codex-quota` or `claude-quota`. Burndown measures remaining work. Provider usage requires reported token counts. An unavailable quota or usage reading means evidence is missing. Preserve that state until a report arrives. Use the same project scope for the run, inspection and subscription.
+
+### Review a proposed file edit
+
+Select **Project** and add a Code review widget. With its grant, an agent can set the widget’s `content` to a JSON-encoded string containing `kind` equal to `edit_proposal`, `path` relative to the project using forward slashes, `base_sha256` as the lowercase hexadecimal SHA-256 of the original file, and `content` as the complete proposed text. Use an existing regular file up to 65,536 bytes. Publishing the proposal updates the widget. The owner selects **Review proposed edit**, checks the project path and changed lines, and chooses **Apply edit** or **Reject**. A changed base requires a fresh proposal. **Undo edit** restores the earlier text when the applied file still matches.
 
 ## Standing instructions
 
@@ -109,3 +177,19 @@ Pair this instruction with the board, burndown and usage widget IDs. Specify whe
 | The request ID is unavailable | Read the target and history. Use a fresh ID for a different logical change. For a retry of the original change, keep the original ID and payload. |
 | A call times out | Read the widget or its history before repeating a write. A sample append can create a second observation. |
 | The local process or tool is unavailable | Verify the installed executable path and use its local help. Report the intended update as pending until its result can be read back. |
+
+## Sandboxed dashboard widgets
+
+To add a sandboxed widget, propose an HTML widget with `kind` set to `html` and `source` set to `sandbox`. Store the following document as a JSON-encoded string in the widget's `content` field. After reviewing the dashboard, choose **Render widget** on the tile.
+
+```json
+{
+  "html": "<button id='more' aria-controls='info'>Details</button><p id='info' hidden>All checks passed.</p>",
+  "css": ":root { font-size: 18px; }",
+  "js": "const count = 40 + 2; document.body.append('Checks: ' + count);"
+}
+```
+
+The packaged helper renders headings, paragraphs, lists and text, and supports panel-local disclosure buttons. The optional CSS sets the text size to a whole number from 10 through 28 px. Buttons use the native theme. The optional JavaScript accepts immutable scalar declarations, integer addition, string concatenation and one `document.body.append(expression)` call. Appended strings appear as literal text. Each click replays the initial document and its local disclosure history, up to 32 clicks before reset.
+
+The helper receives the document and local button IDs over a pipe. Its interpreter exposes no filesystem, network, credentials, host commands or browser globals. Unsupported syntax rejects the entire widget. Keep the JSON document within 8,192 UTF-8 bytes.

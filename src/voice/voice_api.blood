@@ -79,7 +79,10 @@ priv fn transcribe_audio(provider: str, folder: str, run: u64, stops: std.sync.C
     if header.is_empty() { return voice_failure(voice_setup(provider)) }
     let curl = pulse_system_tool("curl")
     if !std.path.OsPath.from_str(curl).is_absolute() { return voice_failure("System curl is unavailable.") }
-    let cmd = voice_request(curl, provider, folder)
+    voice_upload(voice_request(curl, provider, folder), header, provider, run, stops)
+}
+
+priv fn voice_upload(move cmd: std.sys.Command, header: str, provider: str, run: u64, stops: std.sync.Channel<StopRun>) -> Entry needs { std.sys.Process, std.sys.Env, std.sys.Clock } {
     // Keep provider keys and diagnostic settings out of the child environment.
     cmd.env = .Some([])
     if pulse_windows() {

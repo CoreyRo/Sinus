@@ -1,5 +1,113 @@
 namespace harness_cli
 
+priv fn harness_rejection(plan: CliPlan) -> CliReply {
+    let .Reply(reply) = plan else { assert false; return rejected("Unexpected live invocation.") }
+    reply.clone()
+}
+
+test "Harness CLI live verbs require exact arguments and never forward overrides or private input in diagnostics" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("graph", cli_test_graph())?
+        let input = "private fixture text"
+        let invalid: Vec<Vec<str>> = [["run", "graph"], ["run", "graph", "--input"],
+            ["serve", "graph", "--approve", "out"], ["bundle", "graph"], ["bundle", "graph", ""],
+            ["run", "graph", "--fixture", "private fixture text"],
+            ["run", "graph", "--input", "private fixture text", "--input-file", "graph"],
+            ["run", "graph", "--input", "private fixture text", "--approve", "out"],
+            ["run", "graph", "--policy", "private fixture text"]]
+        for args in invalid {
+            let issue = harness_rejection(harness_plan(args))
+            assert issue.status == 2 && !issue.json.contains(input)
+        }
+        let failed = harness_rejection(harness_plan(["run", "graph", "--input-file", input.clone()]))
+        assert failed.status == 1 && !failed.json.contains(input)
+        std.sys.Fs.write_atomic("broken", "{")?
+        assert harness_rejection(harness_plan(["serve", "broken"])).status == 1
+        assert harness_rejection(harness_plan(["bundle", "broken", "new"])).status == 1
+        assert harness_rejection(harness_plan(["run", "broken", "--input", input.clone()])).status == 1
+        assert !std.sys.Fs.exists("new")?
+        let help = harness_rejection(harness_plan(["--help"]))
+        assert help.status == 0 && help.json.contains("simulate") && help.json.contains("run GRAPH")
+        assert help.json.contains("serve GRAPH") && help.json.contains("bundle GRAPH")
+    }
+}
+
+test "Harness CLI plans a local run and preserves exact checked bytes for bundle and serve" {
+    provide { std.sys.MemFs } {
+        let raw = "  ${cli_test_graph()}\r\n"
+        std.sys.Fs.write_atomic("graph", raw)?
+        let input = "Line one\r\nLine two · 雪\n"
+        std.sys.Fs.write_atomic("sample file", input)?
+        for (flag, value) in [("--input", input.clone()), ("--input-file", "sample file")] {
+            let .Run(graph, text, checked) = harness_plan(["run", "graph", flag.clone(), value.clone()]) else { assert false; return }
+            assert graph.id == "test" && text == input && checked == raw
+        }
+        let .Serve(graph, source) = harness_plan(["serve", "graph"]) else { assert false; return }
+        assert graph.id == "test" && source == raw
+        let digest = std.enc.hex_32(std.crypto.sha256(raw))
+        let command: Vec<str> = ["agent-run", "graph", "--sha256", digest.clone(), "--input", input.clone()]
+        let .Run(registered, prompt, pinned) = harness_plan(command) else { assert false; return }
+        assert registered.id == "test" && prompt == input && pinned == raw
+        std.sys.Fs.write_atomic("graph", cli_test_graph())?
+        assert harness_rejection(harness_plan(command)).status == 1
+        assert harness_rejection(harness_plan(["agent-run", "graph", "--input", input.clone()])).status == 2
+        std.sys.Fs.write_atomic("graph", raw)?
+        for verb in ["session-run", "session-resume", "session-memory"] {
+            let .Session(loaded, document) = harness_plan([verb.clone(), "graph", "--session-dir", "folder"]) else { assert false; return }
+            assert loaded.id == "test" && document == raw
+        }
+        let .Bundle(checked, id, destination) = harness_plan(["bundle", "graph", "new folder"]) else { assert false; return }
+        assert checked == raw && id == "test" && destination == "new folder"
+        assert !std.sys.Fs.exists(destination)?
+    }
+}
+
+test "Harness CLI sibling lookup understands the native executable path and rejects oversized metadata" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus CLI relocation")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let exe = std.path.join_in(std.path.host_flavor(), temp.path(), "sinus-harness")
+        let manifest = temp.join("harness-export.json")?
+        let graph = temp.join("graph.harness.json")?
+        std.sys.Fs.write_atomic(graph, cli_test_graph())?
+        let raw = harness.export_manifest_json()
+        std.sys.Fs.write_atomic(manifest, raw)?
+        let .Serve(loaded, document) = harness_plan([], exe) else { assert false; return }
+        assert loaded.id == "test" && document == cli_test_graph()
+        std.sys.Fs.write_atomic(manifest, std.text.join([raw.clone(), " ".repeat(65536)], ""))?
+        let issue = harness_rejection(harness_plan([], exe))
+        assert issue.status == 1 && !issue.json.contains(temp.path())
+    }
+}
+
+test "Harness CLI no argument startup trusts only a valid export beside the executable" {
+    provide { std.sys.MemFs } {
+        let folder = if std.path.host_flavor() is .Windows { "C:/shipped copy" } else { "/shipped copy" }
+        std.sys.Fs.make_dir_all(folder)?
+        let executable = std.path.join(folder, "sinus-harness")
+        let manifest = std.path.join(folder, "harness-export.json")
+        let graph = std.path.join(folder, "graph.harness.json")
+        let document = harness.export_manifest_json()
+        let raw = cli_test_graph()
+        std.sys.Fs.write_atomic("harness-export.json", document)?
+        std.sys.Fs.write_atomic("graph.harness.json", raw)?
+        assert harness_rejection(harness_plan([], "sinus-harness")).status == 2
+        assert harness_rejection(harness_plan([], executable)).status == 2
+        std.sys.Fs.write_atomic(manifest, document)?
+        assert harness_rejection(harness_plan([], executable)).status == 1
+        std.sys.Fs.write_atomic(graph, "{}")?
+        assert harness_rejection(harness_plan([], executable)).status == 1
+        std.sys.Fs.write_atomic(graph, raw)?
+        std.sys.Fs.write_atomic(manifest, document.replace("graph.harness.json", "../graph.harness.json"))?
+        assert harness_rejection(harness_plan([], executable)).status == 1
+        std.sys.Fs.write_atomic(manifest, document)?
+        let .Serve(portable, bytes) = harness_plan([], executable) else { assert false; return }
+        assert portable.id == "test" && bytes == raw
+        let .Reply(help) = harness_plan(["--help"], executable) else { assert false; return }
+        assert help.status == 0 && help.json.contains("usage")
+    }
+}
+
 priv fn cli_test_graph() -> str {
     r#"{"format":"sinus.harness","version":"0.1","id":"test","title":"Test","limits":{"maxSteps":2,"maxTokens":100,"timeoutSeconds":5},"nodes":[{"id":"in","type":"input"},{"id":"out","type":"output"}],"edges":[{"id":"result","from":{"node":"in","port":"text"},"to":{"node":"out","port":"text"}}]}"#
 }

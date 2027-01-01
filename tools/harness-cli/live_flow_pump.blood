@@ -1,0 +1,95 @@
+namespace harness_cli
+
+// One owner polls every child. Spawning a full wave before pumping any pipe
+// permits provider processes to overlap without sharing OS handles across workers.
+priv struct FlowProcess {
+    index: u64
+    child: std.sys.IoChild
+    input: Vec<u8>
+    offset: u64 = 0
+    output: std.bytes.Bytes
+    eof: bool = false
+    start: u64
+    timeout: u64
+}
+
+priv fn flow_poll_process(mut job: FlowProcess) -> Option<harness.HarnessReply> needs { std.sys.Process, std.sys.Clock } {
+    if std.tasks.scope_cancelled() || std.sys.Clock.now() - job.start >= job.timeout { return .Some(harness.HarnessReply {}) }
+    if job.offset < job.input.len() {
+        let end = std.num.min(job.offset + 4096, job.input.len())
+        match try job.child.write_some(job.input[job.offset..end]) {
+            .Ok(n) => { job.offset += n; if job.offset == job.input.len() { job.child.close_stdin() } }
+            .Err(error) => if error.kind != .WouldBlock { return .Some(harness.HarnessReply {}) }
+        }
+    }
+    if !job.eof {
+        match try job.child.read_stdout_within(mut job.output, 1000000) {
+            .Ok(n) => { if job.output.len() > LIVE_PIPE_LIMIT { return .Some(harness.HarnessReply {}) }; job.eof = n == 0 }
+            .Err(error) => if error.kind != .TimedOut { return .Some(harness.HarnessReply {}) }
+        }
+    } else if job.offset == job.input.len() {
+        match try job.child.wait_within(1000000) {
+            .Ok(.Some(status)) => {
+                if status != (std.sys.Exit.Code { code: 0 }) { return .Some(harness.HarnessReply {}) }
+                let .Ok(text) = try job.output.to_str() else { return .Some(harness.HarnessReply {}) }
+                return .Some(harness.HarnessReply { ok: true, output: move text })
+            }
+            .Ok(.None) => ()
+            .Err(_) => return .Some(harness.HarnessReply {})
+        }
+    }
+    .None
+}
+
+priv fn flow_pump(policy: LivePolicy, calls: Vec<harness.HarnessCall>) -> Vec<harness.HarnessReply>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
+    let replies = Vec.filled<harness.HarnessReply>(calls.len(), harness.HarnessReply {})
+    let pending = Vec.new_linear<FlowProcess>()
+    for i in 0..calls.len() {
+        let c = calls[i]
+        if c.role.is_none() { replies[i] = harness.HarnessReply { ok: true, output: c.text.clone() }; continue }
+        if c.text.len() > LIVE_PIPE_LIMIT || live_cancelled(policy.cancel_file) || std.tasks.scope_cancelled() { continue }
+        let .Some(role) = c.role else { continue }
+        let .Some(model) = live_role(role, policy) else { continue }
+        let .Some(cmd) = provider_live_command(model, c) else { continue }
+        let start = std.sys.Clock.now()
+        let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+        let .Ok(child) = try std.sys.spawn_io(cmd, options) else { continue }
+        if c.text.is_empty() { child.close_stdin() }
+        pending.push_linear(FlowProcess { index: i, child: move child, input: std.bytes.of_str(c.text),
+            output: std.bytes.Bytes.new(), start, timeout: cmd.timeout_ns })
+    }
+    while !pending.is_empty_linear() {
+        let next = Vec.new_linear<FlowProcess>()
+        for job in move pending {
+            let response: Option<harness.HarnessReply> = if live_cancelled(policy.cancel_file) { .Some(harness.HarnessReply {}) } else { flow_poll_process(mut job) }
+            if response is .Some(reply) {
+                replies[job.index] = reply.clone()
+                job.child.abort()
+            } else { next.push_linear(move job) }
+        }
+        pending = move next
+    }
+    for job in move pending { job.child.abort() }
+    replies
+}
+
+priv fn live_flow_batch(policy: LivePolicy, calls: Vec<harness.HarnessCall>) -> Vec<harness.HarnessReply>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks } {
+    if policy.cancel_file.is_empty() { return flow_pump(policy, calls) }
+    let done = std.sync.Channel.unbounded<bool>()
+    defer std.sync.Channel.release(move done)
+    scope {
+        let token = std.tasks.scope_token()
+        let watcher = fork {
+            while !token.is_cancelled() {
+                if live_cancelled(policy.cancel_file) { token.cancel(); break }
+                if done.recv_timeout(20000000).is_ok() { break }
+            }
+        }
+        let result = flow_pump(policy, calls)
+        let _ = done.try_send(true)
+        let _ = std.tasks.Task.join(move watcher)
+        move result
+    }
+}

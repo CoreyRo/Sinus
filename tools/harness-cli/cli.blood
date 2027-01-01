@@ -1,6 +1,6 @@
 namespace harness_cli
 
-priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE]"
+priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE] | run GRAPH (--input TEXT | --input-file FILE) | serve GRAPH | bundle GRAPH NEW_DIRECTORY | session-run GRAPH --session-dir DIR (--input TEXT | --input-file FILE) | session-resume GRAPH --session-dir DIR | session-memory GRAPH --session-dir DIR [--set TEXT | --reset] | propose-graph BASE_OR_- CANDIDATE NEW_PROPOSAL | review-graph BASE_OR_- PROPOSAL | accept-graph BASE_OR_- PROPOSAL REVIEW_SHA256 NEW_GRAPH | agent-run GRAPH --sha256 DIGEST --input TEXT"
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -75,7 +75,7 @@ priv fn simulate_command(graph: harness.HarnessGraph, args: Vec<str>) -> CliRepl
 
 priv fn harness_command(args: Vec<str>) -> CliReply needs { std.sys.Fs } {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-        return CliReply { status: 0, json: "{\"ok\":true,\"usage\":${std.json.encode(USAGE)},\"mode\":\"offline\"}" }
+        return CliReply { status: 0, json: "{\"ok\":true,\"usage\":${std.json.encode(USAGE)},\"mode\":\"offline\",\"live\":\"run and serve use SINUS_HARNESS_POLICY. A bundled executable starts stdio when launched without arguments.\"}" }
     }
     if args.len() < 2 { return rejected(USAGE, 2) }
     match args[0] {
@@ -94,10 +94,102 @@ priv fn harness_command(args: Vec<str>) -> CliReply needs { std.sys.Fs } {
     CliReply { status: 0, json: "{\"ok\":true,\"id\":${std.json.encode(parsed.graph.id)}}" }
 }
 
+// Planning only validates local data. A malformed command cannot reach a live
+// binding, ask for consent, create a directory or emit a protocol greeting.
+priv enum CliPlan {
+    Reply(CliReply), Run(harness.HarnessGraph, str, str), Serve(harness.HarnessGraph, str), Bundle(str, str, str),
+    Session(harness.HarnessGraph, str)
+}
+
+priv fn harness_sibling(executable: str) -> CliPlan needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(executable).is_absolute() { return .Reply(rejected(USAGE, 2)) }
+    let folder = std.path.parent_in(std.path.host_flavor(), executable) ?? ""
+    if folder.is_empty() { return .Reply(rejected(USAGE, 2)) }
+    let manifest = std.path.join(folder, "harness-export.json")
+    let .Some(document) = read_utf8(manifest, 65536) else {
+        if (try std.sys.Fs.lstat(manifest)) is .Err(problem) && problem.kind == .NotFound { return .Reply(rejected(USAGE, 2)) }
+        return .Reply(rejected("Expected a regular UTF-8 export manifest up to 64 KiB."))
+    }
+    if !harness.export_manifest_error(document).is_empty() { return .Reply(rejected("Invalid harness export manifest.")) }
+    // Never substitute paths, environment values or commands from the manifest.
+    let .Some(raw) = read_utf8(std.path.join(folder, "graph.harness.json"), 2097152) else {
+        return .Reply(rejected("Expected a regular UTF-8 sibling graph up to 2 MiB."))
+    }
+    let parsed = harness.harness_parse(raw)
+    if !parsed.ok { return .Reply(rejected(parsed.error)) }
+    .Serve(move parsed.graph, move raw)
+}
+
+priv fn harness_plan(args: Vec<str>, executable: str = "") -> CliPlan needs { std.sys.Fs } {
+    if args.is_empty() { return harness_sibling(executable) }
+    match args[0] {
+        "serve" => { if args.len() != 2 { return .Reply(rejected(USAGE, 2)) } }
+        "bundle" => { if args.len() != 3 || args[2].trim().is_empty() { return .Reply(rejected(USAGE, 2)) } }
+        "session-run" | "session-resume" | "session-memory" => {
+            if args.len() < 2 { return .Reply(rejected(USAGE, 2)) }
+        }
+        "agent-run" => {
+            if args.len() != 6 || args[2] != "--sha256" || args[4] != "--input" { return .Reply(rejected(USAGE, 2)) }
+        }
+        "run" => {
+            if args.len() != 4 || (args[2] != "--input" && args[2] != "--input-file") {
+                return .Reply(rejected(USAGE, 2))
+            }
+        }
+        _ => return .Reply(harness_command(args))
+    }
+    let .Some(raw) = read_utf8(args[1], 2097152) else { return .Reply(rejected("Expected a regular UTF-8 graph file up to 2 MiB.")) }
+    let parsed = harness.harness_parse(raw)
+    if !parsed.ok { return .Reply(rejected(parsed.error)) }
+    if args[0] == "serve" { return .Serve(move parsed.graph, move raw) }
+    if args[0] == "bundle" { return .Bundle(move raw, move parsed.graph.id, args[2].clone()) }
+    if args[0].starts_with("session-") { return .Session(move parsed.graph, move raw) }
+    let input: Option<str> = if args[0] == "agent-run" {
+        if args[3] != std.enc.hex_32(std.crypto.sha256(raw)) { return .Reply(rejected("The registered graph has changed. Review it before re-registering.")) }
+        .Some(args[5].clone())
+    } else if args[2] == "--input" { .Some(args[3].clone()) } else { read_utf8(args[3], 1048576) }
+    let .Some(text) = input else { return .Reply(rejected("Expected a regular UTF-8 input file up to 1 MiB.")) }
+    if text.len() > 1048576 { return .Reply(rejected("Expected input up to 1 MiB.")) }
+    .Run(move parsed.graph, move text, move raw)
+}
+
+priv fn write_cli_reply(reply: CliReply) -> u8 needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out("${reply.json}\n")).is_err() { return 1 }
+    reply.status
+}
+
 pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        let reply = harness_command(std.os.args())
-        if (try std.sys.Stdio.write_out("${reply.json}\n")).is_err() { return 1 }
-        reply.status
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let args = std.os.args()
+        if !args.is_empty() && (args[0] == "propose-graph" || args[0] == "review-graph" || args[0] == "accept-graph") {
+            return write_cli_reply(graph_proposal_command(args))
+        }
+        let executable = if args.is_empty() { std.sys.Process.self_path() ?? "" } else { "" }
+        match harness_plan(args, executable) {
+            .Reply(reply) => {
+                // Keep the MCP stdout channel reserved for protocol frames.
+                if (args.is_empty() && reply.status != 2) || (!args.is_empty() && (args[0] == "serve" || args[0] == "agent-run")) {
+                    std.sys.Stdio.eprintln(reply.json)
+                    return reply.status
+                }
+                write_cli_reply(reply)
+            }
+            .Serve(graph, raw) => harness_live_serve(graph, raw)
+            .Session(graph, raw) => write_cli_reply(harness_session_command(graph, raw, args))
+            .Run(graph, input, raw) => {
+                let run = harness_live_run(graph, input, raw)
+                if args[0] == "agent-run" {
+                    if !run.ok { std.sys.Stdio.eprintln(run.error); return 1 }
+                    if (try std.sys.Stdio.write_out(run.output)).is_err() { return 1 }
+                    return 0
+                }
+                write_cli_reply(CliReply { status: if run.ok { 0 } else { 1 }, json: std.json.encode(run) })
+            }
+            .Bundle(raw, id, folder) => {
+                let issue = harness_live_bundle(raw, folder)
+                if !issue.is_empty() { return write_cli_reply(rejected(issue)) }
+                write_cli_reply(CliReply { status: 0, json: "{\"ok\":true,\"id\":${std.json.encode(id)}}" })
+            }
+        }
     }
 }

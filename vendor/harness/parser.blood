@@ -41,10 +41,12 @@ pub fn validate_graph(graph: HarnessGraph) -> str {
 // Validate direct editor/host values as strictly as a parsed document. The
 // runner uses this same checked dependency order before invoking an adapter.
 priv fn plan_harness(graph: HarnessGraph, mut order: Vec<u64>) -> str {
-    if graph.format != "sinus.harness" || (graph.version != "0.1" && graph.version != "0.2") {
-        return "Expected sinus.harness version 0.1 or 0.2."
+    if graph.format != "sinus.harness" || (graph.version != "0.1" && graph.version != "0.2" && graph.version != "0.3") {
+        return "Expected sinus.harness version 0.1, 0.2 or 0.3."
     }
     if graph.version == "0.1" && !graph.tools.is_empty() { return "Tool declarations require version 0.2." }
+    let flow_error = flow_graph_error(graph)
+    if !flow_error.is_empty() { return flow_error }
     let catalog_error = harness_catalog_error(graph.tools)
     if !catalog_error.is_empty() { return catalog_error }
     if graph.nodes.len() < 2 || graph.nodes.len() > 128 || graph.edges.is_empty() || graph.edges.len() > 512 ||
@@ -100,7 +102,7 @@ priv fn harness_shape(g: HarnessGraph) -> str {
             "model" => if !text_models.contains(node.requirement) { return "Unresolved text-generation requirement." },
             "approval" => if !harness_text(node.message, 1024) { return "Invalid approval message." },
             "tool" => if !allowed.contains(node.capability) { return "Tool capability was not requested." },
-            "input" | "output" => ()
+            "input" | "output" | "orchestrate" => ()
             _ => { return "Unknown node type." }
         }
     }
@@ -112,6 +114,17 @@ priv fn harness_shape(g: HarnessGraph) -> str {
 }
 
 priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
+    if g.version != "0.3" && doc.get_view("flow").is_some() { return "Orchestration requires version 0.3." }
+    if doc.get_view("flow") is .Some(flow) && flow.get_view("steps") is .Some(steps) {
+        for i in 0..steps.len() {
+            let .Some(step) = steps.at_view(i) else { return "Invalid orchestration step." }
+            if step.get_view("role") is .Some(role) && role.as_str() == .Some("") { return "Empty orchestration role reference." }
+            if step.get_view("until") is .Some(stop) && stop.is_null() { return "Invalid loop termination predicate." }
+            if step.get_view("when") is .Some(w) && (w.is_null() || (w.get_view("equals") is .Some(v) && v.is_null())) {
+                return "Invalid orchestration predicate."
+            }
+        }
+    }
     if g.version == "0.1" && doc.get_view("tools").is_some() { return "Tool declarations require version 0.2." }
     if doc.get_view("description").is_some() && g.description.is_empty() { return "Empty description." }
     if doc.get_view("modelRequirements") is .Some(models) {
@@ -128,7 +141,7 @@ priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
         let .Some(obj) = nodes.at_view(i) else { return "Missing node." }
         let .Object { keys, .. } = obj else { return "Expected a node object." }
         let extra = match node.kind {
-            "input" | "output" => ""
+            "input" | "output" | "orchestrate" => ""
             "prompt" => "template"
             "model" => "requirement"
             "approval" => "message"
