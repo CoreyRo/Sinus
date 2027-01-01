@@ -162,26 +162,13 @@ priv fn space_image_update(mut s: State, move action: SpaceImageAction) needs { 
         }
         .OpenAttached => {
             if s.current >= s.history.rooms.len() || s.history.rooms[s.current].id != s.review_image.room { return }
-            let path = s.review_image.path.clone()
-            let root = s.review_image.root.clone()
-            let digest = std.enc.hex_str(std.hash.blake3(s.review_image.approved.view_of()))
-            for item in s.history.spaces.items {
-                if !item.project.is_empty() && project_path(item.project) != root { continue }
-                if item.kind == "Image" && image_point_path(item.body) == image_point_path(path) {
-                    image_point_open(mut s, item.id, 0, path, digest)
-                    return
-                }
-                if item.kind == "Slides" {
-                    let slides = space_slides(item.body)
-                    for page in 0..slides.len() {
-                        if image_point_path(slides[page].image) == image_point_path(path) {
-                            image_point_open(mut s, item.id, page, path, digest)
-                            return
-                        }
-                    }
-                }
+            let attachment = s.review_image
+            if project_path(s.history.rooms[s.current].workspace.trim()) != attachment.root {
+                s.warning = "Return to the image project before opening this attachment."
+                return
             }
-            s.warning = "The attached image is no longer in Space."
+            let digest = std.enc.hex_str(std.hash.blake3(s.review_image.approved.view_of()))
+            let _ = image_point_open(mut s, attachment.item, attachment.page, attachment.path, digest)
         }
         .Reload => { s.space_image.item = 0 }
         .Pointer(item, page, phase, x, y) => {

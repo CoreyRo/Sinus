@@ -6,9 +6,9 @@ priv fn image_point_path(path: str) -> str {
     move relative
 }
 
-priv fn image_point_open(mut s: State, id: u64, page: u64, path: str, digest: str) needs { std.sys.Fs } {
-    if s.current >= s.history.rooms.len() { return }
-    let .Some(index) = space_index(s.history.spaces, id) else { s.warning = "This image is no longer in Space."; return }
+priv fn image_point_open(mut s: State, id: u64, page: u64, path: str, digest: str) -> bool needs { std.sys.Fs } {
+    if s.current >= s.history.rooms.len() { return false }
+    let .Some(index) = space_index(s.history.spaces, id) else { s.warning = "This image is no longer in Space."; return false }
     let item = s.history.spaces.items[index]
     let source = if item.kind == "Image" && page == 0 { item.body.clone() }
         else if item.kind == "Slides" && page < space_slides(item.body).len() { space_doc_slide(item.body, page).image.clone() }
@@ -16,12 +16,12 @@ priv fn image_point_open(mut s: State, id: u64, page: u64, path: str, digest: st
     let root = if item.project.is_empty() { project_path(s.history.rooms[s.current].workspace.trim()) } else { project_path(item.project) }
     if root.is_empty() || image_point_path(source) != image_point_path(path) {
         s.warning = "This image has moved. Open it in Space to review the new location."
-        return
+        return false
     }
-    let .Some((_, bytes)) = space_png_file(root, source) else { s.warning = "Could not reopen the project PNG."; return }
+    let .Some((_, bytes)) = space_png_file(root, source) else { s.warning = "Could not reopen the project PNG."; return false }
     if digest.is_empty() || std.enc.hex_str(std.hash.blake3(bytes.view_of())) != digest {
         s.warning = "The image changed since this comment was made."
-        return
+        return false
     }
     space_open(mut s, id)
     s.space_doc.page = page
@@ -31,12 +31,13 @@ priv fn image_point_open(mut s: State, id: u64, page: u64, path: str, digest: st
     s.skills_open = false
     s.picker = ""
     s.space_image.item = 0
+    s.space_image.focus_point = .None
+    true
 }
 
 priv fn open_image_point(mut s: State, move point: ImagePoint) needs { std.sys.Fs } {
     if point.x > 10000 || point.y > 10000 || point.number == 0 { return }
-    image_point_open(mut s, point.item, point.page, point.path, point.digest)
-    if s.panel == "Space" && s.space.selected == point.item && s.space_doc.page == point.page {
+    if image_point_open(mut s, point.item, point.page, point.path, point.digest) {
         s.space_image.focus_point = .Some(move point)
     }
 }

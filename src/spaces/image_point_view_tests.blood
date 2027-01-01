@@ -1,0 +1,57 @@
+namespace pulse
+
+test "chat image points reject stale focus even while viewing the original image" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "", panel: "Space" }
+        s.history.rooms[0].workspace = "/src"
+        s.history.spaces.items.push(SpaceItem { id: 7, kind: "Image", title: "Preview", body: "map.png", project: "/src" })
+        s.space.selected = 7
+        std.sys.Fs.make_dir_all("/src")?
+        let original = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+        let replacement = image.png_encode(image.Image { w: 1, h: 1, pixels: [4, 5, 6, 255] })?
+        let point = ImagePoint { item: 7, path: "map.png", number: 1, x: 5430, y: 8220,
+            digest: std.enc.hex_str(std.hash.blake3(original.view_of())), text: "Check this" }
+        std.sys.Fs.write("/src/map.png", replacement)?
+        open_image_point(mut s, point.clone())
+        assert s.warning.contains("changed") && s.space_image.focus_point.is_none()
+        std.sys.Fs.write("/src/map.png", original)?
+        open_image_point(mut s, point.clone())
+        let assert .Some(focus) = s.space_image.focus_point
+        assert focus.number == 1 && focus.x == 5430 && focus.y == 8220
+    }
+}
+
+test "chat image points reopen an approved PNG on its original slide when the file is reused" {
+    provide { std.sys.MemFs } {
+        let s = State { history: History {}, path: "", panel: "Space" }
+        s.history.rooms[0].workspace = "/src"
+        let deck: Vec<SpaceSlide> = [SpaceSlide { text: "Overview", image: "map.png" }, SpaceSlide { text: "Detail", image: "map.png" }]
+        s.history.spaces.items.push(SpaceItem { id: 7, kind: "Slides", title: "Deck", body: std.json.encode(deck), project: "/src" })
+        s.space.selected = 7
+        s.space_doc.page = 1
+        std.sys.Fs.make_dir_all("/src")?
+        let png = image.png_encode(image.Image { w: 1, h: 1, pixels: [1, 2, 3, 255] })?
+        std.sys.Fs.write("/src/map.png", png)?
+        review_test_preview(mut s, "/src", "map.png")
+        review_update(mut s, .Draft(7, 1, "Review the detail"))
+        review_update(mut s, .Post(7, 1))
+        review_update(mut s, .Agent(7, 1, "Codex"))
+        review_update(mut s, .Attach(7, 1, 0))
+        assert s.review_image.item == 7 && s.review_image.page == 1
+        s.space_doc.page = 0
+        space_image_update(mut s, .OpenAttached)
+        assert s.panel == "Space" && s.space.selected == 7 && s.space_doc.page == 1
+        let point = ImagePoint { item: 7, page: 1, path: "map.png", width: 1, height: 1, x: 100, y: 200, text: "Review detail" }
+        assert image_point_add(mut s.history.rooms[0], point.clone(), png)
+        assert review_attachment(s, "Codex") == .Some(png.clone())
+        s.history.rooms[0].image_points[0].page = 0
+        assert review_attachment(s, "Codex").is_none()
+        s.history.rooms[0].image_points[0].page = 1
+        s.history.rooms[0].image_points[0].digest = "changed"
+        assert review_attachment(s, "Codex").is_none()
+        s.history.rooms[0].image_points.clear()
+        assert image_point_add(mut s.history.rooms[0], point.clone(), png)
+        s.review_image.area = .Some(ReviewRegion { x: 0, y: 0, w: 5000, h: 5000 })
+        assert review_attachment(s, "Codex").is_none()
+    }
+}
