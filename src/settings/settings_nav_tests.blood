@@ -1,0 +1,50 @@
+namespace pulse
+
+test "settings navigation matches category names and related controls" {
+    assert settings_tabs() == ["General", "Appearance", "Agents", "Chat", "Models", "Source control", "Usage", "Keyboard", "Help"]
+    for tab in settings_tabs() {
+        assert settings_tab_matches(tab, "   ")
+        assert settings_tab_matches(tab, tab)
+        assert !settings_tab_matches(tab, "nonexistent control")
+    }
+    assert settings_tab_matches("Source control", "  GIT  ")
+    for label in ["Editor font", "Programming ligatures", "Panel position", "Show project sidebar", "compact", "Show chat beside the editor"] {
+        assert settings_tab_matches("Appearance", label)
+    }
+    assert settings_tab_matches("Keyboard", "SHORTCUT")
+    assert !settings_tab_matches("Agents", "ligatures")
+    for (tab, label) in [("General", "Always on top"), ("Agents", "Worker limit"), ("Chat", "Confirm thread deletion"),
+        ("Models", "Manage local models"), ("Source control", "GitHub"), ("Usage", "View usage"), ("Help", "Agent guide")] {
+        assert settings_tab_matches(tab, label)
+    }
+}
+
+test "settings navigation exposes the search field and filters clickable destinations" {
+    let s = layout_fixture()
+    let scene = ui.Scene.open<Event>(256, 242.0, 570.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let nav = ui.key("settings-nav")
+    for query in ["", "theme", "missing category"] {
+        s.settings_query = query.clone()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+            settings_nav(palette(blood_theme(), false), state, mut v)
+        })
+        assert scene.control(nav.child("find").child("search")).is_some()
+        assert scene.a11y.speak(nav.child("find").child("search")).contains("Search settings")
+        let list = nav.child("categories")
+        for tab in settings_tabs() {
+            let visible = query.is_empty() || (query == "theme" && tab == "Appearance")
+            assert scene.rect_of(list.child(tab)).is_some() == visible
+            if visible {
+                assert scene.control(list.child(tab)).is_some()
+                assert scene.a11y.speak(list.child(tab)).contains(tab)
+                assert scene.a11y.speak(list.child(tab)).contains("selected") == (tab == s.settings_tab)
+                let .Some(bounds) = scene.rect_of(list.child(tab)) else { assert false; return }
+                assert bounds.w >= 200.0 && bounds.h == 35.0
+                assert bounds.y >= 0.0 && bounds.y + bounds.h <= 570.0
+            }
+        }
+        assert scene.rect_of(list.child("empty")).is_some() == (query == "missing category")
+    }
+}
