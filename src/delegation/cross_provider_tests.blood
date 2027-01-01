@@ -1,0 +1,90 @@
+namespace pulse
+
+priv fn child_fixture_command(node: str, fixture: str, job: Job, peer: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let provider = command(job.turn, "mock-session")
+    let cmd = std.sys.command(node)
+    cmd.cwd = provider.cwd.clone()
+    cmd.timeout_ns = 12000000000
+    cmd.env = .Some(isolated_child_env())
+    cmd.args = [fixture.clone(), job.turn.agent.clone(), peer.clone()]
+    for argument in provider.args { cmd.args.push(argument.clone()) }
+    cmd
+}
+
+test "child tasks run two provider protocols concurrently and restore their independent reviews" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-cross-provider")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let fixture = temp.join("provider.cjs")?
+        std.sys.Fs.write_atomic(fixture, r#"const fs = require("node:fs");
+const [owner, peer, ...argv] = process.argv.slice(2);
+const codex = owner === "Codex";
+const policy = codex ? "--sandbox" : "--permission-mode";
+if (argv[argv.indexOf(policy) + 1] !== (codex ? "read-only" : "plan")) process.exit(2);
+const prompt = argv.at(-1);
+if (!prompt.includes(owner + " assignment") || prompt.includes(peer + " assignment") || prompt.includes("private parent context")) process.exit(3);
+fs.writeFileSync(owner + ".ready", "1", {flag: "wx"});
+const deadline = Date.now() + 8000;
+const timer = setInterval(() => {
+    if (Date.now() > deadline) process.exit(4);
+    if (!fs.existsSync(peer + ".ready")) return;
+    clearInterval(timer);
+    if (codex) {
+        console.log(JSON.stringify({type: "thread.started", thread_id: "codex-child"}));
+        console.log(JSON.stringify({type: "item.completed", item: {type: "agent_message", text: "Codex counted 3"}}));
+    } else {
+        console.log(JSON.stringify({type: "result", subtype: "success", session_id: "mock-session", result: "Claude counted 5", is_error: false}));
+    }
+}, 15);"#)?
+        let s = child_test_state()
+        s.path = temp.join("history.json")?
+        s.history.rooms[0].workspace = temp.path().clone()
+        s.history.rooms[0].enabled = ["Codex", "Claude"]
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let stops_a = std.sync.Channel.unbounded<StopRun>()
+        let stops_b = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move stops_a)
+        defer std.sync.Channel.release(move stops_b)
+        defer std.sync.Channel.release(move replies)
+        for owner in ["Codex", "Claude"] {
+            child_test_form(mut s, "$owner assignment")
+            s.child_editor.owner = owner.clone()
+            let turn = s.child_editor.turn
+            let next = s.history.next
+            child_update(mut s, .Assign(1, turn, next), jobs)
+        }
+        let a = jobs.try_recv()?
+        let b = jobs.try_recv()?
+        assert a.turn.agent == "Codex" && b.turn.agent == "Claude" && a.id != b.id
+        assert s.pending.contains(a.id) && s.pending.contains(b.id)
+        let cmd_a = child_fixture_command(node, fixture, a, "Claude")
+        let cmd_b = child_fixture_command(node, fixture, b, "Codex")
+        scope {
+            let left = fork { agent_stream(cmd_a, "Codex", a.id, a.run_id, stops_a, replies) }
+            let right = fork { agent_stream(cmd_b, "Claude", b.id, b.run_id, stops_b, replies) }
+            let out_b = std.tasks.Task.join_ok(move right)
+            let out_a = std.tasks.Task.join_ok(move left)
+            let limits = AccountQuota {}
+            let claude = adapter_result(b.turn, "mock-session", out_b, mut limits)
+            let codex = adapter_result(a.turn, "", out_a, mut limits)
+            assert !claude.failed && claude.text == "Claude counted 5" && claude.session == "mock-session"
+            assert !codex.failed && codex.text == "Codex counted 3" && codex.session == "codex-child"
+            accept(mut s, ResultMessage { id: a.id, run_id: a.run_id, entry: claude.clone() })
+            assert s.history.children[0].status == "Running" && s.history.children[1].status == "Running"
+            accept(mut s, ResultMessage { id: b.id, run_id: b.run_id, entry: move claude })
+            accept(mut s, ResultMessage { id: a.id, run_id: a.run_id, entry: codex.clone() })
+            accept(mut s, ResultMessage { id: a.id, run_id: a.run_id, entry: move codex })
+        }
+        assert s.history.rooms[0].log.len() == 5 && s.history.rooms[0].log[3].text.contains("Claude counted 5")
+        assert s.history.rooms[0].log[4].text.contains("Codex counted 3")
+        child_update(mut s, .ReviewNote(a.id, a.run_id, "Verified count 3"), jobs)
+        child_update(mut s, .ReviewCheck(a.id, a.run_id, "Passed"), jobs)
+        child_update(mut s, .Decide(a.id, a.run_id, true), jobs)
+        let restored = load(s.path)
+        assert child_approved(restored.history.children[0]) && !child_approved(restored.history.children[1])
+        assert restored.history.children[1].status == "Completed" && restored.history.children[1].owner == "Claude"
+    }
+}

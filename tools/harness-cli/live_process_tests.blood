@@ -26,6 +26,10 @@ test "live custom tool pumps approved bytes through a bounded private process" {
         let start = std.sys.Clock.now()
         assert !live_process(node, slow, cwd, "", 75, "").ok
         assert std.sys.Clock.now() - start < 5000000000
+        let blocked = std.sys.Clock.now()
+        let no_reader: Vec<str> = ["-e", "setTimeout(()=>{},30000)"]
+        assert !live_process(node, no_reader, cwd, "x".repeat(1048576), 150, "").ok
+        assert std.sys.Clock.now() - blocked < 5000000000
         std.sys.Fs.write_atomic(cancel, "")?
         assert !live_process(node, ["-e", "process.stdout.write('unexpected')"], cwd, "", 5000, cancel).ok
     }
@@ -71,5 +75,6 @@ test "live process honours caller scope cancellation after stdout closes without
         }
         assert std.sys.Fs.exists(ready)? && !reply.ok && reply.output.is_empty()
         assert std.sys.Clock.now() - start < 5000000000
+
     }
 }

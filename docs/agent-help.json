@@ -145,6 +145,7 @@
       "steps": [
         "Launch sinus-harness serve GRAPH or the trusted bundled executable with no arguments. Use a local MCP stdio client and keep stdout for protocol frames.",
         "Initialize the session, list tools, call harness.describe with {} and read harness://graph/definition. Review the graph before sending data.",
+        "To propose a change, use tools/call with name graph.propose and arguments.candidate set to the entire edited graph as a JSON string. Return the proposal for owner review in Studio or sinus-harness review-graph. Stop before acceptance, registration or execution.",
         "With the host owner's permission, pass {\"input\":\"release\"} to harness.run to execute the graph. The lookup example also exposes node.lookup for a locally granted direct operation. A direct call bypasses upstream steps and still checks the exact approval."
       ],
       "verify": [
@@ -153,6 +154,18 @@
       "errors": [
         "When node.lookup is missing, check the server's grants and binding. Reject requests to put an approval flag, a command or credentials in the tool arguments."
       ]
+    },
+    {
+      "id": "harness-session",
+      "title": "Resume a private graph session",
+      "tags": ["session-run", "session-memory", "session-resume", "checkpoint", "recovery", "harness"],
+      "steps": [
+        "Confirm that the owner accepts private plaintext storage of inputs, intermediate data and outputs. Use the reviewed graph, its live policy and an empty owner-only directory.",
+        "Run sinus-harness session-run GRAPH --session-dir DIR --input TEXT. Resume with sinus-harness session-resume GRAPH --session-dir DIR.",
+        "Read the separate scratchpad with sinus-harness session-memory GRAPH --session-dir DIR. Pass --set TEXT or --reset only with permission. The runner does not inject memory into prompts."
+      ],
+      "verify": ["Confirm the stored graph and policy still match. Check ok and the last recorded step before using the output."],
+      "errors": ["Stop on an uncertain external effect. Ask the owner to verify the destination before starting another run. Preserve the session records."]
     },
     {
       "id": "claude-code-login",

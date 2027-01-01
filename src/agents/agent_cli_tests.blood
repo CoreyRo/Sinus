@@ -181,7 +181,9 @@ test "Agent help bundled guide returns real searchable workflows" {
         for (query, topic) in [("harness run SINUS_HARNESS_POLICY", "harness-run"),
             ("harness bundle harness-export.json", "harness-bundle"),
             ("harness MCP stdio node.lookup", "harness-mcp"),
-            ("harness markdown.lookup grants", "harness-bindings")] {
+            ("harness markdown.lookup grants", "harness-bindings"),
+            ("graph.propose candidate", "harness-mcp"),
+            ("session-memory checkpoint", "harness-session")] {
             let found = agent_topics(guide, query)
             assert found.topics.len() == 1 && found.topics[0].id == topic
         }
