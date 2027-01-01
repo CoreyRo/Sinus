@@ -38,11 +38,11 @@ priv fn panel(pa: Palette, mut v: ui.View<Event>, bg: u32, radius: f32) -> ui.St
 }
 
 priv fn field(pa: Palette, mut v: ui.View<Event>, key: str, hint: str, value: str, folder: bool, blocked: str = "") {
-    let style = v.style(ui.Style {
-        bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
-        border_w: if folder { 1.0 } else { 0.0 }, radius: 2.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font.sized(15.0 * pa.ui_scale, pa.face)
-    })
-    let spec = ui.FieldSpec { style, h: .Fixed { pt: 44.0 } }
+    let style = if folder { rail_input_style(pa, mut v) } else {
+        v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 2.0,
+            pad: ui.Insets.xy(12.0, 7.0), font: ui.Font.sized(15.0 * pa.ui_scale, pa.face) })
+    }
+    let spec = ui.FieldSpec { style, h: .Fixed { pt: if folder { 38.0 } else { 44.0 } } }
     if folder {
         v.field(key, hint, value, spec, { move t => Event.Folder(move t) })
         v.describe_label(if value.is_empty() { "Project folder" } else { "Project folder · $value" })
@@ -139,20 +139,16 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
         let current = s.history.rooms[s.current]
         let ready = !s.history.compiler.is_empty()
         let enabled = ready && current.blood_enabled
-        let action = if s.scanning.contains("Blood setup") { "Checking Blood…" } else if !ready { "Set up Blood" } else if enabled { "✓   Blood enabled" } else { "Enable Blood" }
-        rail_control(pa, mut v, "blood", action, enabled, .SetupBlood)
+        let action = if s.scanning.contains("Blood setup") { "Checking Blood…" } else if !ready { "Set up Blood" } else if enabled { "Blood enabled" } else { "Enable Blood" }
+        rail_blood(pa, mut v, action, enabled)
         if !s.setup_status.is_empty() {
             caption(pa, mut v, "setup-status", s.setup_status, 12.0, if ready { pa.green } else { pa.text })
         }
         let mode = if current.tree.is_empty() { "Local folder" } else { "Git worktrees" }
         if locked(current) || s.pending.contains(current.id) {
-            caption(pa, mut v, "mode", mode, 13.0, pa.accent)
+            caption(pa, mut v, "mode", mode, 13.0, pa.text)
         } else {
-            v.row("execution", ui.Box.row(5.0)) { mut v =>
-                let local = current.tree.is_empty()
-                rail_control(pa, mut v, "local", "Local", local, if local { .Cancel } else { .Mode })
-                rail_control(pa, mut v, "trees", "Worktrees", !local, if local { .Mode } else { .Cancel })
-            }
+            rail_execution(pa, mut v, current.tree.is_empty())
         }
         if !current.tree.is_empty() { tree_base_field(pa, s, mut v) }
         rail_heading(pa, mut v, "folder-label", "Project folder", 13.0)
@@ -284,7 +280,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         caption(pa, mut v, "pending", "Waiting for ${std.text.join(room.waiting, ", ")}", 13.0, pa.accent)
                     }
                     let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 12.0, clip_children: true,
-                        shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.22, border_w: 1.0, border: .Some(ink(mix(pa.control, pa.line, 0.64))) })
+                        shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.22, border_w: 1.0, border: .Some(ink(mix(pa.control, pa.line, 0.32))) })
                     if !s.picker.is_empty() { model_picker(pa, s, room, mut v) }
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
@@ -297,7 +293,6 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         voice_notice(pa, s, room.id, mut v)
                         let blocked = composer_block(s, room)
                         field(pa, mut v, "draft-${room.id}", "Write a message…", room.draft, false, blocked)
-                        shell_divider(pa, mut v, "divider")
                         v.row("tools", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
                             let compact = available < 398.0
                             let send_w: f32 = if compact { 44.0 } else { 90.0 }
