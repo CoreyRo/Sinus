@@ -238,11 +238,7 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
     if request.kind == "report_stale" && request.actor == "monitor" {
         released = center_released_reports(doc.center,base,project)
         if released.is_empty() { return center_store_ok(doc.center) }
-        for entry in released {
-            doc.center.widgets[entry.widget].cards[entry.card].lane = "needs_attention"
-            doc.center.widgets[entry.widget].cards[entry.card].content = "Stale · runner lease ended without a final report"
-        }
-        if !doc.center.proposals.is_empty() { doc.center.proposals[0].base = current }
+        center_mark_released_reports(mut doc.center,released)
     } else if request.kind == "delete" && request.actor == "user" {
         doc.deleted = true
         doc.parent_layout = ""

@@ -21,17 +21,23 @@ test "closed panel reconciles only the released lease in its granted project and
                 CenterCard { id: "run-lease-missing", title: "Standalone harness", lane: "in_flight", content: "Running · 0 traced steps" },
                 CenterCard { id: "run-lease-replaced", title: "Standalone harness", lane: "in_flight", content: "Running · 0 traced steps" },
                 CenterCard { id: "run-lease-edited", title: "Owner changed this card", lane: "in_flight", content: "Running · 0 traced steps" }
-            ] }] }
+            ] }, CenterWidget { id: "status", kind: "text", title: "Before", y: 4 }] }
         let created = center_store_create(base,project,c,"user")
         assert created.ok
         let token = "11111111-1111-4111-8111-111111111111"
         let granted = center_store_transaction(base,project,"ops",created.revision,CenterStoreRequest {
             kind: "grant", actor: "user", widget_id: "queue", enable: true, credential: token.clone() })
         assert granted.ok
+        let draft = Center { id: "ops", widgets: [CenterWidget { id: "status", kind: "text", title: "After", y: 4 }] }
+        let proposed = center_store_transaction(base,project,"ops",granted.revision,CenterStoreRequest {
+            actor: "agent", kind: "propose_widget", widget_id: "status", replacement: .Some(draft) })
+        assert proposed.ok
+        let pending = std.json.decode<Center>(proposed.data)?
+        let old_review = pending.proposals[0].id.clone()
         let state = State { path: "", history: History {} }
         state.center.base = base.clone()
         state.center.project = project.clone()
-        state.center.workspaces = [std.json.decode<Center>(granted.data)?]
+        state.center.workspaces = [pending.clone()]
         let digest = center_grant_digest(token)
         let path = harness.report_lease_path(base,project,"ops","queue","run-lease-granted",digest)
         let wrong = harness.report_lease_path(base,"","ops","queue","run-lease-missing",digest)
@@ -52,5 +58,36 @@ test "closed panel reconciles only the released lease in its granted project and
         assert saved.widgets[0].cards[1].lane == "in_flight" && saved.widgets[0].cards[2].lane == "in_flight"
         assert saved.widgets[0].cards[3].title == "Owner changed this card" && saved.widgets[0].cards[3].lane == "in_flight"
         assert !center_monitor_sync(mut state)
+        assert saved.proposals.len() == 1 && saved.proposals[0].id != old_review
+        let decide = CenterStoreRequest { actor: "user", kind: "review", enable: true, proposal_id: old_review.clone() }
+        assert !center_store_transaction(base,project,"ops",saved.revision,decide).ok
+        decide.proposal_id = saved.proposals[0].id.clone()
+        let applied = center_store_transaction(base,project,"ops",saved.revision,decide)
+        assert applied.ok
+        let accepted = std.json.decode<Center>(applied.data)?
+        assert accepted.widgets[0].cards[0].lane == "needs_attention" && accepted.widgets[0].cards[0].content.starts_with("Stale")
+        assert accepted.widgets[1].title == "After" && accepted.proposals.is_empty()
     }
+}
+
+test "released report observation preserves owner layout and explicit card decisions during re-review" {
+    let running = CenterCard { id: "run-lease-1", title: "Standalone harness", lane: "in_flight", content: "Running · 0 traced steps" }
+    let second = running.clone()
+    second.id = "run-lease-2"
+    let live = CenterWidget { id: "queue", kind: "kanban", lanes: ["in_flight","needs_attention"], cards: [running,second] }
+    let proposed = live.clone()
+    proposed.kind = "list"
+    proposed.lanes = ["in_flight","triaged"]
+    proposed.cards[0].title = "Renamed by owner"
+    proposed.cards[1].lane = "triaged"
+    proposed.cards[1].content = "Manually checked"
+    let c = Center { id: "ops", revision: 5, widgets: [live], proposals: [
+        CenterProposal { id: "layout-4", base: 4, title: "Proposed", widgets: [proposed] }
+    ] }
+    center_mark_released_reports(mut c,[ReleasedReport { widget: 0, card: 0, path: "" },ReleasedReport { widget: 0, card: 1, path: "" }])
+    let preview = c.proposals[0].widgets[0]
+    assert preview.kind == "list" && preview.lanes == ["in_flight","triaged"] && preview.cards[0].title == "Renamed by owner"
+    assert preview.cards[0].lane == "in_flight" && preview.cards[0].content.starts_with("Stale")
+    assert preview.cards[1].lane == "triaged" && preview.cards[1].content == "Manually checked"
+    assert c.proposals[0].id == "layout-5" && c.proposals[0].base == 5
 }
