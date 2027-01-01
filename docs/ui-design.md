@@ -9,7 +9,7 @@ Trace each affected action from its visible control to its handler. Check existi
 ## Approved controls
 
 - Use 2–3 px corner radii on Settings surfaces and a 12 px corner radius on the composer.
-- Use 6–8 px corner radii and tonal fills for controls. Leave idle buttons free of outlines. Preserve visible keyboard focus and distinct hover, pressed and disabled states.
+- For composer controls, use tonal fills. The 6–8 px corner radius is a working default until an approved reference supplies an exact measurement. Leave idle buttons free of outlines. Preserve visible keyboard focus and distinct hover, pressed and disabled states.
 - Anchor pickers to the triggering control. Use a neutral surface sized to the contents within the viewport. Mark the selected row with a check. Keep provider and recipient selection in their approved controls and omit repeated selector bars.
 
 ## Native acceptance
