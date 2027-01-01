@@ -20,6 +20,12 @@ Review every new review screen as a complete composition at desktop and compact 
 
 Use consistent spacing to separate sections and keep related controls together. Group the preview with its heading and distinguish it from package details and permissions. Use neutral language for ordinary permissions and reserve danger styling for destructive actions. Keep actions scoped to the section or modal they affect, with the primary action and cancel action grouped together. Check both widths for wrapping, clipping and clear selected and inactive navigation states.
 
+### Marketplace layout
+
+Align the marketplace header, tabs and content to the same left edge. Present extension collections in a responsive grid that uses the available width. Collapse columns as space decreases and keep the layout left aligned at compact widths. Avoid a centered narrow page. Keep this layout specific to the marketplace and preserve approved layouts on other screens.
+
+Capture populated Browse, Installed and widget review states at desktop and compact widths. Check grid sizing, alignment, readable details and grouped actions in the rendered captures.
+
 ### Screenshot acceptance
 
 Independently audit every screenshot before presenting it. Review the whole screen against the user-approved references, [Material Design](https://m3.material.io/) best practices and the rest of the application. Compare matching viewport dimensions and supported themes. Check hierarchy, typography, spacing, alignment, surfaces, navigation, colors, component states and clear selection.
