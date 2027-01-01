@@ -1,0 +1,50 @@
+namespace pulse
+
+test "command center charts keep progress bounded and zero visible" {
+    assert center_fill(-4.0, 10.0) == 0.0
+    assert center_fill(0.0, 10.0) == 0.0
+    assert center_fill(2.5, 10.0) == 0.25
+    assert center_fill(11.0, 10.0) == 1.0
+    assert center_fill(1.0, 0.0) == 0.0
+}
+
+test "command center charts map signed history and flat zero to the plot" {
+    assert center_plot_y(-1.0e308, -1.0e308, 1.0e308) == 60.0
+    assert center_plot_y(0.0, -1.0e308, 1.0e308) == 32.0
+    assert center_plot_y(1.0e308, -1.0e308, 1.0e308) == 4.0
+    assert center_plot_y(0.0, 0.0, 0.0) == 32.0
+}
+
+priv fn center_chart_test_view(s: State, mut v: ui.View<Event>) {
+    v.col("chart", ui.Box {}) { mut v =>
+        center_chart(palette(blood_theme(), false), s, s.center.workspaces[0].widgets[0], mut v)
+    }
+}
+
+test "command center charts draw real charts and distinguish unavailable and empty widgets" {
+    let s = layout_fixture()
+    s.center.workspaces = [Center { id: "metrics", widgets: [CenterWidget { id: "work", kind: "line" }] }]
+    s.center.selected = 0
+    let scene = ui.Scene.open<Event>(160, 260.0, 180.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let root = ui.key("chart")
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, center_chart_test_view)
+    assert scene.rect_of(root.child("status")).is_some()
+    assert scene.rect_of(root.child("history")).is_none()
+    s.center.workspaces[0].widgets[0].points = [CenterPoint { label: "Mon", value: 7.0 }, CenterPoint { label: "Tue", value: 3.0 }]
+    for kind in ["line", "bar", "burndown", "progress", "meter"] {
+        s.center.workspaces[0].widgets[0].kind = kind.clone()
+        scene.invalidate()
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, center_chart_test_view)
+        let history = kind == "line" || kind == "bar" || kind == "burndown"
+        assert scene.rect_of(root.child("history")).is_some() == history
+        assert scene.rect_of(root.child("reference")).is_some() == (kind == "burndown")
+        assert scene.rect_of(root.child("measure")).is_some() == !history
+    }
+    s.center.workspaces[0].widgets[0].available = false
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, center_chart_test_view)
+    assert scene.rect_of(root.child("status")).is_some()
+    assert scene.rect_of(root.child("measure")).is_none()
+}
