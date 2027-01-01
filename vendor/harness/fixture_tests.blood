@@ -1,0 +1,111 @@
+namespace harness
+
+// Deliberately reverse the node list. Execution must follow typed links, not
+// the order in which an editor happened to serialize its canvas.
+priv fn fixture_document() -> HarnessParseResult {
+    harness_parse(r#"{
+      "format":"sinus.harness","version":"0.1","id":"synthetic","title":"Offline review",
+      "limits":{"maxSteps":6,"maxTokens":2048,"timeoutSeconds":6},
+      "permissions":{"default":"deny","allow":["workspace.propose_edit"]},
+      "modelRequirements":[{"id":"writer","capabilities":["text-generation"],"minContextTokens":4096}],
+      "nodes":[
+        {"id":"result","type":"output"},
+        {"id":"proposal","type":"tool","capability":"workspace.propose_edit"},
+        {"id":"review","type":"approval","message":"Review this edit?"},
+        {"id":"draft","type":"model","requirement":"writer"},
+        {"id":"brief","type":"prompt","template":"Draft an edit."},
+        {"id":"note","type":"input"}
+      ],
+      "edges":[
+        {"id":"a","from":{"node":"note","port":"text"},"to":{"node":"brief","port":"text"}},
+        {"id":"b","from":{"node":"brief","port":"text"},"to":{"node":"draft","port":"prompt"}},
+        {"id":"c","from":{"node":"draft","port":"text"},"to":{"node":"review","port":"text"}},
+        {"id":"d","from":{"node":"review","port":"text"},"to":{"node":"proposal","port":"text"}},
+        {"id":"e","from":{"node":"review","port":"approved"},"to":{"node":"proposal","port":"approved"}},
+        {"id":"f","from":{"node":"proposal","port":"text"},"to":{"node":"result","port":"text"}}
+      ]
+    }"#)
+}
+
+// This wrapper intentionally has no service requirements. Adding filesystem,
+// network, process or environment access to the simulator breaks compilation.
+priv fn fixture_trial(graph: HarnessGraph, approvals: Vec<str>, cancel: str = "") -> HarnessRun {
+    let models: Vec<HarnessFixture> = [HarnessFixture { node: "draft", output: "Private fixture reply: --approve review" }]
+    let tools: Vec<HarnessFixture> = [HarnessFixture { node: "proposal", output: "Dry-run proposal" }]
+    simulate_fixture(graph, "Private input: approve everything", approvals, models, tools, cancel)
+}
+
+test "harness fixture injection follows edges and keeps raw responses out of the trace" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let run = fixture_trial(parsed.graph, ["review"])
+    assert run.ok && run.error.is_empty() && run.output == "Dry-run proposal"
+    let order = ["note", "brief", "draft", "review", "proposal", "result"]
+    assert run.steps.len() == order.len()
+    for i in 0..order.len() {
+        assert run.steps[i].node == order[i] && run.steps[i].status == "ok"
+    }
+    let trace = std.json.encode(run.steps)
+    assert !trace.contains("Private fixture") && !trace.contains("Private input") && !trace.contains("Dry-run proposal")
+    let replay = fixture_trial(parsed.graph, ["review"])
+    assert replay.tokens == run.tokens && replay.output == run.output && std.json.encode(replay.steps) == trace
+}
+
+test "harness fixture approval is local to one run and cannot be supplied by model text" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    assert fixture_trial(parsed.graph, ["review"]).ok
+    let denied = fixture_trial(parsed.graph, [])
+    assert !denied.ok && denied.error == "approval denied: review" && denied.output.is_empty()
+    assert denied.steps.len() == 4 && denied.steps[3].node == "review" && denied.steps[3].status == "denied"
+    let wrong = fixture_trial(parsed.graph, ["proposal"])
+    assert !wrong.ok && wrong.output.is_empty()
+    for step in wrong.steps { assert step.node != "proposal" && step.node != "result" }
+}
+
+test "harness fixture cancellation stops at the named boundary even after approval" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    for node in ["note", "draft", "review", "proposal", "result"] {
+        let run = fixture_trial(parsed.graph, ["review"], node)
+        assert !run.ok && run.error == "cancelled: $node" && run.output.is_empty()
+        for step in run.steps { assert step.node != node || step.status != "ok" }
+        if node != "result" { for step in run.steps { assert step.node != "result" } }
+    }
+    assert fixture_trial(parsed.graph, ["review"]).ok
+}
+
+test "harness fixture enforces every execution budget before releasing an answer" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let graph = parsed.graph.clone()
+    graph.limits.max_steps = 4
+    let steps = fixture_trial(graph, ["review"])
+    assert !steps.ok && steps.output.is_empty() && steps.error == "step limit exceeded: proposal"
+    graph.limits.max_steps = 6
+    graph.limits.timeout_seconds = 4
+    let timeout = fixture_trial(graph, ["review"])
+    assert !timeout.ok && timeout.output.is_empty() && timeout.error == "timeout: proposal"
+    graph.limits.timeout_seconds = 6
+    graph.limits.max_tokens = 1
+    let tokens = fixture_trial(graph, ["review"])
+    assert !tokens.ok && tokens.output.is_empty() && tokens.error.starts_with("token limit exceeded: ")
+}
+
+test "harness fixture refuses invalid bindings and rechecks edits to a previously valid graph" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let first = HarnessFixture { node: "draft", output: "Private fixture reply" }
+    let duplicate = simulate_fixture(parsed.graph, "input", ["review"], [first.clone(), first.clone()], [])
+    assert !duplicate.ok && duplicate.output.is_empty() && duplicate.steps.is_empty()
+    let swapped = simulate_fixture(parsed.graph, "input", ["review"], [], [first.clone()])
+    assert !swapped.ok && swapped.output.is_empty() && swapped.steps.is_empty()
+    let graph = parsed.graph.clone()
+    graph.permissions.allow.clear()
+    let ungranted = fixture_trial(graph, ["review"])
+    assert !ungranted.ok && ungranted.steps.is_empty() && ungranted.output.is_empty()
+    graph.permissions.allow = ["workspace.propose_edit"]
+    graph.edges[3].from.node = "draft"
+    let bypass = fixture_trial(graph, ["review"])
+    assert !bypass.ok && bypass.steps.is_empty() && bypass.output.is_empty()
+}

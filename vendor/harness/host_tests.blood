@@ -1,0 +1,84 @@
+namespace harness
+
+// There are no processes, credentials or tool implementations in this host.
+// Its response depends on the exact prompt and role received from the runner.
+priv fn synthetic_writer(call: HarnessCall) -> HarnessReply {
+    let .Some(role) = call.role else { return HarnessReply {} }
+    if call.node != "draft" || role.id != "writer" || call.text != "Draft an edit.\nfixture input" ||
+        call.remaining_tokens == 0 || call.remaining_ms == 0 { return HarnessReply {} }
+    HarnessReply { ok: true, output: "Specific edit for review" }
+}
+
+priv fn synthetic_review(call: HarnessCall) -> bool {
+    call.node == "review" && call.tool_node == "proposal" && call.capability == "workspace.propose_edit" &&
+        call.text == "Specific edit for review"
+}
+
+priv fn synthetic_proposal(call: HarnessCall) -> HarnessReply {
+    if call.node != "proposal" || call.capability != "workspace.propose_edit" ||
+        call.text != "Specific edit for review" { return HarnessReply {} }
+    HarnessReply { ok: true, output: "Dry run: received the reviewed text" }
+}
+
+priv fn synthetic_error(call: HarnessCall) -> HarnessReply {
+    HarnessReply { output: "Private diagnostic: ${call.text}" }
+}
+
+priv fn synthetic_clock() -> u64 { 100 }
+priv fn synthetic_stop() -> bool { true }
+priv fn synthetic_continue() -> bool { false }
+
+priv fn synthetic_host() -> HarnessAdapters {
+    HarnessAdapters { roles: ["writer"], grants: ["workspace.propose_edit"], model: synthetic_writer,
+        approve: synthetic_review, tool: synthetic_proposal, now_ms: synthetic_clock, cancelled: synthetic_continue }
+}
+
+test "harness host requires an injected role and a separate capability grant before executing" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let host = synthetic_host()
+    host.roles.clear()
+    let missing = execute(parsed.graph, "fixture input", host)
+    assert !missing.ok && missing.error == "unbound role: draft" && missing.steps.is_empty()
+    host.roles = ["writer"]
+    host.grants = ["workspace.read"]
+    let denied = execute(parsed.graph, "fixture input", host)
+    assert !denied.ok && denied.error == "tool denied: proposal" && denied.steps.is_empty()
+    host.grants = ["workspace.propose_edit"]
+    let complete = execute(parsed.graph, "fixture input", host)
+    assert complete.ok && complete.output == "Dry run: received the reviewed text"
+    assert complete.steps.len() == 6 && complete.steps[4].node == "proposal"
+}
+
+test "harness host ties consent to the effective tool and text even if the approval message lies" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let graph = parsed.graph.clone()
+    graph.nodes[1].capability = "test.run"
+    graph.permissions.allow = ["test.run"]
+    let host = synthetic_host()
+    host.grants = ["test.run"]
+    let denied = execute(graph, "fixture input", host)
+    assert !denied.ok && denied.error == "approval denied: review" && denied.output.is_empty()
+    assert denied.steps.len() == 4 && denied.steps[3].status == "denied"
+}
+
+test "harness host cancellation and failing callbacks never release partial data or raw failures" {
+    let parsed = fixture_document()
+    assert parsed.ok
+    let host = synthetic_host()
+    host.cancelled = synthetic_stop
+    let cancelled = execute(parsed.graph, "fixture input", host)
+    assert !cancelled.ok && cancelled.error == "cancelled: note" && cancelled.output.is_empty()
+    assert cancelled.steps.len() == 1 && cancelled.steps[0].status != "ok"
+    host.cancelled = synthetic_continue
+    host.model = synthetic_error
+    let model = execute(parsed.graph, "fixture input", host)
+    assert !model.ok && model.error == "adapter failed: draft" && model.output.is_empty()
+    assert !std.json.encode(model).contains("Private diagnostic")
+    host.model = synthetic_writer
+    host.tool = synthetic_error
+    let tool = execute(parsed.graph, "fixture input", host)
+    assert !tool.ok && tool.error == "adapter failed: proposal" && tool.output.is_empty()
+    assert !std.json.encode(tool).contains("Private diagnostic")
+}
