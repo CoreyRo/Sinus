@@ -1,0 +1,24 @@
+namespace pulse
+
+priv fn studio_provider_bindings(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
+    // Removing a model preserves its requirement so it can be reused later.
+    // Only nodes and orchestration roles that remain on the canvas need a host binding.
+    let used = Set.new<str>()
+    for node in hs.graph.nodes {
+        if node.kind == "model" { used.insert(node.requirement.clone()) }
+        if node.kind == "orchestrate" && hs.graph.flow is .Some(plan) {
+            for role in plan.roles { used.insert(role.requirement.clone()) }
+        }
+    }
+    if used.is_empty() { return }
+    studio_heading(pa, mut v, "roles", "Model roles")
+    for role in hs.graph.model_requirements {
+        if !used.contains(role.id) { continue }
+        caption(pa,mut v,"role-${role.id}","${role.id}  ·  minimum ${role.min_context_tokens} context tokens",14.0,pa.title)
+    }
+    caption(pa,mut v,"role-policy","The local policy binds each role to a provider, route and model for this graph version.",13.0,pa.muted)
+    for spec in harness.provider_capabilities() {
+        if spec.graph_routes.is_empty() { continue }
+        caption(pa,mut v,"binding-${spec.name}","${spec.name}  ·  ${std.text.join(spec.graph_routes, " / ")}",13.0,pa.text)
+    }
+}

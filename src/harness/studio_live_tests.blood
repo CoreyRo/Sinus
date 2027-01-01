@@ -70,3 +70,29 @@ test "Studio live run opens for review without starting until requested" {
         assert scene.control(inspector.child("actions").child("export")).is_some()
     }
 }
+
+test "Studio live provider roles follow the wired draft after removal of its last model" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let side = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+    s.harness.page = "Run"
+    let before = layout_scene(s, 1440.0)
+    assert before.rect_of(side.child("role-writer")).is_some()
+    assert before.rect_of(side.child("role-policy")).is_some()
+    provide { std.sys.MemFs } {
+        studio_graph_update(mut s.harness, .Select("draft"))
+        studio_graph_update(mut s.harness, .Remove)
+        studio_graph_update(mut s.harness, .Source("brief", "text"))
+        studio_graph_update(mut s.harness, .Target("summary", "text"))
+        studio_graph_update(mut s.harness, .Page("Run"))
+    }
+    assert s.harness.graph.model_requirements.len() == 1 && harness.harness_parse(studio_graph_json(s.harness.graph)).ok
+    for width in [420.0f32, 1440.0] {
+        let scene = layout_scene(s, width)
+        assert scene.rect_of(side.child("roles")).is_none() && scene.rect_of(side.child("role-writer")).is_none()
+        assert scene.rect_of(side.child("role-policy")).is_none() && scene.rect_of(side.child("local")).is_some()
+        for spec in harness.provider_capabilities() { assert scene.rect_of(side.child("binding-${spec.name}")).is_none() }
+        assert scene.control(side.child("input")).is_some() && scene.control(side.child("execute")).is_some()
+    }
+}

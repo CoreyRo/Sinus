@@ -173,9 +173,13 @@ priv fn studio_invoke(helper: str, request: StudioRequest) -> harness.HarnessRun
 
 priv fn studio_live_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
     studio_heading(pa, mut v, "heading", "Run graph")
-    caption(pa, mut v, "detail", "This run uses your configured host policy. It can call models and tools, share input and incur charges.", 13.0, pa.text)
-    caption(pa, mut v, "policy", "The host must grant access. Simulation approvals do not carry over.", 13.0, pa.muted)
-    studio_provider_bindings(pa, hs, mut v)
+    if hs.graph.nodes.any(|node| node.kind == "tool" || node.kind == "model" || node.kind == "orchestrate") {
+        caption(pa, mut v, "detail", "This run uses your configured host policy. It can call models and tools, share input and incur charges.", 13.0, pa.text)
+        caption(pa, mut v, "policy", "The host must grant access. Simulation approvals do not carry over.", 13.0, pa.muted)
+        studio_provider_bindings(pa, hs, mut v)
+    } else {
+        caption(pa, mut v, "local", "This graph runs locally under the host policy and makes no model or tool calls.", 13.0, pa.text)
+    }
     studio_field(pa, mut v, "input", "Input for this run", hs.live.input)
     if hs.live.busy { caption(pa, mut v, "active", hs.live.activity, 14.0, pa.title) }
     else { studio_button(pa, mut v, "execute", "Run graph", .Execute) }
