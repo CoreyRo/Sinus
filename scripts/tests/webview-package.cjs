@@ -5,6 +5,7 @@ const { execFileSync } = require('node:child_process');
 
 if (process.argv.length !== 3) throw Error('Pass the installed sinus-webview executable path.');
 const helper = path.resolve(process.argv[2]);
+require('../../tests/harness-source.test.cjs').auditInstall(path.dirname(helper));
 function render(request) {
   return JSON.parse(execFileSync(helper, [], {
     input: JSON.stringify(request) + '\n', encoding: 'utf8', timeout: 5000, maxBuffer: 65536
