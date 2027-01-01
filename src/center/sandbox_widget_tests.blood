@@ -32,7 +32,7 @@ test "dashboard sandbox queues exact widget bytes and replays only visible local
 
 test "dashboard sandbox raw authoring passes only the reviewed widget measure and private button history" {
     let raw = "<button id='next'>Next</button><script>document.body.append(valueText + eventCount);</script>"
-    let pkg = r#"{"schema":1,"id":"local.counter","version":"1.0.0","title":"Builds","permissions":["display","sandbox"],"content":"#.clone()
+    let pkg = r#"{"schema":1,"id":"local.counter","version":"1.0.0","title":"Builds","permissions":["display","sandbox"],"content":"#
     pkg.push(std.json.encode(raw))
     pkg.push("}")
     let assert .Some(w) = widget_package_decode(pkg)

@@ -74,13 +74,17 @@ test "Studio progress uses portable ids for valid long and reserved names" {
 
 test "Studio progress worker exposes an unfinished step while the local child waits for the UI" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        let .Some(node) = std.sys.which("node", .BinaryOnly) else { return }
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let folder = std.r#test.TempDir.with_prefix("studio-live-progress")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let release = std.path.join(folder.path(), "release")
         let cmd = std.sys.command(node)
         cmd.timeout_ns = 12000000000
         cmd.env = .Some([])
+        if pulse_windows() {
+            let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+            cmd.env = .Some(["SystemRoot=$system"])
+        }
         // The child cannot emit a result until the parent has seen its running row.
         cmd.args = ["-e", """
             const fs = require('node:fs')
