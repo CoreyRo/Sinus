@@ -35,6 +35,9 @@ priv fn typography_field(pa: Palette, s: State, mut v: ui.View<Event>, editor: b
     let family_key = "$key-family"
     let size_key = "$key-size"
     let narrow = width < 560.0
+    let family_width = if narrow { std.num.clamp(width - 87.0, 70.0, 219.0) } else { 219.0 }
+    let size_width: f32 = if narrow { 78.0 } else { 79.0 }
+    let spacing: f32 = if narrow { 9.0 } else { 10.0 }
     v.col(key, ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { bottom: if editor { 3.0 } else { 8.0 } } }) { mut v =>
         v.row("row", ui.Box { w: .Fill, align: .Center, gap: 10.0, min_h: if narrow { 0.0 } else { 43.0 } }) { mut v =>
             v.col("description", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
@@ -42,34 +45,39 @@ priv fn typography_field(pa: Palette, s: State, mut v: ui.View<Event>, editor: b
                 if !narrow { caption(pa, mut v, "detail", if editor { "Code and terminal text" } else { "Menus, conversations and settings" }, 12.5, pa.muted) }
             }
             if !narrow {
-                settings_select(pa, mut v, "family", typography_font_label(face), 219.0, .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
-                settings_select(pa, mut v, "size", "$size pt", 79.0, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
+                settings_select(pa, mut v, "family", typography_font_label(face), family_width, .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
+                settings_select(pa, mut v, "size", "$size pt", size_width, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
             }
         }
         if narrow {
             v.row("controls", ui.Box { w: .Fill, align: .Center, gap: 9.0 }) { mut v =>
-                settings_select(pa, mut v, "family", typography_font_label(face), std.num.clamp(width - 87.0, 70.0, 219.0), .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
-                settings_select(pa, mut v, "size", "$size pt", 78.0, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
+                settings_select(pa, mut v, "family", typography_font_label(face), family_width, .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
+                settings_select(pa, mut v, "size", "$size pt", size_width, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
             }
         }
         if s.settings_dropdown == family_key || s.settings_dropdown == size_key {
-            let surface = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.line)), border_w: 1.0 })
-            v.scroll("choices", ui.Box { w: .Fill, h: .Fixed { pt: 126.0 }, style: surface, pad: ui.Insets.all(3.0) }) { mut v =>
-                if s.settings_dropdown == size_key {
-                    for option in 10u64..25u64 {
-                        preference_choice(pa, mut v, "$option pt", option == size, if editor { .Preference(.FontSize(option)) } else { .Preference(.UiSize(option)) })
+            let sizing = s.settings_dropdown == size_key
+            let offset = if narrow { 0.0 } else { width - family_width - spacing - size_width }
+            let left = offset + (if sizing { family_width + spacing } else { 0.0 })
+            let choices: Vec<str> = if sizing { [] } else if editor { ["FiraMono", "FiraCode"] } else { [""] }
+            if !sizing {
+                for family in s.gallery.fonts { if !choices.contains(family) { choices.push(family.clone()) } }
+                if !choices.contains(face) { choices.push(face.clone()) }
+            }
+            let menu = settings_option_list(pa, mut v, if sizing { size_width } else { family_width }, if sizing { 15 } else { choices.len() + 1 })
+            v.row("anchor", ui.Box { pad: ui.Insets { left } }) { mut v =>
+                v.scroll("choices", menu) { mut v =>
+                    if sizing {
+                        for option in 10u64..25u64 {
+                            settings_option(pa, mut v, "$option pt", "$option pt", option == size, if editor { .Preference(.FontSize(option)) } else { .Preference(.UiSize(option)) })
+                        }
+                    } else {
+                        for option in choices {
+                            let label = typography_font_label(option)
+                            settings_option(pa, mut v, "face-$option", label, option == face, if editor { .Preference(.EditorFont(option.clone())) } else { .Look(.Font(option.clone())) })
+                        }
+                        settings_option(pa, mut v, "catalog", "Manage fonts…", false, .SettingsCatalog("Fonts"))
                     }
-                } else {
-                    let choices: Vec<str> = if editor { ["FiraMono", "FiraCode"] } else { [""] }
-                    for family in s.gallery.fonts { if !choices.contains(family) { choices.push(family.clone()) } }
-                    if !choices.contains(face) { choices.push(face.clone()) }
-                    for option in choices {
-                        let label = typography_font_label(option)
-                        let style = button_style(pa, mut v, if option == face { pa.selected } else { pa.control }, pa.text)
-                        v.button_box("face-$option", label, .Fill, .Fixed { pt: 30.0 }, style, if editor { .Preference(.EditorFont(option.clone())) } else { .Look(.Font(option.clone())) })
-                        v.describe_click_label(label)
-                    }
-                    button(pa, mut v, "catalog", "Manage fonts…", pa.control, pa.text, .SettingsCatalog("Fonts"))
                 }
             }
         }
