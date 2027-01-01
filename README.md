@@ -114,7 +114,7 @@ In a Blood project, choose **Set up Blood** in the sidebar. Sinus checks for a c
 
 ### Use Aorta for a Blood project
 
-On Windows x64, [set up Aorta 0.3.1](docs/harnesses.md#use-the-aorta-tab). Open a trusted Blood project in **Local** mode. Choose **Agents → Aorta → Start chat** and type one line at the current prompt. Review each proposed edit and choose **Apply edit** or **Decline edit**. The interactive tab uses your configured provider and ends when you change threads or projects. Broadcasts, scheduled sends and worktrees exclude this session.
+On Windows or Linux x64, [set up the native Aorta executable](docs/harnesses.md#use-the-aorta-tab). Open a trusted Blood project in **Local** mode. Choose **Agents → Aorta → Start chat** and type one line at the current prompt. Review each proposed edit and choose **Apply edit** or **Decline edit**. The interactive tab uses your configured provider and ends when you change threads or projects. Broadcasts, scheduled sends and worktrees exclude this session.
 
 [Using Aorta in Sinus](docs/harnesses.md#use-the-aorta-tab) · [Migrating from Artery](https://github.com/CoreyRo/Aorta/blob/main/docs/INSTALL.md#migrate-from-artery)
 

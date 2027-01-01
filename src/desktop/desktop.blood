@@ -272,7 +272,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
             if s.settings { settings(pa, s, room, mut v) } else if s.skills_open { extensions_view(pa, s, room, mut v) } else {
                 let tabs: Vec<str> = ["All agents"]
                 for name in room.enabled { tabs.push(name.clone()) }
-                let dedicated = pulse_windows() && room.artery_tab
+                let dedicated = room.artery_tab
                 if dedicated && !tabs.contains("Aorta") { tabs.push("Aorta") }
                 for row in 0..((tabs.len() + 3) / 4) {
                     v.row("tabs-$row", ui.Box.row(8.0)) { mut v =>

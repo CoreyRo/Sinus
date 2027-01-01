@@ -107,7 +107,7 @@ priv fn artery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.col("artery", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         aorta_harness_heading(pa, s.art, mut v)
         caption(pa, mut v, "folder", room.workspace, 13.0, pa.muted)
-        if !s.artery.installed { caption(pa, mut v, "missing", "Install Aorta for Windows and restart Sinus.", 14.0, pa.warning); return }
+        if !s.artery.installed { caption(pa, mut v, "missing", "Install the native Aorta executable for your account and restart Sinus.", 14.0, pa.warning); return }
         if !room.tree.is_empty() { caption(pa, mut v, "mode", "Choose Local mode for Aorta.", 14.0, pa.warning); return }
         caption(pa, mut v, "provider", "Uses your configured provider. Prompts may share project data and incur charges.", 13.0, pa.muted)
         if !term.status.is_empty() { caption(pa, mut v, "status", term.status, 14.0, pa.warning) }
