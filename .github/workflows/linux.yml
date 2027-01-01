@@ -103,6 +103,8 @@ jobs:
             test "$(cat "$XDG_DATA_HOME/pulse/agreement.txt")" = sinus-agpl-3.0-v1
             kill -0 "$app_pid"
           '
+          sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
+            python3 -I scripts/tests/provider-executable.py "$app/sinus"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: sinus-linux
