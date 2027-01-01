@@ -1,0 +1,61 @@
+namespace pulse
+
+test "Claude auth matches a positive paid first party login or confirmed key method" {
+    let login = r#"{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","subscriptionType":"max","apiKeySource":"none","email":"synthetic@example.invalid"}"#
+    assert claude_auth_status_matches(login, "login")
+    assert !claude_auth_status_matches(login, "api")
+    for invalid in [login.replace("max", "free"), login.replace("max", "unknown"),
+            login.replace("true", "false"), login.replace("claude.ai", "oauth_token"),
+            login.replace("firstParty", "bedrock"), login.replace("none", "ANTHROPIC_API_KEY"),
+            login.replace(r#""max""#, "null"), "{}"] {
+        assert !claude_auth_status_matches(invalid, "login")
+    }
+    for method in ["api_key", "api_key_helper"] {
+        let api = "{\"loggedIn\":true,\"authMethod\":\"$method\",\"apiProvider\":\"firstParty\"}"
+        assert claude_auth_status_matches(api, "api")
+        assert !claude_auth_status_matches(api, "login")
+    }
+}
+
+test "Claude auth probes only status in the identical CLI launch directory and environment" {
+    let cmd = std.sys.command("/fixture/claude")
+    cmd.args = ["--print", "private prompt"]
+    cmd.cwd = "/fixture/project"
+    cmd.env = .Some(["HOME=/fixture/home"])
+    let probe = claude_auth_probe(cmd)
+    assert probe.program == cmd.program && probe.cwd == cmd.cwd && probe.env == cmd.env
+    assert probe.args == ["auth", "status", "--json"] && probe.timeout_ns <= 10_000_000_000
+    assert probe.stderr == .Null
+}
+
+test "Claude auth stops before launching status when a conflicting key or backend is configured" {
+    provide { std.sys.Host } {
+        let cmd = std.sys.command("/missing/fixture/claude")
+        cmd.env = .Some(["ANTHROPIC_API_KEY=synthetic"])
+        let issue = claude_auth_issue(cmd, "login")
+        assert issue.contains("configured API key") && !issue.contains("synthetic")
+        cmd.env = .Some(["ANTHROPIC_BASE_URL=https://example.invalid"])
+        for route in ["api", "login"] {
+            assert claude_auth_issue(cmd, route).contains("alternative credential or endpoint")
+        }
+    }
+}
+
+test "Claude auth runs an isolated synthetic CLI and returns no account details on failure" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-claude-status")?
+        defer temp.close_quiet()
+        let script = temp.join("auth")?
+        std.sys.Fs.write_atomic(script, r#"if (process.argv.slice(2).join(' ') !== 'status --json') process.exit(1); console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai',apiProvider:'firstParty',subscriptionType:'pro'}))"#)?
+        let cmd = std.sys.command(node)
+        cmd.cwd = temp.path().clone()
+        cmd.env = .Some(isolated_child_env())
+        cmd.args = ["--print", "--", "synthetic-prompt"]
+        assert claude_auth_issue(cmd, "login").is_empty()
+        assert !claude_auth_issue(cmd, "api").is_empty()
+        std.sys.Fs.write_atomic(script, "console.error('synthetic-account-detail');process.exit(1)")?
+        let failed = claude_auth_issue(cmd, "login")
+        assert !failed.is_empty() && !failed.contains("synthetic-account-detail")
+    }
+}

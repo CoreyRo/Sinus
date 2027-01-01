@@ -1,0 +1,57 @@
+namespace pulse
+
+test "agent route settings preserve existing conversations and isolate providers and sessions" {
+    let room = std.json.decode<Room>(r#"{"id":1}"#)?
+    assert agent_auth_route(room, "Claude") == "default"
+    assert set_agent_auth_route(mut room, "Claude", "login")
+    assert set_agent_auth_route(mut room, "Codex", "api")
+    assert !set_agent_auth_route(mut room, "Claude", "other")
+    let restored = std.json.decode<Room>(std.json.encode(room))?
+    assert agent_auth_route(restored, "Claude") == "login" && agent_auth_route(restored, "Codex") == "api"
+    room.log.push(Entry { author: "Claude", target: "", demo: false, text: "old", session: "old-default" })
+    room.log.push(Entry { author: "You", target: "Claude", demo: false, text: "hello" })
+    assert request(room, "Claude").auth_route == "login" && request(room, "Claude").session.is_empty()
+    assert set_agent_auth_route(mut room, "Claude", "default")
+    assert request(room, "Claude").session == "old-default" && agent_auth_route(room, "Codex") == "api"
+    room.auth_routes.push(AgentAuthChoice { agent: "Codex", route: "login" })
+    assert agent_auth_route(room, "Codex") == "invalid"
+}
+
+test "agent route verification leaves default commands alone and rejects corrupt choices before launch" {
+    provide { std.sys.Host } {
+        let turn = Turn { agent: "Claude", session: "", prompt: "fixture", workspace: "/fixture" }
+        let cmd = std.sys.command("/missing/synthetic-program")
+        assert verify_agent_route(mut cmd, turn).is_empty() && cmd.program == "/missing/synthetic-program"
+        turn.auth_route = "invalid"
+        let issue = verify_agent_route(mut cmd, turn)
+        assert issue.contains("saved sign-in") && !issue.contains("fixture")
+    }
+}
+
+test "agent route schedules retain reviewed sign-in and forks retain independent selections" {
+    provide { std.sys.Host } {
+        let s = scheduled_test_state()
+        assert set_agent_auth_route(mut s.history.rooms[0], "Codex", "login")
+        schedule_review(mut s)
+        let assert .Some(entry) = s.schedule_editor.preview
+        assert entry.auth_route == "login" && schedule_target(s, entry) == .Some(0)
+        let assert .Some(child) = related_room(s.history, 0)
+        assert agent_auth_route(child, "Codex") == "login"
+        assert set_agent_auth_route(mut s.history.rooms[0], "Codex", "api")
+        assert schedule_target(s, entry).is_none()
+        assert agent_auth_route(child, "Codex") == "login"
+    }
+}
+
+test "agent route stores unverified billing consent only for its named provider" {
+    let s = State { path: "", history: History {} }
+    let room = Room { id: 10 }
+    assert !set_agent_auth_route(mut room, "Cursor", "api")
+    assert !set_agent_auth_route(mut room, "Grok", "login")
+    assert !set_agent_auth_route(mut room, "Claude", "login-unverified")
+    assert set_agent_auth_route(mut room, "Cursor", "api-unverified")
+    assert set_agent_auth_route(mut room, "Grok", "login-unverified")
+    assert !agent_auth_available(s, room, "Grok")
+    assert set_agent_auth_route(mut room, "Grok", "api")
+    assert agent_auth_available(s, room, "Grok")
+}

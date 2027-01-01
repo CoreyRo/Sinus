@@ -2,6 +2,19 @@
 
 Install each CLI you want to use and sign in from a terminal under the same OS account that runs Sinus. Leave **Project folder** blank to try the demo without an account.
 
+## Choose credentials for a conversation
+
+In the conversation header, choose **Manage agents** to open **Local agents**. Enable the agent, then choose a route beneath its name. **CLI default** lets the installed CLI use its current credentials. Each new conversation starts with that default. Forks and delegated child conversations inherit their parent's choices. Finish the current turn before changing a route.
+
+| Agent | CLI login | API |
+|---|---|---|
+| Claude | Checks the installed Claude Code CLI for an active paid, first-party Claude account. Enabled usage credits can still incur charges. | **API key** checks that Claude Code reports first-party API key authentication. Anthropic bills this separately. |
+| Codex | Checks the installed Codex CLI for a ChatGPT login and blocks known credential overrides. Account limits apply. | **API key** uses a confirmed OpenAI API key route with the installed Codex CLI. API usage is billed separately. |
+| Grok | **CLI login · billing unverified** checks the local Grok CLI for an authenticated session. Grok can still select model-specific credentials. | **xAI API** sends a direct text request using `XAI_API_KEY`. It sends the prompt, relevant conversation history, attached context and selected skill instructions. The direct route has no CLI tools and uses xAI API billing. |
+| Cursor | Checks the installed `cursor-agent` for a signed-in account and stops on known key or token overrides. The Cursor plan can include metered usage. | **API key · billing unverified** requires a nonblank `CURSOR_API_KEY` and stops on known conflicting overrides. The CLI decides which credentials it uses, and usage charges can apply. |
+
+Set up credentials through the provider's own CLI or environment. The picker stores the route name. A failed check stops that agent's turn. The provider's billing dashboard is the authoritative record of charges. [Claude usage credits](https://code.claude.com/docs/en/costs#add-usage-credits-to-your-subscription)
+
 ## Install the CLI
 
 Choose the agents you want. Use PowerShell for the Windows commands and your usual terminal for the Linux commands.

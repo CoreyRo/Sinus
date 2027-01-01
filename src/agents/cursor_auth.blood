@@ -1,0 +1,54 @@
+namespace pulse
+
+// Probe the very same legacy cursor-agent as the turn. Never copy its prompt,
+// resume token or model flags into status, and never return either output stream.
+priv fn cursor_status_command(cmd: std.sys.Command) -> std.sys.Command {
+    let probe = std.sys.command(cmd.program)
+    probe.cwd = cmd.cwd.clone()
+    probe.env = cmd.env.clone()
+    probe.args = ["status"]
+    probe.timeout_ns = 5_000_000_000
+    probe
+}
+
+priv fn cursor_login_confirmed(out: std.sys.BytesOutput) -> bool {
+    if out.timed_out || out.truncated || out.spawn.is_some() || !(out.status is .Code { code: 0 }) ||
+        !out.stderr.is_empty() { return false }
+    let .Ok(text) = try std.text.from_utf8(out.stdout.clone()) else { return false }
+    let line = text.trim()
+    let status = std.text.strip_prefix(line, "✓ ") ?? line.clone()
+    let .Ok(account) = try std.text.strip_prefix(status, "Logged in as ") else { return false }
+    let parts = account.split("@")
+    if parts.len() != 2 || parts[0].is_empty() || parts[1].is_empty() { return false }
+    for i in 0..account.len() { if account.byte(i) <= 32 || account.byte(i) == 127 { return false } }
+    true
+}
+
+priv fn cursor_auth_issue(cmd: std.sys.Command, route: str) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    // The legacy CLI accepts CURSOR_API_KEY. The documented issuer order
+    // covers token commands and refresh tokens, not cached browser sign-in.
+    if route == "api" {
+        return "This Cursor CLI cannot verify API key selection over a saved login. To use CURSOR_API_KEY under the CLI's own credential rules, select CLI default. Usage charges may apply."
+    }
+    let unknown = "Cursor CLI login could not be verified. Run cursor-agent login in a terminal and check cursor-agent status."
+    if (route != "login" && route != "api-unverified") || !std.path.is_abs_in(std.path.host_flavor(), cmd.program) { return unknown }
+    for key in ["CURSOR_API_KEY_FILE", "CURSOR_AUTH_TOKEN", "CURSOR_AUTH_TOKEN_FILE",
+        "CURSOR_TOKEN_COMMAND", "CURSOR_REFRESH_TOKEN", "CURSOR_SERVICE_ACCOUNT_KEY"] {
+        if agent_auth_env_present(cmd, key) {
+            return "A Cursor credential override may replace the selected sign-in. Remove the override and restart Sinus, or use CLI default."
+        }
+    }
+    // Only an explicit unverified choice accepts the CLI's own billing decision.
+    // The key stays in the inherited environment, never in flags or history.
+    if route == "api-unverified" {
+        if !agent_auth_env_nonblank(cmd, "CURSOR_API_KEY") {
+            return "Set CURSOR_API_KEY in the environment that starts Sinus and restart it. Cursor billing cannot be verified."
+        }
+        return ""
+    }
+    if agent_auth_env_present(cmd, "CURSOR_API_KEY") {
+        return "A Cursor API key may override CLI login. Restart Sinus without CURSOR_API_KEY or explicitly choose API key."
+    }
+    let .Ok(out) = try std.sys.run_bytes(cursor_status_command(cmd), 4096) else { return unknown }
+    if cursor_login_confirmed(out) { "" } else { unknown }
+}
