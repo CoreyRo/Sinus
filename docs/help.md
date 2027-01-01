@@ -75,6 +75,8 @@ Choose **View → Command Center** or select the Command Center icon. Choose **G
 
 Choose **Edit → Add widget** to add to the dashboard. Use a widget’s **Edit** button to change its title, data source or computed formula, then choose **Save**. Use **Expand** for a full-width view or **Dock** to return it beside your work.
 
+The Development template leaves its widgets open for agent updates. To follow Sinus’s own activity, use **Agent operations** or bind a widget to a source. The `tasks` source fills the board from observed work, `burndown` records changes in the remaining assignment count, and `provider-usage` reports observed input and output tokens. A provider can omit usage. In that case the display reports the missing observation. The dock picks up updates while Sinus is running.
+
 To try a layout, open **Templates**, paste the [sample usage layout](../examples/command-center/usage-layout.json) under **Layout JSON** and choose **Preview import**. It displays 72% used and calculates 28% remaining. **Export current** includes the displayed widget data, so inspect card contents before sharing a layout. The exchange format carries widget definitions and values. Permissions, pending proposals, rules and revision history stay with the originating workspace. [Layout JSON Schema](command-center-layout.schema.json)
 
 Under **Permissions**, choose **Grant write access** beside the widget the agent should maintain. Supply the displayed token directly to the tool process and choose **Hide token**. **Revoke write access** ends the grant. Use the [agent guide](command-center.md) for CLI and MCP setup, the Development standing instruction and working request examples.
