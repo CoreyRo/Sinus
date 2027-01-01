@@ -1,5 +1,21 @@
 namespace pulse
 
+test "harness studio uses the space left beside Command Center" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    s.center.open = true
+    s.center.workspaces = [center_new("space", "Operations")]
+    let scene = layout_scene(s, 960.0)
+    let split = ui.key("workspace").child("screen").child("center-workspace")
+    let editor = split.child("main-content").child("harness-studio")
+    let assert .Some(dock) = scene.rect_of(split.child("center-dock"))
+    let assert .Some(canvas) = scene.rect_of(editor.child("workbench").child("design").child("canvas"))
+    assert canvas.w > 0.0 && canvas.x + canvas.w <= dock.x
+    assert scene.control(editor.child("compact").child("edit")).is_some()
+    assert scene.rect_of(editor.child("workbench").child("inspector")).is_none()
+}
+
 priv fn studio_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
     if move event is .StudioGraph(action) {
         provide { std.sys.MemFs } { studio_graph_update(mut s.harness, move action) }

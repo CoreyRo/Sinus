@@ -14,9 +14,9 @@ priv fn studio_field(pa: Palette, mut v: ui.View<Event>, key: str, hint: str, va
     v.describe_label(hint)
 }
 
-priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
-    let narrow = v.width() < 800.0
-    let compact = v.width() < 650.0
+priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.View<Event>) {
+    let narrow = width < 800.0
+    let compact = width < 650.0
     let top = panel(pa, mut v, pa.rail, 0.0)
     let bar = ui.Box { style: top, gap: 7.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(14.0, 0.0) }
     v.col("harness-studio", ui.Box { h: .Fill }) { mut v =>
@@ -43,7 +43,7 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
             else if !hs.source.is_empty() { "Wiring ${hs.source}.${hs.pin}  ·  Choose a destination input" }
             else { "${hs.graph.nodes.len()} nodes   /   ${hs.graph.edges.len()} connections     ·     Offline simulation" }
         let height = std.num.max(160.0f32, v.height() - MENU_BAR_HEIGHT - (if compact { 206.0 } else { 154.0 }))
-        let inspector: f32 = if narrow { 0.0 } else if v.width() < 1120.0 { 274.0 } else { 320.0 }
+        let inspector: f32 = if narrow { 0.0 } else if width < 1120.0 { 274.0 } else { 320.0 }
         v.row("workbench", ui.Box { h: .Fill }) { mut v =>
             if !narrow || hs.page == "Graph" {
                 v.col("design", ui.Box { h: .Fill, w: .Fill }) { mut v =>
@@ -60,7 +60,7 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
                         }
                         studio_button(pa, mut v, "center", "Center", .Center)
                     }
-                    studio_canvas(pa, hs, std.num.max(1.0f32, v.width() - inspector - 1.0), height, mut v)
+                    studio_canvas(pa, hs, std.num.max(1.0f32, width - inspector - 1.0), height, mut v)
                 }
             }
             if !narrow || hs.page != "Graph" {
@@ -82,4 +82,3 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
         }
     }
 }
-
