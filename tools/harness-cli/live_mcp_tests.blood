@@ -18,7 +18,20 @@ test "Harness MCP negotiates lists declared tools and returns only its checked g
         assert init.contains("sinus-harness") && init.contains("2025-11-25")
         assert harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?.is_empty()
         let list = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
-        assert list.contains("harness.run") && list.contains("harness.describe") && !list.contains("node.")
+        assert list.contains("graph.propose") && list.contains("harness.run") && list.contains("harness.describe") && !list.contains("node.")
+        let candidate = raw.replace("Test","Proposed")
+        let change = "{\"jsonrpc\":\"2.0\",\"id\":12,\"method\":\"tools/call\",\"params\":{\"name\":\"graph.propose\",\"arguments\":{\"candidate\":${std.json.encode(candidate)}}}}"
+        let proposed = harness_mcp_fixture(mut session, graph, raw, change)?
+        let response = std.json.decode<std.json.Value>(proposed)?
+        assert response.get_view("result") is .Some(result) && result.get_view("structuredContent") is .Some(doc) &&
+            doc.get_view("base") is .Some(base) && base.as_str() == .Some(raw.clone()) &&
+            doc.get_view("candidate") is .Some(edit) && edit.as_str() == .Some(candidate)
+        let invalid = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"graph.propose","arguments":{"candidate":"{}"}}}"#)?
+        assert invalid.contains("\"isError\":true")
+        let forged_proposal = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":14,"method":"tools/call","params":{"name":"graph.propose","arguments":{"candidate":"{}","approve":true}}}"#)?
+        assert forged_proposal.contains("single string field")
+        let apply = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":15,"method":"tools/call","params":{"name":"graph.apply","arguments":{}}}"#)?
+        assert apply.contains("\"error\"")
         let describe = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"harness.describe","arguments":{}}}"#)?
         assert describe.contains("structuredContent") && describe.contains("modelRequirements")
         let read = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"harness://graph/definition"}}"#)?
