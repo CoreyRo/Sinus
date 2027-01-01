@@ -77,7 +77,9 @@ test "syntax active field updates with the line while preserving native mixed te
     assert syntax_field_color(pa, "", [], pa.bg) == pa.text
     b.lines[3].set("\"猫\"")
     let edited = syntax_page(b, 3, 4)
-    assert syntax_field_color(pa, b.lines[3].value, edited[0], pa.bg) == syntax_color(pa, .String)
+    let string_ink = syntax_field_color(pa, b.lines[3].value, edited[0], pa.bg)
+    assert string_ink == syntax_field_ink(pa.bg, syntax_color(pa, .String)) && string_ink != keyword
+    assert syntax_legible(luma(pa.bg), luma(string_ink), 4.5)
     assert b.lines[1].selection.anchor == 10 && b.lines[1].selection.caret == 4
 }
 
@@ -99,21 +101,25 @@ test "syntax native caret and selected text stay legible in light dark and midto
     }
 }
 
-test "Blood syntax colors are legible on normal and active surfaces" {
+test "Blood and Material Dark+ share syntax roles with readable red counterparts for blue tokens" {
     let pa = palette(blood_theme(), false)
-    assert pa.blood
+    let material = palette(material_dark_plus(), false)
     assert syntax_kinds().len() == 12
     for kind in syntax_kinds() {
         let color = syntax_color(pa, kind)
-
-        for bg in [pa.bg, pa.selected, 0x0a0a0a, 0x171717] {
+        let expected = match kind {
+            .Keyword | .Heading => 0xef7789
+            .Property => 0xffb1ba
+            _ => syntax_color(material, kind)
+        }
+        assert color == expected
+        for bg in [pa.bg, syntax_active_bg(pa), 0x0a0a0a, 0x171717] {
             assert (luma(color) + 0.05) >= 4.5 * (luma(bg) + 0.05)
         }
     }
-    assert syntax_color(pa, .Function) == syntax_color(pa, .Plain)
-    assert syntax_color(pa, .Number) == syntax_color(pa, .String)
-    assert syntax_color(pa, .Plain) == 0xe3e1dd
-    assert syntax_color(pa, .Keyword) == 0xff4057
+    assert syntax_color(material, .Keyword) == 0x569cd6 && syntax_color(material, .Property) == 0x9cdcfe
+    assert syntax_color(pa, .Function) == 0xdcdcaa && syntax_color(pa, .Plain) == 0xeeffff
+    assert syntax_color(pa, .Number) == 0xb5cea8 && syntax_color(pa, .String) == 0xce9178
 }
 
 test "One Dark Pro uses its existing syntax palette" {
@@ -180,12 +186,16 @@ test "Blood Find spans cross tokens with case folding and UTF8 offsets" {
 }
 
 test "Find decoration follows the active tool across themes" {
-    let pa = palette(blood_theme(), false)
     let ed = Studio { tool: "Find", find: "AbC" }
     assert syntax_find_needle(ed) == "abc"
     ed.tool = "Files"
     assert syntax_find_needle(ed).is_empty()
-    assert (luma(pa.accent) + 0.05) >= 4.5 * (luma(pa.on_accent) + 0.05)
+    for theme in [blood_theme(), material_dark_plus()] {
+        let paint = palette(theme, false)
+        let a = luma(paint.accent) + 0.05
+        let b = luma(paint.on_accent) + 0.05
+        assert std.num.max(a,b) >= 4.5 * std.num.min(a,b)
+    }
 }
 
 

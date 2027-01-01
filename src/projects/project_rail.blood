@@ -137,7 +137,7 @@ priv fn rail_room(pa: Palette, s: State, i: u64, mut v: ui.View<Event>) {
     let selected = i == s.current
     let bg = if !selected { pa.rail } else if pa.blood { 0x41242b } else { pa.selected }
     let style = rail_action_style(pa, mut v, bg, 2.0)
-    let tone = if selected { pa.title } else if room.unread || room.needs_reply { pa.accent } else { pa.text }
+    let tone = if selected { pa.title } else if room.unread || room.needs_reply { link_ink(pa) } else { pa.text }
     let label = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), color: .Some(ink(tone)) })
     let title = rail_title(pa, room.title, mut v)
     let status = if room.needs_reply { "Needs reply" } else if s.pending.contains(room.id) { "In progress" } else if room.unread { "Unread" } else { "" }

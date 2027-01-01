@@ -12,6 +12,33 @@ priv fn child_test_form(mut s: State, scope: str) {
         criteria: "Return a count" }
 }
 
+test "child task assignment action is a compact neutral icon and label in the Subagents panel" {
+    let s = child_test_state()
+    let pa = palette(material_dark_plus(), false)
+    let scene = ui.Scene.open<Event>(256, 328.0, 500.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+        active_agents(palette(material_dark_plus(), false), state, mut v)
+    })
+    let group = ui.key("activity").child("delegations")
+    let action = group.child("delegate")
+    let .Some(row) = scene.rect_of(action) else { assert false; return }
+    let .Some(heading) = scene.rect_of(group.child("thread")) else { assert false; return }
+    let .Some(plus) = scene.rect_of(action.child("add")) else { assert false; return }
+    let .Some(label) = scene.rect_of(action.child("label")) else { assert false; return }
+    assert row.x == heading.x && row.w < heading.w && row.h == 32.0
+    assert plus.w == 14.0 && plus.x + plus.w < label.x && label.x + label.w < row.x + row.w
+    let .Some(i) = scene.slab.v.decl.find(action) else { assert false; return }
+    let style = scene.slab.v.decl.style_of(i.to_u64())
+    assert style.radius == 7.0 && style.bg == .Some(ink(pa.control))
+    assert style.border == .Some(ui.Color.clear()) && style.pressed_border.is_some()
+    let .Some(j) = scene.slab.v.decl.find(action.child("label")) else { assert false; return }
+    assert scene.slab.v.decl.style_of(j.to_u64()).color == .Some(ink(pa.text))
+    assert (luma(pa.text) + 0.05) >= 4.5 * (luma(pa.control) + 0.05)
+    assert scene.control(action).is_some() && scene.a11y.speak(action).contains("Assign a child task")
+}
+
 test "child task joins only its scoped turn and reports exactly once to its parent" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let s = child_test_state()

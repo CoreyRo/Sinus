@@ -20,7 +20,7 @@ priv fn settings_swatch(pa: Palette, theme: ThemeItem, selected: bool, width: f3
     let frame = v.style(ui.Style { bg: .Some(ink(preview.bg)), border_w: 1.0, radius: 3.0,
         border: .Some(ink(if selected { accent } else { edge })),
         hover_border: .Some(ink(pa.title)) })
-    let selected_ink = if pa.blood { 0xff7888 } else { readable(pa.bg, pa.accent, pa.title) }
+    let selected_ink = if pa.blood { 0xff7888 } else { readable(pa.bg, link_ink(pa), pa.title) }
     let label = v.style(ui.Style { color: .Some(ink(if selected { selected_ink } else { pa.text })),
         font: ui.Font.sized(13.0 * pa.ui_scale, if selected { settings_semibold(pa) } else { pa.face }), text_trim: .Cap })
     v.col(name, ui.Box { w: .Fixed { pt: width }, gap: 11.0 }) { mut v =>
@@ -67,13 +67,14 @@ priv fn settings_swatch(pa: Palette, theme: ThemeItem, selected: bool, width: f3
 
 priv fn settings_themes(pa: Palette, s: State, mut v: ui.View<Event>, width: f32) {
     let active = active_theme(s.history.appearance)
-    let choices = [blood_theme(), one_dark(), graphite_theme(), paper_theme()]
+    let choices = [material_dark_plus(), one_dark(), graphite_theme(), paper_theme()]
     let columns: u64 = if width >= 468.0 { 4 } else { 2 }
     let gap: f32 = if columns == 4 { 15.0 } else { 10.0 }
     let card = (width + gap) / columns.to_f32() - gap
     v.col("themes", ui.Box { w: .Fill, gap: 12.0, pad: ui.Insets { bottom: 6.0 } }) { mut v =>
         v.row("heading", ui.Box { align: .Center, h: .Fixed { pt: 26.0 } }) { mut v =>
-            settings_section_title(pa, mut v, "title", "Color theme")
+            let heading = if active.name == "Blood" && active.author == "Sinus" { "Color theme · Blood" } else { "Color theme" }
+            settings_section_title(pa, mut v, "title", heading)
             let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(pa.hover)),
                 color: .Some(ink(pa.text)), hover_color: .Some(ink(pa.title)), radius: 2.0,
                 font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap,

@@ -69,7 +69,7 @@ priv fn extensions_view(pa: Palette, s: State, room: Room, mut v: ui.View<Event>
                 button(pa, mut v, "go", "Search themes", pa.control, pa.accent, .Look(.Search(lib.query.trim(), 1)))
             } else if fonts || themes {
                 let defaults = Appearance {}
-                button(pa, mut v, "default", "Restore default", pa.control, pa.accent, if themes { .Look(.Install(blood_theme())) } else { .Look(.Font(move defaults.font)) })
+                button(pa, mut v, "default", "Restore default", pa.control, pa.accent, if themes { .Look(.Install(active_theme(defaults))) } else { .Look(.Font(move defaults.font)) })
             } else {
                 button(pa, mut v, "scan", if !lib.browse { "Rescan" } else if busy { "Refreshing…" } else { "Refresh catalogs" }, pa.control, pa.accent, .Refresh(if lib.browse { "Extensions" } else { "Installed" }))
             }

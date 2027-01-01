@@ -96,7 +96,7 @@ priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, firs
     let search = ui.key("workspace").child("screen").child("ide").child("files").child("content")
     let finding = ed.tool == "Find" && (ed.last_source_focus == search.child("search") ||
         ed.last_source_focus == search.child("replacement"))
-    let active_bg = if pa.blood { pa.surface } else { pa.selected }
+    let active_bg = syntax_active_bg(pa)
     let field_bg = if p.highlight { active_bg } else { pa.bg }
     let clear_style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()),
         caret_ink: .Some(ink(syntax_field_ink(pa.bg, pa.bg))), font: ui.Font.sized(size, 18), pad: ui.Insets.xy(4.0, pad) })
