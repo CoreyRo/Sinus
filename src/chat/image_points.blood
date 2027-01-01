@@ -21,7 +21,8 @@ priv fn image_point_matches(point: ImagePoint, png: Vec<u8>) -> bool {
 }
 
 priv fn image_point_add(mut room: Room, move point: ImagePoint, png: Vec<u8>) -> bool {
-    if point.item == 0 || point.x > 10000 || point.y > 10000 || point.width == 0 || point.height == 0 ||
+    if room.next_image_point == 0 || room.next_image_point == std.u64.MAX ||
+        point.item == 0 || point.x > 10000 || point.y > 10000 || point.width == 0 || point.height == 0 ||
         png.is_empty() || point.text.trim().is_empty() || point.path.len() > 1024 ||
         !std.text.ascii_lower_str(point.path).ends_with(".png") { return false }
     let path = point.path.trim().replace("\\", "/")

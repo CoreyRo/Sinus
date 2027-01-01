@@ -193,14 +193,14 @@ pub fn command(turn: Turn, session: str) -> std.sys.Command {
         let model = if !turn.configured && turn.model.is_empty() { "gpt-6.2-sol" } else { turn.model.clone() }
         if !model.is_empty() { cmd.args.push("--model"); cmd.args.push(move model) }
         if !turn.effort.is_empty() { cmd.args.push("-c"); cmd.args.push("model_reasoning_effort=\"${turn.effort}\"") }
-        if !session.is_empty() {
-            cmd.args.push("resume")
-            if !turn.image.is_empty() { cmd.args.push("--image"); cmd.args.push(turn.image.clone()) }
-            cmd.args.push("--")
-            cmd.args.push(session.clone())
+        if !session.is_empty() { cmd.args.push("resume") }
+        if !turn.image.is_empty() {
+            let .Some(path) = review_image_path(turn.image, pulse_windows()) else { return std.sys.command("") }
+            cmd.args.push("--image")
+            cmd.args.push(move path)
         }
-        if !turn.image.is_empty() && session.is_empty() { cmd.args.push("--image"); cmd.args.push(turn.image.clone()) }
-        if session.is_empty() { cmd.args.push("--") }
+        cmd.args.push("--")
+        if !session.is_empty() { cmd.args.push(session.clone()) }
         cmd.args.push(turn.prompt.clone())
     } else {
         let flag = if turn.session.is_empty() { "--session-id" } else { "--resume" }
@@ -520,7 +520,8 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
     }
     s.history.rooms[i].target = target.clone()
     let audience = s.history.rooms[i].enabled.clone()
-    s.history.rooms[i].log.push(Entry { author: "You", audience: move audience, target: target.clone(), demo, text: text.clone() })
+    let points = s.history.rooms[i].image_points.clone()
+    s.history.rooms[i].log.push(Entry { author: "You", audience: move audience, target: target.clone(), demo, text: text.clone(), image_points: move points })
     s.history.rooms[i].needs_reply = false
     s.history.rooms[i].draft = ""
     let selected = s.history.rooms[i].enabled.clone()
@@ -541,6 +542,7 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
             }
             if agent == "Codex" { turn.review_png = review_png.clone() }
             if enqueue_agent(mut s, Job { id, worker_project: worker_project(s.history.rooms[i].workspace), run_id: child_run_id(s.history, id), turn: move turn }, jobs) {
+                s.history.rooms[i].image_points.clear()
                 if agent == "Codex" && !review_png.is_empty() { s.review_image = ReviewImage {} }
                 s.pending.push(id)
                 s.history.rooms[i].waiting.push(agent.clone())
