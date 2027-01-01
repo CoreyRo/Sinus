@@ -1,0 +1,82 @@
+namespace pulse
+
+// All marks share a 16 pt box so their optical centers stay aligned with the label.
+priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
+    v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+        let stroke = ui.canvas.StrokeStyle { width: 1.5, ink: ink(shade) }
+        let lines: Vec<(f32, f32, f32, f32)> = match key {
+            "files" | "open" => [(1.5,4.0,1.5,2.5),(1.5,2.5,6.0,2.5),(6.0,2.5,8.0,4.5),(8.0,4.5,14.5,4.5),
+                (14.5,4.5,14.5,13.5),(14.5,13.5,1.5,13.5),(1.5,13.5,1.5,4.0),(1.5,7.0,14.5,7.0)]
+            "validate" | "allow" => [(4.5,8.0,7.0,10.5),(7.0,10.5,11.5,5.5)]
+            "simulate" | "run" => [(4.0,1.5,14.0,8.0),(14.0,8.0,4.0,14.5),(4.0,14.5,4.0,1.5)]
+            "close" | "cancel" => [(3.0,3.0,13.0,13.0),(13.0,3.0,3.0,13.0)]
+            "center" => [(1.0,5.5,1.0,1.5),(1.0,1.5,5.0,1.5),(11.0,1.5,15.0,1.5),(15.0,1.5,15.0,5.5),
+                (1.0,10.5,1.0,14.5),(1.0,14.5,5.0,14.5),(11.0,14.5,15.0,14.5),(15.0,14.5,15.0,10.5)]
+            "delete" => [(1.0,4.0,15.0,4.0),(6.0,4.0,6.0,1.5),(6.0,1.5,10.0,1.5),(10.0,1.5,10.0,4.0),
+                (3.0,4.0,4.0,14.5),(4.0,14.5,12.0,14.5),(12.0,14.5,13.0,4.0),(6.5,7.0,6.5,12.0),(9.5,7.0,9.5,12.0)]
+            "cut" => [(6.0,6.5,2.5,10.0),(6.0,13.5,9.5,10.0),(6.5,6.0,10.0,2.5),(10.0,9.5,13.5,6.0),
+                (2.0,2.0,4.5,4.5),(11.5,11.5,14.0,14.0)]
+            "export" => [(8.0,1.5,8.0,10.0),(4.0,6.0,8.0,10.0),(8.0,10.0,12.0,6.0),
+                (1.5,10.0,1.5,14.0),(1.5,14.0,14.5,14.0),(14.5,14.0,14.5,10.0)]
+            "done" => [(2.0,8.0,14.0,8.0),(2.0,8.0,7.0,3.0),(2.0,8.0,7.0,13.0)]
+            "edit" | "inspect" | "back" => [(1.5,3.5,14.5,3.5),(1.5,8.0,14.5,8.0),(1.5,12.5,14.5,12.5),
+                (5.0,1.0,5.0,6.0),(11.0,5.5,11.0,10.5),(6.0,10.0,6.0,15.0)]
+            "canvas" => [(4.5,4.0,11.5,7.0),(4.5,12.0,11.5,9.0)]
+            "new" => [(1.5,1.5,1.5,6.5),(1.5,6.5,6.0,6.5)]
+            _ => [(1.5,8.0,14.5,8.0),(8.0,1.5,8.0,14.5)]
+        }
+        for (x,y,a,b) in lines { ctx.line(ui.canvas.Pt.new(x,y), ui.canvas.Pt.new(a,b), stroke) }
+        if key == "validate" || key == "allow" { ctx.arc(ui.canvas.Pt.new(8.0,8.0), 6.8, 0.0, 6.283185, stroke) }
+        if key == "cut" {
+            ctx.arc(ui.canvas.Pt.new(4.25,11.75), 2.47, 0.785398, 3.926991, stroke)
+            ctx.arc(ui.canvas.Pt.new(11.75,4.25), 2.47, -2.356194, 0.785398, stroke)
+        }
+        if key == "center" { ctx.arc(ui.canvas.Pt.new(8.0,8.0), 3.0, 0.0, 6.283185, stroke) }
+        if key == "new" { ctx.arc(ui.canvas.Pt.new(8.0,8.0), 6.5, 3.38, 8.9, stroke) }
+        if key == "canvas" {
+            for (x,y) in [(3.0f32,3.0f32),(3.0,13.0),(13.0,8.0)] { ctx.arc(ui.canvas.Pt.new(x,y), 2.0, 0.0, 6.283185, stroke) }
+        }
+    }
+    v.decorative()
+}
+
+priv fn studio_command(pa: Palette, mut v: ui.View<Event>, key: str, title: str, move event: Event, active: bool = false, icon_only: bool = false) {
+    let primary = key == "simulate" || key == "run" || key == "export"
+    let fg = if primary { pa.on_accent } else { pa.title }
+    let bg = if primary { pa.accent } else if active { mix(pa.control, pa.title, 0.12) } else { mix(pa.control, pa.title, 0.055) }
+    let style = v.style(ui.Style { bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.09))),
+        pressed_bg: .Some(ink(mix(bg, fg, 0.17))), border: .Some(ui.Color.clear()), border_w: 1.0,
+        pressed_border: .Some(ink(pa.title)), radius: 7.0 })
+    let small = key == "cut" || key == "delete"
+    let font = ui.Font.sized(14.0, pa.face)
+    let label = v.style(ui.Style { font, text_trim: .Cap, color: .Some(ink(fg)) })
+    let width = if icon_only { 36.0 } else { v.measure_text(title, font) + (if small { 44.0 } else { 48.0 }) }
+    v.row(key, ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: if small { 34.0 } else { 36.0 } },
+        align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+        studio_mark(mut v, key, fg)
+        if !icon_only {
+            v.text_box("label", title, .Hug, .Hug, label)
+            v.decorative()
+        }
+    }
+    v.on_click(move event)
+    v.describe_label(title)
+    v.describe_click_label(title)
+    if active && !primary { v.describe(ui.SELECTED, "") }
+    if icon_only { hover_help(mut v, title, false) }
+}
+
+priv fn studio_button(pa: Palette, mut v: ui.View<Event>, key: str, title: str, move action: StudioGraphAction, active: bool = false, icon_only: bool = false) {
+    studio_command(pa, mut v, key, title, .StudioGraph(move action), active, icon_only)
+}
+
+priv fn studio_input_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(mix(pa.control, pa.bg, 0.30))), color: .Some(ink(pa.title)),
+        border: .Some(ink(mix(pa.surface, pa.title, 0.14))), border_w: 1.0, pressed_border: .Some(ink(pa.accent)),
+        radius: 7.0, pad: ui.Insets.xy(11.0, 8.0), font: ui.Font.sized(14.0, pa.face) })
+}
+
+priv fn studio_rule(pa: Palette, mut v: ui.View<Event>, key: str) {
+    let style = panel(pa, mut v, mix(pa.surface, pa.title, 0.13), 0.0)
+    v.col(key, ui.Box { style, w: .Fill, h: .Fixed { pt: 1.0 } }) { mut _v => () }
+}

@@ -1,14 +1,20 @@
 namespace pulse
 
+priv fn studio_heading(pa: Palette, mut v: ui.View<Event>, key: str, title: str) {
+    let style = v.style(ui.Style { font: ui.Font.sized(18.0 * pa.ui_scale, settings_semibold(pa)),
+        text_trim: .Cap, color: .Some(ink(pa.title)) })
+    v.text_box(key, title, .Fill, .Fixed { pt: 22.0 * pa.ui_scale }, style)
+}
+
 priv fn studio_graph_files(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
-    caption(pa, mut v, "heading", "Graph file", 19.0, pa.title)
+    studio_heading(pa, mut v, "heading", "Graph file")
     caption(pa, mut v, "hint", "Enter a local .harness.json path. Export creates a new file and preserves existing files.", 13.0, pa.muted)
     studio_field(pa, mut v, "path", "Path to .harness.json", hs.path)
     v.row("actions", ui.Box.row(8.0)) { mut v =>
         studio_button(pa, mut v, "open", if hs.confirm == "import" { "Replace draft" } else { "Import" }, .Open)
-        studio_button(pa, mut v, "export", "Export", .Export, true)
+        studio_button(pa, mut v, "export", "Export", .Export, true, hs.confirm == "import")
     }
-    shell_divider(pa, mut v, "rule")
+    studio_rule(pa, mut v, "rule")
     caption(pa, mut v, "title-label", "Workflow title", 14.0, pa.title)
     studio_field(pa, mut v, "title", "Workflow title", hs.graph.title)
     caption(pa, mut v, "format", "${hs.graph.id}  ·  sinus.harness 0.1", 13.0, pa.muted)
@@ -18,7 +24,7 @@ priv fn studio_graph_files(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) 
 }
 
 priv fn studio_simulation(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
-    caption(pa, mut v, "heading", "Simulation", 20.0, pa.title)
+    studio_heading(pa, mut v, "heading", "Simulation")
     caption(pa, mut v, "detail", "Offline fixtures stand in for models and tools. No commands or network calls.", 13.0, pa.muted)
     studio_field(pa, mut v, "sample", "Sample input", hs.sample)
     for node in hs.graph.nodes {
@@ -31,13 +37,13 @@ priv fn studio_simulation(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
     }
     studio_button(pa, mut v, "run", "Run simulation", .Simulate, true)
     if !hs.trace.is_empty() {
-        shell_divider(pa, mut v, "divider")
-        caption(pa, mut v, "steps", "Step trace", 16.0, pa.title)
+        studio_rule(pa, mut v, "divider")
+        studio_heading(pa, mut v, "steps", "Step trace")
         for i in 0..hs.trace.len() {
             caption(pa, mut v, "step-$i", "${i+1}    ${hs.trace[i]}", 13.0, pa.text)
         }
         if !hs.output.is_empty() {
-            caption(pa, mut v, "result", "Simulated output", 16.0, pa.title)
+            studio_heading(pa, mut v, "result", "Simulated output")
             caption(pa, mut v, "output", hs.output, 14.0, pa.text)
         }
     }
@@ -45,9 +51,7 @@ priv fn studio_simulation(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
 }
 
 priv fn studio_body(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
-    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
-        border: .Some(ink(pa.line)), border_w: 1.0, pressed_border: .Some(ink(pa.accent)), radius: 3.0,
-        pad: ui.Insets.xy(9.0, 8.0), font: ui.Font.sized(14.0, pa.face) })
+    let style = studio_input_style(pa, mut v)
     let field = if hs.body_id == node.id { hs.body.clone() } else {
         ui.TextField { value: if node.kind == "prompt" { node.template.clone() } else { node.message.clone() } }
     }
@@ -57,18 +61,34 @@ priv fn studio_body(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut
         { move change => Event.StudioGraph(.Body(id.clone(), move change)) })
 }
 
+priv fn studio_node_identity(pa: Palette, mut v: ui.View<Event>, kind: str, id: str) {
+    let title = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.sized(14.0, pa.face), text_trim: .Cap })
+    let detail = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.sized(13.0, pa.face), text_trim: .Cap })
+    v.row("kind", ui.Box { w: .Fill, align: .Center, gap: 9.0, h: .Fixed { pt: 24.0 } }) { mut v =>
+        studio_symbol(mut v, kind, studio_kind_color(pa, kind))
+        v.text_box("type", studio_kind_title(kind), .Hug, .Hug, title)
+        v.text_box("id", id, .Fill, .Hug, detail)
+    }
+    v.decorative()
+}
+
 priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v: ui.View<Event>) {
     if compact {
-        caption(pa, mut v, "add", "Add a node", 16.0, pa.title)
-        for (kind, label) in [("prompt","Prompt"), ("model","Model"), ("approval","Approval"), ("tool","Tool")] {
-            studio_button(pa, mut v, "add-$kind", "+  $label", .Add(kind.clone()))
+        studio_heading(pa, mut v, "add", "Add a node")
+        v.row("types", ui.Box.row(8.0)) { mut v =>
+            studio_button(pa, mut v, "add-prompt", "Prompt", .Add("prompt"))
+            studio_button(pa, mut v, "add-model", "Model", .Add("model"))
+        }
+        v.row("tools", ui.Box.row(8.0)) { mut v =>
+            studio_button(pa, mut v, "add-approval", "Approval", .Add("approval"))
+            studio_button(pa, mut v, "add-tool", "Tool", .Add("tool"))
         }
     }
-    caption(pa, mut v, "heading", "Inspector", 19.0, pa.title)
+    studio_heading(pa, mut v, "heading", "Inspector")
     for node in hs.graph.nodes {
         if node.id != hs.selected { continue }
         v.col("selected-${node.id}", ui.Box.col(9.0)) { mut v =>
-            caption(pa, mut v, "kind", "${studio_kind_title(node.kind)}   /   ${node.id}", 14.0, studio_kind_color(pa, node.kind))
+            studio_node_identity(pa, mut v, node.kind, node.id)
             caption(pa, mut v, "label-title", "Display name", 13.0, pa.text)
             studio_field(pa, mut v, "label", node.id, node.label)
             match node.kind {
@@ -89,7 +109,7 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
             }
             for edge in hs.graph.edges {
                 if edge.to.node != node.id { continue }
-                v.row("link-${edge.id}", ui.Box.row(6.0)) { mut v =>
+                v.row("link-${edge.id}", ui.Box { gap: 8.0, align: .Center }) { mut v =>
                     caption(pa, mut v, "port", "${edge.from.node}  →  ${edge.to.port}", 13.0, pa.muted)
                     studio_button(pa, mut v, "cut", "Unlink", .Disconnect(node.id.clone(), edge.to.port.clone()))
                 }
@@ -98,16 +118,26 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
         }
         break
     }
-    shell_divider(pa, mut v, "graph-rule")
-    caption(pa, mut v, "overview", "Nodes", 16.0, pa.title)
-    for i in 0..hs.graph.nodes.len() {
-        let node = hs.graph.nodes[i]
-        let style = button_style(pa, mut v, if node.id == hs.selected { pa.selected } else { pa.control }, pa.text)
-        v.button_box("jump-${node.id}", "${node.kind}    ·    ${node.id}", .Fill, .Fixed { pt: 30.0 }, style,
-            .StudioGraph(.Focus(node.id.clone())))
+    studio_rule(pa, mut v, "graph-rule")
+    studio_heading(pa, mut v, "overview", "Nodes")
+    v.col("nodes", ui.Box { gap: 3.0 }) { mut v =>
+        for node in hs.graph.nodes {
+            let active = node.id == hs.selected
+            let base = if active { mix(pa.surface, pa.title, 0.095) } else { pa.surface }
+            let style = v.style(ui.Style { bg: .Some(ink(base)), radius: 6.0, hover_bg: .Some(ink(mix(base, pa.title, 0.06))),
+                pressed_bg: .Some(ink(mix(base, pa.title, 0.13))), border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)) })
+            v.row("jump-${node.id}", ui.Box { style, h: .Fixed { pt: 34.0 }, align: .Center, pad: ui.Insets.xy(9.0, 0.0) }) { mut v =>
+                studio_node_identity(pa, mut v, node.kind, node.id)
+            }
+            v.on_click(.StudioGraph(.Focus(node.id.clone())))
+            let label = "${studio_kind_title(node.kind)} · ${node.id}"
+            v.describe_label(label)
+            v.describe_click_label(label)
+            if active { v.describe(ui.SELECTED, "") }
+        }
     }
-    shell_divider(pa, mut v, "permission-rule")
-    caption(pa, mut v, "access", "Requested capabilities", 16.0, pa.title)
+    studio_rule(pa, mut v, "permission-rule")
+    studio_heading(pa, mut v, "access", "Requested capabilities")
     caption(pa, mut v, "limit", "Tools require an approval node. Simulation only returns fixture text.", 13.0, pa.muted)
     for capability in ["workspace.read", "workspace.propose_edit", "test.run"] {
         let allowed = hs.graph.permissions.allow.contains(capability)

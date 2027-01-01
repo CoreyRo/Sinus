@@ -144,3 +144,83 @@ test "harness studio native header drag updates only the grabbed node and grid d
     assert s.harness.pan_x == 44 && s.harness.pan_y == -21
     assert studio_graph_json(s.harness.graph) == snapshot
 }
+
+test "harness studio actions fit the header and route through native pointer targets" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let editor = ui.key("workspace").child("screen").child("harness-studio")
+    let header = editor.child("header")
+    let inspector = editor.child("workbench").child("inspector")
+    for width in [360.0f32, 420.0, 480.0, 650.0, 800.0, 960.0, 1500.0] {
+        s.harness.page = "Graph"
+        let scene = layout_scene(s, width)
+        let menu = if width < 650.0 { editor.child("compact") } else { header }
+        for key in [menu.child("files"), menu.child("validate"), header.child("simulate"), header.child("close")] {
+            let assert .Some(target) = scene.rect_of(key)
+            let assert .Some(icon) = scene.rect_of(key.child("icon"))
+            assert target.h >= 34.0 && target.x >= 0.0 && target.x + target.w <= width
+            assert icon.w == 16.0 && icon.h == 16.0 && icon.y + 8.0 == target.y + target.h / 2.0
+            let style = serum_scene_style(scene, key)
+            assert style.radius == 7.0 && style.hover_bg != style.bg && style.pressed_bg != style.hover_bg
+            assert style.border == .Some(ui.Color.clear()) && style.pressed_border.is_some()
+            if width >= 430.0 {
+                let assert .Some(label) = scene.rect_of(key.child("label"))
+                assert icon.x + icon.w < label.x && label.x + label.w < target.x + target.w
+            }
+        }
+        let tools = editor.child("workbench").child("design").child("tools")
+        let assert .Some(center) = scene.rect_of(tools.child("center"))
+        let assert .Some(canvas) = scene.rect_of(editor.child("workbench").child("design").child("canvas"))
+        assert center.x + center.w <= canvas.x + canvas.w
+        if width < 650.0 {
+            assert scene.control(tools.child("add")).is_none()
+            studio_test_click(mut scene, mut s, menu.child("edit"))
+            assert s.harness.page == "Inspect" && scene.control(inspector.child("done")).is_none()
+            for (row, kind) in [("types", "prompt"), ("types", "model"), ("tools", "approval"), ("tools", "tool")] {
+                assert scene.control(inspector.child(row).child("add-$kind")).is_some()
+            }
+            studio_test_click(mut scene, mut s, menu.child("canvas"))
+            assert s.harness.page == "Graph"
+        }
+        studio_test_click(mut scene, mut s, menu.child("files"))
+        assert s.harness.page == "Files" && scene.control(inspector.child("path")).is_some()
+        studio_test_click(mut scene, mut s, menu.child("validate"))
+        assert s.harness.note.contains("validated")
+        studio_test_click(mut scene, mut s, header.child("simulate"))
+        assert s.harness.page == "Simulate" && scene.control(inspector.child("run")).is_some()
+    }
+}
+
+test "harness studio inspector symbols and link actions stay inset and keyboard reachable" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let root = ui.key("workspace").child("screen").child("harness-studio")
+    let panel = root.child("workbench").child("inspector")
+    let selected = panel.child("selected-brief")
+    for width in [800.0f32, 960.0, 1500.0] {
+        let scene = layout_scene(s, width)
+        let assert .Some(area) = scene.rect_of(panel)
+        for key in [selected.child("label"), selected.child("body"), selected.child("link-a").child("cut"), selected.child("delete")] {
+            let assert .Some(rect) = scene.rect_of(key)
+            assert rect.x >= area.x + 15.0 && rect.x + rect.w <= area.x + area.w - 15.0
+            assert serum_scene_style(scene, key).radius == 7.0
+        }
+        let nodes = panel.child("nodes")
+        for id in ["note", "brief", "draft", "summary"] {
+            let item = nodes.child("jump-$id")
+            let assert .Some(symbol) = scene.rect_of(item.child("kind").child("symbol"))
+            assert symbol.x > area.x + 16.0 && symbol.x < area.x + 36.0 && scene.control(item).is_some()
+        }
+        assert serum_scene_style(scene, nodes.child("jump-brief")).bg != serum_scene_style(scene, nodes.child("jump-note")).bg
+    }
+    let scene = layout_scene(s, 1500.0)
+    studio_test_click(mut scene, mut s, panel.child("nodes").child("jump-draft"))
+    assert s.harness.selected == "draft"
+    studio_test_click(mut scene, mut s, panel.child("nodes").child("jump-brief"))
+    studio_test_click(mut scene, mut s, selected.child("link-a").child("cut"))
+    assert s.harness.graph.edges.len() == 2
+    studio_test_click(mut scene, mut s, selected.child("delete"))
+    assert s.harness.graph.nodes.len() == 3
+}
