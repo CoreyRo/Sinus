@@ -22,7 +22,7 @@ priv fn caption(pa: Palette, mut v: ui.View<Event>, key: str, text: str, size: f
 priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32) -> ui.StyleId {
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 4.0), text_trim: .Cap,
-        bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
+        bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
         color: .Some(ink(fg)), radius: 2.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center)
     })
 }
@@ -60,8 +60,8 @@ priv fn locked(room: Room) -> bool {
 
 priv fn icon_button(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, bg: u32, fg: u32, move event: Event) {
     let style = v.style(ui.Style {
-        bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), color: .Some(ink(fg)),
-        hover_color: .Some(ink(pa.title)), font: ui.Font.aligned(17.0, 17, .Center),
+        bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
+        color: .Some(ink(fg)), font: ui.Font.aligned(17.0, 17, .Center),
         radius: 3.0, pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap
     })
     v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 44.0 }, .Fixed { pt: 42.0 }, style, move event)
@@ -76,19 +76,18 @@ priv fn glyph(pa: Palette, mut v: ui.View<Event>, symbol: str, color: u32) {
 priv fn rail_action_style(pa: Palette, mut v: ui.View<Event>, bg: u32, radius: f32) -> ui.StyleId {
     // Blood paints pressed_border on keyboard focus. Keep the same inset at rest.
     v.style(ui.Style {
-        bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), radius,
+        bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(pa.selected)), radius,
         border_w: 2.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title))
     })
 }
 
 priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
     let rail = panel(pa, mut v, pa.rail, 0.0)
-    v.col("rail", ui.Box { style: rail, w: .Fixed { pt: project_rail_width(v.width()) }, h: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
+    v.col("rail", ui.Box { style: rail, w: .Fixed { pt: project_rail_width(v.width()) }, h: .Fill, gap: 5.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         v.row("workspace-heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             if !s.art.pulse_logo.is_none() { v.image("pulse-brand", ui.Size { w: 96.0, h: 32.0 }, s.art.pulse_logo) }
             v.col("space", ui.Box { w: .Fill }) { mut _v => () }
-            rail_header_action(pa, mut v, "filter", "Show threads by status", .Panel("Threads"))
-            rail_header_action(pa, mut v, "find", "Search conversations", .Panel("ThreadSearch"))
+            rail_search(pa, mut v)
         }
         shell_divider(pa, mut v, "brand-divider")
         rail_destination(pa, s, "New chat", mut v)
@@ -118,37 +117,18 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
             for off in 0..groups.len() {
                 let group = groups[off]
                 if !group.pinned && (off == 0 || groups[off - 1].pinned) {
-                    caption(pa, mut v, "section", "PROJECTS", 11.0, pa.muted)
+                    rail_heading(pa, mut v, "section", "Projects", 15.0)
                 }
-                let arrow = if group.collapsed { "›" } else { "⌄" }
-                let marker = if group.unread { "●  " } else { "" }
-                let tone = if group.unread { pa.accent } else if group.active { pa.title } else { pa.muted }
-                let header = v.style(ui.Style {
-                    font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), color: .Some(ink(tone)),
-                    pad: ui.Insets.xy(6.0, 5.0), hover_bg: .Some(ink(pa.hover)), radius: 2.0
-                })
-                let toggle: RailAction = if group.pinned { .TogglePinned } else { .ToggleProject(group.path.clone()) }
-                let name = rail_title(pa, group.label, mut v)
-                v.button_box("folder-$off", "$arrow   $marker$name", .Fill, .Fixed { pt: 26.0 }, header, .Rail(move toggle))
-                hover_help(mut v, if group.path.is_empty() { group.label } else { group.path }, false)
+                rail_project(pa, group, off, mut v)
                 if group.collapsed { continue }
                 for i in group.rooms {
                     let room = s.history.rooms[i]
-                    let bg: u32 = if i == s.current { pa.selected } else { pa.rail }
-                    let prefix = if room.needs_reply { "?   " } else if s.pending.contains(room.id) { "◌   " } else if room.unread { "●   " } else { "›   " }
-                    let tone = if room.unread || room.needs_reply { pa.accent } else { pa.title }
-                    let row = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), color: .Some(ink(tone)), bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), radius: 2.0, pad: ui.Insets.xy(15.0, 6.0) })
-                    let text = rail_title(pa, room.title, mut v)
-                    v.button_box("room-$i", "$prefix$text", .Fill, .Fixed { pt: 31.0 }, row, .Open(i))
-                    if i == s.current { v.describe(ui.SELECTED, "") }
-                    hover_help(mut v, room.title, false)
+                    rail_room(pa, s, i, mut v)
                     if i == s.current && !room.log.is_empty() {
                         for agent in room.enabled {
                             let active = for item in room.log { if item.author == agent { break true } } else { false }
                             if active || room.waiting.contains(agent) {
-                                let child = v.style(ui.Style { font: ui.Font.aligned(12.0 * pa.ui_scale, pa.face, .Left), pad: ui.Insets.xy(22.0, 3.0),
-                                    color: .Some(ink(tint(pa, agent))), hover_bg: .Some(ink(pa.hover)), radius: 2.0 })
-                                v.button_box("child-$agent", "└   $agent", .Fill, .Fixed { pt: 22.0 }, child, .Target(agent.clone()))
+                                rail_agent(pa, agent, mut v)
                             }
                         }
                     }
@@ -160,7 +140,7 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
         let ready = !s.history.compiler.is_empty()
         let enabled = ready && current.blood_enabled
         let action = if s.scanning.contains("Blood setup") { "Checking Blood…" } else if !ready { "Set up Blood" } else if enabled { "✓   Blood enabled" } else { "Enable Blood" }
-        button(pa, mut v, "blood", action, if enabled { pa.selected } else { pa.control }, pa.accent, .SetupBlood)
+        rail_control(pa, mut v, "blood", action, enabled, .SetupBlood)
         if !s.setup_status.is_empty() {
             caption(pa, mut v, "setup-status", s.setup_status, 12.0, if ready { pa.green } else { pa.text })
         }
@@ -170,12 +150,12 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
         } else {
             v.row("execution", ui.Box.row(5.0)) { mut v =>
                 let local = current.tree.is_empty()
-                button(pa, mut v, "local", "Local", if local { pa.selected } else { pa.control }, if local { pa.accent } else { pa.muted }, if local { .Cancel } else { .Mode })
-                button(pa, mut v, "trees", "Worktrees", if !local { pa.selected } else { pa.control }, if !local { pa.accent } else { pa.muted }, if local { .Mode } else { .Cancel })
+                rail_control(pa, mut v, "local", "Local", local, if local { .Cancel } else { .Mode })
+                rail_control(pa, mut v, "trees", "Worktrees", !local, if local { .Mode } else { .Cancel })
             }
         }
         if !current.tree.is_empty() { tree_base_field(pa, s, mut v) }
-        caption(pa, mut v, "folder-label", "PROJECT FOLDER", 11.0, pa.muted)
+        rail_heading(pa, mut v, "folder-label", "Project folder", 13.0)
         if locked(current) || s.pending.contains(current.id) {
             let name = rail_title(pa, rail_project_name(current.workspace), mut v)
             caption(pa, mut v, "path", name, 13.0, pa.text)
@@ -183,11 +163,11 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
         } else {
             field(pa, mut v, "folder-${current.id}", if pulse_windows() { "C:\\path\\to\\repo" } else { "/home/user/project" }, current.workspace, true)
         }
-        let note = if locked(current) { "Fixed for this thread" } else if current.workspace.is_empty() { "Leave blank for demo mode" } else {
-            let leaf = rail_title(pa, rail_project_name(current.workspace), mut v)
-            "Project · $leaf"
+        if locked(current) {
+            caption(pa, mut v, "hint", "Fixed for this thread", 12.0, pa.muted)
+        } else if current.workspace.trim().is_empty() {
+            caption(pa, mut v, "hint", "Leave blank for demo mode", 12.0, pa.muted)
         }
-        caption(pa, mut v, "hint", note, 12.0, pa.muted)
     }
 }
 
@@ -219,8 +199,8 @@ priv fn draw(s: State, mut v: ui.View<Event>) {
     }
 }
 
-priv fn rail_title(pa: Palette, title: str, mut v: ui.View<Event>) -> str {
-    let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+priv fn rail_title(pa: Palette, title: str, mut v: ui.View<Event>, size: f32 = 13.0, face: u8 = 0) -> str {
+    let font = ui.Font.sized(size * pa.ui_scale, if face == 0 { pa.face } else { face })
     if v.measure_text(title, font) <= project_rail_width(v.width()) - 70.0 { return title.clone() }
     let end = title.floor_char_boundary(std.num.min(title.len(), 48))
     while end > 0 && v.measure_text(title[0..end], font) > project_rail_width(v.width()) - 86.0 { end = title.floor_char_boundary(end - 1) }
@@ -266,15 +246,15 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
         v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(chat_gutter(viewport), 7.0) }) { mut v =>
             v.row("top", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                 caption(pa, mut v, "title", room.title, 19.0, pa.title)
-                action_icon(pa, mut v, "pin", "\u{e718}", if room.pinned { "Unpin thread" } else { "Pin thread" }, room.pinned, .Board(.Pin(room.id)))
-                action_icon(pa, mut v, "side", "\u{e8a0}", "Agents and side tabs", side, .Side(.Toggle(viewport)))
-                action_icon(pa,mut v,"command-center","▦","Command Center",s.center.open,.Center(.Toggle))
+                toolbar_icon(pa, mut v, "pin", "pin", if room.pinned { "Unpin thread" } else { "Pin thread" }, room.pinned, .Board(.Pin(room.id)))
+                toolbar_icon(pa, mut v, "side", "side", "Agents and side tabs", side, .Side(.Toggle(viewport)))
+                toolbar_icon(pa, mut v, "command-center", "command-center", "Command Center",s.center.open,.Center(.Toggle))
                 v.col("skill-button", ui.Box { w: .Hug }) { mut v =>
                     let title = if s.skills_open { "Back to chat" } else if room.skill.is_empty() { "Extensions" } else { "Extensions · ${room.skill}" }
-                    action_icon(pa, mut v, "choose", if s.skills_open { "" } else { "\u{ea86}" }, title, s.skills_open || !room.skill.is_empty(), .Skills)
+                    toolbar_icon(pa, mut v, "choose", if s.skills_open { "return" } else { "choose" }, title, s.skills_open || !room.skill.is_empty(), .Skills)
                 }
                 v.col("settings", ui.Box { w: .Hug }) { mut v =>
-                    action_icon(pa, mut v, "agents", if s.settings { "" } else { "" }, if s.settings { "Back to chat" } else { "Manage agents" }, s.settings, .Settings)
+                    toolbar_icon(pa, mut v, "agents", if s.settings { "return" } else { "agents" }, if s.settings { "Back to chat" } else { "Manage agents" }, s.settings, .Settings)
                 }
                 if s.confirm {
                     let style = button_style(pa, mut v, pa.control, pa.title)
@@ -282,29 +262,11 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     hover_help(mut v, "Keep this thread.", false)
                     v.button_box("confirm", "Confirm delete", .Hug, .Fixed { pt: 32.0 }, style, .Delete)
                     hover_help(mut v, "Permanently delete this thread.", false)
-                } else { action_icon(pa, mut v, "delete", "", "Delete conversation", false, .Delete) }
+                } else { toolbar_icon(pa, mut v, "delete", "delete", "Delete conversation", false, .Delete) }
             }
             shell_divider(pa, mut v, "header-divider")
             if s.settings { settings(pa, s, room, mut v) } else if s.skills_open { extensions_view(pa, s, room, mut v) } else {
-                let tabs: Vec<str> = ["All agents"]
-                for name in room.enabled { tabs.push(name.clone()) }
-                let dedicated = room.artery_tab
-                if dedicated && !tabs.contains("Aorta") { tabs.push("Aorta") }
-                for row in 0..((tabs.len() + 3) / 4) {
-                    v.row("tabs-$row", ui.Box.row(8.0)) { mut v =>
-                        for ix in (row * 4)..std.num.min(row * 4 + 4, tabs.len()) {
-                            let name = tabs[ix]
-                            if dedicated && name == "Aorta" {
-                                aorta_tab_button(pa, s, mut v)
-                                continue
-                            }
-                            let bg: u32 = if !s.artery.selected && room.target == name { pa.selected } else { pa.surface }
-                            let label = if room.waiting.contains(name) { "◌   $name" } else if !s.artery.selected && room.target == name { "●   $name" } else { name.clone() }
-                            button(pa, mut v, name, label, bg, tint(pa, name), .Target(name.clone()))
-                        }
-                    }
-                }
-                if s.artery.selected && dedicated { artery_view(pa, s, mut v); return }
+                if s.artery.selected && room.artery_tab { artery_view(pa, s, mut v); return }
                 conflict_ui(pa, s, room, mut v)
                 if !s.warning.is_empty() { caption(pa, mut v, "error", s.warning, 13.0, pa.warning) }
                 let inset: f32 = if chat_width > 934.0 { (chat_width - 864.0) / 2.0 } else if chat_width >= 640.0 { 32.0 } else { 2.0 }
@@ -321,7 +283,8 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         }
                         caption(pa, mut v, "pending", "Waiting for ${std.text.join(room.waiting, ", ")}", 13.0, pa.accent)
                     }
-                    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.18, border_w: 1.0, border: .Some(ink(pa.line)) })
+                    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 12.0, clip_children: true,
+                        shadow_blur: 8.0, shadow_dy: 3.0, shadow_alpha: 0.22, border_w: 1.0, border: .Some(ink(mix(pa.control, pa.line, 0.64))) })
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
                             v.row("attachment", ui.Box { gap: 6.0 }) { mut v =>
@@ -342,7 +305,10 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                             // Reserve the measured folder label and both gaps before sizing the chips.
                             let mode = if room.enabled == ["Ollama"] { "Local" } else if room.workspace.trim().is_empty() { "Demo" } else if room.tree.is_empty() { "Local" } else { "Worktrees" }
                             let mode_width = v.measure_text(mode, ui.Font.sized(13.0 * pa.ui_scale, pa.face)) + 40.0
-                            let show_mode = budget >= mode_width + 290.0
+                            // Keep execution context when the rail is hidden or the room has a distinct runtime.
+                            let local_on_rail = show_project_rail(s, viewport) && room.tree.is_empty() &&
+                                !room.workspace.trim().is_empty() && room.enabled != ["Ollama"]
+                            let show_mode = !local_on_rail && budget >= mode_width + 290.0
                             model_chips(pa, s, room, budget - (if show_mode { mode_width } else { 0.0 }), mut v)
                             if show_mode {
                                 v.col("context-seam", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 22.0 } }) { mut v =>
@@ -359,9 +325,12 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         let local = room.enabled == ["Ollama"]
                         let tip = if local { "Local Ollama · Chat only" } else if room.workspace.trim().is_empty() { "Demo · Choose a project for CLI agents" } else { "Provider charges may apply" }
                         caption(pa, mut v, "mode", tip, 12.0, pa.muted)
-                        let shortcut = v.style(ui.Style { font: ui.Font.aligned(12.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, color: .Some(ink(pa.text)), hover_bg: .Some(ink(pa.hover)), radius: 2.0, pad: ui.Insets.xy(6.0, 0.0) })
-                        v.button_box("library", "Models", .Hug, .Fixed { pt: 22.0 }, shortcut, .Panel("Models"))
-                        v.button_box("usage", "Usage", .Hug, .Fixed { pt: 22.0 }, shortcut, .Panel("Usage"))
+                        let shortcut = v.style(ui.Style { font: ui.Font.aligned(12.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap,
+                            color: .Some(ink(pa.text)), bg: .Some(ui.Color.clear()), hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
+                            pressed_bg: .Some(ink(pa.selected)), border_w: 2.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
+                            radius: 2.0, pad: ui.Insets.xy(7.0, 0.0) })
+                        v.button_box("library", "Models", .Hug, .Fixed { pt: 26.0 }, shortcut, .Panel("Models"))
+                        v.button_box("usage", "Usage", .Hug, .Fixed { pt: 26.0 }, shortcut, .Panel("Usage"))
                     }
                 }
             }

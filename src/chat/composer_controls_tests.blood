@@ -13,11 +13,17 @@ test "composer controls retain selection on hover and reserve a focus ring for S
         let mic = serum_scene_style(scene, tools.child("mic"))
         let models = serum_scene_style(scene, tools.child("models"))
         let send = serum_scene_style(scene, tools.child("send"))
-        assert mic.border == .Some(ink(pa.accent)) && mic.hover_border == mic.border
+        let card = serum_scene_style(scene, ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer"))
+        assert card.radius == 12.0 && card.clip_children && card.border_w == 1.0
+        assert card.bg == .Some(ink(pa.control)) && card.border != card.bg
+        assert mic.bg == .Some(ink(pa.selected)) && mic.bg != models.bg
+        for action in [mic, models, send] {
+            assert action.border == .Some(ui.Color.clear()) && action.hover_border.is_none()
+            assert action.pressed_border == .Some(ink(pa.title))
+        }
+        assert send.radius == 3.0
         assert mic.hover_bg != models.hover_bg && models.hover_bg != models.bg
-        assert models.pressed_border == .Some(ink(pa.title))
         assert send.bg == .Some(ink(pa.accent)) && send.hover_bg != send.bg
-        assert send.pressed_border == .Some(ink(pa.title))
         s.history.rooms[0].draft = ""
         let compact = layout_scene(s, 420.0)
         let disabled = serum_scene_style(compact, tools.child("send"))
@@ -25,7 +31,8 @@ test "composer controls retain selection on hover and reserve a focus ring for S
         let .Some(dictate) = compact.rect_of(tools.child("mic")) else { assert false; return }
         assert button.w == 44.0 && button.h == dictate.h && button.y == dictate.y
         assert disabled.bg == disabled.hover_bg && disabled.bg == disabled.pressed_bg
-        assert disabled.border == disabled.pressed_border
+        assert disabled.border == .Some(ui.Color.clear()) && disabled.border == disabled.pressed_border
+        assert disabled.radius == 3.0
         s.history.rooms[0].draft = "Review the changes"
     }
 }
@@ -73,6 +80,7 @@ test "composer controls block mouse and Enter for blank drafts and enable them a
 test "composer controls fit narrow chat and keep model choices compact and Send anchored" {
     let s = layout_fixture()
     s.history.rooms[0].draft = "queued draft"
+    s.history.preferences.sidebar = false
     s.pending.push(1)
     let tools = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("composer").child("tools")
     for width in [640.0f32, 960.0, 1440.0] {
