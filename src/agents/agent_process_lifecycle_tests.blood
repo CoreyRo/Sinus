@@ -191,23 +191,64 @@ test "agent process cancellation enriches exactly the matching history row witho
 }
 
 test "agent process diagnostics classify partial answers without storing them" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.Log.Sim } {
         let temp = std.r#test.TempDir.with_prefix("pulse-log-partial")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
-        let entry = Entry { author: "Codex", target: "", demo: false, failed: true,
+        let entry = Entry { author: "Codex", target: "/private/workspace", demo: false, failed: true,
             cancelled_run: 2, text: cancelled_text("private fixture") }
-        log_reply(mut s, ResultMessage { id: 81, run_id: 2, entry: entry.clone() })
+        log_reply_events(mut s, ResultMessage { id: 81, run_id: 2, started: true, entry: entry.clone() })
+        log_reply_events(mut s, ResultMessage { id: 81, run_id: 2, progress: true, entry: entry.clone() })
+        log_reply_events(mut s, ResultMessage { id: 81, run_id: 2, entry: entry.clone() })
         entry.cancelled_run = 0
         entry.text = "The CLI exceeded its five-minute timeout.\n\nPartial response\nprivate fixture"
-        log_reply(mut s, ResultMessage { id: 81, run_id: 3, entry: entry.clone() })
+        log_reply_events(mut s, ResultMessage { id: 81, run_id: 3, elapsed_ms: 300001, entry: entry.clone() })
         entry.failed = false
-        log_reply(mut s, ResultMessage { id: 81, run_id: 4, entry: move entry })
-        for status in ["cancelled", "timeout", "ok"] {
+        log_reply_events(mut s, ResultMessage { id: 81, run_id: 4, entry: move entry })
+        let events = std.sim.Log.records()
+        let statuses = ["started", "cancelled", "timeout", "ok"]
+        let runs = [2u64, 2, 3, 4]
+        assert events.len() == statuses.len()
+        for i in 0..statuses.len() {
+            let status = statuses[i]
+            assert events[i].kind == .Event && events[i].level == .Info && events[i].msg == "turn"
+            assert events[i].fields == [
+                std.log.OwnedField.str("component", "codex"),
+                std.log.OwnedField.str("result", status),
+                std.log.OwnedField.uint("correlation_id", 81),
+                std.log.OwnedField.uint("run_id", runs[i]),
+                std.log.OwnedField.uint("duration_ms", if status == "timeout" { 300001 } else { 0 }),
+            ]
             let line = agent_log_tail(temp.path(), "codex", AgentLogQuery { event: "turn", result: status.clone() })
             let record = std.json.decode<AgentLogRecord>(line.trim())?
-            assert record.result == status && record.correlation_id == 81
+            assert record.result == status && record.correlation_id == 81 && record.run_id == runs[i]
         }
-        assert !agent_log_tail(temp.path(), "codex").contains("private")
+        assert !std.sys.Fs.read_text(s.diagnostics.path)?.contains("private")
+    }
+}
+
+test "agent process diagnostics omit custom names and respect opt out" {
+    provide { std.sys.Host, std.Log.Sim } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-log-custom")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = State { history: History {}, path: "", diagnostics: agent_log_open(temp.path()) }
+        let reply = ResultMessage { id: 37, run_id: 9, entry: Entry { author: "private adapter",
+            target: "/private/project", demo: false, failed: true, text: "private token" } }
+        log_reply_events(mut s, reply)
+        let events = std.sim.Log.records()
+        assert events.len() == 1 && events[0].msg == "turn"
+        assert events[0].fields == [
+            std.log.OwnedField.str("component", "custom"),
+            std.log.OwnedField.str("result", "failed"),
+            std.log.OwnedField.uint("correlation_id", 37),
+            std.log.OwnedField.uint("run_id", 9),
+            std.log.OwnedField.uint("duration_ms", 0),
+        ]
+        let path = s.diagnostics.path.clone()
+        let first = std.sys.Fs.read_text(path)?
+        assert !first.contains("private")
+        s.diagnostics = AgentLog {}
+        log_reply_events(mut s, reply)
+        assert std.sim.Log.len() == 1 && std.sys.Fs.read_text(path)? == first
     }
 }
