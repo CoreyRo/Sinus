@@ -68,20 +68,41 @@ priv fn center_tools(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
     }
     v.row("access",ui.Box.row(4.0)) { mut v => center_secondary_tools(pa,s,mut v) }
 }
-priv fn center_form(pa:Palette,s:State,mut v:ui.View<Event>) {
+
+priv fn center_option(pa: Palette, mut v: ui.View<Event>, id: str, label: str, selected: bool, move action: Event) {
+    let style = v.style(ui.Style { pad: ui.Insets.xy(8.0,3.0),bg: .Some(if selected { ink(pa.selected) } else { ui.Color.clear() }),
+        hover_bg: .Some(ink(pa.hover)),pressed_bg: .Some(ink(pa.selected)),color: .Some(ink(pa.title)),
+        font: ui.Font.aligned(13.0 * pa.ui_scale,pa.face,.Left),radius: 2.0,text_trim: .Cap })
+    v.button_box(id,label,.Fill,.Fixed { pt: 28.0 },style,move action)
+    if selected { v.describe(ui.SELECTED,"") }
+}
+
+priv fn center_form_action(pa: Palette, mut v: ui.View<Event>, id: str, label: str, move action: Event) {
+    v.button_box(id,label,.Hug,.Fixed { pt: 29.0 },button_style(pa,mut v,pa.control,pa.title),move action)
+}
+priv fn center_form(pa:Palette,s:State,width:f32,mut v:ui.View<Event>) {
     let d = s.center
     let basis = center_scope(s)
     let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: button_style(pa,mut v,pa.control,pa.title) }
     match d.page {
         "switch" => for i in 0..d.workspaces.len() {
-            center_button(pa,s,mut v,"select-$i",d.workspaces[i].title,i==d.selected,.Switch(i))
+            center_option(pa,mut v,"select-$i",d.workspaces[i].title,i==d.selected,.CenterAt(basis.clone(),.Switch(i)))
         }
-        "add" => for kind in center_manifest() { center_button(pa,s,mut v,kind.kind,kind.title,false,.Add(kind.kind.clone())) }
+        "add" => {
+            let columns: Vec<ui.GridTrack> = [ui.GridTrack.fr(1.0)]
+            if width >= 180.0 * pa.ui_scale { columns.push(ui.GridTrack.fr(1.0)) }
+            if width >= 286.0 * pa.ui_scale { columns.push(ui.GridTrack.fr(1.0)) }
+            v.grid("kinds",ui.Box { w: .Fill,gap: 4.0 },columns) { mut v =>
+                for kind in center_manifest() {
+                    center_option(pa,mut v,kind.kind,kind.title,false,.CenterAt(basis.clone(),.Add(kind.kind.clone())))
+                }
+            }
+        }
         "create" => {
             v.field("name","Workspace name",d.title,field,{ move t => Event.CenterAt(basis.clone(),.Title(move t)) })
-            for name in center_templates() { center_button(pa,s,mut v,"create-$name",name,false,.Create(name.clone())) }
+            for name in center_templates() { center_option(pa,mut v,"create-$name",name,false,.CenterAt(basis.clone(),.Create(name.clone()))) }
             for name in d.templates.names {
-                if center_template_builtin(name).is_none() { center_button(pa,s,mut v,"create-custom-$name",name,false,.Create(name.clone())) }
+                if center_template_builtin(name).is_none() { center_option(pa,mut v,"create-custom-$name",name,false,.CenterAt(basis.clone(),.Create(name.clone()))) }
             }
         }
         "widget" => {
@@ -100,6 +121,46 @@ priv fn center_form(pa:Palette,s:State,mut v:ui.View<Event>) {
         "templates" => center_templates_panel(pa,s,mut v)
         "permissions" => center_permission_panel(pa,s,mut v)
         _ => ()
+    }
+}
+
+priv fn center_dashboard(pa: Palette, s: State, mut v: ui.View<Event>) {
+    v.scroll("content",ui.Box { w: .Fill,h: .Fill }) { mut v =>
+        v.col("body",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
+            let valid = s.center.selected < s.center.workspaces.len()
+            if valid {
+                let c = s.center.workspaces[s.center.selected]
+                caption(pa,mut v,"workspace",c.title,17.0,pa.title)
+                if !c.proposals.is_empty() && s.center.page != "permissions" { center_button(pa,s,mut v,"proposals","Review proposed changes",false,.Page("permissions")) }
+                for alert in center_rule_alerts(c) { caption(pa,mut v,"alert-${alert.id}",alert.message,12.0,if alert.available { pa.warning } else { pa.muted }) }
+            }
+            if valid {
+                if s.center.editing || s.center.designer.preview.is_some() || s.center.workspaces[s.center.selected].locked { center_designer(pa,s,mut v) }
+                center_grid(pa,s,mut v)
+            } else if s.center.page.is_empty() { center_button(pa,s,mut v,"first","Create a workspace",false,.Page("create")) }
+        }
+    }
+}
+
+priv fn center_popup(pa: Palette, s: State, width: f32, wide: bool, mut v: ui.View<Event>) {
+    let page = s.center.page
+    let picker = page == "switch" || page == "add" || page == "create"
+    let inner = std.num.max(1.0,width - 18.0)
+    let limit: f32 = if page == "switch" { 260.0 } else if picker { 340.0 } else { 460.0 }
+    let menu_width = std.num.min(inner,limit * pa.ui_scale)
+    let offset: f32 = if !wide { 0.0 } else if page == "switch" || page == "add" {
+        std.num.min(inner-menu_width, (if page == "switch" { 306.0 } else { 400.0 }) * pa.ui_scale)
+    } else if page == "widget" { 0.0 } else { inner-menu_width }
+    let surface = v.style(ui.Style { bg: .Some(ink(pa.surface)),overlay: true,blocks_input: true,radius: 5.0,shadow_blur: 6.0,shadow_dy: 2.0,shadow_alpha: 0.24 })
+    v.key(.Escape,ui.Mods {},.CenterAt(center_scope(s),.Page("")))
+    v.col("dismiss",ui.Box.fill()) { mut _v => () }
+    v.on_click(.CenterAt(center_scope(s),.Page("")))
+    v.col("position",ui.Box { pad: ui.Insets { left: offset } }) { mut v =>
+        v.scroll("menu",ui.Box { w: .Fixed { pt: menu_width },h: .Hug,max_h: std.num.max(72.0,v.height() - 200.0),style: surface }) { mut v =>
+            v.col("choices",ui.Box { w: .Fill,gap: 5.0,pad: ui.Insets.all(8.0) }) { mut v =>
+                center_form(pa,s,menu_width - 16.0,mut v)
+            }
+        }
     }
 }
 
@@ -132,20 +193,14 @@ priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
             center_button(pa,s,mut v,"hide","Hide",false,.Toggle)
         }
         if !wide { center_tools(pa,s,width,mut v) }
-        v.scroll("content",ui.Box { w: .Fill,h: .Fill }) { mut v =>
-            v.col("body",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
-                let valid = s.center.selected < s.center.workspaces.len()
-                if valid {
-                    let c = s.center.workspaces[s.center.selected]
-                    caption(pa,mut v,"workspace",c.title,17.0,pa.title)
-                    if !c.proposals.is_empty() && s.center.page != "permissions" { center_button(pa,s,mut v,"proposals","Review proposed changes",false,.Page("permissions")) }
-                    for alert in center_rule_alerts(c) { caption(pa,mut v,"alert-${alert.id}",alert.message,12.0,if alert.available { pa.warning } else { pa.muted }) }
+        if s.center.page.is_empty() { center_dashboard(pa,s,mut v) }
+        else {
+            v.stack("open-panel",ui.Box.fill()) { mut v =>
+                center_dashboard(pa,s,mut v)
+                let overlay = v.style(ui.Style { overlay: true,blocks_input: true })
+                v.stack("popup",ui.Box { style: overlay,w: .Fill,h: .Fill }) { mut v =>
+                    center_popup(pa,s,width,wide,mut v)
                 }
-                if !s.center.page.is_empty() { center_form(pa,s,mut v) }
-                else if valid {
-                    if s.center.editing || s.center.designer.preview.is_some() || s.center.workspaces[s.center.selected].locked { center_designer(pa,s,mut v) }
-                    center_grid(pa,s,mut v)
-                } else { center_button(pa,s,mut v,"first","Create a workspace",false,.Page("create")) }
             }
         }
         if !s.center.status.is_empty() { caption(pa,mut v,"status",s.center.status,12.0,pa.text) }

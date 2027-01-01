@@ -93,7 +93,7 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
     let wide = layout_scene(s,1440.0)
     let head = full.child("header")
     let assert .Some(header) = wide.rect_of(head)
-    let assert .Some(content) = wide.rect_of(full.child("content"))
+    let assert .Some(content) = wide.rect_of(full.child("open-panel").child("content"))
     assert content.y <= header.y + header.h + 8.0
     let last: f32 = 0.0
     for id in ["name","global","project","switch","add","new","edit","rules","templates","permissions","refresh","expand","hide"] {
@@ -135,5 +135,61 @@ test "command center dock offers one action for first workspace and pending revi
     assert pending.control(body.child("proposals")).is_some() && pending.control(header.child("permissions")).is_none()
     s.center.page = "permissions"
     let review = layout_scene(s,1440.0)
-    assert review.control(body.child("proposals")).is_none() && review.control(header.child("permissions")).is_some()
+    assert review.control(dock.child("open-panel").child("content").child("body").child("proposals")).is_none() && review.control(header.child("permissions")).is_some()
+}
+
+priv fn center_menu_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .CenterAt(scope, action) {
+        if center_action_matches(s,scope) {
+            match action {
+                .Page(page) => s.center.page = page.clone()
+                .Add(kind) => s.center.status = kind.clone()
+                _ => ()
+            }
+        }
+    }
+    move cmds
+}
+
+test "command center dock keeps menus content sized and dismisses them above the board" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    s.center.workspaces = [center_development()]
+    s.center.page = "add"
+    let scene = layout_scene(s,1440.0)
+    let open = ui.key("workspace").child("screen").child("center-dock").child("open-panel")
+    let popup = open.child("popup").child("position").child("menu")
+    let assert .Some(menu) = scene.rect_of(popup)
+    assert menu.w <= 345.0 && menu.h > 60.0 && menu.h < 210.0
+    assert scene.rect_of(open.child("content").child("body").child("workspace")).is_some()
+    let options = popup.child("choices").child("kinds")
+    let assert .Some(first) = scene.rect_of(options.child("kanban"))
+    let assert .Some(second) = scene.rect_of(options.child("meter"))
+    let assert .Some(last) = scene.rect_of(options.child("html"))
+    assert first.y == second.y && second.x > first.x && last.y + last.h <= menu.y + menu.h
+    scene.input_with(mut s,.Down { x: second.x+4.0,y: second.y+4.0 },draw,center_menu_event)
+    scene.input_with(mut s,.Up { x: second.x+4.0,y: second.y+4.0 },draw,center_menu_event)
+    assert s.center.status == "meter" && s.center.page == "add"
+    scene.input_with(mut s,.Key { key: .Escape,mods: ui.Mods {} },draw,center_menu_event)
+    assert s.center.page.is_empty()
+    s.center.page = "switch"
+    let one = layout_scene(s,1440.0)
+    let assert .Some(short) = one.rect_of(popup)
+    assert short.h < 60.0 && short.w < 300.0
+    one.input_with(mut s,.Down { x: 42.0,y: 400.0 },draw,center_menu_event)
+    one.input_with(mut s,.Up { x: 42.0,y: 400.0 },draw,center_menu_event)
+    assert s.center.page.is_empty()
+    s.center.expanded = false
+    s.center.width = 300.0
+    s.center.page = "permissions"
+    let narrow = layout_scene(s,1200.0)
+    let dock = ui.key("workspace").child("screen").child("root").child("center-dock")
+    let assert .Some(frame) = narrow.rect_of(dock)
+    let small = dock.child("open-panel").child("popup").child("position").child("menu")
+    let assert .Some(panel) = narrow.rect_of(small)
+    assert panel.x >= frame.x && panel.x + panel.w <= frame.x + frame.w
+    let assert .Some(done) = narrow.rect_of(small.child("choices").child("done"))
+    assert done.w < 100.0
 }

@@ -94,7 +94,7 @@ priv fn center_permission_button(pa: Palette, s: State, mut v: ui.View<Event>, o
     let c = s.center.workspaces[s.center.selected]
     let action = CenterPermissionAction { op: op.clone(), project: s.center.project.clone(),
         workspace: c.id.clone(), revision: c.revision, id: id.clone() }
-    button(pa, mut v, "$op-$id", label, pa.control, pa.title, .CenterPermission(move action))
+    center_form_action(pa, mut v, "$op-$id", label, .CenterPermission(move action))
 }
 
 priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
