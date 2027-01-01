@@ -35,7 +35,7 @@ test "live builtin tools run only registered tests on private snapshots" {
         std.sys.Fs.write_atomic(path, "sample")?
         std.sys.Fs.write_atomic(temp.join("extra.txt")?, "out-of-scope")?
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
-        let source = r#"const fs=require("node:fs");if(fs.readFileSync("note.txt","utf8")!=="sample"||fs.existsSync("extra.txt"))process.exit(3);fs.writeFileSync("note.txt","snapshot-only");"#
+        let source = r#"const fs=require("node:fs");const keys=Object.keys(process.env).map(k=>k.toLowerCase()).sort();if(JSON.stringify(keys)!==JSON.stringify(process.platform==="win32"?["systemroot"]:[]))process.exit(4);if(fs.readFileSync("note.txt","utf8")!=="sample"||fs.existsSync("extra.txt"))process.exit(3);fs.writeFileSync("note.txt","snapshot-only");"#
         let grant = BuiltinGrant { workspace: root, files: ["note.txt"], capabilities:["test.run"], tests:[BuiltinTest { name: "fixture", executable: node, args:["-e", source] }] }
         let call = harness.HarnessCall { node:"check", capability:"test.run", text:r#"{"test":"fixture"}"#, remaining_ms:5000, remaining_tokens:1000 }
         assert !live_builtin_tool(call, grant, "other").ok
