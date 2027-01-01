@@ -44,3 +44,21 @@ test "Harness checkpoint restore consumes only completed nodes and blocks ambigu
         assert checkpoint_restore(directory,graph,raw,policy).is_none()
     }
 }
+
+test "Harness checkpoints validate nested role traces and restored values" {
+    let graph = harness.harness_parse(cli_test_graph()).graph
+    graph.nodes[0].kind = "orchestrate"
+    graph.flow = .Some(harness.FlowPlan { roles: [], steps:[harness.FlowStep {id:"writer",role:"author"}], result:"writer",parallelism:1 })
+    graph.limits.max_steps = 4
+    let state = LiveCheckpoint { next:1, run:harness.HarnessRun {steps:[
+        harness.HarnessStep {node:"in.writer",kind:"agent",status:"ok · iteration 1 attempt 1"},
+        harness.HarnessStep {node:"in",kind:"orchestrate",status:"ok"}
+    ]} }
+    state.values.insert("in","synthetic")
+    assert checkpoint_progress(graph,[0,1],state)
+    state.run.steps[0].node = "in.unknown"
+    assert !checkpoint_progress(graph,[0,1],state)
+    state.run.steps[0].node = "in.writer"
+    state.values.insert("unrelated","unused")
+    assert !checkpoint_progress(graph,[0,1],state)
+}
