@@ -3,9 +3,10 @@ namespace harness
 test "portable tool catalog validates all kinds and resolves only declared capabilities" {
     let tools: Vec<HarnessTool> = []
     for kind in harness_tool_kinds() {
+        if kind == "text.template" { tools.push(HarnessTool { id: "authored", kind: kind.clone(), description: "Local transformation", template: "{input}" }); continue }
         tools.push(HarnessTool { id: "entry-${tools.len()}", kind: kind.clone(), binding: "local", description: "Host-provided operation" })
     }
-    assert tools.len() == 6
+    assert tools.len() == 7
     assert harness_catalog_error(tools).is_empty() && harness_catalog_error([]).is_empty()
     let assert .Some(hit) = harness_tool_find(tools,"tool.entry-5")
     assert hit.kind == "custom.call" && hit.binding == "local"

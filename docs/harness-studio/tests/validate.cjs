@@ -25,6 +25,11 @@ function validate(document) {
   }
   const nodes = index(document.nodes, 'node');
   const tools = index(document.tools || [], 'tool declaration');
+  for (const tool of tools.values()) {
+    if (tool.kind === 'text.template' && Buffer.byteLength(tool.template, 'utf8') > 8192) {
+      throw new Error('Authored tool template exceeds 8192 UTF-8 bytes: ' + tool.id);
+    }
+  }
   for (const requested of document.permissions?.allow || []) {
     if (requested.startsWith('tool.') && !tools.has(requested.slice(5))) {
       throw new Error('Undeclared tool capability: ' + requested);

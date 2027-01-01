@@ -67,6 +67,17 @@ module.exports = function acceptanceMatrix(ajv, validate, invalidDesigns) {
       for (const [field,value] of Object.entries({id:'x'.repeat(65),binding:'file:///host',description:'🚀'.repeat(513),kind:'shell',executable:'/host'})) {
         changed('invalid custom '+field,sample,s => { (s.tools ??= []).push({...tool,[field]:value}); });
       }
+      const authored = {id:'authored',kind:'text.template',description:'Render',template:'{input}'};
+      const declare = (s, fields) => (s.tools ??= []).push({...authored,...fields});
+      for (const transform of ['raw','trim','upper','lower','json']) {
+        changed('authored '+transform,sample,s => declare(s,{transform,template:'{"message":"{input}"}'}),true);
+      }
+      changed('8192 UTF-8 bytes',sample,s => declare(s,{template:'é'.repeat(4092)+'x{input}'}),true);
+      for (const fields of [{binding:'external'},{binding:''},{transform:''},{transform:'shell'},
+          {template:'missing'},{template:'{input}{input}'},{template:'é'.repeat(4093)+'{input}'}]) {
+        changed('invalid authored fields',sample,s => declare(s,fields));
+      }
+      changed('host cannot carry an empty template',sample,s => { (s.tools ??= []).push({...tool,template:''}); });
       const fill = (s,size) => {
         s.tools ??= [];
         while (s.tools.length < size) s.tools.push({...tool,id:'entry-'+s.tools.length});

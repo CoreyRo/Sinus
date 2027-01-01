@@ -1,0 +1,29 @@
+namespace harness
+
+priv fn template_shape_valid(tool: HarnessTool) -> bool {
+    if tool.template.len() > 8192 { return false }
+    let marker = "{input}"
+    let .Some(at) = std.text.find_sub_in(tool.template,0,tool.template.len(),marker) else { return false }
+    if std.text.find_sub_in(tool.template,at+marker.len(),tool.template.len(),marker).is_some() { return false }
+    match tool.transform {
+        "" | "raw" | "trim" | "upper" | "lower" | "json" => true
+        _ => false
+    }
+}
+
+/// Render once. Inserted text is data, including any literal marker it contains.
+pub fn harness_template_render(tool: HarnessTool, input: str, limit: u64) -> Option<str> {
+    if tool.kind != "text.template" || input.len() > 65536 || !harness_catalog_error([tool.clone()]).is_empty() { return .None }
+    let value = match tool.transform {
+        "trim" => input.trim()
+        "upper" => std.text.ascii_upper_str(input)
+        "lower" => std.text.ascii_lower_str(input)
+        "json" => {
+            let quoted = std.json.encode(input)
+            quoted[1..quoted.len()-1].clone()
+        }
+        _ => input.clone()
+    }
+    if tool.template.len()-7+value.len() > std.num.min(limit,65536) { return .None }
+    .Some(tool.template.replace("{input}",value))
+}

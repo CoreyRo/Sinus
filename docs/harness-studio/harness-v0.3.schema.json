@@ -450,7 +450,8 @@
             "vector.search",
             "rag.retrieve",
             "mcp.call",
-            "custom.call"
+            "custom.call",
+            "text.template"
           ]
         },
         "binding": {
@@ -461,15 +462,53 @@
           "minLength": 1,
           "maxLength": 512,
           "pattern": "^[^\\u0000-\\u001f\\u007f\\u0085\\u2028\\u2029]+$"
+        },
+        "template": {
+          "type": "string",
+          "maxLength": 8192,
+          "pattern": "^(?:(?!\\{input\\})[\\s\\S])*\\{input\\}(?:(?!\\{input\\})[\\s\\S])*$",
+          "description": "One literal {input} marker. The checker and native parser enforce the 8192-byte UTF-8 limit."
+        },
+        "transform": {
+          "enum": [
+            "raw",
+            "trim",
+            "upper",
+            "lower",
+            "json"
+          ]
         }
       },
       "required": [
         "id",
         "kind",
-        "binding",
         "description"
       ],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "text.template"
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "template"
+        ],
+        "properties": {
+          "binding": false
+        }
+      },
+      "else": {
+        "required": [
+          "binding"
+        ],
+        "properties": {
+          "template": false,
+          "transform": false
+        }
+      }
     },
     "orchestrateNode": {
       "type": "object",

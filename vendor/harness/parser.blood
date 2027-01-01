@@ -126,6 +126,18 @@ priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
         }
     }
     if g.version == "0.1" && doc.get_view("tools").is_some() { return "Tool declarations require version 0.2." }
+    if doc.get_view("tools") is .Some(tools) {
+        for i in 0..g.tools.len() {
+            let .Some(decl) = tools.at_view(i) else { return "Invalid tool declaration." }
+            if g.tools[i].kind == "text.template" {
+                if decl.get_view("binding").is_some() || (decl.get_view("transform").is_some() && g.tools[i].transform.is_empty()) {
+                    return "Unexpected binding or empty transform for authored tool."
+                }
+            } else if decl.get_view("template").is_some() || decl.get_view("transform").is_some() {
+                return "Unexpected authored fields for a host-bound tool."
+            }
+        }
+    }
     if doc.get_view("description").is_some() && g.description.is_empty() { return "Empty description." }
     if doc.get_view("modelRequirements") is .Some(models) {
         for i in 0..models.len() {
