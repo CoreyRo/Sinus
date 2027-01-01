@@ -20,6 +20,11 @@ Review every new review screen as a complete composition at desktop and compact 
 
 Use consistent spacing to separate sections and keep related controls together. Group the preview with its heading and distinguish it from package details and permissions. Use neutral language for ordinary permissions and reserve danger styling for destructive actions. Keep actions scoped to the section or modal they affect, with the primary action and cancel action grouped together. Check both widths for wrapping, clipping and clear selected and inactive navigation states.
 
+### Screenshot acceptance
+
+Independently audit every screenshot before presenting it. Review the whole screen against the user-approved references, [Material Design](https://m3.material.io/) best practices and the rest of the application. Compare matching viewport dimensions and supported themes. Check hierarchy, typography, spacing, alignment, surfaces, navigation, colors, component states and clear selection.
+
+Inspect the actual rendered colors and surrounding surfaces, including status labels, overlays, selected, hover, pressed and focus states. Check that related controls and previews are grouped, actions are scoped, and text and icons remain readable. Reject failures with specific findings, return them to the owner for correction and require corrected captures before presentation. Record unverified states. Verify interactions separately because a screenshot cannot establish behavior.
 ### Integrated verification
 
 Assign one writer per file. Share the reference measurements, focused test results and captures. Give one owner the integrated verification run and reuse passing evidence while the relevant files are unchanged.

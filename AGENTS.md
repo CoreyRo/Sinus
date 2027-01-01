@@ -13,6 +13,8 @@ These instructions govern development of Sinus. The user's selected chat provide
 
 Follow the [project UI design and acceptance rules](docs/ui-design.md) before coding and when reviewing native UI changes.
 
+Audit every screenshot before presentation. Independently review the whole screen against the user-approved references, Material Design best practices and app-wide consistency. Check hierarchy, spacing, alignment, typography, colors, component states and clear selection. Reject failures, return specific findings to the owner and require corrected captures before presentation. Record unverified states.
+
 ## Working on any task
 
 Before starting, inspect the existing implementation and prior project decisions. Establish the agreed scope and observable acceptance criteria from the request. Resolve material ambiguities before changing behavior. Preserve approved behavior, placement and removals unless the request explicitly changes them. Keep speculative changes outside the task.
