@@ -11,7 +11,7 @@ priv struct GraphCallInput { input: str }
 priv struct GraphProposalInput { candidate: str }
 
 priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Session
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps } fails { mcp.Error } {
     let empty = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
     let input = mcp.Schema.parse(r#"{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}"#)?
     let proposal = mcp.Schema.parse(r#"{"type":"object","properties":{"candidate":{"type":"string","description":"Complete proposed graph JSON."}},"required":["candidate"],"additionalProperties":false}"#)?
@@ -35,7 +35,7 @@ priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Sessio
 }
 
 priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.Call, target: Option<StandaloneReportTarget> = .None) -> mcp.Tool.Result
-    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } fails { mcp.Error } {
     if call.name == "graph.propose" {
         let .Ok(args) = try std.json.decode<GraphProposalInput>(call.arguments_raw) else {
             return mcp.Tool.Result.error("Expected a single string field named candidate.")
@@ -77,7 +77,7 @@ priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.C
 }
 
 priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, move event: mcp.Event, target: Option<StandaloneReportTarget> = .None)
-    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } fails { mcp.Error } {
     match move event {
         .CallTool(call) => { let _ = session.reply_tool(call.id, harness_mcp_call(graph, raw, call, target)?) }
         .ReadResource(request) => {
@@ -92,7 +92,7 @@ priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph,
 }
 
 priv fn harness_live_serve(graph: harness.HarnessGraph, raw: str, target: Option<StandaloneReportTarget> = .None) -> u8
-    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     try {
         let session = harness_mcp_session(graph, raw)?
         let runner = mcp.stdio.Runner.new()

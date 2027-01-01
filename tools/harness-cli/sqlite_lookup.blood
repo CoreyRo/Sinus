@@ -2,7 +2,7 @@ namespace harness_cli
 
 // The host pins a stable filename beneath its granted root. Callers supply one
 // text key. The catalog is a checkpointed SQLite snapshot, capped at 1 MiB.
-priv fn sqlite_catalog_call(root: str, path: str, call: harness.HarnessCall) -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc } {
+priv fn sqlite_catalog_call(root: str, path: str, call: harness.HarnessCall, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Fs, scopedfs.ReadOps } {
     let denied = harness.HarnessReply {}
     if !builtin_component(path) || call.text.is_empty() || call.text.len() > 512 || call.remaining_ms == 0 { return denied }
     for i in 0..path.len() {
@@ -10,9 +10,9 @@ priv fn sqlite_catalog_call(root: str, path: str, call: harness.HarnessCall) -> 
         let alnum = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
         if !alnum && byte != 45 && byte != 46 && byte != 95 { return denied }
     }
-    let .Some(image) = builtin_read_bytes(root, path, 1048576) else { return denied }
+    let .Some(image) = policy_read_bytes(reads,root,path,1048576) else { return denied }
     // WAL snapshots require sidecars. This handler reads only the selected file.
-    if image.len() < 100 || image.byte(18) != 1 || image.byte(19) != 1 { return denied }
+    if image.len() < 100 || image[18] != 1 || image[19] != 1 { return denied }
     let .Ok(db) = try bsqlite.Database.open_memory(image.view_of(), .Reader) else { return denied }
     defer bsqlite.Database.close(move db)
     // Only an ordinary catalog table may supply values. Views and generated
