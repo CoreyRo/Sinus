@@ -1,0 +1,237 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct CenterStoreResult { ok: bool = false, error: str = "", revision: u64 = 0, data: str = "" }
+
+@derive(std.Json)
+pub struct CenterStoreRequest {
+    kind: str, actor: str, credential: str = "", request_id: str = "", widget_id: str = "",
+    proposal_id: str = "", enable: bool = false, changes: Vec<CenterMutation> = [], replacement: Option<Center> = .None
+}
+
+@derive(std.Json)
+pub struct CenterAudit { revision: u64, time_unix_s: u64, actor: str, operation: str, widgets: Vec<str> }
+
+@derive(std.Json)
+priv struct CenterReceipt { id: str, digest: str, revision: u64, data: str }
+
+@derive(std.Json)
+priv struct CenterDocument {
+    version: u64 = 1, center: Center, deleted: bool = false, audit: Vec<CenterAudit> = [],
+    history: Vec<Center> = [], receipts: Vec<CenterReceipt> = []
+}
+
+priv const CENTER_STORE_LIMIT: u64 = 16777216
+
+pub fn center_store_root() -> str needs { std.sys.Env } {
+    let home = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? ""
+    let profile = pulse_data(home)
+    if !std.path.OsPath.from_str(profile).is_absolute() { return "" }
+    std.path.join(profile, "command-centers")
+}
+
+priv fn center_store_scope(base: str, project: str) -> str needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(base).is_absolute() { return "" }
+    if project.is_empty() { return std.path.join(base, "global") }
+    if !std.path.OsPath.from_str(project).is_absolute() { return "" }
+    let .Ok(real) = try std.path.resolve(project) else { return "" }
+    if context_link_id(real).is_empty() { return "" }
+    let normalized = project_path(real)
+    let identity = if pulse_windows() { std.text.ascii_lower_str(normalized) } else { normalized.clone() }
+    std.path.join(base, "project-${std.enc.hex_str(std.hash.blake3(identity))}")
+}
+
+priv fn center_store_path(scope: str, id: str) -> str {
+    std.path.join(scope, "${std.enc.hex_str(std.hash.blake3(id))}.json")
+}
+
+priv fn center_document_read(path: str) -> Option<CenterDocument> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, CENTER_STORE_LIMIT) else { return .None }
+    let .Ok(text) = try bytes.to_str() else { return .None }
+    let .Ok(doc) = try std.json.decode<CenterDocument>(text) else { return .None }
+    if doc.version != 1 || !center_valid(doc.center) { return .None }
+    .Some(move doc)
+}
+
+// Mirror the last acknowledged commit. A reader can recover without rewriting
+// the damaged copy or racing a live writer.
+priv fn center_document_load(path: str) -> Option<CenterDocument> needs { std.sys.Fs } {
+    if center_document_read(path) is .Some(doc) { return .Some(move doc) }
+    center_document_read("$path.backup")
+}
+
+priv fn center_store_ok(c: Center) -> CenterStoreResult {
+    CenterStoreResult { ok: true, revision: c.revision, data: std.json.encode(c) }
+}
+
+pub fn center_store_get(base: str, project: str, id: str) -> CenterStoreResult needs { std.sys.Fs } {
+    let scope = center_store_scope(base, project)
+    if scope.is_empty() { return CenterStoreResult { error: "Invalid Command Center scope." } }
+    let path = center_store_path(scope, id)
+    if center_document_load(path) is .Some(doc) && doc.center.id == id {
+        if doc.deleted { return CenterStoreResult { error: "Dashboard not found.", revision: doc.center.revision } }
+        return center_store_ok(doc.center)
+    }
+    if resource_absent(path) && resource_absent("$path.backup") {
+        let builtin = center_store_default()
+        if id == builtin.id { return center_store_ok(builtin) }
+        return CenterStoreResult { error: "Dashboard not found." }
+    }
+    CenterStoreResult { error: "Could not read dashboard or recovery copy." }
+}
+
+pub fn center_store_list_raw(base: str, project: str) -> CenterStoreResult needs { std.sys.Fs } {
+    let scope = center_store_scope(base, project)
+    if scope.is_empty() { return CenterStoreResult { error: "Invalid Command Center scope." } }
+    let centers: Vec<Center> = []
+    if !resource_absent(scope) {
+        let .Ok(entries) = try std.sys.Fs.list(scope) else { return CenterStoreResult { error: "Could not list dashboards." } }
+        let names = Set.new<str>()
+        for entry in entries {
+            let name = if entry.name.ends_with(".json.backup") { entry.name[0..entry.name.len()-7].clone() } else { entry.name.clone() }
+            if !name.ends_with(".json") || !names.insert(name.clone()) { continue }
+            let path = std.path.join(scope, name)
+            let .Some(doc) = center_document_load(path) else { return CenterStoreResult { error: "A dashboard could not be recovered." } }
+            if center_store_path(scope, doc.center.id) != path { return CenterStoreResult { error: "Dashboard identity mismatch." } }
+            if !doc.deleted { centers.push(doc.center.clone()) }
+        }
+    }
+    centers.sort_by({ a, b => std.text.cmp(a.id, b.id) })
+    CenterStoreResult { ok: true, data: std.json.encode(centers) }
+}
+
+pub fn center_store_list(base: str, project: str) -> CenterStoreResult needs { std.sys.Fs } {
+    let result = center_store_list_raw(base, project)
+    if !result.ok { return result }
+    let centers = std.json.decode<Vec<Center>>(result.data) ?? []
+    let builtin = center_store_default()
+    for c in centers { if c.id == builtin.id { return result } }
+    if !center_store_get(base, project, builtin.id).ok { return result }
+    centers.push(move builtin)
+    centers.sort_by({ a, b => std.text.cmp(a.id, b.id) })
+    result.data = std.json.encode(centers)
+    result
+}
+
+pub fn center_store_history(base: str, project: str, id: str) -> CenterStoreResult needs { std.sys.Fs } {
+    let scope = center_store_scope(base, project)
+    if scope.is_empty() { return CenterStoreResult { error: "Invalid Command Center scope." } }
+    let path = center_store_path(scope, id)
+    if center_document_load(path) is .Some(doc) && doc.center.id == id {
+        return CenterStoreResult { ok: true, revision: doc.center.revision, data: std.json.encode(doc.audit) }
+    }
+    let read = center_store_get(base, project, id)
+    if !read.ok { return read }
+    CenterStoreResult { ok: true, revision: read.revision, data: "[]" }
+}
+
+priv fn center_store_revision(base: str, project: str, id: str, revision: u64) -> CenterStoreResult needs { std.sys.Fs } {
+    let scope = center_store_scope(base, project)
+    if !scope.is_empty() && center_document_load(center_store_path(scope, id)) is .Some(doc) && doc.center.id == id {
+        if doc.center.revision == revision { return center_store_ok(doc.center) }
+        for previous in doc.history { if previous.revision == revision { return center_store_ok(previous) } }
+    }
+    CenterStoreResult { error: "Revision is outside retained history." }
+}
+
+priv fn center_store_commit(path: str, mut doc: CenterDocument, request: CenterStoreRequest, digest: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    let widgets: Vec<str> = []
+    for change in request.changes { if !widgets.contains(change.widget_id) { widgets.push(change.widget_id.clone()) } }
+    if !request.widget_id.is_empty() && !widgets.contains(request.widget_id) { widgets.push(request.widget_id.clone()) }
+    doc.audit.push(CenterAudit { revision: doc.center.revision, time_unix_s: pulse_seconds(), actor: request.actor.clone(), operation: request.kind.clone(), widgets: move widgets })
+    if doc.audit.len() > 128 { let _ = (try doc.audit.remove(0)).ok() }
+    if !request.request_id.is_empty() {
+        doc.receipts.push(CenterReceipt { id: request.request_id.clone(), digest: digest.clone(), revision: doc.center.revision, data: std.json.encode(center_public_view(doc.center)) })
+        if doc.receipts.len() > 128 { let _ = (try doc.receipts.remove(0)).ok() }
+    }
+    let raw = std.json.encode(doc)
+    while raw.len() > CENTER_STORE_LIMIT && !doc.history.is_empty() {
+        let _ = (try doc.history.remove(0)).ok()
+        raw = std.json.encode(doc)
+    }
+    while raw.len() > CENTER_STORE_LIMIT && doc.receipts.len() > 1 {
+        let _ = (try doc.receipts.remove(0)).ok()
+        raw = std.json.encode(doc)
+    }
+    if raw.len() > CENTER_STORE_LIMIT { return CenterStoreResult { error: "Dashboard exceeds the storage limit." } }
+    // A failed mirror refresh must never leave a revoked grant recoverable
+    // from an older revision. Repair the primary before retiring that mirror.
+    if !resource_absent("$path.backup") {
+        if center_document_read(path).is_none() && center_document_read("$path.backup") is .Some(recovered) {
+            if (try std.sys.Fs.write_atomic(path, std.json.encode(recovered))).is_err() { return CenterStoreResult { error: "Could not restore dashboard." } }
+        }
+        if (try std.sys.Fs.write_atomic("$path.backup", "")).is_err() { return CenterStoreResult { error: "Could not prepare recovery copy." } }
+    }
+    if (try std.sys.Fs.write_atomic(path, raw)).is_err() { return CenterStoreResult { error: "Could not commit dashboard." } }
+    let result = center_store_ok(doc.center)
+    if (try std.sys.Fs.write_atomic("$path.backup", raw)).is_err() { result.error = "Committed. Recovery copy could not be refreshed." }
+    result
+}
+
+pub fn center_store_transaction(base: str, project: str, id: str, expected: u64, request: CenterStoreRequest) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    let scope = center_store_scope(base, project)
+    if scope.is_empty() || id.is_empty() || id.len() > 256 || request.request_id.len() > 256 { return CenterStoreResult { error: "Invalid dashboard request." } }
+    if (try std.sys.Fs.make_dir_all(base)).is_err() { return CenterStoreResult { error: "Cannot open dashboard storage." } }
+    let _ = try std.sys.Fs.create_dir_mode(scope, 448)
+    if !project_allowed(project_path(base), project_path(scope), true) { return CenterStoreResult { error: "Cannot open dashboard scope." } }
+    let path = center_store_path(scope, id)
+    let .Ok(candidate) = try std.sys.Fs.try_lock_path(path) else { return CenterStoreResult { error: "Cannot lock dashboard." } }
+    let .Some(lock) = candidate else { return CenterStoreResult { error: "Dashboard busy. Retry the request." } }
+    defer std.sys.Fs.Lock.release(move lock)
+    let previous = center_document_load(path)
+    if previous.is_none() && (!resource_absent(path) || !resource_absent("$path.backup")) {
+        return CenterStoreResult { error: "Dashboard damaged. Saved files preserved." }
+    }
+    let doc = if previous is .Some(saved) { saved.clone() } else { CenterDocument { center: center_store_default() } }
+    if request.kind == "create" {
+        if previous.is_some() && !doc.deleted { return CenterStoreResult { error: "Dashboard already exists.", revision: doc.center.revision } }
+        let .Some(added) = request.replacement else { return CenterStoreResult { error: "Missing dashboard." } }
+        if request.actor != "user" || added.id != id || !center_valid(added) || !added.grants.is_empty() || !added.proposals.is_empty() { return CenterStoreResult { error: "Invalid new dashboard." } }
+        let last = if previous.is_some() { doc.center.revision } else { 0u64 }
+        if last == std.u64.MAX { return CenterStoreResult { error: "Dashboard revision exhausted." } }
+        doc.center = added.clone()
+        doc.center.revision = last + 1
+        doc.deleted = false
+        return center_store_commit(path, mut doc, request, "")
+    }
+    if doc.deleted || doc.center.id != id { return CenterStoreResult { error: "Dashboard not found." } }
+    let current = doc.center.revision
+    let fingerprint = std.enc.hex_str(std.hash.blake3("$expected\n${std.json.encode(request)}"))
+    if !request.request_id.is_empty() {
+        for receipt in doc.receipts {
+            if receipt.id != request.request_id { continue }
+            if receipt.digest != fingerprint || !center_can_retry(doc.center, request) { return CenterStoreResult { error: "Request ID unavailable.", revision: current } }
+            return CenterStoreResult { ok: true, revision: receipt.revision, data: receipt.data.clone() }
+        }
+    }
+    if expected != current { return CenterStoreResult { error: "Dashboard revision changed. Refresh and retry.", revision: current } }
+    if current == std.u64.MAX { return CenterStoreResult { error: "Dashboard revision exhausted.", revision: current } }
+    let before = doc.center.clone()
+    if request.kind == "delete" && request.actor == "user" {
+        doc.deleted = true
+        doc.center = center_new(id, before.title)
+        doc.receipts.clear()
+    } else {
+        let error = center_authorize_apply(mut doc.center, request)
+        if !error.is_empty() { return CenterStoreResult { error: move error, revision: current } }
+    }
+    doc.center.revision = current + 1
+    if doc.center.id != id || !center_valid(doc.center) { return CenterStoreResult { error: "Invalid dashboard.", revision: current } }
+    doc.history.push(move before)
+    if doc.history.len() > 8 { let _ = (try doc.history.remove(0)).ok() }
+    center_store_commit(path, mut doc, request, fingerprint)
+}
+
+pub fn center_store_create(base: str, project: str, center: Center, actor: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    center_store_transaction(base, project, center.id, 0, CenterStoreRequest { kind: "create", actor: actor.clone(), replacement: .Some(center.clone()) })
+}
+pub fn center_store_save(base: str, project: str, center: Center, expected: u64, actor: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    center_store_transaction(base, project, center.id, expected, CenterStoreRequest { kind: "save", actor: actor.clone(), replacement: .Some(center.clone()) })
+}
+pub fn center_store_apply(base: str, project: str, id: str, expected: u64, changes: Vec<CenterMutation>, actor: str, credential: str = "", request_id: str = "") -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    center_store_transaction(base, project, id, expected, CenterStoreRequest { kind: "apply", actor: actor.clone(), changes: changes.clone(), credential: credential.clone(), request_id: request_id.clone() })
+}
+
+pub fn center_store_delete(base: str, project: str, id: str, expected: u64, actor: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    center_store_transaction(base, project, id, expected, CenterStoreRequest { kind: "delete", actor: actor.clone() })
+}

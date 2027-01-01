@@ -1,0 +1,112 @@
+namespace pulse
+
+priv struct CenterInvocation { op: str, raw: str = "{}", shorthand: bool = false }
+
+priv fn center_cli_help(op: str) -> CenterStoreResult {
+    if !op.is_empty() && !center_command_operations().contains(op) { return center_command_error("unknown_operation") }
+    if !op.is_empty() {
+        let .Ok(catalog) = try center_mcp_catalog() else { return center_command_error("discovery_unavailable") }
+        for tool in catalog.tools() {
+            if tool.name != op { continue }
+            let schema = std.text.from_utf8_slice(tool.input_schema.as_bytes()) ?? "{}"
+            let data = "{\"operation\":${std.json.encode(op)},\"description\":${std.json.encode(tool.description)},\"fields\":${std.json.encode(center_command_fields(op))},\"input_schema\":$schema,\"requires_revision_and_request_id\":${center_command_write(op)}}"
+            return center_json_result(data)
+        }
+        return center_command_error("unknown_operation")
+    }
+    let usage = "Sinus --command-center <operation> <json-object|--stdin>. Use help <operation> for accepted fields. Short commands include dashboard list, dashboard inspect development, widget list development, widget describe in_flight, widget update usage_meter --value 72, card move task-104 needs_attention and metric record burndown --value 8 --label Friday. Add --project <absolute folder> to select a project scope. The default is the global Development dashboard. Machine writes supply expected_revision and a stable request_id. Configure the scoped token from the native UI in SINUS_CENTER_TOKEN."
+    center_json_result("{\"operations\":${std.json.encode(center_command_operations())},\"widget_types\":${std.json.encode(center_manifest())},\"usage\":${std.json.encode(usage)}}")
+}
+
+priv fn center_cli_namespace(name: str) -> bool {
+    name == "--command-center" || name == "--command-center-mcp" || name == "dashboard" || name == "widget" ||
+        name == "card" || name == "metric" || name == "history"
+}
+
+priv fn center_cli_flag_value(key: str, value: str) -> Option<str> {
+    if key == "value" || key == "limit" || key == "after_revision" || key == "expected_revision" {
+        let cur = std.json.Cursor.new(value)
+        let .Some(doc) = cur.next_doc() ?? .None else { return .None }
+        if !cur.at_end() || (doc.kind() ?? .Null) != .Number { return .None }
+        return .Some(value.clone())
+    }
+    if key == "layout" || key == "changes" {
+        let cur = std.json.Cursor.new(value)
+        let .Some(doc) = cur.next_doc() ?? .None else { return .None }
+        let kind = if key == "layout" { std.json.Kind.Object } else { std.json.Kind.Array }
+        if !cur.at_end() || (doc.kind() ?? .Null) != kind { return .None }
+        return .Some(value.clone())
+    }
+    .Some(std.json.encode(value))
+}
+
+priv fn center_cli_put(key: str, encoded: str, mut keys: Set<str>, mut fields: Vec<str>) -> bool {
+    if keys.contains(key) { return false }
+    keys.insert(key.clone())
+    fields.push("${std.json.encode(key)}:$encoded")
+    true
+}
+
+priv fn center_cli_parse(args: Vec<str>) -> Option<CenterInvocation> {
+    if args.is_empty() || !center_cli_namespace(args[0]) { return .None }
+    if args[0] == "--command-center" {
+        if args.len() == 1 || (args.len() == 2 && (args[1] == "help" || args[1] == "--help")) { return .Some(CenterInvocation { op: "help", raw: "" }) }
+        if args.len() == 3 && args[1] == "help" { return .Some(CenterInvocation { op: "help", raw: args[2].clone() }) }
+        if args.len() > 3 || args.len() < 2 || !center_command_operations().contains(args[1]) { return .None }
+        return .Some(CenterInvocation { op: args[1].clone(), raw: if args.len() == 3 { args[2].clone() } else { "{}" } })
+    }
+    if args.len() < 2 || args.len() > 64 { return .None }
+    let group = if args[0] == "dashboard" { "workspace" } else { args[0].clone() }
+    let op = "${group}.${args[1].replace("-", "_")}"
+    if !center_command_operations().contains(op) { return .None }
+    let positional: Vec<str> = match op {
+        "workspace.inspect" | "workspace.propose_layout" | "widget.list" => ["dashboard"]
+        "widget.read" | "widget.query" | "widget.describe" | "widget.update" | "widget.append" | "metric.record" => ["widget"]
+        "card.move" => ["id", "lane"]
+        "card.create" => ["id"]
+        _ => []
+    }
+    let allowed = center_command_fields(op)
+    let keys = Set.new<str>()
+    let fields: Vec<str> = []
+    let next: u64 = 0
+    let i: u64 = 2
+    while i < args.len() {
+        let token = args[i]
+        if !token.starts_with("--") {
+            if next >= positional.len() || !center_cli_put(positional[next], std.json.encode(token), mut keys, mut fields) { return .None }
+            next += 1; i += 1; continue
+        }
+        if i + 1 >= args.len() || token.len() <= 2 { return .None }
+        let key = token[2..token.len()].clone().replace("-", "_")
+        if key == "revision" { key = "expected_revision" }
+        if !allowed.contains(key) { return .None }
+        let .Some(encoded) = center_cli_flag_value(key, args[i + 1]) else { return .None }
+        if !center_cli_put(key, encoded, mut keys, mut fields) { return .None }
+        i += 2
+    }
+    .Some(CenterInvocation { op: move op, raw: "{${std.text.join(fields, ",")}}", shorthand: true })
+}
+
+priv fn center_cli_stdin() -> Option<str> needs { std.sys.Stdio } {
+    let .Ok(bytes) = try std.sys.Stdio.read_all_bytes(262145) else { return .None }
+    if bytes.len() > 262144 { return .None }
+    (try std.text.from_utf8_slice(bytes.view_of())).ok()
+}
+
+priv fn center_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Random } {
+    if args.is_empty() || !center_cli_namespace(args[0]) { return .None }
+    let result = center_command_error("invalid_arguments")
+    if center_cli_parse(args) is .Some(call) {
+        if call.op == "help" { result = center_cli_help(call.raw) }
+        else {
+            let payload = call.raw.clone()
+            if payload == "--stdin" {
+                payload = center_cli_stdin() ?? ""
+            }
+            result = center_command_at(center_store_root(), call.op, payload, std.sys.Env.var_non_empty("SINUS_CENTER_TOKEN") ?? "", call.shorthand)
+        }
+    }
+    if (try std.sys.Stdio.write_out("${center_response(result)}\n")).is_err() { return .Some(1) }
+    .Some(if result.ok { 0 } else { 1 })
+}

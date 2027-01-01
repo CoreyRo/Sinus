@@ -1,0 +1,64 @@
+namespace pulse
+
+test "Command Center formulas resolve aliases and arithmetic without changing widget values" {
+    let c = Center { widgets: [
+        CenterWidget { id: "open-items", alias: "open", kind: "meter", value: 4.0 },
+        CenterWidget { id: "remaining", kind: "progress", formula: "([open-items]+open)*3 - 4/2" },
+        CenterWidget { id: "ratio", kind: "meter", formula: "-remaining / 2 + .5" }
+    ] }
+    assert center_formula_issue(c).is_empty()
+    let score = center_metric(c, "ratio")
+    assert score.available && score.value == -10.5 && c.widgets[1].value == 0.0
+}
+
+test "Command Center formulas reject invalid references syntax dependency cycles and excessive nesting" {
+    let c = Center { widgets: [CenterWidget { id: "a", kind: "meter", formula: "b" },
+        CenterWidget { id: "b", alias: "second", kind: "progress", formula: "a" }] }
+    assert center_formula_issue(c).contains("Circular")
+    for text in ["second", "absent+1", "shell(1)", "1;2", "[bad", "1e9", "1.2.3", "1 +", "(2", "()"] {
+        c.widgets[1].formula = text.clone()
+        assert !center_formula_issue(c).is_empty()
+    }
+    let deep = "1"
+    for _ in 0..60 { deep = "($deep)" }
+    c.widgets[1].formula = deep.clone()
+    assert !center_metric(c, "second").available && !center_formula_issue(c).is_empty()
+}
+
+test "Command Center rules reevaluate threshold alerts on data changes and show unavailable sources" {
+    let c = Center { widgets: [CenterWidget { id: "cost", kind: "meter", value: 2.5 },
+        CenterWidget { id: "trend", kind: "line" }, CenterWidget { id: "ratio", kind: "progress", formula: "1/cost" }],
+        rules: [
+            CenterRule { id: "high", formula: "cost >= 5", message: "Review costs" },
+            CenterRule { id: "ratio", formula: "ratio > 0", message: "Reporting" },
+            CenterRule { id: "data", formula: "trend != 0", message: "Trend changed" },
+            CenterRule { id: "off", formula: "1", message: "Disabled", enabled: false }
+        ] }
+    let alerts = center_rule_alerts(c)
+    assert alerts.len() == 2 && alerts[0].available && alerts[0].id == "ratio" && !alerts[1].available
+    c.widgets[0].value = 5.0
+    c.widgets[1].points.push(CenterPoint { value: 0.0 })
+    let live = center_rule_alerts(c)
+    assert live.len() == 2 && live[0].id == "high" && live[0].message == "Review costs"
+    c.widgets[0].value = 0.0
+    assert !center_metric(c, "ratio").available && center_metric(c, "ratio").issue.contains("zero")
+    c.widgets[0].available = false
+    assert !center_metric(c, "ratio").available && !center_rule_alerts(c)[0].available
+}
+
+test "Command Center formulas use available lifecycle counters on cards" {
+    let c = Center { widgets: [CenterWidget { id: "running", kind: "card", source: "in-flight", value: 3.0 },
+        CenterWidget { id: "done", kind: "card", source: "completed", value: 4.0 },
+        CenterWidget { id: "work", kind: "meter", formula: "running + done" }] }
+    assert center_metric(c, "work").value == 7.0
+    c.widgets[0].available = false
+    assert !center_metric(c, "work").available
+}
+
+test "Command Center formulas bound expression length and reject nonfinite math" {
+    let c = Center { widgets: [CenterWidget { id: "input", kind: "meter", value: std.f64.MAX },
+        CenterWidget { id: "scaled", kind: "progress", formula: "input * 2" }] }
+    assert center_formula_issue(c).is_empty() && !center_metric(c, "scaled").available
+    c.widgets[1].formula = std.text.join(Vec.filled<str>(600, "1"), "+")
+    assert !center_formula_issue(c).is_empty()
+}

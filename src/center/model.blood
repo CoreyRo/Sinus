@@ -1,0 +1,98 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct CenterCard {
+    id: str = ""
+    lane: str = ""
+    title: str = ""
+    content: str = ""
+}
+
+@derive(std.Json)
+pub struct CenterPoint {
+    label: str = ""
+    value: f64 = 0.0
+}
+
+@derive(std.Json)
+pub struct CenterWidget {
+    id: str = ""
+    alias: str = ""
+    title: str = ""
+    kind: str = ""
+    parent: str = ""
+    x: u64 = 0
+    y: u64 = 0
+    w: u64 = 12
+    h: u64 = 4
+    source: str = ""
+    formula: str = ""
+    available: bool = true
+    value: f64 = 0.0
+    maximum: f64 = 100.0
+    content: str = ""
+    lanes: Vec<str> = []
+    cards: Vec<CenterCard> = []
+    points: Vec<CenterPoint> = []
+}
+
+@derive(std.Json)
+pub struct Center {
+    id: str = ""
+    title: str = ""
+    revision: u64 = 0
+    locked: bool = false
+    widgets: Vec<CenterWidget> = []
+    rules: Vec<CenterRule> = []
+    proposals: Vec<CenterProposal> = []
+    grants: Vec<CenterGrant> = []
+}
+
+@derive(std.Json)
+pub struct CenterMutation {
+    op: str = ""
+    widget_id: str = ""
+    expected_revision: u64 = 0
+    id: str = ""
+    lane: str = ""
+    title: str = ""
+    content: str = ""
+    value: f64 = 0.0
+    label: str = ""
+}
+
+@derive(std.Json)
+pub struct CenterKind {
+    kind: str
+    title: str
+    operations: Vec<str>
+}
+
+pub fn center_new(id: str, title: str) -> Center {
+    Center { id: id.clone(), title: title.clone() }
+}
+
+pub fn center_widget_index(c: Center, id: str) -> Option<u64> {
+    if id.is_empty() { return .None }
+    for i in 0..c.widgets.len() {
+        if c.widgets[i].id == id || c.widgets[i].alias == id { return .Some(i) }
+    }
+    .None
+}
+
+pub fn center_manifest() -> Vec<CenterKind> {
+    let kinds: Vec<CenterKind> = []
+    for (kind, title) in [("kanban", "Kanban"), ("meter", "Meter"), ("progress", "Progress"), ("line", "Line"),
+        ("bar", "Bar"), ("burndown", "Burndown"), ("card", "Card"), ("list", "List"), ("panel", "Panel"),
+        ("accordion", "Accordion"), ("control", "Control"), ("table", "Table"), ("text", "Text"),
+        ("custom", "Custom"), ("html", "HTML")] {
+        let operations: Vec<str> = match kind {
+            "kanban" | "list" | "table" => ["upsert_card", "move_card", "remove_card", "clear"],
+            "meter" | "progress" => ["set_value", "clear"],
+            "line" | "bar" | "burndown" => ["append_point", "clear"],
+            _ => ["set_content", "clear"]
+        }
+        kinds.push(CenterKind { kind: kind.clone(), title: title.clone(), operations: move operations })
+    }
+    kinds
+}

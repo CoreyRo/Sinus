@@ -1,0 +1,106 @@
+namespace pulse
+
+test "Command Center templates provide seven distinct validated starter layouts" {
+    let seen = Set.new<str>()
+    for name in center_templates() {
+        let key = center_template_key(name)
+        let c = center_from_template(key, name, name)
+        assert center_valid(c) && c.id == key && c.title == name
+        assert c.widgets.is_empty() == (name == "Blank")
+        assert seen.insert(std.json.encode(c.widgets))
+    }
+    assert seen.len() == 7
+    let dev = center_store_default()
+    assert dev.id == "development" && center_widget_index(dev, "usage_meter").is_some()
+    let .Some(i) = center_widget_index(dev, "in_flight") else { assert false; return }
+    assert dev.widgets[i].lanes.contains("needs_attention")
+}
+
+test "Command Center templates reject invalid and privileged imports and round trip widget data" {
+    let c = center_development()
+    c.revision = 12
+    c.locked = true
+    c.grants.push(CenterGrant { widget_id: "usage_meter", digest: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" })
+    c.widgets[0].cards.push(CenterCard { id: "task", lane: "in_flight", title: "Finish the migration" })
+    let .Some(raw) = center_template_export(c) else { assert false; return }
+    let .Some(imported) = center_template_import(raw) else { assert false; return }
+    assert !raw.contains(c.grants[0].digest)
+    assert imported.grants.is_empty() && !imported.locked && imported.revision == 0
+    assert std.json.encode(imported.widgets) == std.json.encode(c.widgets)
+    let layout = std.json.decode<CenterTemplateFile>(raw)?
+    layout.version = 2
+    assert center_template_import(std.json.encode(layout)).is_none()
+    layout.version = 1
+    layout.widgets[0].w = 13
+    assert center_template_import(std.json.encode(layout)).is_none()
+    assert center_template_import("{}").is_none()
+    assert center_template_import(raw.replace("{", "{\"grants\":[]," )).is_none()
+    assert center_template_import(raw.replace("\"version\":", "\"version\":1,\"version\":" )).is_none()
+}
+
+test "Command Center templates inherit global layouts and restore them when a project override is removed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("center-templates")?
+        defer tmp.close_quiet()
+        let project = serum.project_path(tmp.join("project")?)
+        std.sys.Fs.make_dir_all(project)?
+        let s = layout_fixture()
+        s.center.page = "templates"
+        s.center.base = serum.project_path(tmp.join("library")?)
+        s.center.workspaces = [center_development()]
+        center_template_action(mut s, .Refresh)
+        assert s.center.templates.ready && s.center.templates.names.len() == 7
+        center_template_action(mut s, .Key("sprint"))
+        center_template_action(mut s, .Save)
+        assert s.center.templates.global_records.len() == 1
+        s.center.project = project.clone()
+        center_template_action(mut s, .Refresh)
+        let .Some(inherited) = center_template_resolve(s.center.base, project, "Sprint") else { assert false; return }
+        assert center_widget_index(inherited, "usage_meter").is_some()
+        s.center.workspaces[0] = center_from_template("desk", "Release workspace", "Release")
+        center_template_action(mut s, .Key("sprint"))
+        center_template_action(mut s, .Save)
+        let .Some(local) = center_template_resolve(s.center.base, project, "sprint") else { assert false; return }
+        assert center_widget_index(local, "release_gates").is_some()
+        let .Some(global) = center_template_resolve(s.center.base, "", "sprint") else { assert false; return }
+        assert center_widget_index(global, "usage_meter").is_some()
+        center_template_action(mut s, .Restore)
+        let .Some(restored) = center_template_resolve(s.center.base, project, "sprint") else { assert false; return }
+        assert std.json.encode(restored.widgets) == std.json.encode(global.widgets)
+        center_template_action(mut s, .Preview)
+        assert s.center.designer.preview.is_some() && center_widget_index(s.center.workspaces[0], "release_gates").is_some()
+    }
+}
+
+test "Command Center templates render native transfer controls and stage JSON before changing a workspace" {
+    provide { std.sys.Host } {
+        let s = layout_fixture()
+        s.center.page = "templates"
+        s.center.templates = CenterTemplateState { ready: true, names: ["development"] }
+        s.center.workspaces = [center_development()]
+        let scene = ui.Scene.open<Event>(256, 300.0, 600.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, { s, mut v =>
+            v.col("templates", ui.Box.fill()) { mut v => center_templates_panel(palette(blood_theme(), false), s, mut v) }
+        })
+        let root = ui.key("templates")
+        for key in ["template-import", "template-export"] {
+            let target = root.child("template-transfer-actions").child(key)
+            assert scene.control(target).is_some() && inside_frame(scene, target, 300.0)
+        }
+        center_template_action(mut s, .Export)
+        let raw = s.center.templates.json.clone()
+        assert center_template_import(raw).is_some()
+        center_template_action(mut s, .Json("{}"))
+        center_template_action(mut s, .Import)
+        assert s.center.designer.preview.is_none()
+        s.center.workspaces = [center_from_template("blank", "New workspace", "Blank")]
+        center_template_action(mut s, .Json(raw.clone()))
+        s.center.workspaces[0].locked = true
+        center_template_action(mut s, .Import)
+        assert s.center.designer.preview.is_none()
+        s.center.workspaces[0].locked = false
+        center_template_action(mut s, .Import)
+        assert s.center.page.is_empty() && s.center.designer.preview.is_some() && s.center.workspaces[0].widgets.is_empty()
+    }
+}

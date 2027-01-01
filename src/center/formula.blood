@@ -1,0 +1,195 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct CenterRule { id: str = "", formula: str = "", message: str = "", enabled: bool = true }
+priv struct CenterNumber { available: bool = false, value: f64 = 0.0, issue: str = "" }
+priv struct CenterAlert { id: str, message: str, available: bool }
+priv struct CenterFormulaEval {
+    cache: Map<str, CenterNumber> = Map.new<str, CenterNumber>()
+    active: Vec<str> = []
+    issue: str = ""
+    steps: u64 = 0
+}
+@derive(Copy)
+priv struct CenterFormulaCursor { at: u64 = 0 }
+
+priv fn center_formula_reject(mut run: CenterFormulaEval, reason: str) -> CenterNumber {
+    if run.issue.is_empty() { run.issue = reason.clone() }
+    CenterNumber { issue: run.issue.clone() }
+}
+
+priv fn center_finite(value: f64) -> CenterNumber {
+    if std.f64.is_finite(value) { CenterNumber { available: true, value } }
+    else { CenterNumber { issue: "Result is outside the numeric range." } }
+}
+
+priv fn center_numeric_source(source: str) -> bool {
+    match source { "in-flight" | "needs-attention" | "completed" | "provider-usage" | "provider-cost" | "codex-quota" | "claude-quota" | "burndown" => true, _ => false }
+}
+
+priv fn center_metric_at(c: Center, index: u64, mut run: CenterFormulaEval, depth: u64) -> CenterNumber {
+    let w = c.widgets[index]
+    if run.cache.lookup(w.id) is .Some(found) { return move found }
+    if run.active.contains(w.id) { return center_formula_reject(mut run, "Circular widget formula.") }
+    if depth > 48 { return center_formula_reject(mut run, "Formula nesting exceeds 48 levels.") }
+    let result = CenterNumber {}
+    if !w.formula.is_empty() {
+        run.active.push(w.id.clone())
+        result = center_formula_read(c, w.formula, mut run, depth+1)
+        let _ = (try run.active.pop()).ok()
+    } else if !w.available {
+        result = CenterNumber { issue: "Source data is unavailable." }
+    } else if center_numeric_source(w.source) {
+        result = center_finite(w.value)
+    } else {
+        match w.kind {
+            "meter" | "progress" => result = center_finite(w.value)
+            "line" | "bar" | "burndown" => {
+                result = if w.points.is_empty() { CenterNumber { issue: "Series has no observations." } }
+                    else { center_finite(w.points[w.points.len()-1].value) }
+            }
+            _ => result = CenterNumber { issue: "Widget has no numeric measure." }
+        }
+    }
+    let _ = run.cache.insert(w.id.clone(), result.clone())
+    move result
+}
+
+priv fn center_formula_spaces(text: str, mut pos: CenterFormulaCursor) {
+    while pos.at < text.len() && (text.byte(pos.at) == 32 || text.byte(pos.at) == 9) { pos.at += 1 }
+}
+
+priv fn center_formula_letter(c: u8) -> bool {
+    c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+priv fn center_formula_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn center_formula_atom(c: Center, text: str, mut pos: CenterFormulaCursor, mut run: CenterFormulaEval, depth: u64) -> CenterNumber {
+    center_formula_spaces(text, mut pos)
+    if depth > 48 || run.steps >= 16384 { return center_formula_reject(mut run, "Formula evaluation limit reached.") }
+    run.steps += 1
+    if pos.at >= text.len() { return center_formula_reject(mut run, "Expected a number or widget reference.") }
+    let ch = text.byte(pos.at)
+    if ch == '(' {
+        pos.at += 1
+        let item = center_formula_expr(c, text, mut pos, mut run, depth+1, 1)
+        center_formula_spaces(text, mut pos)
+        if !text.matches_at(pos.at, ")") { return center_formula_reject(mut run, "Expected a closing parenthesis.") }
+        pos.at += 1
+        return move item
+    }
+    if ch == '-' || ch == '+' {
+        pos.at += 1
+        let item = center_formula_atom(c, text, mut pos, mut run, depth+1)
+        if item.available && ch == '-' { return center_finite(-item.value) }
+        return move item
+    }
+    let start = pos.at
+    if center_formula_digit(ch) || ch == '.' {
+        while pos.at < text.len() && (center_formula_digit(text.byte(pos.at)) || text.byte(pos.at) == '.') { pos.at += 1 }
+        let .Ok(value) = try std.num.parse_f64(text[start..pos.at]) else { return center_formula_reject(mut run, "Invalid decimal literal.") }
+        if !std.f64.is_finite(value) { return center_formula_reject(mut run, "Numeric literal is too large.") }
+        return center_finite(value)
+    }
+    let reference = ""
+    if ch == '[' {
+        pos.at += 1
+        let end = text.find_from("]", pos.at) ?? text.len()
+        if end == text.len() || end == pos.at { return center_formula_reject(mut run, "Expected a widget ID inside brackets.") }
+        reference = text[pos.at..end].clone()
+        pos.at = end+1
+    } else if center_formula_letter(ch) {
+        pos.at += 1
+        while pos.at < text.len() && (center_formula_letter(text.byte(pos.at)) || center_formula_digit(text.byte(pos.at))) { pos.at += 1 }
+        reference = text[start..pos.at].clone()
+    } else { return center_formula_reject(mut run, "Unexpected formula character.") }
+    let .Some(i) = center_widget_index(c, reference) else { return center_formula_reject(mut run, "Unknown widget reference: $reference") }
+    center_metric_at(c, i, mut run, depth+1)
+}
+
+priv fn center_formula_op(text: str, at: u64) -> (str,u64) {
+    for op in ["<=", ">=", "==", "!=", "<", ">"] { if text.matches_at(at, op) { return (op.clone(), 1) } }
+    if at < text.len() {
+        let c = text.byte(at)
+        if c == '+' || c == '-' { return (text[at..at+1].clone(), 2) }
+        if c == '*' || c == '/' { return (text[at..at+1].clone(), 3) }
+    }
+    ("", 0)
+}
+
+priv fn center_formula_apply(op: str, a: CenterNumber, b: CenterNumber) -> CenterNumber {
+    if !a.available { return a.clone() }
+    if !b.available { return b.clone() }
+    let x = a.value
+    let y = b.value
+    match op {
+        "+" => center_finite(x+y)
+        "-" => center_finite(x-y)
+        "*" => center_finite(x*y)
+        "/" => if y == 0.0 { CenterNumber { issue: "Division by zero." } } else { center_finite(x/y) }
+        _ => {
+            let truth = match op { "<" => x<y, ">" => x>y, "<=" => x<=y, ">=" => x>=y, "==" => x==y, _ => x!=y }
+            center_finite(if truth { 1.0 } else { 0.0 })
+        }
+    }
+}
+
+priv fn center_formula_expr(c: Center, text: str, mut pos: CenterFormulaCursor, mut run: CenterFormulaEval, depth: u64, min_rank: u64) -> CenterNumber {
+    let item = center_formula_atom(c, text, mut pos, mut run, depth)
+    while run.issue.is_empty() {
+        center_formula_spaces(text, mut pos)
+        let (op, rank) = center_formula_op(text, pos.at)
+        if rank < min_rank { break }
+        pos.at += op.len()
+        let rhs = center_formula_expr(c, text, mut pos, mut run, depth+1, rank+1)
+        item = center_formula_apply(op, item, rhs)
+    }
+    item
+}
+
+priv fn center_formula_read(c: Center, text: str, mut run: CenterFormulaEval, depth: u64) -> CenterNumber {
+    if text.is_empty() || text.len() > 1024 { return center_formula_reject(mut run, "Formula must contain 1–1024 bytes.") }
+    let pos = CenterFormulaCursor {}
+    let item = center_formula_expr(c, text, mut pos, mut run, depth, 1)
+    if !run.issue.is_empty() { return CenterNumber { issue: run.issue.clone() } }
+    if pos.at != text.len() { return center_formula_reject(mut run, "Unexpected trailing formula input.") }
+    move item
+}
+
+priv fn center_metric(c: Center, id: str) -> CenterNumber {
+    let .Some(i) = center_widget_index(c, id) else { return CenterNumber { issue: "Unknown widget." } }
+    let run = CenterFormulaEval {}
+    center_metric_at(c, i, mut run, 0)
+}
+
+priv fn center_formula_issue(c: Center) -> str {
+    for i in 0..c.widgets.len() {
+        if c.widgets[i].formula.is_empty() { continue }
+        let run = CenterFormulaEval {}
+        let _ = center_metric_at(c, i, mut run, 0)
+        if !run.issue.is_empty() { return run.issue.clone() }
+    }
+    for rule in c.rules {
+        let run = CenterFormulaEval {}
+        let _ = center_formula_read(c, rule.formula, mut run, 0)
+        if !run.issue.is_empty() { return run.issue.clone() }
+    }
+    ""
+}
+
+priv fn center_rule_alerts(c: Center) -> Vec<CenterAlert> {
+    let alerts: Vec<CenterAlert> = []
+    for i in 0..std.num.min(c.rules.len(), 32) {
+        let rule = c.rules[i]
+        if !rule.enabled { continue }
+        let run = CenterFormulaEval {}
+        let result = center_formula_read(c, rule.formula, mut run, 0)
+        if !result.available {
+            alerts.push(CenterAlert { id: rule.id.clone(), available: false, message: result.issue.clone() })
+        } else if result.value != 0.0 {
+            alerts.push(CenterAlert { id: rule.id.clone(), available: true, message: rule.message.clone() })
+        }
+    }
+    move alerts
+}

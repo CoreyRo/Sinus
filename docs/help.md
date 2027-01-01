@@ -69,6 +69,20 @@ Open **Context** from the conversation you want to change. Enter **Thread instru
 
 Sinus sends up to 2 KiB of instructions and the first 2 KiB of each of up to four pinned files with each request. Sinus reads the pinned files from disk at send time. In Worktrees mode, the preview shows the main checkout. Each agent receives its own saved worktree copy for project pins. All agents share the approved linked copy. Check replies for skipped or shortened excerpts. Unsaved Serum edits stay in the editor. Sinus skips missing files, hidden paths and many common credential filenames. Changing projects clears the pins. Review excerpts for secrets before sending, especially with **All agents** and [scheduled prompts](#schedule-a-prompt).
 
+### Maintain a Command Center dashboard
+
+Choose **View → Command Center** or select the Command Center icon. Choose **Global** for a dashboard available across projects, or **Project** to work with the active project’s dashboards. Choose **Workspaces** to switch dashboards. Choose **New**, name the workspace and select a template. **Development** starts with a Kanban board, Needs Attention card, usage meter and burndown.
+
+Choose **Edit → Add widget** to add to the dashboard. Use a widget’s **Edit** button to change its title, data source or computed formula, then choose **Save**. Use **Expand** for a full-width view or **Dock** to return it beside your work.
+
+In edit mode, drag **Move** or **Size** to snap a widget to the grid. Use **Undo** or **Redo** to revisit a layout edit and **Lock layout** when the arrangement is ready. To review an agent’s proposal, open **Permissions → Preview layout**, inspect the widgets and choose **Apply layout** or **Cancel**. Use **Decline** in Permissions to dismiss the proposal. Applying a proposed layout revokes the previous widget grants.
+
+The Development template leaves its widgets open for agent updates. To follow Sinus’s own activity, use **Agent operations** or bind a widget to a source. The `tasks` source fills the board from observed work, `burndown` records changes in the remaining assignment count, and `provider-usage` reports observed input and output tokens. A provider can omit usage. In that case the display reports the missing observation. The dock picks up updates while Sinus is running.
+
+To try a layout, open **Templates**, paste the [sample usage layout](../examples/command-center/usage-layout.json) under **Layout JSON** and choose **Preview import**. It displays 72% used and calculates 28% remaining. **Export current** includes the displayed widget data, so inspect card contents before sharing a layout. The exchange format carries widget definitions and values. Permissions, pending proposals, rules and revision history stay with the originating workspace. [Layout JSON Schema](command-center-layout.schema.json)
+
+Under **Permissions**, choose **Grant write access** beside the widget the agent should maintain. Supply the displayed token directly to the tool process and choose **Hide token**. **Revoke write access** ends the grant. Use the [agent guide](command-center.md) for CLI and MCP setup, the Development standing instruction and working request examples.
+
 ### Use the side panel
 
 In chat, choose **Agents and side tabs** to see agent activity beside the conversation. Choose **New side tab** (+) to open a tool. Hide the panel to see the thread sidebar again. Use the arrows to reach other tabs, **Maximize panel** to fill the workspace, **Restore panel width** to return to chat alongside it or **Hide side panel** to keep the tabs out of view.

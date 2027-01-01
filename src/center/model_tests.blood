@@ -1,0 +1,82 @@
+namespace pulse
+
+test "Command Center model applies a development update in one revision" {
+    let c = center_development()
+    assert center_valid(c)
+    c.widgets[0].alias = "work"
+    let changes: Vec<CenterMutation> = [
+        CenterMutation { op: "upsert_card", widget_id: "work", id: "task-104", title: "Review", lane: "in_flight" },
+        CenterMutation { op: "move_card", widget_id: "in_flight", id: "task-104", lane: "needs_attention" },
+        CenterMutation { op: "set_value", widget_id: "usage_meter", value: 72.0 },
+        CenterMutation { op: "append_point", widget_id: "burndown", label: "Monday", value: 23.0 }
+    ]
+    assert center_apply(mut c, 0, changes).is_empty()
+    assert c.revision == 1 && c.widgets[0].cards.len() == 1 && c.widgets[0].cards[0].lane == "needs_attention"
+    assert c.widgets[2].value == 72.0 && c.widgets[3].points[0].label == "Monday"
+    let saved = std.json.decode<Center>(std.json.encode(c))?
+    assert center_valid(saved) && saved.widgets[3].points[0].value == 23.0
+    assert !center_apply(mut c, 0, changes).is_empty()
+    assert std.json.encode(saved) == std.json.encode(c)
+}
+
+test "Command Center model rejects partial writes invalid aliases and stale edits" {
+    let c = center_development()
+    let before = std.json.encode(c)
+    let first = CenterMutation { op: "set_value", widget_id: "usage_meter", value: 72.0 }
+    for bad in [
+        CenterMutation { op: "upsert_card", widget_id: "in_flight", id: "a", lane: "missing", title: "Review" },
+        CenterMutation { op: "set_value", widget_id: "in_flight" },
+        CenterMutation { op: "append_point", widget_id: "burndown", value: 1000000000001.0 },
+        CenterMutation { op: "move_card", widget_id: "in_flight", id: "missing", lane: "done" },
+        CenterMutation { op: "clear", widget_id: "usage_meter", expected_revision: 7 }
+    ] {
+        assert !center_apply(mut c, 0, [first.clone(), bad.clone()]).is_empty()
+        assert std.json.encode(c) == before
+    }
+    c.widgets[1].alias = c.widgets[0].id.clone()
+    assert !center_valid(c)
+    c.widgets[1].alias = "../unknown"
+    assert !center_valid(c)
+    c.widgets[1].alias = ""
+    c.widgets[2].source = "provider-usage"
+    assert !center_mutate(mut c, first).is_empty()
+    assert c.revision == 0
+}
+
+test "Command Center model manifest covers every layout kind and enforces limits" {
+    let c = center_new("scratch", "Scratch")
+    for entry in center_manifest() {
+        center_add(mut c, entry.kind)
+        assert !entry.operations.is_empty()
+    }
+    assert c.widgets.len() == 15 && center_valid(c)
+    center_edit(mut c, "kanban", "Work")
+    center_place(mut c, "kanban", 2, 12, 8, 6)
+    assert c.widgets[0].title == "Work" && c.widgets[0].x == 2 && c.widgets[0].h == 6
+    let r = c.revision
+    center_add(mut c, "unknown")
+    assert c.revision == r
+    c.locked = true
+    center_remove(mut c, "kanban")
+    assert c.revision == r
+    c.locked = false
+    center_remove(mut c, "kanban")
+    assert c.revision == r + 1 && center_widget_index(c, "kanban").is_none()
+    c.widgets[0].w = 13
+    assert !center_valid(c)
+}
+
+test "Command Center model retains bounded observations and type checks native controls" {
+    let c = center_new("metrics", "Metrics")
+    let plot = CenterWidget { id: "trend", kind: "line" }
+    for i in 0u64..512 { plot.points.push(CenterPoint { label: "$i", value: i.to_f64() }) }
+    c.widgets = [move plot, CenterWidget { id: "approved", kind: "control", source: "toggle" }]
+    let append = CenterMutation { op: "append_point", widget_id: "trend", label: "latest", value: 512.0 }
+    let toggle = CenterMutation { op: "set_content", widget_id: "approved", content: "true" }
+    assert center_apply(mut c, 0, [append, toggle]).is_empty()
+    assert c.widgets[0].points.len() == 512 && c.widgets[0].points[0].label == "1"
+    assert c.widgets[0].points[511].label == "latest" && c.widgets[1].content == "true"
+    let bad = CenterMutation { op: "set_content", widget_id: "approved", content: "yes", expected_revision: 1 }
+    assert !center_mutate(mut c, bad).is_empty()
+    assert c.revision == 1 && c.widgets[1].content == "true"
+}

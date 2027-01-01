@@ -1,0 +1,103 @@
+namespace pulse
+
+pub fn center_templates() -> Vec<str> {
+    ["Agent operations", "Sprint", "Usage", "Development", "Release", "Project", "Blank"]
+}
+
+priv fn center_template_key(name: str) -> str {
+    std.text.ascii_lower_str(name.trim()).replace(" ", "-")
+}
+
+priv fn center_template_widget(id: str, kind: str, title: str, x: u64, y: u64, w: u64, source: str) -> CenterWidget {
+    CenterWidget { id: id.clone(), kind: kind.clone(), title: title.clone(), x, y, w, h: 4, source: source.clone() }
+}
+
+pub fn center_from_template(id: str, title: str, template: str) -> Center {
+    let c = center_new(id, title)
+    match center_template_key(template) {
+        "agent-operations" => {
+            let board = center_template_widget("agent_tasks", "kanban", "Agent tasks", 0, 0, 12, "tasks")
+            board.lanes = ["backlog", "in_flight", "needs_attention", "done"]
+            c.widgets = [move board,
+                center_template_widget("running", "card", "In flight", 0, 4, 6, "in-flight"),
+                center_template_widget("attention", "card", "Needs attention", 6, 4, 6, "needs-attention")]
+        }
+        "sprint" => {
+            let board = center_template_widget("sprint_board", "kanban", "Sprint board", 0, 0, 12, "")
+            board.lanes = ["backlog", "in_flight", "review", "done"]
+            c.widgets = [move board,
+                center_template_widget("sprint_goal", "text", "Sprint goal", 0, 4, 5, ""),
+                center_template_widget("sprint_burndown", "burndown", "Sprint burndown", 5, 4, 7, "burndown")]
+        }
+        "usage" => {
+            c.widgets = [center_template_widget("provider_usage", "meter", "Provider usage", 0, 0, 6, "provider-usage"),
+                center_template_widget("capacity", "progress", "Capacity budget", 6, 0, 6, ""),
+                center_template_widget("usage_history", "line", "Usage history", 0, 4, 12, "")]
+        }
+        "development" => {
+            let board = center_template_widget("in_flight", "kanban", "In flight", 0, 0, 8, "")
+            board.lanes = ["backlog", "in_flight", "needs_attention", "done"]
+            c.widgets = [move board,
+                center_template_widget("needs_attention", "card", "Needs attention", 8, 0, 4, ""),
+                center_template_widget("usage_meter", "meter", "Usage", 0, 4, 5, ""),
+                center_template_widget("burndown", "burndown", "Burndown", 5, 4, 7, "")]
+        }
+        "release" => {
+            let gates = center_template_widget("release_gates", "kanban", "Release gates", 0, 0, 12, "")
+            gates.lanes = ["pending", "in_review", "approved"]
+            c.widgets = [move gates,
+                center_template_widget("readiness", "progress", "Release readiness", 0, 4, 5, ""),
+                center_template_widget("release_notes", "text", "Release notes", 5, 4, 7, "")]
+        }
+        "project" => {
+            c.widgets = [center_template_widget("project_brief", "text", "Project brief", 0, 0, 7, ""),
+                center_template_widget("milestones", "list", "Milestones", 7, 0, 5, ""),
+                center_template_widget("delivery", "bar", "Delivery by milestone", 0, 4, 12, "")]
+        }
+        _ => ()
+    }
+    c
+}
+
+pub fn center_development() -> Center { center_from_template("development", "Development", "Development") }
+
+pub fn center_store_default() -> Center { center_development() }
+
+// Share the layout and its displayed widget data. Grants, pending proposals,
+// automation rules and store revisions belong to the original workspace.
+@derive(std.Json)
+priv struct CenterTemplateFile {
+    format: str
+    version: u64
+    id: str
+    title: str
+    widgets: Vec<CenterWidget>
+}
+
+priv const CENTER_TEMPLATE_MAX: u64 = 1048576
+
+pub fn center_template_export(c: Center) -> Option<str> {
+    if !center_valid(c) { return .None }
+    let raw = std.json.encode(CenterTemplateFile { format: "sinus-command-center-layout", version: 1,
+        id: c.id.clone(), title: c.title.clone(), widgets: c.widgets.clone() })
+    if raw.len() > CENTER_TEMPLATE_MAX { return .None }
+    .Some(move raw)
+}
+
+pub fn center_template_import(raw: str) -> Option<Center> {
+    if raw.is_empty() || raw.len() > CENTER_TEMPLATE_MAX { return .None }
+    let fields = Set.new<str>()
+    let cursor = std.json.Cursor.new(raw)
+    loop {
+        let .Ok(item) = try cursor.next_field() else { return .None }
+        let .Some(member) = item else { break }
+        let .Ok(key) = try member.key_str() else { return .None }
+        if !(key == "format" || key == "version" || key == "id" || key == "title" || key == "widgets") || !fields.insert(key.clone()) { return .None }
+    }
+    if fields.len() != 5 { return .None }
+    let .Ok(layout) = try std.json.decode<CenterTemplateFile>(raw) else { return .None }
+    if layout.format != "sinus-command-center-layout" || layout.version != 1 { return .None }
+    let c = Center { id: layout.id.clone(), title: layout.title.clone(), widgets: layout.widgets.clone() }
+    if !center_valid(c) { return .None }
+    .Some(move c)
+}

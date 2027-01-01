@@ -1,0 +1,33 @@
+namespace pulse
+
+test "Command Center MCP negotiates stdio requests, lists tools, and reads its guide" {
+    provide { std.sys.Host } {
+        let s = center_mcp_session()?
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","id":"hello","method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"fixture","version":"1"}}}"#)?
+        let init = s.take_outbound()
+        assert init.len() == 1
+        let response = jsonrpc.parse_response_bytes(init[0].bytes.view_of())?
+        assert response.is_ok()
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?
+        assert !s.has_outbound()
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
+        let page = s.take_outbound()
+        let tools = jsonrpc.parse_response_bytes(page[0].bytes.view_of())?.decode_result<std.json.Value>()?
+        assert tools.get_view("tools") is .Some(items) && items.len() >= 15
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"sinus://command-center/guide"}}"#)?
+        let resource = s.take_outbound()
+        assert resource.len() == 1 && resource[0].bytes.clone().into_str_lossy().contains("expected_revision")
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"file:///private"}}"#)?
+        let missing = s.take_outbound()
+        assert !jsonrpc.parse_response_bytes(missing[0].bytes.view_of())?.is_ok()
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"grant","arguments":{}}}"#)?
+        let invalid = s.take_outbound()
+        assert invalid.len() == 1 && !jsonrpc.parse_response_bytes(invalid[0].bytes.view_of())?.is_ok()
+        center_mcp_message(mut s, r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"widget.update","arguments":{"actor":"user","credential":"synthetic-test-marker"}}}"#)?
+        let denied = s.take_outbound()
+        let result = jsonrpc.parse_response_bytes(denied[0].bytes.view_of())?.decode_result<std.json.Value>()?
+        assert result.get_view("isError") is .Some(flag) && flag.as_bool() == .Some(true)
+        assert result.get_view("structuredContent") is .Some(data) && data.get_view("ok") is .Some(ok) && ok.as_bool() == .Some(false)
+        assert !denied[0].bytes.clone().into_str_lossy().contains("synthetic-test-marker")
+    }
+}

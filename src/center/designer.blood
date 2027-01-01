@@ -1,0 +1,213 @@
+namespace pulse
+
+priv struct DesignState {
+    undo: Vec<Vec<CenterWidget>> = []
+    redo: Vec<Vec<CenterWidget>> = []
+    preview: Option<Center> = .None
+    base: u64 = 0
+    review_id: str = ""
+    grouping: str = ""
+}
+
+priv enum DesignAction {
+    Place(str, i64, i64, bool)
+    Group(str)
+    Parent(str, str)
+    Undo
+    Redo
+    Lock
+    Apply
+    Cancel
+}
+
+priv fn design_delta(distance: f32, unit: f32) -> i64 {
+    if !std.f32.is_finite(distance) || unit <= 0.0 { return 0 }
+    let steps = (std.num.min(std.f32.abs(distance) / unit, 1000.0) + 0.5).to_i64()
+    if distance < 0.0 { -steps } else { steps }
+}
+
+priv fn design_can_parent(c: Center, id: str, parent: str) -> bool {
+    center_parent_valid(c, CenterWidget { id: id.clone(), parent: parent.clone() })
+}
+
+// Give the dropped item priority. Each displaced sibling moves only downward,
+// so every pass settles one more item without changing the persisted draw order.
+priv fn design_pack(mut c: Center, first: u64) -> bool {
+    let placed: Vec<u64> = [first]
+    for i in 0..c.widgets.len() {
+        if i == first || c.widgets[i].parent != c.widgets[first].parent { continue }
+        let w = c.widgets[i]
+        let y = w.y
+        loop {
+            let before = y
+            for j in placed {
+                let p = c.widgets[j]
+                if w.x < p.x + p.w && p.x < w.x + w.w && y < p.y + p.h && p.y < y + w.h {
+                    y = p.y + p.h
+                }
+            }
+            if y > 999 { return false }
+            if before == y { break }
+        }
+        c.widgets[i].y = y
+        placed.push(i)
+    }
+    true
+}
+
+priv fn design_place(mut c: Center, id: str, dx: i64, dy: i64, resize: bool) -> bool {
+    let .Some(i) = center_widget_index(c, id) else { return false }
+    let w = c.widgets[i]
+    let x = if resize { w.w } else { w.x }
+    let y = if resize { w.h } else { w.y }
+    let nx = if resize { std.num.clamp(x.to_i64() + dx, 1, 12 - w.x.to_i64()) }
+        else { std.num.clamp(x.to_i64() + dx, 0, 12 - w.w.to_i64()) }
+    let ny = if resize { std.num.clamp(y.to_i64() + dy, 1, 100) }
+        else { std.num.clamp(y.to_i64() + dy, 0, 999) }
+    if x == nx.to_u64() && y == ny.to_u64() { return false }
+    if resize {
+        c.widgets[i].w = nx.to_u64()
+        c.widgets[i].h = ny.to_u64()
+    } else {
+        c.widgets[i].x = nx.to_u64()
+        c.widgets[i].y = ny.to_u64()
+    }
+    design_pack(mut c, i)
+}
+
+priv fn design_parent(mut c: Center, id: str, parent: str) -> bool {
+    let .Some(i) = center_widget_index(c, id) else { return false }
+    if c.widgets[i].parent == parent || !design_can_parent(c, id, parent) { return false }
+    c.widgets[i].parent = parent.clone()
+    c.widgets[i].x = 0
+    c.widgets[i].y = 0
+    design_pack(mut c, i)
+}
+
+priv fn designer_writable(s: State) -> bool {
+    s.center.selected < s.center.workspaces.len() && !s.center.workspaces[s.center.selected].locked &&
+        s.center.designer.preview is .None
+}
+
+priv fn designer_dismiss(mut s: State) {
+    s.center.designer.preview = .None
+    s.center.designer.review_id = ""
+    s.center.permissions = CenterPermissionState {}
+}
+
+priv fn designer_reset(mut s: State) {
+    s.center.designer = DesignState {}
+    s.center.permissions = CenterPermissionState {}
+}
+
+priv fn designer_preview(mut s: State, proposed: Center, review_id: str = "") -> bool {
+    if !designer_writable(s) || !center_valid(proposed) { return false }
+    s.center.designer.review_id = review_id.clone()
+    s.center.page = ""
+    s.center.designer.grouping = ""
+    s.center.designer.base = s.center.workspaces[s.center.selected].revision
+    s.center.designer.preview = .Some(proposed.clone())
+    true
+}
+
+priv fn designer_push(mut stack: Vec<Vec<CenterWidget>>, c: Center) {
+    if stack.len() >= 16 { let _ = (try stack.remove(0)).ok() }
+    stack.push(c.widgets.clone())
+}
+
+priv fn designer_checkpoint(mut s: State) {
+    if !designer_writable(s) { return }
+    let i = s.center.selected
+    designer_push(mut s.center.designer.undo, s.center.workspaces[i])
+    s.center.designer.redo = []
+    s.center.workspaces[i].proposals.clear()
+}
+
+priv fn designer_history(mut s: State, redo: bool) {
+    if !designer_writable(s) { return }
+    let i = s.center.selected
+    let prior = if redo { (try s.center.designer.redo.pop()).ok() } else { (try s.center.designer.undo.pop()).ok() }
+    let .Some(widgets) = prior else { return }
+    if redo { designer_push(mut s.center.designer.undo, s.center.workspaces[i]) }
+    else { designer_push(mut s.center.designer.redo, s.center.workspaces[i]) }
+    s.center.workspaces[i].widgets = move widgets
+    s.center.workspaces[i].proposals.clear()
+    s.center.workspaces[i].revision += 1
+    s.center.designer.grouping = ""
+}
+
+// Agent reviews are bound to their original request even if the permissions
+// panel has since closed. They may never fall through to manual template import.
+priv fn designer_apply(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Some(proposed) = s.center.designer.preview else { return false }
+    let i = s.center.selected
+    if s.center.workspaces[i].locked || s.center.designer.base != s.center.workspaces[i].revision {
+        designer_dismiss(mut s)
+        s.center.status = "The workspace changed. Reopen the preview."
+        return false
+    }
+    if !s.center.designer.review_id.is_empty() {
+        if s.center.designer.review_id != s.center.permissions.review_id {
+            designer_dismiss(mut s)
+            s.center.status = "Reopen this request from Permissions."
+            return false
+        }
+        center_permission_apply(mut s)
+        return true
+    }
+    let next = s.center.workspaces[i].clone()
+    next.proposals.clear()
+    next.widgets = proposed.widgets.clone()
+    if !center_valid(next) {
+        s.center.status = "This layout conflicts with the workspace rules."
+        return false
+    }
+    designer_dismiss(mut s)
+    designer_checkpoint(mut s)
+    s.center.workspaces[i].widgets = move next.widgets
+    s.center.workspaces[i].revision += 1
+    false
+}
+
+priv fn center_designer_action(mut s: State, action: DesignAction) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let i = s.center.selected
+    if i >= s.center.workspaces.len() { return false }
+    if s.center.designer.preview is .Some(_) {
+        match action {
+            .Apply => return designer_apply(mut s)
+            .Cancel => designer_dismiss(mut s)
+            _ => ()
+        }
+        return false
+    }
+    if action is .Lock {
+        s.center.workspaces[i].locked = !s.center.workspaces[i].locked
+        s.center.workspaces[i].proposals.clear()
+        s.center.workspaces[i].revision += 1
+        s.center.designer.grouping = ""
+        return false
+    }
+    if !designer_writable(s) || !s.center.editing { return false }
+    match action {
+        .Undo => designer_history(mut s, false)
+        .Redo => designer_history(mut s, true)
+        .Group(id) => { s.center.designer.grouping = id.clone() }
+        .Place(_, _, _, _) | .Parent(_, _) => {
+            let c = s.center.workspaces[i].clone()
+            let changed = match action {
+                .Place(id, dx, dy, resize) => design_place(mut c, id, dx, dy, resize)
+                .Parent(id, parent) => design_parent(mut c, id, parent)
+                _ => false
+            }
+            if changed && center_valid(c) {
+                designer_checkpoint(mut s)
+                c.proposals.clear()
+                c.revision += 1
+                s.center.workspaces[i] = move c
+                s.center.designer.grouping = ""
+            }
+        }
+        _ => ()
+    }
+    false
+}

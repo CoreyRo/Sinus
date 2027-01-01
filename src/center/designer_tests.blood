@@ -1,0 +1,120 @@
+namespace pulse
+
+priv fn designer_fixture() -> Center {
+    Center { id: "desk", title: "Desk", widgets: [
+        CenterWidget { id: "a", kind: "card", title: "First", w: 6 },
+        CenterWidget { id: "b", kind: "card", title: "Second", x: 6, w: 6 },
+        CenterWidget { id: "p", kind: "panel", title: "Group", y: 4 },
+        CenterWidget { id: "q", kind: "accordion", title: "Folder", y: 8 }
+    ] }
+}
+
+test "Command Center designer snaps moves and resizes while making space for siblings" {
+    let c = designer_fixture()
+    assert design_delta(24.0, 50.0) == 0
+    assert design_delta(-25.0, 50.0) == -1
+    assert design_place(mut c, "a", 19, -5, false)
+    assert c.widgets[0].x == 6 && c.widgets[0].y == 0
+    assert c.widgets[1].y == 4 && c.widgets[2].y == 8 && c.widgets[3].y == 12
+    assert design_place(mut c, "a", -99, 200, true)
+    assert c.widgets[0].w == 1 && c.widgets[0].h == 100
+    assert !design_place(mut c, "a", 0, 0, false)
+}
+
+test "Command Center designer groups and ungroups without creating cycles" {
+    let c = designer_fixture()
+    assert design_parent(mut c, "a", "p")
+    assert design_parent(mut c, "p", "q")
+    assert !design_parent(mut c, "q", "p")
+    assert !design_parent(mut c, "p", "a")
+    assert !design_parent(mut c, "q", "q")
+    assert design_parent(mut c, "a", "")
+    assert c.widgets[0].parent.is_empty()
+}
+
+test "Command Center designer preserves pending revisions and blocks locked changes" {
+    let s = layout_fixture()
+    s.center.workspaces = [designer_fixture()]
+    designer_checkpoint(mut s)
+    s.center.workspaces[0].widgets[0].title = "Changed"
+    s.center.workspaces[0].revision += 1
+    designer_history(mut s, false)
+    assert s.center.workspaces[0].widgets[0].title == "First"
+    assert s.center.workspaces[0].revision == 2
+    designer_history(mut s, true)
+    assert s.center.workspaces[0].widgets[0].title == "Changed"
+    let proposed = designer_fixture()
+    assert designer_preview(mut s, proposed)
+    assert !designer_writable(s)
+    assert s.center.workspaces[0].widgets[0].title == "Changed"
+    designer_reset(mut s)
+    s.center.workspaces[0].locked = true
+    assert !designer_preview(mut s, proposed)
+    assert !designer_writable(s)
+}
+
+test "Command Center designer rejects stale or dismissed approvals and checkpoints accepted templates" {
+    provide { std.sys.Host } {
+        designer_approval_cases()
+    }
+}
+
+priv fn designer_approval_cases() needs { std.sys.Fs, std.sys.Clock } {
+    let s = layout_fixture()
+    s.center.workspaces = [designer_fixture()]
+    let proposed = designer_fixture()
+    proposed.widgets[0].title = "Proposed"
+    assert designer_preview(mut s, proposed, "request")
+    assert !center_designer_action(mut s, .Apply)
+    assert s.center.workspaces[0].widgets[0].title == "First"
+    assert designer_preview(mut s, proposed)
+    s.center.workspaces[0].revision += 1
+    assert !center_designer_action(mut s, .Apply)
+    assert s.center.workspaces[0].widgets[0].title == "First"
+    assert designer_preview(mut s, proposed)
+    assert !center_designer_action(mut s, .Apply)
+    assert s.center.workspaces[0].widgets[0].title == "Proposed"
+    s.center.editing = true
+    assert !center_designer_action(mut s, .Undo)
+    assert s.center.workspaces[0].widgets[0].title == "First"
+    assert !center_designer_action(mut s, .Lock)
+    assert !center_designer_action(mut s, .Place("a", 2, 0, false))
+    assert s.center.workspaces[0].widgets[0].x == 0
+}
+
+priv fn designer_draw(s: State, mut v: ui.View<Event>) {
+    center_grid(palette(blood_theme(), false), s, mut v)
+}
+
+priv fn designer_group_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .CenterDesignAt(scope, action) {
+        if center_action_matches(s, scope) && action is .Group(id) { s.center.designer.grouping = id.clone() }
+    }
+    move cmds
+}
+
+test "Command Center designer draws separate grid columns and stacks in a narrow dock" {
+    let s = layout_fixture()
+    s.center.workspaces = [designer_fixture()]
+    s.center.expanded = true
+    s.center.editing = true
+    let wide = ui.Scene.open<Event>(512, 990.0, 900.0)
+    wide.prefer(.Instant)
+    let host = ui.Window.headless(.Dark)
+    let _ = wide.step_with(s, mut host, ui.OutlineText {}, designer_draw)
+    let assert .Some(a) = wide.rect_of(ui.key("canvas").child("position-a").child("tile-a"))
+    let assert .Some(b) = wide.rect_of(ui.key("canvas").child("position-b").child("tile-b"))
+    assert a.w > 0.0 && a.x + a.w <= b.x && b.x + b.w <= 990.0 && a.y == b.y
+    let narrow = ui.Scene.open<Event>(512, 320.0, 900.0)
+    narrow.prefer(.Instant)
+    let _ = narrow.step_with(s, mut host, ui.OutlineText {}, designer_draw)
+    let assert .Some(first) = narrow.rect_of(ui.key("compact").child("tile-a"))
+    let assert .Some(second) = narrow.rect_of(ui.key("compact").child("tile-b"))
+    assert first.y + first.h <= second.y && second.x + second.w <= 320.0
+    let assert .Some(group) = narrow.rect_of(ui.key("compact").child("tile-a").child("handles").child("group"))
+    let x = group.x + group.w * 0.5
+    let y = group.y + group.h * 0.5
+    narrow.input_with(mut s, .Down { x, y }, designer_draw, designer_group_event)
+    narrow.input_with(mut s, .Up { x, y }, designer_draw, designer_group_event)
+    assert s.center.designer.grouping == "a"
+}

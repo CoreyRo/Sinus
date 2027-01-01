@@ -1,0 +1,42 @@
+namespace pulse
+
+test "Command Center documented requests update the Development board and meter" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("center-doc-examples")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("centers")?
+        let board_grant = "00000000-0000-4000-8000-000000000001"
+        let meter_grant = "00000000-0000-4000-8000-000000000002"
+        let grant = center_store_transaction(base, "", "development", 0, CenterStoreRequest {
+            kind: "grant", actor: "user", enable: true, credential: board_grant.clone(), widget_id: "in_flight" })
+        assert grant.ok
+        let raw = std.sys.Fs.read_text("examples/command-center/review-ready.json")?
+        let batch = raw.replace("\"expected_revision\": 0", "\"expected_revision\": ${grant.revision}")
+        let applied = center_command_at(base, "batch.apply", batch, board_grant)
+        assert applied.ok
+        let board = center_command_at(base, "widget.read", r#"{"widget":"in_flight"}"#, "")
+        let widget = std.json.decode<CenterWidget>(board.data)?
+        assert widget.cards.len() == 2
+        assert widget.cards[0].id == "task-104" && widget.cards[0].lane == "needs_attention"
+        assert widget.cards[1].id == "task-105" && widget.cards[1].lane == "done"
+        let meter = center_store_transaction(base, "", "development", applied.revision, CenterStoreRequest {
+            kind: "grant", actor: "user", enable: true, credential: meter_grant.clone(), widget_id: "usage_meter" })
+        assert meter.ok
+        let sample = std.sys.Fs.read_text("examples/command-center/record-usage.json")?
+        let args = sample.replace("\"expected_revision\": 0", "\"expected_revision\": ${meter.revision}")
+        assert !center_command_at(base, "metric.record", args, board_grant).ok
+        assert center_command_at(base, "metric.record", args, meter_grant).ok
+        let read = center_command_at(base, "widget.read", r#"{"widget":"usage_meter"}"#, "")
+        assert std.json.decode<CenterWidget>(read.data)?.value == 72.0
+    }
+}
+
+test "Command Center documented layout imports and evaluates the remaining quota" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("examples/command-center/usage-layout.json")?
+        let .Some(layout) = center_template_import(raw) else { assert false; return }
+        assert layout.id == "usage-review"
+        let remaining = center_metric(layout, "remaining")
+        assert remaining.available && remaining.value == 28.0
+    }
+}
