@@ -844,9 +844,9 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
                     } else { s.update_notice = "Workers busy. Try again in a moment." }
                 }
             }
-            if s.panel == "AgentHelp" || s.panel == "Help" {
+            if s.panel == "AgentHelp" || s.panel == "Help" || s.panel == "HarnessHelp" {
                 s.agent_mode = s.panel == "AgentHelp"
-                s.help_query = ""
+                s.help_query = if s.panel == "HarnessHelp" { "Harnesses" } else { "" }
                 s.panel = "Help"
             }
             if s.panel == "MarketplaceInstalled" {

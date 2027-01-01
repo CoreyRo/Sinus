@@ -120,10 +120,11 @@ test "View layout commands follow the current Serum dock positions" {
 
 test "menu commands route to panels and help links" {
     let s = State { history: History {}, path: "", menu: "Help" }
-    assert menu_items(s) == ["User guide", "Agent guide", "License and source", "Check for updates", "Blood website"]
+    assert menu_items(s) == ["User guide", "Agent guide", "Custom harnesses", "License and source", "Check for updates", "Blood website"]
     assert menu_action(mut s, "License and source") is .Panel("License")
     assert menu_action(mut s, "Check for updates") is .Panel("Updates")
     assert menu_action(mut s, "Agent guide") is .Panel("AgentHelp")
+    assert menu_action(mut s, "Custom harnesses") is .Panel("HarnessHelp")
     assert menu_action(mut s, "User guide") is .Panel("Help")
     assert menu_action(mut s, "Blood website") is .BloodSite
     for name in ["Preferences", "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"] {

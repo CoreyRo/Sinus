@@ -64,7 +64,7 @@ priv fn menu_items(s: State) -> Vec<str> {
             items.push("Window")
             items
         }
-        _ => ["User guide", "Agent guide", "License and source", "Check for updates", "Blood website"]
+        _ => ["User guide", "Agent guide", "Custom harnesses", "License and source", "Check for updates", "Blood website"]
     }
 }
 
@@ -72,6 +72,7 @@ priv fn menu_action(mut s: State, name: str) -> Event {
     match name {
         "User guide" => return .Panel("Help")
         "Agent guide" => return .Panel("AgentHelp")
+        "Custom harnesses" => return .Panel("HarnessHelp")
         "License and source" => return .Panel("License")
         "Check for updates" => return .Panel("Updates")
         "Blood website" => return .BloodSite
