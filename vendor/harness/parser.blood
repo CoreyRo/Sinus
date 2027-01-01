@@ -45,6 +45,8 @@ priv fn plan_harness(graph: HarnessGraph, mut order: Vec<u64>) -> str {
         return "Expected sinus.harness version 0.1, 0.2 or 0.3."
     }
     if graph.version == "0.1" && !graph.tools.is_empty() { return "Tool declarations require version 0.2." }
+    let type_error = node_registry_error(graph)
+    if !type_error.is_empty() { return type_error }
     let flow_error = flow_graph_error(graph)
     if !flow_error.is_empty() { return flow_error }
     let catalog_error = harness_catalog_error(graph.tools)
@@ -97,13 +99,18 @@ priv fn harness_shape(g: HarnessGraph) -> str {
         if node.label.char_count() > 128 || (node.kind != "prompt" && !node.template.is_empty()) ||
             (node.kind != "model" && !node.requirement.is_empty()) || (node.kind != "approval" && !node.message.is_empty()) ||
             (node.kind != "tool" && !node.capability.is_empty()) { return "Invalid fields for node type." }
+        if !node.kind.starts_with("custom.") && !node.config.is_empty() { return "Unexpected node configuration." }
         match node.kind {
             "prompt" => if !harness_text(node.template, 8192) { return "Invalid prompt template." },
             "model" => if !text_models.contains(node.requirement) { return "Unresolved text-generation requirement." },
             "approval" => if !harness_text(node.message, 1024) { return "Invalid approval message." },
             "tool" => if !allowed.contains(node.capability) { return "Tool capability was not requested." },
             "input" | "output" | "orchestrate" => ()
-            _ => { return "Unknown node type." }
+            _ => {
+                let .Some(decl) = registered_node_type(g,node.kind) else { return "Unknown node type." }
+                let error = node_config_error(decl,node)
+                if !error.is_empty() { return error }
+            }
         }
     }
     for (key, pos) in g.layout.entries() {
@@ -114,6 +121,7 @@ priv fn harness_shape(g: HarnessGraph) -> str {
 }
 
 priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
+    if doc.get_view("nodeTypes").is_some() && (g.version == "0.1" || g.node_types.is_empty()) { return "Expected 1 to 32 custom node types on version 0.2 or 0.3." }
     if g.version != "0.3" && doc.get_view("flow").is_some() { return "Orchestration requires version 0.3." }
     if doc.get_view("flow") is .Some(flow) && flow.get_view("steps") is .Some(steps) {
         for i in 0..steps.len() {
@@ -158,7 +166,11 @@ priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
             "model" => "requirement"
             "approval" => "message"
             "tool" => "capability"
-            _ => { return "Unknown node type." }
+            _ => "config"
+        }
+        if extra == "config" {
+            let .Some(.Object { keys: names, .. }) = obj.get_view("config") else { return "Custom node requires a configuration object." }
+            if names.len() != node.config.len() { return "Duplicate configuration key." }
         }
         for i in 0..keys.len() {
             let key = keys[i]

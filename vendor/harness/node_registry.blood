@@ -1,0 +1,101 @@
+namespace harness
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessNodeField {
+    pub name: str
+    @std.Json(rename: "type") pub kind: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessNodeType {
+    pub id: str
+    pub label: str
+    pub template: str
+    pub fields: Vec<HarnessNodeField>
+}
+
+priv fn registered_node_type(graph: HarnessGraph, kind: str) -> Option<HarnessNodeType> {
+    if !kind.starts_with("custom.") { return .None }
+    for decl in graph.node_types { if kind[7..kind.len()] == decl.id { return .Some(decl.clone()) } }
+    .None
+}
+
+priv fn node_config_text(field: HarnessNodeField, value: std.json.Value) -> Option<str> {
+    if field.kind == "string" {
+        let .Some(text) = value.as_str() else { return .None }
+        if text.char_count() > 1024 { return .None }
+        return .Some(text.clone())
+    }
+    if field.kind == "boolean" && value.is_bool() { return .Some(value.encode()) }
+    if field.kind == "integer" && value.is_number() {
+        let .Some(normal) = harness_integer_lexeme(value.encode()) else { return .None }
+        let .Ok(number) = try std.json.decode<i64>(normal) else { return .None }
+        if number >= -1000000 && number <= 1000000 { return .Some(std.text.show(number)) }
+    }
+    .None
+}
+
+// Scan declaration bytes once. Configuration values are emitted as literal text.
+priv fn render_node_template(decl: HarnessNodeType, node: HarnessNode, render: bool) -> Option<str> {
+    let values = Map.new<str,str>()
+    for field in decl.fields {
+        let text = ""
+        if render {
+            let .Some(value) = node.config.lookup(field.name) else { return .None }
+            let .Some(part) = node_config_text(field,value) else { return .None }
+            text = move part
+        }
+        let _ = values.insert(field.name.clone(),move text)
+    }
+    let out = std.bytes.Bytes.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < decl.template.len() {
+        if decl.template.byte(i) == '}' { return .None }
+        if decl.template.byte(i) != '{' { i += 1; continue }
+        let .Ok(end) = try decl.template.find_from("}",i+1) else { return .None }
+        let .Some(value) = values.lookup(decl.template[i+1..end]) else { return .None }
+        if out.len() + i-start + value.len() > 1048576 { return .None }
+        out.push_bytes(decl.template[start..i])
+        out.push_bytes(value)
+        i = end+1
+        start = i
+    }
+    if out.len() + decl.template.len()-start > 1048576 { return .None }
+    out.push_bytes(decl.template[start..decl.template.len()])
+    .Some(out.into_str_lossy())
+}
+
+pub fn node_type_error(decl: HarnessNodeType) -> str {
+    if !harness_id(decl.id) || !harness_text(decl.label,128) || !harness_text(decl.template,8192) || decl.fields.len() > 16 {
+        return "Invalid custom node type."
+    }
+    let names = Set.new<str>()
+    for field in decl.fields {
+        if !harness_id(field.name) || !names.insert(field.name.clone()) || (field.kind != "string" && field.kind != "integer" && field.kind != "boolean") {
+            return "Invalid or duplicate custom node field."
+        }
+    }
+    if render_node_template(decl,HarnessNode { id: "", kind: "" },false).is_none() { return "Invalid custom node template placeholder." }
+    ""
+}
+
+pub fn node_config_error(decl: HarnessNodeType, node: HarnessNode) -> str {
+    if node.kind != "custom.${decl.id}" || node.config.len() != decl.fields.len() || render_node_template(decl,node,true).is_none() {
+        return "Invalid custom node configuration."
+    }
+    ""
+}
+
+priv fn node_registry_error(graph: HarnessGraph) -> str {
+    if graph.node_types.len() > 32 || (graph.version == "0.1" && !graph.node_types.is_empty()) { return "Invalid custom node registry." }
+    let names = Set.new<str>()
+    for decl in graph.node_types {
+        if !names.insert(decl.id.clone()) { return "Duplicate custom node type." }
+        let error = node_type_error(decl)
+        if !error.is_empty() { return error }
+    }
+    ""
+}

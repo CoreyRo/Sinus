@@ -10,6 +10,7 @@ pub struct HarnessNode {
     pub requirement: str = ""
     pub message: str = ""
     pub capability: str = ""
+    pub config: Map<str, std.json.Value> = Map.new()
 }
 
 @derive(std.Json)
@@ -66,6 +67,7 @@ pub struct HarnessGraph {
     pub permissions: HarnessPermissions = HarnessPermissions { policy: "deny" }
     pub limits: HarnessLimits
     pub tools: Vec<HarnessTool> = []
+    @std.Json(rename: "nodeTypes") pub node_types: Vec<HarnessNodeType> = []
     pub flow: Option<FlowPlan> = .None
     pub nodes: Vec<HarnessNode>
     pub edges: Vec<HarnessEdge>
