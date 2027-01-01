@@ -1257,6 +1257,8 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
 pub fn main() -> u8 {
     provide { ui.WindowHost, ui.FileDropHost, std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
         let startup_args = std.os.args()
+        if startup_args.len() == 1 && startup_args[0] == "--command-center-mcp" { return command_center_mcp_stdio() }
+        if center_cli(startup_args) is .Some(exit_code) { return exit_code }
         if connector_cli(startup_args) is .Some(exit_code) { return exit_code }
         if conflict_cli(startup_args) is .Some(exit_code) { return exit_code }
         if agent_cli(startup_args) is .Some(exit_code) { return exit_code }
