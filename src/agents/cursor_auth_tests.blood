@@ -1,0 +1,72 @@
+namespace pulse
+
+test "Cursor route probes only local status with no prompts resume tokens or credentials in arguments" {
+    let program = if pulse_windows() { "C:/tools/cursor-agent.exe" } else { "/opt/tools/cursor-agent" }
+    let cmd = std.sys.command(program)
+    cmd.cwd = "fixture project"
+    cmd.args = ["--resume", "private-session", "--", "private prompt"]
+    cmd.env = .Some(["HOME=fixture"])
+    let probe = cursor_status_command(cmd)
+    assert probe.program == program && probe.cwd == cmd.cwd && probe.env == cmd.env
+    assert probe.args == ["status"] && probe.timeout_ns == 5_000_000_000
+    assert cmd.args[1] == "private-session" && cmd.args[3] == "private prompt"
+}
+
+test "Cursor route accepts only a successful unambiguous legacy login status" {
+    let status = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: [] }
+    for text in ["✓ Logged in as fixture@example.invalid\r\n", "Logged in as fixture@example.invalid"] {
+        status.stdout = std.text.into_bytes(text.clone()).into_vec()
+        assert cursor_login_confirmed(status)
+    }
+    for text in ["", "Logged in", "Logged in as ", "Not logged in", "Authenticated via API key",
+        "Logged in as fixture@example.invalid\nAPI key active", "warning: Logged in as fixture@example.invalid",
+        "Logged in as example@invalid email", "Logged in as a@b@c", "Logged in as fixture@example.invalid\x00"] {
+        status.stdout = std.text.into_bytes(text.clone()).into_vec()
+        assert !cursor_login_confirmed(status)
+    }
+    status.stdout = std.text.into_bytes("✓ Logged in as fixture@example.invalid").into_vec()
+    status.truncated = true
+    assert !cursor_login_confirmed(status)
+    status.truncated = false
+    status.timed_out = true
+    assert !cursor_login_confirmed(status)
+    status.timed_out = false
+    status.status = .Code { code: 1 }
+    assert !cursor_login_confirmed(status)
+    status.status = .Code { code: 0 }
+    status.stderr = std.text.into_bytes("credential warning").into_vec()
+    assert !cursor_login_confirmed(status)
+}
+
+test "Cursor route rejects competing credentials and ambiguous key precedence without disclosing values" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test } {
+        let cmd = std.sys.command(if pulse_windows() { "C:/tools/cursor-agent.exe" } else { "/opt/tools/cursor-agent" })
+        std.sys.Env.Test.set("CURSOR_API_KEY", "fixture-secret")
+        assert cursor_auth_issue(cmd, "login").contains("override")
+        assert cursor_auth_issue(cmd, "api").contains("cannot verify")
+        assert cursor_auth_issue(cmd, "api-unverified").is_empty()
+        cmd.env = .Some([])
+        assert cursor_auth_issue(cmd, "login").contains("could not be verified")
+        assert cursor_auth_issue(cmd, "api-unverified").contains("Set CURSOR_API_KEY")
+        for value in ["", " ", "\t"] {
+            cmd.env = .Some(["CURSOR_API_KEY=$value"])
+            assert !cursor_auth_issue(cmd, "api-unverified").is_empty()
+        }
+        cmd.env = .Some(["CURSOR_API_KEY=fixture-secret"])
+        assert cursor_auth_issue(cmd, "api-unverified").is_empty()
+        assert cmd.args.is_empty() && cmd.env == .Some(["CURSOR_API_KEY=fixture-secret"])
+        for name in ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "CURSOR_AUTH_TOKEN_FILE",
+            "CURSOR_TOKEN_COMMAND", "CURSOR_REFRESH_TOKEN", "CURSOR_SERVICE_ACCOUNT_KEY", "CURSOR_API_KEY_FILE"] {
+            cmd.env = .Some(["$name=fixture-secret"])
+            let issue = cursor_auth_issue(cmd, "login")
+            assert issue.contains("override") && !issue.contains("fixture-secret")
+            let api = cursor_auth_issue(cmd, "api")
+            assert !api.is_empty() && !api.contains("fixture-secret")
+            if name != "CURSOR_API_KEY" {
+                cmd.env = .Some(["CURSOR_API_KEY=fixture-secret", "$name=alternate-secret"])
+                let issue = cursor_auth_issue(cmd, "api-unverified")
+                assert issue.contains("override") && !issue.contains("secret")
+            }
+        }
+    }
+}

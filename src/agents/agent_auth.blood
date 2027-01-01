@@ -1,0 +1,73 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct AgentAuthChoice { agent: str, route: str }
+
+priv fn agent_auth_supported(agent: str) -> bool {
+    agent == "Claude" || agent == "Codex" || agent == "Cursor" || agent == "Grok"
+}
+
+priv fn agent_auth_explicit(agent: str, route: str) -> bool {
+    if !agent_auth_supported(agent) { return false }
+    if agent == "Grok" { return route == "login-unverified" || route == "api" }
+    if agent == "Cursor" { return route == "login" || route == "api-unverified" }
+    route == "login" || route == "api"
+}
+
+priv fn agent_auth_route(room: Room, agent: str) -> str {
+    let selected = ""
+    for choice in room.auth_routes {
+        if choice.agent != agent { continue }
+        if !selected.is_empty() || !agent_auth_explicit(agent, choice.route) { return "invalid" }
+        selected = choice.route.clone()
+    }
+    if selected.is_empty() { "default" } else { selected }
+}
+
+priv fn set_agent_auth_route(mut room: Room, agent: str, route: str) -> bool {
+    if !agent_auth_supported(agent) || (route != "default" && !agent_auth_explicit(agent, route)) { return false }
+    room.auth_routes.retain(|choice| choice.agent != agent)
+    if route != "default" { room.auth_routes.push(AgentAuthChoice { agent: agent.clone(), route: route.clone() }) }
+    true
+}
+
+priv fn verify_agent_route(mut cmd: std.sys.Command, turn: Turn) -> str needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    if turn.auth_route == "default" { return "" }
+    if turn.custom.is_some() || !agent_auth_explicit(turn.agent, turn.auth_route) {
+        return "Cannot verify this saved sign-in choice. Select a supported option in Local agents."
+    }
+    let .Some(exe) = std.sys.which(cmd.program, .BinaryOnly) else { return "Cannot locate the installed CLI to verify its sign-in." }
+    if !std.path.OsPath.from_str(exe).is_absolute() { return "Cannot verify the installed CLI path." }
+    cmd.program = exe
+    let issue = match turn.agent {
+        "Claude" => claude_auth_issue(cmd, turn.auth_route)
+        "Codex" => codex_auth_issue(cmd, turn.auth_route)
+        "Grok" => grok_auth_issue(cmd, turn.auth_route)
+        "Cursor" => cursor_auth_issue(cmd, turn.auth_route)
+        _ => "Cannot verify this CLI."
+    }
+    if issue.is_empty() && turn.agent == "Codex" { codex_pin_provider(mut cmd) }
+    issue
+}
+
+priv fn agent_auth_env_present(cmd: std.sys.Command, name: str) -> bool needs { std.sys.Env } {
+    if cmd.env is .Some(entries) {
+        let prefix = "${name}="
+        for entry in entries {
+            if entry.len() < prefix.len() { continue }
+            if entry.starts_with(prefix) { return true }
+            if pulse_windows() && entry.floor_char_boundary(prefix.len()) == prefix.len() &&
+                std.text.ascii_lower_str(entry[0..prefix.len()].clone()) == std.text.ascii_lower_str(prefix) { return true }
+        }
+        return false
+    }
+    std.sys.Env.var(name).is_some()
+}
+
+priv fn agent_auth_available(s: State, room: Room, agent: str) -> bool {
+    if agent == "Grok" && agent_auth_route(room, agent) == "api" {
+        for adapter in s.custom { if adapter.name == agent { return false } }
+        return true
+    }
+    s.available.contains(agent)
+}

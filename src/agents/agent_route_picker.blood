@@ -1,0 +1,62 @@
+namespace pulse
+
+priv fn direct_grok_selected(s: State, room: Room, agent: str) -> bool {
+    agent == "Grok" && agent_auth_route(room, agent) == "api" && agent_auth_available(s, room, agent)
+}
+
+priv fn agent_route_note(agent: str, route: str) -> str {
+    match route {
+        "invalid" => "The saved choice is invalid. Select a route before sending."
+        "login-unverified" => "Sinus checks Grok account status. Grok CLI chooses model credentials, so billing cannot be verified. Charges may apply."
+        "api-unverified" => "Requires CURSOR_API_KEY. Cursor CLI decides which credentials it uses. Billing cannot be verified and usage charges may apply."
+        "login" => match agent {
+            "Claude" => "Use your Claude Code sign-in. Claude usage credits may be charged, even with a subscription."
+            "Codex" => "Codex uses your ChatGPT sign-in. Account limits and usage charges may apply."
+            _ => "Cursor uses your signed-in account. Your plan may include metered usage."
+        }
+        "api" => match agent {
+            "Claude" => "Anthropic API usage is billed separately from a Claude subscription."
+            "Codex" => "OpenAI API usage is billed separately from a ChatGPT subscription."
+            "Grok" => "Direct xAI chat sends your prompt, conversation history, attached context and selected skill instructions. XAI_API_KEY usage is billed separately. No CLI tools."
+            _ => "The API key must match the selected provider. Usage charges may apply."
+        }
+        _ => "The CLI chooses credentials from its current configuration. API charges may apply."
+    }
+}
+
+priv fn agent_route_options(pa: Palette, agent: str, route: str, busy: bool, mut v: ui.View<Event>) {
+    let login = if agent == "Grok" { ("login-unverified", "CLI login · billing unverified") } else { ("login", "CLI login") }
+    let api = match agent {
+        "Grok" => ("api", "xAI API")
+        "Cursor" => ("api-unverified", "API key · billing unverified")
+        _ => ("api", "API key")
+    }
+    for (id, title) in [("default", "CLI default"), login, api] {
+        let selected = id == route
+        let label = if selected { "✓  $title" } else { title.clone() }
+        let style = composer_style(pa, mut v, selected)
+        if busy {
+            v.text_box(id, label, .Fill, .Fixed { pt: 34.0 }, style)
+            v.describe(ui.DISABLED, "")
+        } else {
+            v.button_box(id, label, .Fill, .Fixed { pt: 34.0 }, style, .AgentAuthRoute(agent.clone(), id.clone()))
+        }
+        v.describe_label("$agent · $title")
+        v.describe_radio(selected)
+    }
+}
+
+priv fn agent_route_picker(pa: Palette, room: Room, agent: str, busy: bool, width: f32, mut v: ui.View<Event>) {
+    let route = agent_auth_route(room, agent)
+    v.col("auth-$agent", ui.Box { gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        let narrow = if agent == "Grok" || agent == "Cursor" { width < 820.0 } else { width < 430.0 }
+        if narrow {
+            v.col("options", ui.Box.col(5.0)) { mut v => agent_route_options(pa, agent, route, busy, mut v) }
+        } else {
+            v.row("options", ui.Box.row(6.0)) { mut v => agent_route_options(pa, agent, route, busy, mut v) }
+        }
+        let caution = route == "invalid" || route.ends_with("-unverified")
+        caption(pa, mut v, "billing", agent_route_note(agent, route), 13.0, if caution { pa.warning } else { pa.muted })
+        if busy { caption(pa, mut v, "locked", "Finish this turn before changing credentials.", 13.0, pa.muted) }
+    }
+}

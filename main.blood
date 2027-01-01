@@ -7,6 +7,7 @@ pub struct TokenUsage { reported: bool = false, input: u64 = 0, output: u64 = 0,
 pub struct Entry {
     @std.Json(omit_empty)
     image_points: Vec<ImagePoint> = []
+    auth_route: str = "default"
     cancelled_run: u64 = 0
     usage: TokenUsage = TokenUsage {}, requested_model: str = "", author: str, target: str, audience: Vec<str> = [], session: str = "", demo: bool, text: str, failed: bool = false
 }
@@ -16,6 +17,7 @@ pub struct Room {
     @std.Json(omit_empty)
     image_points: Vec<ImagePoint> = []
     next_image_point: u64 = 1
+    auth_routes: Vec<AgentAuthChoice> = []
     local_skill: ThreadSkill = ThreadSkill {}
     archived: bool = false
     parent_id: u64 = 0
@@ -157,19 +159,20 @@ pub struct State {
     path: str
 }
 
-priv enum Event { Center(CenterAction), CenterAt(CenterScope,CenterAction), CenterDesignAt(CenterScope,DesignAction), CenterBoard(CenterBoardAction), CenterNative(CenterNativeAction), CenterTemplate(CenterTemplateAction), CenterTemplateAt(CenterScope,CenterTemplateAction), CenterPermission(CenterPermissionAction), Designer(DesignAction), OpenImagePoint(ImagePoint), RemoveImagePoint(u64), SettingsTab(str), SettingsQuery(str), SettingsDropdown(str), SettingsCatalog(str), SettingsMenu, Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
+priv enum Event { AgentAuthRoute(str, str), Center(CenterAction), CenterAt(CenterScope,CenterAction), CenterDesignAt(CenterScope,DesignAction), CenterBoard(CenterBoardAction), CenterNative(CenterNativeAction), CenterTemplate(CenterTemplateAction), CenterTemplateAt(CenterScope,CenterTemplateAction), CenterPermission(CenterPermissionAction), Designer(DesignAction), OpenImagePoint(ImagePoint), RemoveImagePoint(u64), SettingsTab(str), SettingsQuery(str), SettingsDropdown(str), SettingsCatalog(str), SettingsMenu, Conflict(ConflictAction), Browser(BrowserAction), RecoveryTick, ExtensionManage(ExtensionAction), TreeReview(TreeReviewAction), Child(ChildAction), StopChild(u64, u64), RemoveImage, PaneEdit(bool, EditAction), PaneBreakpoint(bool, u64), PaneSuggest(bool), Models(ModelAction), RefreshQuota, Voice(VoiceAction), Artery(ArteryAction), Board(ThreadAction), Rail(RailAction), Side(SideAction), SideChat(SideChatAction), SideFile(SideFileAction), Context(ContextAction), CustomView(ViewAction), Schedule(ScheduleAction), Space(SpaceAction), SpaceDoc(SpaceDocAction), SpaceImage(SpaceImageAction), Review(ReviewAction), ActivityTick, Intel(str, str), IntelTick, WindowHover(PulseWindow, Hint), WindowLeave(PulseWindow), Quit, KeepOpen, DiscardExit, IoTick, Shell(ShellAction), Git(GitAction), Merge(MergeAction), Market(MarketAction), Refactor(RefactorAction), Dap(str), Breakpoint(u64), Menu(str), MenuIndex(u64), MenuAction(str), Navigate(bool), ImportFolder(str), ImportPreview, ImportInstall, ImportChoose(str), ImportFollowup(u64, str), ImportPrivilege(u64, CompatPrivilege), ImportPeerInput(str), ImportPeerReview(u64), ImportRun(u64), Debug(str), LaunchDebug, RescanTools, Suggest, Complete(str), ClearOutput, Panel(str), AgentMode, HelpQuery(str), Preference(PrefAction), Sidebar, Fullscreen, AlwaysOnTop, WindowSize(u64, u64), Repository(str), RepositoryDetail(u64), GitHubWrite(GitHubWriteAction), WebLink(str), ReloadPlasma, PlasmaTheme(ThemeItem), Edit(EditAction), Project(str), Hover(Hint), LeaveHint, ShowHint(u64), HideHint(u64), BloodSite, FontSource(str), SetupBlood, Look(LookTask), Browse(bool), Category(str), Find(str), Page(u64), Detail(str), Skills, Skill(str), Settings, Toggle(str), Mode, Picker(str), Search(str), Pick(Choice), Refresh(str), New, Open(u64), Delete, Cancel, Target(str), Folder(str), Draft(str), Send, Poll }
 pub struct SetupPaths { compiler: str = "", curl: str = "", tar: str = "" }
 priv struct Job { conflict_check: bool = false, browser_render: Option<BrowserRequest> = .None, ticket: u64 = 0, worker_project: str = "", format_start: u64 = 0, format_end: u64 = 0, tree_request: Option<TreeReviewRequest> = .None, github_read: GitHubRead = GitHubRead {}, market_offset: u64 = 0, market_package: Option<MarketInstall> = .None, run_id: u64 = 0, model_item: ModelFile = ModelFile { repo: "" }, github_write: GitHubWriteRequest = GitHubWriteRequest {}, git_review: str = "", market_item: Option<MarketItem> = .None, source: str = "", host: str = "", reviewed_peer: Option<CommandPackage> = .None, reviewed_package: Option<CommandPackage> = .None, extension: Option<CompatRequest> = .None, tool_paths: Vec<str> = [], file: str = "", language: str = "", id: u64, turn: Turn, paths: SetupPaths = SetupPaths {}, task: LookTask = .Idle }
 pub struct ResultMessage { conflict: Option<ConflictSnapshot> = .None, browser_render: Option<BrowserRendered> = .None, browser_ticket: u64 = 0, browser_panel: Option<BrowserProposal> = .None, providers: Option<ProviderReport> = .None, provider_revision: u64 = 0, provider_caret: u64 = 0, ticket: u64 = 0, open_terminal: bool = false, outline: Vec<CompatSymbol> = [], worker_project: str = "", preview_partial: str = "", tree_result: Option<TreeReviewResult> = .None, worker_id: u64 = 0, progress: bool = false, run_id: u64 = 0, models: ModelResults = ModelResults {}, source_key: str = "", limits: AccountQuota = AccountQuota {}, elapsed_ms: u64 = 0, started: bool = false, extras: Vec<WorkspaceChange> = [], source: GitReport = GitReport {}, market: MarketResult = MarketResult {}, edit_path: str = "", edit: Option<FileEdit> = .None, repo: GitHubResult = GitHubResult {}, id: u64, entry: Entry, catalog: Catalog = Catalog {}, task: LookTask = .Idle, themes: Vec<ThemeItem> = [] }
 
 priv fn agents() -> Vec<str> { ["Codex", "Claude", "Grok", "Cursor", "Copilot", "Devin", "OpenCode", "Pi"] }
 
-pub struct Turn { tree_base: str = "", pins: RoomContext = RoomContext {}, image: str = "", review_png: Vec<u8> = [], messages: Vec<OllamaMessage> = [], agent: str, workspace: str, prompt: str, session: str, model: str = "", effort: str = "low", configured: bool = false, tools: Tools = Tools {}, tree: str = "", custom: Option<Harness> = .None }
+pub struct Turn { auth_route: str = "default", tree_base: str = "", pins: RoomContext = RoomContext {}, image: str = "", review_png: Vec<u8> = [], messages: Vec<OllamaMessage> = [], agent: str, workspace: str, prompt: str, session: str, model: str = "", effort: str = "low", configured: bool = false, tools: Tools = Tools {}, tree: str = "", custom: Option<Harness> = .None }
 
 pub fn request(room: Room, agent: str) -> Turn {
     let id = ""
+    let route = agent_auth_route(room, agent)
     for item in room.log {
-        if !item.failed && !item.demo && item.author == agent && !item.session.is_empty() { id = item.session.clone() }
+        if !item.failed && !item.demo && item.author == agent && item.auth_route == route && !item.session.is_empty() { id = item.session.clone() }
     }
     let prompt = image_point_prompt(room.log[room.log.len() - 1])
     if agent == "Ollama" { return local_skill_turn(room, prompt) }
@@ -177,8 +180,10 @@ pub fn request(room: Room, agent: str) -> Turn {
     let guidance = thread_skill_prompt(room, agent)
     if !guidance.is_empty() { prompt = "$guidance\n\n$prompt" }
     let c = choice(room, agent)
-    Turn { agent: agent.clone(), workspace: room.workspace.trim(), tree: room.tree.clone(), tree_base: room.tree_base.clone(),
+    let turn = Turn { agent: agent.clone(), auth_route: route.clone(), workspace: room.workspace.trim(), tree: room.tree.clone(), tree_base: room.tree_base.clone(),
         prompt: move prompt, session: move id, model: c.model.clone(), effort: c.effort.clone(), configured: true }
+    if agent == "Grok" && route == "api" { return grok_api_request(room, turn) }
+    turn
 }
 
 pub fn command(turn: Turn, session: str) -> std.sys.Command {
@@ -287,6 +292,9 @@ priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: 
         if !pins.prompt.is_empty() { local.prompt = "${pins.prompt}${local.prompt}" }
         notice = pins.notice.clone()
     }
+    if turn.agent == "Grok" && turn.auth_route == "api" && turn.custom.is_none() {
+        return grok_api_turn(local, id, run, stops, replies)
+    }
     let session = turn.session.clone()
     if (turn.agent == "Claude" || turn.agent == "Grok" || turn.agent == "Copilot" || turn.agent == "Pi") && session.is_empty() {
         let .Ok(uuid) = try std.Uuid.v4() else {
@@ -308,6 +316,15 @@ priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: 
     if turn.custom.is_some() && !harness_command_fits(cmd.program, cmd.args, pulse_windows()) {
         reply.failed = true
         reply.text = "The expanded custom command is too large. Shorten the prompt, remove attached context or start a conversation with less history."
+        return reply
+    }
+    let auth_issue = verify_agent_route(mut cmd, turn)
+    if !auth_issue.is_empty() {
+        reply.failed = true
+        reply.text = auth_issue
+        if !turn.review_png.is_empty() && !review_remove_png(local.image) {
+            reply.text.push(" Could not remove the temporary review PNG.")
+        }
         return reply
     }
     let sidecar = if turn.agent == "Copilot" && turn.custom.is_none() { copilot_usage_path() } else { "" }
@@ -429,6 +446,7 @@ priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.
         let start = std.sys.Clock.now()
         let limits = AccountQuota {}
         let entry = if job.id == 0 { discover(job.turn) } else { respond(job.turn, mut limits, job.id, job.run_id, stops, replies) }
+        entry.auth_route = job.turn.auth_route.clone()
         let elapsed_ms = (std.sys.Clock.now() - start) / 1000000
         if job.id != 0 && !job.turn.tree.is_empty() && !job.turn.workspace.is_empty() {
             conflict_publish(conflict_snapshot(job.turn.workspace, false), replies)
@@ -519,7 +537,7 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
             return
         }
         for name in s.history.rooms[i].enabled {
-            if (target == name || target == "All agents") && !s.available.contains(name) {
+            if (target == name || target == "All agents") && !agent_auth_available(s, s.history.rooms[i], name) {
                 s.warning = "$name CLI missing. Open Agents to change the selection."
                 return
             }
@@ -1182,6 +1200,11 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             if !choose(mut s.history.rooms[index], move c) { s.warning = "Remove an agent before adding another."; return }
             s.picker = ""
             s.search = ""
+        }
+        .AgentAuthRoute(agent, route) => {
+            if s.pending.contains(s.history.rooms[index].id) || !s.history.rooms[index].enabled.contains(agent) { return }
+            if set_agent_auth_route(mut s.history.rooms[index], agent, route) { save(mut s) }
+            return
         }
         .Toggle(name) => {
             if name == "Aorta" {

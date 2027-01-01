@@ -1,0 +1,50 @@
+namespace pulse
+
+// Only the CLI interprets the user's credentials. Never display or save its status JSON.
+@derive(std.Json)
+priv struct ClaudeAuthStatus {
+    loggedIn: bool
+    authMethod: str
+    apiProvider: str
+    apiKeySource: Option<str> = .None
+    subscriptionType: Option<str> = .None
+}
+
+priv fn claude_auth_status_matches(raw: str, route: str) -> bool {
+    let .Ok(status) = try std.json.decode<ClaudeAuthStatus>(raw) else { return false }
+    if !status.loggedIn || status.apiProvider != "firstParty" { return false }
+    if route == "api" { return status.authMethod == "api_key" || status.authMethod == "api_key_helper" }
+    if route != "login" || status.authMethod != "claude.ai" { return false }
+    let source = status.apiKeySource ?? "none"
+    if source != "none" { return false }
+    let plan = status.subscriptionType ?? ""
+    plan == "pro" || plan == "max" || plan == "ultra" || plan == "team" || plan == "enterprise"
+}
+
+priv fn claude_auth_probe(cmd: std.sys.Command) -> std.sys.Command {
+    let probe = std.sys.command(cmd.program)
+    probe.cwd = cmd.cwd.clone()
+    probe.env = cmd.env.clone()
+    probe.args = ["auth", "status", "--json"]
+    probe.timeout_ns = 8_000_000_000
+    probe.stderr = .Null
+    probe
+}
+
+priv fn claude_auth_issue(cmd: std.sys.Command, route: str) -> str needs { std.sys.Env, std.sys.Process } {
+    for variable in ["ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_PROFILE",
+            "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "ANTHROPIC_FEDERATION_RULE_ID",
+            "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+            "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+            "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_GATEWAY"] {
+        if agent_auth_env_present(cmd, variable) {
+            return "Claude Code has an alternative credential or endpoint configured. Cannot verify the selected route."
+        }
+    }
+    if route == "login" && agent_auth_env_present(cmd, "ANTHROPIC_API_KEY") {
+        return "Claude Code print mode can use the configured API key. The selected subscription login could not be verified."
+    }
+    let issue = "Claude Code could not confirm the selected sign-in for this turn. Check your installed CLI with claude auth status."
+    let .Ok(status) = try std.sys.run_bytes(claude_auth_probe(cmd), 65536) else { return issue }
+    if claude_auth_status_matches(catalog_output(status), route) { "" } else { issue }
+}

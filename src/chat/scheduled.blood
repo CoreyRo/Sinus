@@ -4,6 +4,7 @@ priv fn schedule_interrupted() -> str { "Dispatch interrupted · check conversat
 
 @derive(std.Json)
 pub struct ScheduledPrompt {
+    auth_route: str = "default"
     id: u64 = 0
     due: u64
     interval: u64 = 0
@@ -63,7 +64,7 @@ priv fn schedule_target(s: State, entry: ScheduledPrompt) -> Option<u64> {
         let selected = choice(room, room.target)
         if !room.archived && room.target == entry.agent && room.enabled.contains(entry.agent)
             && room.workspace.trim() == entry.project && room.tree == entry.tree
-            && selected.model == entry.model && selected.effort == entry.effort
+            && agent_auth_route(room, entry.agent) == entry.auth_route && selected.model == entry.model && selected.effort == entry.effort
             && schedule_adapter(s, entry.agent) == entry.adapter { return .Some(i) }
     }
     .None
@@ -96,7 +97,7 @@ priv fn schedule_review(mut s: State) {
         s.schedule_editor.notice = "Enter one reply line up to 160 bytes, or leave the stop check blank."
     } else if child_index(s.history, room.id).is_some() {
         s.schedule_editor.notice = "Use Subagents to start or retry a delegated assignment."
-    } else if room.archived || room.target == "All agents" || !room.enabled.contains(room.target) || !s.available.contains(room.target)
+    } else if room.archived || room.target == "All agents" || !room.enabled.contains(room.target) || !agent_auth_available(s, room, room.target)
         || !std.path.OsPath.from_str(room.workspace.trim()).is_absolute() {
         s.schedule_editor.notice = "Choose a project folder and one installed agent in the conversation."
     } else {
@@ -104,7 +105,7 @@ priv fn schedule_review(mut s: State) {
         s.schedule_editor.preview = .Some(ScheduledPrompt { due: s.now + minutes * 60, room: room.id,
             interval, runs, check,
             title: room.title.clone(), project: room.workspace.trim(), tree: room.tree.clone(), agent: room.target.clone(),
-            model: selected.model.clone(), effort: selected.effort.clone(), adapter: schedule_adapter(s, room.target), prompt: move prompt })
+            auth_route: agent_auth_route(room, room.target), model: selected.model.clone(), effort: selected.effort.clone(), adapter: schedule_adapter(s, room.target), prompt: move prompt })
         s.schedule_editor.notice = ""
     }
 }
@@ -145,7 +146,7 @@ priv fn schedule_dispatch(mut s: State, index: u64, jobs: std.sync.Channel<Job>)
         save(mut s)
         return
     }
-    if s.pending.contains(entry.room) || !s.history.rooms[i].waiting.is_empty() || !s.available.contains(entry.agent) {
+    if s.pending.contains(entry.room) || !s.history.rooms[i].waiting.is_empty() || !agent_auth_available(s, s.history.rooms[i], entry.agent) {
         s.history.schedule.entries[index].status = "Paused · room busy or agent unavailable"
         save(mut s)
         return
@@ -214,7 +215,7 @@ priv fn schedule_update(mut s: State, move action: ScheduleAction, jobs: std.syn
         .Confirm => {
             let .Some(entry) = s.schedule_editor.preview.clone() else { return }
             s.schedule_editor.preview = .None
-            if entry.due <= s.now || schedule_target(s, entry) != .Some(s.current) || !s.available.contains(entry.agent) {
+            if entry.due <= s.now || schedule_target(s, entry) != .Some(s.current) || !agent_auth_available(s, s.history.rooms[s.current], entry.agent) {
                 s.schedule_editor.notice = "The time or target changed. Review the schedule again."
                 return
             }

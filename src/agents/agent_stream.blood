@@ -174,17 +174,21 @@ priv fn agent_retain_frames(agent: str, mut bytes: std.bytes.Bytes, end: u64, mu
     true
 }
 
-priv fn agent_stream(cmd: std.sys.Command, agent: str, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> AgentOutput needs { std.sys.Process, std.sys.Clock } {
+priv fn agent_stream(cmd: std.sys.Command, agent: str, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>, stdin: str = "") -> AgentOutput needs { std.sys.Process, std.sys.Clock } {
     if agent_stop_requested(stops, id, run) { return AgentOutput { cancelled: true } }
-    // All agent adapters pass separate argv entries, including the user's prompt.
+    // Callers supply separate argv entries. Private request bodies use stdin.
     if cmd.raw_win_args.is_some() { return AgentOutput { failed: true } }
     let launch = cmd.clone()
     let budget: u64 = if cmd.timeout_ns == 0 { 300000000000 } else { std.num.min(cmd.timeout_ns, 300000000000) }
     launch.timeout_ns = budget
     let started = std.sys.Clock.now()
-    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let options = std.sys.SpawnOptions { stdin: if stdin.is_empty() { .Null } else { .Pipe }, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
     let .Ok(child) = try std.sys.spawn_io(launch, options) else { return AgentOutput { failed: true } }
     defer child.abort()
+    if !stdin.is_empty() {
+        if (try child.write_all(stdin)).is_err() { return AgentOutput { failed: true } }
+        child.close_stdin()
+    }
     let bytes = std.bytes.Bytes.new()
     let kept = std.bytes.Bytes.new()
     let compact = false
