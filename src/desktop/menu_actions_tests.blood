@@ -37,7 +37,7 @@ test "Edit routes language commands to the editor and dismisses the previous pan
 
 test "View menu reflects the active workspace and sidebar visibility" {
     let s = State { history: History {}, path: "", menu: "View", skills_open: true }
-    assert menu_items(s) == ["Serum IDE", "Hide sidebar", "Extensions", "Reset layout",
+    assert menu_items(s) == ["Serum IDE", "Hide sidebar", "Extensions", "Harness Studio", "Reset layout",
         "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
     assert menu_action(mut s, "Hide sidebar") is .Sidebar
     assert menu_action(mut s, "Extensions") is .Skills
@@ -48,7 +48,7 @@ test "View menu reflects the active workspace and sidebar visibility" {
     s.studio.chat = false
     s.history.preferences.sidebar = false
     assert menu_items(s) == ["Back to Sinus", "Show sidebar", "Extensions", "Terminal", "Debug",
-        "Move sidebar right", "Pop out editor group", "Pop out sidebar", "Pop out terminal", "Move terminal to top", "Show chat", "Pop out chat", "Reset layout",
+        "Move sidebar right", "Pop out editor group", "Pop out sidebar", "Pop out terminal", "Move terminal to top", "Show chat", "Pop out chat", "Harness Studio", "Reset layout",
         "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
     assert menu_action(mut s, "Show sidebar") is .Sidebar
     assert menu_action(mut s, "Show chat") is .Preference(.Chat)
@@ -105,7 +105,7 @@ test "View layout commands follow the current Serum dock positions" {
     set_preference(mut s.history.preferences, .TerminalTop)
     set_preference(mut s.history.preferences, .ChatPopout)
     assert menu_items(s) == ["Back to Sinus", "Hide sidebar", "Extensions", "Terminal", "Debug",
-        "Move sidebar left", "Redock editor group", "Redock sidebar", "Redock terminal", "Move terminal to bottom", "Hide chat", "Redock chat", "Reset layout",
+        "Move sidebar left", "Redock editor group", "Redock sidebar", "Redock terminal", "Move terminal to bottom", "Hide chat", "Redock chat", "Harness Studio", "Reset layout",
         "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"]
     assert menu_action(mut s, "Move sidebar left") is .Preference(.SidebarRight)
     assert menu_action(mut s, "Redock editor group") is .Preference(.EditorPopout(false))
@@ -127,7 +127,7 @@ test "menu commands route to panels and help links" {
     assert menu_action(mut s, "Custom harnesses") is .Panel("HarnessHelp")
     assert menu_action(mut s, "User guide") is .Panel("Help")
     assert menu_action(mut s, "Blood website") is .BloodSite
-    for name in ["Preferences", "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"] {
+    for name in ["Harness Studio", "Preferences", "Models", "Usage", "Marketplace", "Source Control", "GitHub", "Toolchains", "Window"] {
         let .Panel(target) = menu_action(mut s, name) else { assert false; return }
         assert target == name
     }

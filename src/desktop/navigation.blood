@@ -10,7 +10,9 @@ priv fn content(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.col("screen", ui.Box { style: base, h: .Fill }) { mut v =>
         menu_bar(pa, s, bar, mut v)
         shell_divider(pa, mut v, "menu-divider")
-        if !s.panel.is_empty() && s.panel != "Preferences" {
+        if s.panel == "Harness Studio" {
+            studio_graph_view(pa, s.harness, mut v)
+        } else if !s.panel.is_empty() && s.panel != "Preferences" {
             v.col("panel", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.xy(28.0, 16.0) }) { mut v =>
                 match s.panel {
                     "Threads" | "Context" | "Custom" | "Scheduled" | "Space" | "Activity" => hub_view(pa, s, mut v)

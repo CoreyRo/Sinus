@@ -1,0 +1,139 @@
+namespace pulse
+
+// Drafts can be incomplete while wiring. Only a graph accepted by the portable
+// parser may replace a file or enter the offline simulator.
+priv fn studio_empty_graph() -> harness.HarnessGraph {
+    let empty = harness.HarnessParseResult {}
+    move empty.graph
+}
+
+pub struct StudioGraph {
+    graph: harness.HarnessGraph = studio_empty_graph()
+    selected: str = ""
+    source: str = ""
+    pin: str = ""
+    path: str = ""
+    note: str = ""
+    error: str = ""
+    dirty: bool = false
+    confirm: str = ""
+    page: str = "Graph"
+    sample: str = "The build took 12 minutes today and 8 minutes yesterday."
+    trace: Vec<str> = []
+    approvals: Vec<str> = []
+    output: str = ""
+    pan_x: i64 = 0
+    pan_y: i64 = 0
+    follow: bool = false
+    drag_x: i64 = 0
+    drag_y: i64 = 0
+}
+
+priv enum StudioGraphAction {
+    Add(str), Select(str), Remove, Edit(str, str), Drag(str, ui.DragEvent, i64, i64), Pan(i64, i64),
+    Source(str, str), Target(str, str), Disconnect(str, str), Cancel,
+    Open, Export, Reset, Check, Simulate, Page(str), Center, Focus(str), Approve(str), Allow(str)
+}
+
+priv fn studio_graph_open(mut hs: StudioGraph) {
+    if !hs.graph.nodes.is_empty() { return }
+    let g = harness.HarnessGraph {
+        format: "sinus.harness", version: "0.1", id: "summarize", title: "Summarize a note",
+        limits: harness.HarnessLimits { max_steps: 12, max_tokens: 2048, timeout_seconds: 60 },
+        model_requirements: [harness.HarnessModelRequirement { id: "writer", capabilities: ["text-generation"], min_context_tokens: 4096 }],
+        nodes: [
+            harness.HarnessNode { id: "note", kind: "input" },
+            harness.HarnessNode { id: "brief", kind: "prompt", template: "Summarize this note in two sentences." },
+            harness.HarnessNode { id: "draft", kind: "model", requirement: "writer" },
+            harness.HarnessNode { id: "summary", kind: "output" }
+        ], edges: []
+    }
+    for (id, from, to, port) in [("a", "note", "brief", "text"), ("b", "brief", "draft", "prompt"), ("c", "draft", "summary", "text")] {
+        g.edges.push(studio_link(id, from, "text", to, port))
+    }
+    hs.graph = move g
+    hs.selected = "brief"
+}
+
+priv fn studio_link(id: str, source: str, output: str, target: str, input: str) -> harness.HarnessEdge {
+    harness.HarnessEdge { id: id.clone(), from: harness.HarnessEndpoint { node: source.clone(), port: output.clone() },
+        to: harness.HarnessEndpoint { node: target.clone(), port: input.clone() } }
+}
+
+priv fn studio_position(g: harness.HarnessGraph, i: u64) -> harness.HarnessPosition {
+    if g.layout.get_view(g.nodes[i].id) is .Some(p) { return harness.HarnessPosition { x: p.x, y: p.y } }
+    studio_slot(i, 4)
+}
+
+priv fn studio_slot(i: u64, columns: u64) -> harness.HarnessPosition {
+    let slot = (i % columns).to_i64()
+    let row = (i / columns).to_i64()
+    harness.HarnessPosition { x: if row % 2 == 0 { slot * 200 } else { (columns.to_i64() - 1 - slot) * 200 }, y: row * 134 }
+}
+
+// Optional fields have no null representation in the v0.1 interchange format.
+priv fn studio_graph_json(g: harness.HarnessGraph) -> str {
+    let items: Vec<str> = ["\"format\":${std.json.encode(g.format)}", "\"version\":${std.json.encode(g.version)}",
+        "\"id\":${std.json.encode(g.id)}", "\"title\":${std.json.encode(g.title)}",
+        "\"limits\":${std.json.encode(g.limits)}", "\"permissions\":${std.json.encode(g.permissions)}",
+        "\"edges\":${std.json.encode(g.edges)}", "\"layout\":${std.json.encode(g.layout)}"]
+    if !g.schema.is_empty() { items.push("\"$$schema\":${std.json.encode(g.schema)}") }
+    if !g.description.is_empty() { items.push("\"description\":${std.json.encode(g.description)}") }
+    if !g.credential_refs.is_empty() { items.push("\"credentialRefs\":${std.json.encode(g.credential_refs)}") }
+    let models: Vec<str> = []
+    for m in g.model_requirements {
+        let ref_part = if m.credential_ref.is_empty() { "" } else { ",\"credentialRef\":${std.json.encode(m.credential_ref)}" }
+        models.push("{\"id\":${std.json.encode(m.id)},\"capabilities\":${std.json.encode(m.capabilities)},\"minContextTokens\":${m.min_context_tokens}$ref_part}")
+    }
+    if !models.is_empty() { items.push("\"modelRequirements\":[${std.text.join(models, ",")}]") }
+    let nodes: Vec<str> = []
+    for node in g.nodes {
+        let properties: Vec<str> = ["\"id\":${std.json.encode(node.id)}", "\"type\":${std.json.encode(node.kind)}"]
+        if !node.label.is_empty() { properties.push("\"label\":${std.json.encode(node.label)}") }
+        if !node.template.is_empty() { properties.push("\"template\":${std.json.encode(node.template)}") }
+        if !node.message.is_empty() { properties.push("\"message\":${std.json.encode(node.message)}") }
+        if !node.requirement.is_empty() { properties.push("\"requirement\":${std.json.encode(node.requirement)}") }
+        if !node.capability.is_empty() { properties.push("\"capability\":${std.json.encode(node.capability)}") }
+        nodes.push("{${std.text.join(properties, ",")}}")
+    }
+    items.push("\"nodes\":[${std.text.join(nodes, ",")}]")
+    "{\n  ${std.text.join(items, ",\n  ")}\n}\n"
+}
+
+priv fn studio_file(mut hs: StudioGraph, importing: bool) needs { std.sys.Fs } {
+    let path = hs.path.trim()
+    if !path.ends_with(".harness.json") || path.contains("\0") {
+        hs.error = "Enter a path ending in .harness.json."
+        return
+    }
+    if importing {
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 2097152) else {
+            hs.error = "Choose a regular file up to 2 MiB with read access."
+            return
+        }
+        let .Ok(raw) = try bytes.to_str() else { hs.error = "Expected UTF-8 JSON."; return }
+        let parsed = harness.harness_parse(raw)
+        if !parsed.ok { hs.error = parsed.error.clone(); return }
+        if hs.dirty && hs.confirm != "import" {
+            hs.confirm = "import"
+            hs.note = "Import again to replace the unsaved graph."
+            return
+        }
+        hs = StudioGraph { graph: parsed.graph.clone(), path: path.clone(), selected: parsed.graph.nodes[0].id.clone(), note: "Imported graph." }
+        return
+    }
+    let raw = studio_graph_json(hs.graph)
+    let parsed = harness.harness_parse(raw)
+    if !parsed.ok { hs.error = parsed.error.clone(); return }
+    let .Ok(fd) = try std.sys.Fs.open(path, .CreateNew) else {
+        hs.error = "Choose a new filename in a writable folder. Export preserves existing files."
+        return
+    }
+    let written = try std.sys.Fs.write_all(fd, raw)
+    let closed = try std.sys.Fs.close(move fd)
+    if written.is_err() || closed.is_err() { hs.error = "Export incomplete. Check the destination file."; return }
+    hs.dirty = false
+    hs.confirm = ""
+    hs.note = "Exported $path"
+}
+
