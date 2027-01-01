@@ -6,10 +6,16 @@ priv fn repository_root(s: State) -> str {
 
 priv fn content(pa: Palette, s: State, mut v: ui.View<Event>) {
     let base = panel(pa, mut v, pa.bg, 0.0)
-    let bar = panel(pa, mut v, pa.rail, 0.0)
+    let chrome = pa
+    if pa.blood {
+        chrome.rail = 0x1d1d20
+        chrome.text = 0xecebed
+        chrome.line = 0x141416
+    }
+    let bar = panel(chrome, mut v, chrome.rail, 0.0)
     v.col("screen", ui.Box { style: base, h: .Fill }) { mut v =>
-        menu_bar(pa, s, bar, mut v)
-        shell_divider(pa, mut v, "menu-divider")
+        menu_bar(chrome, s, bar, mut v)
+        shell_divider(chrome, mut v, "menu-divider")
         if s.center.open && ((!s.panel.is_empty() && s.panel != "Preferences") || s.studio.open) {
             v.row("center-workspace",ui.Box.fill()) { mut v =>
                 if !s.center.expanded && v.width() >= 800.0 {

@@ -31,8 +31,10 @@ test "layout navigation keeps history and menus together at the left edge" {
     let scene = layout_scene(layout_fixture(), 960.0)
     let nav = ui.key("workspace").child("screen").child("navigation")
     let .Some(bar) = scene.rect_of(nav) else { assert false; return }
-    assert bar.h > 0.0 && bar.h <= 34.0
-    let edge: f32 = 0.0
+    let .Some(divider) = scene.rect_of(ui.key("workspace").child("screen").child("menu-divider")) else { assert false; return }
+    assert bar.y == 0.0 && bar.h == 39.0
+    assert divider.y == bar.h && divider.h == 1.0 && divider.w == bar.w
+    let edge: f32 = MENU_INSET
     for name in ["rail-toggle", "nav-back", "nav-forward", "File", "Edit", "View", "Help"] {
         let key = nav.child(name)
         if name == "nav-back" || name == "nav-forward" {
@@ -43,10 +45,11 @@ test "layout navigation keeps history and menus together at the left edge" {
         let .Some(rect) = scene.rect_of(key) else { assert false; return }
         assert rect.x >= edge && rect.x <= edge + 6.0
         assert rect.y >= bar.y && rect.y + rect.h <= bar.y + bar.h
-        assert rect.w > 0.0 && rect.h > 0.0
+        assert rect.w > 0.0 && rect.h == 30.0
+        assert (rect.y + rect.h * 0.5 - bar.h * 0.5).abs() <= 0.5
         edge = rect.x + rect.w
     }
-    assert edge <= 94.0 + 4.0 * MENU_HEADER_WIDTH && edge <= 340.0
+    assert edge <= MENU_START + 4.0 * MENU_HEADER_WIDTH && edge <= 340.0
     assert scene.rect_of(ui.key("workspace").child("menu-position").child("dropdown")) is .None
 }
 

@@ -1,13 +1,14 @@
 namespace pulse
 
-priv const MENU_HEADER_WIDTH: f32 = 48.0
-priv const MENU_BAR_HEIGHT: f32 = 34.0
-priv const MENU_START: f32 = 94.0 // Left inset and three 30 pt navigation buttons.
+priv const MENU_HEADER_WIDTH: f32 = 52.0
+priv const MENU_BAR_HEIGHT: f32 = 39.0 // The one-point divider completes the 40 pt strip.
+priv const MENU_INSET: f32 = 12.0
+priv const MENU_START: f32 = MENU_INSET + 3.0 * 30.0
 priv const MENU_ROW_HEIGHT: f32 = 30.0
 priv const MENU_PAD: f32 = 5.0
 
 priv fn menu_header_width(width: f32, scale: f32 = 1.0) -> f32 {
-    std.num.clamp((width - MENU_START - 4.0) / 4.0, 0.0, MENU_HEADER_WIDTH * std.num.max(1.0, scale))
+    std.num.clamp((width - MENU_START - MENU_INSET) / 4.0, 0.0, MENU_HEADER_WIDTH * std.num.max(1.0, scale))
 }
 
 priv fn menu_items(s: State) -> Vec<str> {
@@ -138,21 +139,21 @@ priv fn menu_bar(pa: Palette, s: State, bar: ui.StyleId, mut v: ui.View<Event>) 
     let names = ["File", "Edit", "View", "Help"]
     let keys: Vec<u32> = [102, 101, 118, 104]
     let header_width = menu_header_width(v.width(), pa.ui_scale)
-    v.row("navigation", ui.Box { style: bar, h: .Fixed { pt: MENU_BAR_HEIGHT }, align: .Center, pad: ui.Insets.xy(4.0, 2.0) }) { mut v =>
-        action_icon(pa, mut v, "rail-toggle", if s.history.preferences.sidebar { "\u{e89f}" } else { "\u{e8a0}" }, if s.history.preferences.sidebar { "Hide sidebar" } else { "Show sidebar" }, false, .Sidebar)
-        if nav_can(s, false) { action_icon(pa, mut v, "nav-back", "", "Back", false, .Navigate(false)) }
-        else { disabled_icon(pa, mut v, "nav-back", "", "Back") }
-        if nav_can(s, true) { action_icon(pa, mut v, "nav-forward", "", "Forward", false, .Navigate(true)) }
-        else { disabled_icon(pa, mut v, "nav-forward", "", "Forward") }
+    v.row("navigation", ui.Box { style: bar, h: .Fixed { pt: MENU_BAR_HEIGHT }, align: .Center, pad: ui.Insets.xy(MENU_INSET, 0.0) }) { mut v =>
+        toolbar_icon(pa, mut v, "rail-toggle", "sidebar", if s.history.preferences.sidebar { "Hide sidebar" } else { "Show sidebar" }, false, .Sidebar)
+        if nav_can(s, false) { toolbar_icon(pa, mut v, "nav-back", "nav-back", "Back", false, .Navigate(false)) }
+        else { toolbar_icon(pa, mut v, "nav-back", "nav-back", "Back", false, .LeaveHint, false) }
+        if nav_can(s, true) { toolbar_icon(pa, mut v, "nav-forward", "nav-forward", "Forward", false, .Navigate(true)) }
+        else { toolbar_icon(pa, mut v, "nav-forward", "nav-forward", "Forward", false, .LeaveHint, false) }
         for i in 0..4 {
             let name = names[i]
             let active = name == s.menu
             let style = v.style(ui.Style {
                 bg: .Some(ink(if active { pa.selected } else { pa.rail })), hover_bg: .Some(ink(pa.hover)),
-                color: .Some(ink(if active { pa.title } else { pa.muted })), hover_color: .Some(ink(pa.title)),
-                font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), radius: 2.0
+                color: .Some(ink(if active { pa.title } else if pa.blood { pa.text } else { pa.muted })), hover_color: .Some(ink(pa.title)),
+                font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, radius: 3.0
             })
-            v.button_box(name, name, .Fixed { pt: header_width }, .Fixed { pt: 28.0 }, style, .Menu(name.clone()))
+            v.button_box(name, name, .Fixed { pt: header_width }, .Fixed { pt: 30.0 }, style, .Menu(name.clone()))
             v.key(.Char { ch: keys[i] }, ui.Mods { opt: true }, .Menu(name.clone()))
             if !active && !s.menu.is_empty() {
                 v.on_input_masked(ui.InputMask.of(.Move), { move _e => .Send(.Menu(name.clone())) })
