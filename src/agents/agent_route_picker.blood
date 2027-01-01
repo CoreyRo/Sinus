@@ -25,11 +25,10 @@ priv fn agent_route_note(agent: str, route: str) -> str {
 }
 
 priv fn agent_route_button_style(pa: Palette, selected: bool, mut v: ui.View<Event>) -> ui.StyleId {
-    let base = if selected { mix(pa.control, pa.blue, 0.16) } else { mix(pa.surface, pa.control, 0.55) }
-    let edge = if selected { mix(pa.surface, pa.blue, 0.72) } else { mix(pa.surface, pa.line, 0.42) }
-    v.style(ui.Style { radius: 6.0, border_w: 1.0, border: .Some(ink(edge)), bg: .Some(ink(base)),
+    let base = if selected { mix(pa.control, pa.blue, 0.30) } else { mix(pa.surface, pa.control, 0.55) }
+    v.style(ui.Style { radius: 6.0, bg: .Some(ink(base)),
         hover_bg: .Some(ink(mix(base, pa.title, 0.07))), pressed_bg: .Some(ink(mix(base, pa.blue, 0.18))),
-        hover_border: .Some(ink(pa.muted)), color: .Some(ink(if selected { pa.title } else { pa.text })),
+        color: .Some(ink(if selected { pa.title } else { pa.text })),
         font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(6.0, 0.0) })
 }
 

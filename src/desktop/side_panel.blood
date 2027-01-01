@@ -138,7 +138,7 @@ priv fn side_update(mut s: State, action: SideAction, mut _cmds: ui.Cmds<Event>,
 priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: str) {
     let tile = v.style(ui.Style {
         bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
-        border: .Some(ink(pa.line)), border_w: 1.0, radius: 2.0
+        pressed_bg: .Some(ink(mix(pa.hover, pa.title, 0.08))), radius: 2.0
     })
     v.col(title, ui.Box { w: .Fill, h: .Fixed { pt: 71.0 }, align: .Center, justify: .Center, gap: 4.0, style: tile }) { mut v =>
         glyph(pa, mut v, icon, pa.accent)
