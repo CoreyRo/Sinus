@@ -15,6 +15,12 @@ Follow the [project UI design and acceptance rules](docs/ui-design.md) before co
 
 Audit every screenshot before presentation. Independently review the whole screen against the user-approved references, Material Design best practices and app-wide consistency. Check hierarchy, spacing, alignment, typography, colors, component states and clear selection. Reject failures, return specific findings to the owner and require corrected captures before presentation. Record unverified states.
 
+### Workspace width on every screen
+
+Use the full available pane width on every screen, including secondary views. Left-align workspace content and give headers, dividers, grids, lists, previews and action rows consistent side insets. Adapt grid columns to the pane and stack sections at compact widths. Reject fixed workspace width caps, centered content columns and unexplained blank strips on the right. Keep buttons, pickers and other controls compact. Only intentional modals, docks and reading columns may constrain their own width. Keep the surrounding workspace responsive.
+
+Reject screenshots until the whole screen has been checked at both wide and compact widths, including secondary states such as open panels, populated previews, confirmations and empty results. Check both pane edges for alignment, clipping and unused width. Require a width regression test for each affected layout that resizes the pane, verifies content reaches both insets and checks compact reflow without clipping.
+
 ## Working on any task
 
 Before starting, inspect the existing implementation and prior project decisions. Establish the agreed scope and observable acceptance criteria from the request. Resolve material ambiguities before changing behavior. Preserve approved behavior, placement and removals unless the request explicitly changes them. Keep speculative changes outside the task.
