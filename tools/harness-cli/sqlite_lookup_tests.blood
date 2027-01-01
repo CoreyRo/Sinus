@@ -1,7 +1,7 @@
 namespace harness_cli
 
 test "scoped SQLite snapshot binds one literal key and returns bounded text" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc } {
         let temp = std.r#test.TempDir.with_prefix("harness-sqlite")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let db = bsqlite.Database.open_memory([], .Exclusive)?

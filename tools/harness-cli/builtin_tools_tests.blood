@@ -1,7 +1,7 @@
 namespace harness_cli
 
 test "live builtin tools use exact grants and existing files" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc } {
         let root = provide { std.os.Libc } { std.os.temp_dir(std.sys.temp_dir(), "harness-builtin")? }
         defer { provide { std.os.Libc } { let _ = (try std.os.remove_all(root)).ok() } }
         let file = std.path.join(root, "note.txt")
@@ -27,7 +27,7 @@ test "live builtin tools use exact grants and existing files" {
 
 
 test "live builtin tools run only registered tests on private snapshots" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc } {
         let temp = std.r#test.TempDir.with_prefix("harness-builtin-test")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()
@@ -50,7 +50,7 @@ test "live builtin tools run only registered tests on private snapshots" {
 }
 
 test "live builtin tools reject link aliases and nonregular files" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc } {
         let temp = std.r#test.TempDir.with_prefix("harness-builtin-links")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.path().clone()

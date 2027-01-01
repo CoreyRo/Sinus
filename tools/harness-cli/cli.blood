@@ -1,5 +1,8 @@
 namespace harness_cli
 
+// Model and MCP transports use child processes. The runner itself needs no network or terminal.
+priv layer HarnessHost = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live }
+
 priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE] | run GRAPH (--input TEXT | --input-file FILE) | serve GRAPH | bundle GRAPH NEW_DIRECTORY | session-run GRAPH --session-dir DIR (--input TEXT | --input-file FILE) | session-resume GRAPH --session-dir DIR | session-memory GRAPH --session-dir DIR [--set TEXT | --reset] | propose-graph BASE_OR_- CANDIDATE NEW_PROPOSAL | review-graph BASE_OR_- PROPOSAL | accept-graph BASE_OR_- PROPOSAL REVIEW_SHA256 NEW_GRAPH | agent-run GRAPH --sha256 DIGEST --input-stdin | --report-to PROFILE [run, serve, agent-run, session-run or session-resume]"
 
 @derive(std.Json)
@@ -165,7 +168,7 @@ priv fn write_cli_reply(reply: CliReply) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+    provide { HarnessHost, std.tasks.PoolTasks, std.os.Libc } {
         let args = std.os.args()
         let profile = ""
         if !args.is_empty() && args[0] == "--report-to" {

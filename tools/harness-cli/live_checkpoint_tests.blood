@@ -1,7 +1,7 @@
 namespace harness_cli
 
 test "Harness checkpoint restore consumes only completed nodes and blocks ambiguous replay" {
-    provide { std.sys.Host, std.os.Libc } {
+    provide { HarnessHost, std.os.Libc } {
         let directory = std.os.temp_dir(std.sys.temp_dir(), "harness-checkpoint")?
         defer { let _ = try std.os.remove_all(directory) }
         let raw = cli_test_graph()

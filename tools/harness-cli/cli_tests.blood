@@ -78,7 +78,7 @@ test "Harness CLI private agent input preserves exact UTF-8 and rejects missing 
 }
 
 test "Harness CLI sibling lookup understands the native executable path and rejects oversized metadata" {
-    provide { std.sys.Host } {
+    provide { HarnessHost } {
         let temp = std.r#test.TempDir.with_prefix("sinus CLI relocation")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let exe = std.path.join_in(std.path.host_flavor(), temp.path(), "sinus-harness")

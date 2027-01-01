@@ -1,7 +1,7 @@
 namespace harness_cli
 
 test "Studio vector index persists embeddings and replaces removed passages on reindex" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
         let temp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let corpus=temp.join("corpus")?
@@ -39,7 +39,7 @@ test "Studio vector index persists embeddings and replaces removed passages on r
 }
 
 test "Studio vector index reuses a bound embedding process and validates dimensions" {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
         let assert .Some(node)=std.sys.which("node",.BinaryOnly)
         let temp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
