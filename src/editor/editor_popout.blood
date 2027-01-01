@@ -6,6 +6,19 @@ priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v
         merge_editor_view(s, editor_width, mut v)
         return
     }
+    if ed.tab_picker.open && !ed.tabs.is_empty() {
+        let overlay = v.style(ui.Style { overlay: true, blocks_input: true })
+        v.stack("editor", ui.Box.fill()) { mut v =>
+            editor_content(pa, s, editor_width, wide, "behind-picker", mut v)
+            v.col("dismiss-picker", ui.Box { style: overlay, h: .Fill }) { mut _v => () }
+            v.on_click(.Edit(.PickTab(.Cancel)))
+            editor_tab_picker(pa, ed, editor_width, mut v)
+        }
+    } else { editor_content(pa, s, editor_width, wide, "editor", mut v) }
+}
+
+priv fn editor_content(pa: Palette, s: State, editor_width: f32, wide: bool, key: str, mut v: ui.View<Event>) {
+    let ed = s.studio
     let prefs = s.history.preferences
     let rail = panel(pa, mut v, pa.rail, 0.0)
     let content_width = editor_width - 28.0
@@ -17,7 +30,7 @@ priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v
         v.key(.F { n: 12 }, ui.Mods {}, .Intel("definition", ""))
         v.key(.F { n: 12 }, ui.Mods { shift: true }, .Intel("references", ""))
     }
-    v.col("editor", ui.Box { h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
+    v.col(key, ui.Box { h: .Fill, pad: ui.Insets.all(14.0), gap: 10.0 }) { mut v =>
         let editor_scope = v.scope_id()
         if !ed.tabs.is_empty() && s.menu.is_empty() && !ed.tab_picker.open {
             v.key(.Char { ch: 101 }, ui.Mods { cmd: true, shift: true }, .Edit(.PickTab(.Open(editor_scope))))
@@ -47,17 +60,16 @@ priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v
                 caption(pa, mut v, "start", "Open a project file", 26.0, pa.title)
                 caption(pa, mut v, "root", ed.root, 14.0, pa.muted)
             }
-        } else if ed.tab_picker.open {
-            editor_tab_picker(pa, ed, content_width, mut v)
         } else {
             let first = (ed.active / 6) * 6
             let end = std.num.min(first + 6, ed.tabs.len())
             if ed.tabs.len() > 6 {
                 v.row("tab-pages", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
                     if first > 0 { action_icon(pa, mut v, "previous-tabs", "\u{e76b}", "Previous tabs", false, .Edit(.Tab(first-6))) }
-                    caption(pa, mut v, "tab-range", "${first+1}–$end of ${ed.tabs.len()}", 13.0, pa.muted)
+                    let range = v.style(ui.Style { font: ui.Font.sized(13.0 * pa.ui_scale, pa.face), color: .Some(ink(pa.muted)) })
+                    v.text_box("tab-range", "${first+1}–$end of ${ed.tabs.len()}", .Hug, .Hug, range)
                     if end < ed.tabs.len() { action_icon(pa, mut v, "next-tabs", "\u{e76c}", "Next tabs", false, .Edit(.Tab(end))) }
-                    button(pa, mut v, "all-tabs", "All tabs", pa.surface, pa.title, .Edit(.PickTab(.Open(editor_scope))))
+                    editor_button(pa, mut v, "all-tabs", "All tabs", pa.surface, .Edit(.PickTab(.Open(editor_scope))))
                     hover_help(mut v, "Search all open tabs (Ctrl+Shift+E)", false)
                 }
             }
@@ -113,9 +125,9 @@ priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v
                 if ed.tabs.len() > 1 && (ed.split_peer.is_empty() || ed.split_peer != b.path) {
                     action_icon(pa, mut v, "split-same", "\u{e8a7}", "Split this file", false, .Edit(.SplitSame))
                 }
-                button(pa, mut v, "changes", if ed.changes { "Edit" } else { "Changes" }, if ed.changes { pa.selected } else { pa.surface }, pa.text, .Edit(.Changes))
+                editor_button(pa, mut v, "changes", if ed.changes { "Edit" } else { "Changes" }, if ed.changes { pa.selected } else { pa.surface }, .Edit(.Changes))
                 if !language.comment.is_empty() && !ed.preview && !ed.changes {
-                    button(pa, mut v, "comment", "Comment", pa.surface, pa.text, .Edit(.Comment))
+                    editor_button(pa, mut v, "comment", "Comment", pa.surface, .Edit(.Comment))
                 }
             }
             let tool_width = std.num.clamp((content_width - 80.0) / 3.0, 72.0, 104.0)
@@ -128,10 +140,13 @@ priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v
                 action_icon(pa, mut v, "lsp-hover", "\u{e946}", "Language server hover at caret", false, .Project("lsp-hover"))
             }
             if !ed.suggestions.is_empty() {
-                v.scroll("suggestions", ui.Box { h: .Fixed { pt: 100.0 }, gap: 3.0 }) { mut v =>
+                let height = std.num.min(3, ed.suggestions.len()).to_f32() * 35.0 - 3.0
+                let choice = editor_choice_style(pa, mut v, pa.selected)
+                v.scroll("suggestions", ui.Box { max_w: 420.0, h: .Fixed { pt: height }, gap: 3.0 }) { mut v =>
                     for i in 0..ed.suggestions.len() {
                         let word = ed.suggestions[i]
-                        button(pa, mut v, "word-$i", word, pa.selected, pa.title, .Complete(word.clone()))
+                        v.button_box("word-$i", word, .Fill, .Fixed { pt: 32.0 }, choice, .Complete(word.clone()))
+                        hover_help(mut v, word, false)
                     }
                 }
             }
