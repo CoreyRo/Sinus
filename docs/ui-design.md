@@ -22,9 +22,15 @@ Use consistent spacing to separate sections and keep related controls together. 
 
 ### Marketplace layout
 
-Align the marketplace header, tabs and content to the same left edge. Present extension collections in a responsive grid that uses the available width. Collapse columns as space decreases and keep the layout left aligned at compact widths. Avoid a centered narrow page. Keep this layout specific to the marketplace and preserve approved layouts on other screens.
+Align the marketplace header, tabs and content to the same left edge. Present extension collections in a responsive grid that uses the available width with matching outer margins. Collapse columns as space decreases and keep the layout left aligned at compact widths. Avoid a centered narrow page. Keep this layout specific to the marketplace and preserve approved layouts on other screens.
 
 Capture populated Browse, Installed and widget review states at desktop and compact widths. Check grid sizing, alignment, readable details and grouped actions in the rendered captures.
+
+### Workspace review and wide-screen geometry
+
+Use the available width for workspace review and Command Center layouts. Align the header, dividers, content and footer to consistent outer margins. Show workspace review diff panes side by side at equal widths when space permits. Stack panes at compact widths and keep buttons sized to their content. Avoid centering the page or imposing a narrow maximum width.
+
+Add wide-screen geometry regression checks for header and footer alignment, pane widths, divider placement and extension grid margins. Check compact stacking and content-sized buttons as well. Compare rendered captures with the approved references after geometry changes.
 
 ### Screenshot acceptance
 
