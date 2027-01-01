@@ -83,6 +83,7 @@ priv fn center_template_sync(mut s: State, mut records: Vec<Center>) needs { std
         let .Some(parent) = center_template_resolve(base, project, prior.id) else { continue }
         let error = center_template_checkpoint(base, project, parent)
         if !error.is_empty() { s.center.status = move error; continue }
+        if c.point_limit < 512 { center_trim_points(mut parent, 0) }
         let .Some(raw) = center_template_export(parent) else { continue }
         if (center_template_export(prior) ?? "") == raw { continue }
         let .Some(merged) = center_inherit_layout(c, prior, parent) else {
