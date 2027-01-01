@@ -64,8 +64,6 @@ jobs:
           blood --version | grep -E '^blood 0\.0\.30([[:space:]]|$)'
           blood pkg fetch
           node vendor/blood-host/build.cjs verify
-          node vendor/blood-host/build.cjs build harness_cli.main -o "$RUNNER_TEMP/sinus-harness"
-          node tests/harness/acceptance.cjs "$RUNNER_TEMP/sinus-harness"
           node --test tests/*.test.cjs
           bash Build-Linux.sh
           bash scripts/package-linux.sh
@@ -86,6 +84,9 @@ jobs:
           test -x "$HOME/.local/bin/sinus"
           "$HOME/.local/bin/sinus" --agent-help worktree | node -e 'const g=JSON.parse(require("fs").readFileSync(0,"utf8")); if(g.schema!=="pulse.help.v1" || !g.topics.length) process.exit(1)'
           app="$HOME/.local/opt/sinus"
+          test -x "$app/sinus-harness"
+          node tests/harness/acceptance.cjs "$app/sinus-harness"
+          node tests/harness/standalone-live.cjs "$app/sinus-harness"
           desktop="$HOME/.local/share/applications/sinus.desktop"
           grep -Fx 'Name=Sinus' "$desktop"
           grep -Fx "Icon=$app/assets/Orbit.svg" "$desktop"
