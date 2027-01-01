@@ -637,6 +637,19 @@
       "errors": ["If the check fails, check your connection and retry."]
     },
     {
+      "id": "command-center",
+      "title": "Maintain a Command Center dashboard from the CLI or MCP",
+      "tags": ["agent", "dashboard", "widget", "kanban", "burndown", "metric", "MCP", "standing instructions"],
+      "steps": [
+        "Run Sinus.exe --command-center help for operation discovery or Sinus.exe dashboard list to find dashboards. On Linux use sinus with the same arguments.",
+        "Inspect the target dashboard and describe the widget before updating it. Use the stable IDs or supported aliases and check the current revision.",
+        "For an MCP client, launch the installed executable with --command-center-mcp over stdio. Use tools/list for argument schemas and resources/read with sinus://command-center/guide.",
+        "Use Context → Thread instructions to describe which assignments, lanes and measurements to maintain. Find worked examples in docs/command-center.md."
+      ],
+      "verify": ["Read the target after a successful update. Check the revised value, card lane or sample before reporting completion."],
+      "errors": ["If a revision changed, inspect the current state and rebuild only the changes still needed. After a timeout read the target before appending another sample."]
+    },
+    {
       "id": "diagnostics",
       "title": "Read local agent help and recent diagnostic events",
       "tags": [

@@ -309,6 +309,8 @@ Run these commands from the folder containing the executable. They work without 
 
 [Guide JSON](docs/agent-help.json) · [Log fields and filters](docs/diagnostics.md)
 
+Use the [Command Center agent guide](docs/command-center.md) to discover dashboards, update cards and metrics, and give a thread standing instructions.
+
 ### Ask a coding agent to inspect a project
 
 > From the Sinus program folder, run `./Sinus.exe --agent-help worktree` on Windows or `./sinus --agent-help worktree` on Linux. Read the matching instructions, run `git worktree list` in the project and tell me which checkout Serum uses and where my agent works. Report both paths and the current branches. Leave the files intact.
