@@ -16,12 +16,10 @@ priv fn effort_label(value: str) -> str {
 
 priv fn composer_chip(pa: Palette, mut v: ui.View<Event>, key: str, label: str, fallback: str,
     detail: str, budget: f32, selected: bool, move event: Event) {
-    let font = ui.Font.sized(14.0, pa.face)
+    let font = ui.Font.sized(14.0 * pa.ui_scale, pa.face)
     let text = if v.measure_text(label, font) + 40.0 <= budget { label.clone() } else { fallback.clone() }
-    let title = if v.measure_text(text, font) + 40.0 <= budget { "$text   ▾" } else { text.clone() }
-    let width = std.num.min(budget, v.measure_text(title, font) + 26.0)
-    let style = composer_style(pa, mut v, selected)
-    v.button_box(key, title, .Fixed { pt: width }, .Fixed { pt: 34.0 }, style, move event)
+    let width = std.num.min(budget, v.measure_text(text, font) + 40.0)
+    composer_dropdown(pa, mut v, key, text, width, move event)
     v.describe_label(detail)
     if selected { v.describe(ui.SELECTED, "") }
     composer_help(mut v, detail)
@@ -44,10 +42,11 @@ priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.Vie
     let effort_width = std.num.min(111.0, v.measure_text(effort, ui.Font.sized(14.0, pa.face)) + 48.0)
     let space = if show_effort { width - effort_width - 8.0 } else { width }
     let identity = if active { model_identity(s, room, room.target, c.model) } else { "Choose model" }
+    let tab = if active { room.target.clone() } else { "Codex" }
     let route = composer_recipient(room)
     let detail = "$route · History: ${room.target} · $identity"
     composer_chip(pa, mut v, "models", if active { "$route  ·  $label" } else { route }, route, detail, std.num.min(290.0, space),
-        !s.picker.is_empty() && s.picker != "Effort", .Picker(if s.picker.is_empty() { "Recipients" } else { "" }))
+        !s.picker.is_empty() && s.picker != "Effort", .Picker(if s.picker.is_empty() { move tab } else { "" }))
     if show_effort {
         composer_chip(pa, mut v, "level", effort, "Effort", "Reasoning effort · $effort", effort_width,
             s.picker == "Effort", .Picker(if s.picker == "Effort" { "" } else { "Effort" }))
@@ -88,106 +87,121 @@ priv fn model_scope(s: State, room: Room, agent: str) -> str {
     if known { "Listed by $agent · Account access may vary." } else { "Refresh $agent or enter an exact model ID." }
 }
 
+priv fn picker_item(pa: Palette, mut v: ui.View<Event>, key: str, label: str, selected: bool, move action: Event) {
+    let style = v.style(ui.Style {
+        font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left), text_trim: .Cap, pad: ui.Insets.xy(10.0, 0.0),
+        color: .Some(ink(if selected { pa.title } else { pa.text })), radius: 5.0,
+        bg: .Some(ink(if selected { mix(pa.surface, pa.title, 0.055) } else { pa.surface })),
+        hover_bg: .Some(ink(mix(pa.surface, pa.title, 0.09))), pressed_bg: .Some(ink(mix(pa.surface, pa.title, 0.14)))
+    })
+    let title = if selected { "✓    $label" } else { "      $label" }
+    v.button_box(key, title, .Fill, .Fixed { pt: 32.0 }, style, move action)
+    if selected { v.describe(ui.SELECTED, "") }
+}
+
 priv fn model_row(pa: Palette, s: State, room: Room, agent: str, model: str, key: str, mut v: ui.View<Event>) {
     let c = choice(room, agent)
-    let current = c.model == model
+    let current = room.target == agent && c.model == model
     c.model = model.clone()
     let detail = model_identity(s, room, agent, model)
-    let title = if model.is_empty() && !direct_grok_selected(s, room, agent) { "CLI default · Exact model unknown" }
-        else if current || model.is_empty() { detail.clone() } else { model.clone() }
-    let style = button_style(pa, mut v, if current { pa.selected } else { pa.control }, if current { pa.accent } else { pa.text })
-    v.button_box(key, title, .Fill, .Hug, style, .Pick(move c))
-    if current { v.describe(ui.SELECTED, "") }
+    let label = if !model.is_empty() { model.clone() }
+        else if direct_grok_selected(s, room, agent) { GROK_API_DEFAULT_MODEL.clone() }
+        else { "CLI default" }
+    picker_item(pa, mut v, key, "$agent   ·   $label", current, .Pick(move c))
     v.describe_label(detail)
     hover_help(mut v, detail, false)
 }
 
+priv fn catalog_matches(s: State, room: Room, agent: str, special: bool, query: str) -> Vec<Choice> {
+    let lower = std.text.ascii_lower_str(query)
+    let matches: Vec<Choice> = []
+    let shown: Vec<str> = []
+    for source in ["Codex", "Claude", "Grok", "Pi", "OpenCode"] {
+        if special { if source != "Pi" && source != "OpenCode" { continue } }
+        else if source != agent { continue }
+        let options: Vec<str> = []
+        let current = choice(room, source)
+        if !current.model.is_empty() { options.push(current.model.clone()) }
+        if source == "Claude" { options.push("opus"); options.push("sonnet"); options.push("haiku") }
+        if !direct_grok_selected(s, room, source) {
+            for item in s.models { if item.agent == source { options.push(item.model.clone()) } }
+        }
+        for model in options {
+            if special && !unfiltered(model) { continue }
+            if !lower.is_empty() && !std.text.contains(std.text.ascii_lower_str(model), lower) { continue }
+            let key = "$source/$model"
+            if shown.contains(key) { continue }
+            shown.push(key.clone())
+            matches.push(Choice { agent: source.clone(), model: model.clone() })
+        }
+    }
+    move matches
+}
+
 priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
-    let width = pulse_chat_width(s, v.width()) - 94.0
-    let style = panel(pa, mut v, pa.surface, 0.0)
-    let height = if s.picker == "Recipients" { ui.Sizing.Hug }
-        else { ui.Sizing.Fixed { pt: std.num.clamp(v.height() * 0.4, 246.0, 356.0) } }
-    v.col("model-picker", ui.Box { style, h: height, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
-        if s.picker == "Effort" {
-            caption(pa, mut v, "reason", "Reasoning effort   /   ${room.target}", 17.0, tint(pa, room.target))
-            v.scroll("levels", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+    let chat = pulse_chat_width(s, v.width())
+    let width = std.num.min(if s.picker == "Effort" { 246.0 } else { 410.0 }, chat - (if chat >= 640.0 { 64.0 } else { 4.0 }))
+    let style = v.style(ui.Style { bg: .Some(ink(pa.surface)), radius: 8.0, shadow_blur: 10.0,
+        shadow_dy: 3.0, shadow_alpha: 0.23, border_w: 1.0, border: .Some(ink(mix(pa.surface, pa.title, 0.12))) })
+    let effort = s.picker == "Effort"
+    let special = s.picker == "Unfiltered"
+    let agent = if special { if room.target == "OpenCode" { "OpenCode" } else { "Pi" } } else { s.picker.clone() }
+    let query = s.search.trim()
+    let providers = ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Unfiltered"]
+    let catalogs = s.picker == "Catalogs"
+    let options: Vec<Choice> = if effort || catalogs { [] } else { catalog_matches(s, room, agent, special, query) }
+    let custom = !special && model_id_allowed(query) && !(for option in options { if option.model == query { break true } } else { false })
+    let count = if effort { levels(room.target).len() } else if catalogs { providers.len() } else {
+        options.len() + (if (!special && query.is_empty()) || custom { 1 } else { 0 })
+    }
+    let body = std.num.max(1.0, count.to_f32()) * 33.0
+    let extra: f32 = if effort || catalogs { 0.0 } else { 73.0 + (if room.artery_tab { 40.0 } else { 0.0 }) }
+    let height = std.num.min(body + extra + 16.0, std.num.clamp(v.height() * 0.42, 245.0, 355.0))
+    v.col("model-picker", ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: height }, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
+        if effort {
+            v.scroll("levels", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
                 for level in levels(room.target) {
                     let c = choice(room, room.target)
                     let selected = c.effort == level
                     c.effort = level.clone()
                     let label = effort_label(level)
-                    button(pa, mut v, label, label, if selected { pa.selected } else { pa.control }, if selected { pa.accent } else { pa.text }, .Pick(move c))
-                    if selected { v.describe(ui.SELECTED, "") }
+                    picker_item(pa, mut v, label, label, selected, .Pick(move c))
                 }
             }
-            button(pa, mut v, "close", "Close", pa.control, pa.muted, .Picker(""))
-        } else if s.picker == "Recipients" {
-            picker_recipients(pa, s, room, width, mut v)
-            let tab = if selectable(room.target) { room.target.clone() } else { "Codex" }
-            button(pa, mut v, "browse", "Browse models…", pa.control, pa.text, .Picker(move tab))
+        } else if catalogs {
+            v.scroll("providers", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
+                for name in providers {
+                    picker_item(pa, mut v, name, name, room.target == name, .Picker(name.clone()))
+                }
+            }
         } else {
-            let special = s.picker == "Unfiltered"
-            let agent = if special { if room.target == "OpenCode" { "OpenCode" } else { "Pi" } } else { s.picker.clone() }
-            let tabs = ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Unfiltered"]
-            let columns: u64 = if width < 340.0 { 2 } else if width < 650.0 { 3 } else { 6 }
-            let lines = tabs.len() / columns
-            for line in 0..lines {
-                let row = if line == 0 { "harnesses" } else { "harnesses-$line" }
-                v.row(row, ui.Box { gap: 4.0, align: .Center }) { mut v =>
-                    for i in (line * columns)..((line + 1) * columns) {
-                        let name = tabs[i]
-                        button(pa, mut v, name, name, if s.picker == name { pa.selected } else { pa.control }, tint(pa, name), .Picker(name.clone()))
-                        if s.picker == name { v.describe(ui.SELECTED, "") }
-                    }
-                }
-            }
+            if room.artery_tab { aorta_tab_button(pa, s, mut v) }
             v.row("lookup", ui.Box.row(6.0)) { mut v =>
-                let field_style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 2.0, pad: ui.Insets.xy(9.0, 5.0) })
-                v.field("filter-$agent", if width < 455.0 { "Search or enter ID" } else { "Search models or enter a model ID" }, s.search, ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }, { move t => Event.Search(move t) })
+                let filter = composer_style(pa, mut v, false)
+                v.button_box("provider", "${s.picker}  ▾", .Hug, .Fixed { pt: 34.0 }, filter, .Picker("Catalogs"))
+                v.describe_label("Filter models by provider · ${s.picker}")
+                let field_style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 5.0, pad: ui.Insets.xy(9.0, 5.0) })
+                v.field("filter-$agent", "Search models or enter an ID", s.search, ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }, { move t => Event.Search(move t) })
                 hover_help(mut v, "Filter available models or enter an exact model ID.", false)
                 if !special && cli_catalog(agent) && s.available.contains(agent) && !direct_grok_selected(s, room, agent) {
-                    v.col("refresh", ui.Box { w: .Fixed { pt: 105.0 } }) { mut v =>
-                        button(pa, mut v, "load", if s.scanning.contains(agent) { "Loading…" } else { "Refresh" }, pa.selected, pa.text, .Refresh(agent.clone()))
+                    v.col("refresh", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
+                        button(pa, mut v, "load", if s.scanning.contains(agent) { "Loading…" } else { "Refresh" }, pa.control, pa.text, .Refresh(agent.clone()))
                     }
                 }
             }
-            if special {
-                caption(pa, mut v, "scope", "Configured Pi and OpenCode models matching uncensored, abliterated or unfiltered.", 12.0, pa.muted)
-            } else {
-                caption(pa, mut v, "scope", model_scope(s, room, agent), 12.0, pa.muted)
-            }
-            let query = s.search.trim()
-            let lower = std.text.ascii_lower_str(query)
-            v.scroll("results-${s.picker}-$query", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
+            let scope = if special { "Configured unfiltered models from Pi and OpenCode." } else { model_scope(s, room, agent) }
+            caption(pa, mut v, "scope", scope, 12.0, pa.muted)
+            v.scroll("results-${s.picker}-$query", ui.Box { h: .Fill, gap: 1.0 }) { mut v =>
                 if !special && query.is_empty() { model_row(pa, s, room, agent, "", "default", mut v) }
-                let shown: Vec<str> = []
-                for source in ["Codex", "Claude", "Grok", "Pi", "OpenCode"] {
-                    if special { if source != "Pi" && source != "OpenCode" { continue } }
-                    else if source != agent { continue }
-                    let options: Vec<str> = []
-                    let current = choice(room, source)
-                    if !current.model.is_empty() { options.push(current.model.clone()) }
-                    if source == "Claude" { options.push("opus"); options.push("sonnet"); options.push("haiku") }
-                    if !direct_grok_selected(s, room, source) {
-                        for item in s.models { if item.agent == source { options.push(item.model.clone()) } }
-                    }
-                    let heading = false
-                    for model in options {
-                        if special && !unfiltered(model) { continue }
-                        if !lower.is_empty() && !std.text.contains(std.text.ascii_lower_str(model), lower) { continue }
-                        let key = "$source/$model"
-                        if shown.contains(key) { continue }
-                        if special && !heading { caption(pa, mut v, "label-$source", model_scope(s, room, source), 13.0, tint(pa, source)); heading = true }
-                        shown.push(key.clone())
-                        model_row(pa, s, room, source, model, key, mut v)
-                    }
+                for option in options {
+                    model_row(pa, s, room, option.agent, option.model, "${option.agent}/${option.model}", mut v)
                 }
-                if special && shown.is_empty() { caption(pa, mut v, "empty", "No matches. Load models in Pi or OpenCode, or enter a configured ID there.", 14.0, pa.text) }
-                if !special && !shown.contains("$agent/$query") && model_id_allowed(query) {
+                if custom {
                     let c = choice(room, agent)
                     c.model = query.clone()
-                    let custom = button_style(pa, mut v, pa.selected, pa.accent)
-                    v.button_box("custom", "Use $query · Unverified ID", .Fill, .Hug, custom, .Pick(move c))
+                    picker_item(pa, mut v, "custom", "Use $query · Unverified ID", false, .Pick(move c))
+                } else if options.is_empty() && (special || !query.is_empty()) {
+                    caption(pa, mut v, "empty", "No matching models.", 14.0, pa.text)
                 }
             }
         }

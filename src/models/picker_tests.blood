@@ -19,14 +19,25 @@ test "agent catalog stacks details beside a reachable toggle on narrow screens" 
     assert inside_frame(wide, catalog.child("Codex").child("provider"), 1360.0)
 }
 
-test "model picker splits harnesses and keeps search and refresh accessible at narrow widths" {
+test "model picker collapses providers and keeps search and refresh accessible at narrow widths" {
     let s = layout_fixture()
     s.picker = "Pi"
     s.available = ["Pi"]
     let scene = layout_scene(s, 800.0)
     let picker = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("model-picker")
-    assert scene.control(picker.child("harnesses-1").child("add")).is_none()
-    for (row, name) in [("harnesses", "Codex"), ("harnesses-1", "Unfiltered"), ("lookup", "filter-Pi")] {
+    assert scene.rect_of(picker.child("harnesses")).is_none()
+    let .Some(bounds) = scene.rect_of(picker) else { assert false; return }
+    assert bounds.w <= 410.0 && bounds.h < 210.0
+    assert scene.rect_of(picker.child("recipients")).is_none()
+    assert scene.rect_of(picker.child("harnesses-1")).is_none()
+    assert scene.control(picker.child("browse")).is_none()
+    let wide = layout_scene(s, 1600.0)
+    let .Some(flyout) = wide.rect_of(picker) else { assert false; return }
+    let .Some(last) = wide.rect_of(picker.child("results-Pi-").child("default")) else { assert false; return }
+    assert flyout.w <= 410.0 && flyout.h < 170.0
+    assert flyout.y + flyout.h - last.y - last.h < 45.0
+    assert serum_scene_style(scene, picker).radius == 8.0
+    for (row, name) in [("lookup", "provider"), ("lookup", "filter-Pi")] {
         let key = picker.child(row).child(name)
         assert scene.control(key) is .Some(_)
         assert inside_frame(scene, key, 800.0)
@@ -36,6 +47,18 @@ test "model picker splits harnesses and keeps search and refresh accessible at n
     let missing = layout_scene(s, 800.0)
     assert missing.control(picker.child("lookup").child("refresh").child("load")) is .None
     assert missing.control(picker.child("lookup").child("filter-Pi")) is .Some(_)
+    s.picker = "Effort"
+    s.history.rooms[0].target = "Codex"
+    let reasoning = layout_scene(s, 1600.0)
+    let .Some(levels_box) = reasoning.rect_of(picker) else { assert false; return }
+    assert levels_box.w <= 250.0 && levels_box.h < 232.0
+    assert serum_scene_style(reasoning, picker).radius == 8.0
+    assert inside_frame(reasoning, picker.child("levels").child("Max"), 1600.0)
+    s.picker = "Catalogs"
+    let menu = layout_scene(s, 800.0)
+    for name in ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Unfiltered"] {
+        assert inside_frame(menu, picker.child("providers").child(name), 800.0)
+    }
 }
 
 test "model picker refreshes only visible installed catalog adapters" {

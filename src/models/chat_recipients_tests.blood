@@ -11,22 +11,28 @@ test "composer recipients keyboard selection keeps broadcast history and explici
     let center = ui.key("workspace").child("screen").child("root").child("chat").child("center")
     let chip = center.child("composer").child("tools").child("models")
     let picker = center.child("model-picker")
-    let row = picker.child("recipients").child("row-0")
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     assert scene.a11y.speak(chip).contains("To: Claude")
     assert scene.a11y.speak(chip).contains("History: Codex")
     assert launch_chat_click(mut scene, mut s, chip)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    let all = row.child("All agents")
-    assert scene.a11y.speak(all).contains("all 2 enabled agents")
+    assert s.picker == "Codex" && s.history.rooms[0].target == "Codex"
+    assert scene.rect_of(picker.child("recipients")).is_none()
+    assert scene.control(picker.child("browse")).is_none()
+    assert scene.control(picker.child("results-Codex-").child("default")).is_some()
     assert scene.rect_of(picker.child("harnesses")).is_none()
+    let filter = picker.child("lookup").child("provider")
     for _ in 0..70 {
-        if scene.focused() == all { break }
+        if scene.focused() == filter { break }
         scene.input_with(mut s, .Key { key: .Tab, mods: ui.Mods {} }, draw, launch_chat_event)
     }
-    assert scene.focused() == all
+    assert scene.focused() == filter
     scene.input_with(mut s, .Key { key: .Enter, mods: ui.Mods {} }, draw, launch_chat_event)
-    assert s.picker.is_empty() && s.history.rooms[0].target == "All agents"
+    assert s.picker == "Catalogs"
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+    assert launch_chat_click(mut scene, mut s, picker.child("providers").child("Claude"))
+    assert s.picker == "Claude" && s.history.rooms[0].target == "Codex"
+    s.history.rooms[0].target = "All agents"
     assert composer_intent(s.history.rooms[0]).target == "Claude"
     assert composer_recipient(s.history.rooms[0]) == "To: Claude"
     s.history.rooms[0].draft = "general question"
@@ -36,28 +42,31 @@ test "composer recipients keyboard selection keeps broadcast history and explici
     assert !visible(response, "Claude")
 }
 
-test "composer recipients route directly and browsing catalogs does not switch targets" {
+test "composer recipients open the current catalog directly with neutral model and effort controls" {
     let s = layout_fixture()
     s.history.rooms[0].enabled = ["Codex", "Claude"]
-    s.history.rooms[0].waiting = ["Claude"]
-    s.picker = "Recipients"
-    let scene = ui.Scene.open<Event>(512, 960.0, 680.0)
+    s.history.rooms[0].target = "Claude"
+    let scene = ui.Scene.open<Event>(512, 1100.0, 740.0)
     scene.prefer(.Instant)
     let shell = ui.FakeShell {}
     let center = ui.key("workspace").child("screen").child("root").child("chat").child("center")
+    let tools = center.child("composer").child("tools")
+    let chip = tools.child("models")
     let picker = center.child("model-picker")
-    let claude = picker.child("recipients").child("row-0").child("Claude")
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert scene.a11y.speak(claude).contains("Waiting")
-    assert launch_chat_click(mut scene, mut s, picker.child("browse"))
-    assert s.history.rooms[0].target == "Codex" && s.picker == "Codex"
+    let neutral = serum_scene_style(scene, chip).bg
+    assert launch_chat_click(mut scene, mut s, chip)
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert scene.rect_of(picker.child("recipients")).is_none()
-    assert launch_chat_click(mut scene, mut s, picker.child("harnesses").child("Claude"))
-    assert s.picker == "Claude" && s.history.rooms[0].target == "Codex"
-    s.picker = "Recipients"
+    assert s.picker == "Claude" && s.history.rooms[0].target == "Claude"
+    assert scene.control(picker.child("lookup").child("filter-Claude")).is_some()
+    assert serum_scene_style(scene, chip).bg == neutral
+    assert serum_scene_style(scene, tools.child("level")).bg == neutral
+    assert launch_chat_click(mut scene, mut s, chip)
+    assert s.picker.is_empty()
+    s.history.rooms[0].target = "All agents"
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-    assert launch_chat_click(mut scene, mut s, claude)
-    assert s.history.rooms[0].target == "Claude" && s.picker.is_empty()
+    assert scene.a11y.speak(chip).contains("2 agents")
+    assert launch_chat_click(mut scene, mut s, chip)
+    assert s.picker == "Codex" && s.history.rooms[0].target == "All agents"
 }

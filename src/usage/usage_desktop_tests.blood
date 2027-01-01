@@ -72,9 +72,7 @@ test "desktop picker recovers a stale catalog and saves effort on the selected p
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
     assert usage_offline_click(mut scene, mut s, keys.child("models"))
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
-    assert s.picker == "Recipients" && s.history.rooms[0].target == "OpenCode"
-    assert usage_offline_click(mut scene, mut s, picker.child("browse"))
-    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert s.picker == "OpenCode" && s.history.rooms[0].target == "OpenCode"
     let load_button = picker.child("lookup").child("refresh").child("load")
     assert usage_offline_click(mut scene, mut s, load_button)
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
@@ -84,7 +82,9 @@ test "desktop picker recovers a stale catalog and saves effort on the selected p
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
     assert !s.stale_catalogs.contains("OpenCode") && s.scanning.is_empty()
     assert scene.control(picker.child("results-OpenCode-").child("OpenCode/fixture/old")).is_none()
-    assert usage_offline_click(mut scene, mut s, picker.child("harnesses").child("Unfiltered"))
+    assert usage_offline_click(mut scene, mut s, picker.child("lookup").child("provider"))
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert usage_offline_click(mut scene, mut s, picker.child("providers").child("Unfiltered"))
     let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
     let results = picker.child("results-Unfiltered-")
     assert scene.control(results.child("Codex/fixture/uncensored")).is_none()
