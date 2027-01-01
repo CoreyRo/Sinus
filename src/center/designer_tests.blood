@@ -86,6 +86,13 @@ priv fn designer_draw(s: State, mut v: ui.View<Event>) {
     center_grid(palette(blood_theme(), false), s, mut v)
 }
 
+priv fn designer_group_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .CenterDesignAt(scope, action) {
+        if center_action_matches(s, scope) && action is .Group(id) { s.center.designer.grouping = id.clone() }
+    }
+    move cmds
+}
+
 test "Command Center designer draws separate grid columns and stacks in a narrow dock" {
     let s = layout_fixture()
     s.center.workspaces = [designer_fixture()]
@@ -104,4 +111,10 @@ test "Command Center designer draws separate grid columns and stacks in a narrow
     let assert .Some(first) = narrow.rect_of(ui.key("compact").child("tile-a"))
     let assert .Some(second) = narrow.rect_of(ui.key("compact").child("tile-b"))
     assert first.y + first.h <= second.y && second.x + second.w <= 320.0
+    let assert .Some(group) = narrow.rect_of(ui.key("compact").child("tile-a").child("handles").child("group"))
+    let x = group.x + group.w * 0.5
+    let y = group.y + group.h * 0.5
+    narrow.input_with(mut s, .Down { x, y }, designer_draw, designer_group_event)
+    narrow.input_with(mut s, .Up { x, y }, designer_draw, designer_group_event)
+    assert s.center.designer.grouping == "a"
 }

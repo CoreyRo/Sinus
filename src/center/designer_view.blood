@@ -2,9 +2,9 @@ namespace pulse
 
 priv const DESIGN_ROW: f32 = 64.0
 
-priv fn design_button(pa: Palette, mut v: ui.View<Event>, key: str, text: str, move action: DesignAction) {
+priv fn design_button(pa: Palette, s: State, mut v: ui.View<Event>, key: str, text: str, move action: DesignAction) {
     let style = button_style(pa, mut v, pa.control, pa.title)
-    v.button_box(key, text, .Hug, .Fixed { pt: 28.0 }, style, .Designer(move action))
+    v.button_box(key, text, .Hug, .Fixed { pt: 28.0 }, style, .CenterDesignAt(center_scope(s), move action))
 }
 
 priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
@@ -19,16 +19,16 @@ priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
             }
         }
         v.row("review", ui.Box.row(6.0)) { mut v =>
-            design_button(pa, mut v, "apply", "Apply layout", .Apply)
-            design_button(pa, mut v, "cancel", "Cancel", .Cancel)
+            design_button(pa, s, mut v, "apply", "Apply layout", .Apply)
+            design_button(pa, s, mut v, "cancel", "Cancel", .Cancel)
         }
         return
     }
     v.row("design-tools", ui.Box.row(5.0)) { mut v =>
-        design_button(pa, mut v, "lock", if c.locked { "Unlock layout" } else { "Lock layout" }, .Lock)
+        design_button(pa, s, mut v, "lock", if c.locked { "Unlock layout" } else { "Lock layout" }, .Lock)
         if !c.locked {
-            if !d.undo.is_empty() { design_button(pa, mut v, "undo", "Undo", .Undo) }
-            if !d.redo.is_empty() { design_button(pa, mut v, "redo", "Redo", .Redo) }
+            if !d.undo.is_empty() { design_button(pa, s, mut v, "undo", "Undo", .Undo) }
+            if !d.redo.is_empty() { design_button(pa, s, mut v, "redo", "Redo", .Redo) }
         }
     }
     if c.locked { return }
@@ -36,18 +36,18 @@ priv fn center_designer(pa: Palette, s: State, mut v: ui.View<Event>) {
         caption(pa, mut v, "grid-help", "Drag Move or Size to snap to the grid.", 12.0, pa.muted)
     } else {
         v.row("parent-choices", ui.Box.row(5.0)) { mut v =>
-            design_button(pa, mut v, "outside", "Top level", .Parent(d.grouping.clone(), ""))
-            design_button(pa, mut v, "cancel", "Cancel", .Group(""))
+            design_button(pa, s, mut v, "outside", "Top level", .Parent(d.grouping.clone(), ""))
+            design_button(pa, s, mut v, "cancel", "Cancel", .Group(""))
         }
         for item in c.widgets {
             if (item.kind == "panel" || item.kind == "accordion") && design_can_parent(c, d.grouping, item.id) {
-                design_button(pa, mut v, "inside-${item.id}", "Inside ${item.title}", .Parent(d.grouping.clone(), item.id.clone()))
+                design_button(pa, s, mut v, "inside-${item.id}", "Inside ${item.title}", .Parent(d.grouping.clone(), item.id.clone()))
             }
         }
     }
 }
 
-priv fn design_handle(pa: Palette, mut v: ui.View<Event>, w: CenterWidget, step: f32, resize: bool) {
+priv fn design_handle(pa: Palette, s: State, mut v: ui.View<Event>, w: CenterWidget, step: f32, resize: bool) {
     let key = if resize { "size" } else { "move" }
     let text = if resize { "Size" } else { "Move" }
     let id = w.id.clone()
@@ -55,18 +55,19 @@ priv fn design_handle(pa: Palette, mut v: ui.View<Event>, w: CenterWidget, step:
     v.col(key, ui.Box { style, h: .Fixed { pt: 28.0 }, pad: ui.Insets.xy(4.0, 6.0) }) { mut v =>
         caption(pa, mut v, "handle", text, 12.0, pa.title)
     }
+    let scope = center_scope(s)
     v.on_drag { drag =>
         if drag.kind != .End { return .None }
-        .Some(Event.Designer(.Place(id.clone(), design_delta(drag.dx, step), design_delta(drag.dy, DESIGN_ROW), resize)))
+        .Some(Event.CenterDesignAt(scope.clone(), .Place(id.clone(), design_delta(drag.dx, step), design_delta(drag.dy, DESIGN_ROW), resize)))
     }
     v.describe_label("Drag to $key ${w.title}")
 }
 
 priv fn design_controls(pa: Palette, s: State, w: CenterWidget, step: f32, mut v: ui.View<Event>) {
     v.row("handles", ui.Box { w: .Fill, gap: 4.0, align: .Center }) { mut v =>
-        design_handle(pa, mut v, w, step, false)
-        design_handle(pa, mut v, w, step, true)
-        design_button(pa, mut v, "group", "Group", .Group(w.id.clone()))
+        design_handle(pa, s, mut v, w, step, false)
+        design_handle(pa, s, mut v, w, step, true)
+        design_button(pa, s, mut v, "group", "Group", .Group(w.id.clone()))
     }
     if s.center.designer.grouping == w.id {
         caption(pa, mut v, "selected", "Choose a group above", 12.0, pa.accent)
