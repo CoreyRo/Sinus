@@ -1,0 +1,126 @@
+namespace pulse
+
+priv enum StudioFlowAction {
+    Focus(str), AddRole, AddStep, RemoveRole(str), RemoveStep(str),
+    Responsibility(str, str), Requirement(str, str), Result(str), Parallelism(u64),
+    Assign(str, str), Need(str, str), Branch(str, str, str), Equals(str, Option<str>),
+    Repeat(str, u64), Retries(str, u64), Until(str, Option<str>)
+}
+
+priv fn studio_flow_requirement(mut g: harness.HarnessGraph) -> str {
+    for m in g.model_requirements {
+        if m.capabilities.contains("text-generation") { return m.id.clone() }
+    }
+    let id = "agent"
+    let i: u64 = 1
+    while g.model_requirements.any(|m| m.id == id) { id = "agent-$i"; i += 1 }
+    g.model_requirements.push(harness.HarnessModelRequirement { id: id.clone(), capabilities: ["text-generation"], min_context_tokens: 4096 })
+    move id
+}
+
+priv fn studio_flow_create(mut g: harness.HarnessGraph) {
+    let model = studio_flow_requirement(mut g)
+    g.version = "0.3"
+    g.flow = .Some(harness.FlowPlan {
+        roles: [
+            harness.FlowRole { id: "author", requirement: model.clone(), responsibility: "Draft a response to the request." },
+            harness.FlowRole { id: "reviewer", requirement: move model, responsibility: "Identify errors and missing context." }
+        ],
+        steps: [
+            harness.FlowStep { id: "draft", role: "author" },
+            harness.FlowStep { id: "review", role: "reviewer" },
+            harness.FlowStep { id: "combine", needs: ["draft", "review"] }
+        ], result: "combine", parallelism: 2
+    })
+}
+
+priv fn studio_flow_next(p: harness.FlowPlan, prefix: str) -> str {
+    let i: u64 = 1
+    while p.roles.any(|r| r.id == "$prefix-$i") || p.steps.any(|s| s.id == "$prefix-$i") { i += 1 }
+    "$prefix-$i"
+}
+
+priv fn studio_flow_update(mut hs: StudioGraph, move action: StudioFlowAction) {
+    if !hs.graph.nodes.any(|n| n.id == hs.selected && n.kind == "orchestrate") { return }
+    let .Some(current) = hs.graph.flow else { return }
+    let p = current.clone()
+    match move action {
+        .Focus(key) => { hs.flow_focus = move key; return }
+        .AddRole => {
+            if p.roles.len() >= 32 { hs.error = "A plan can hold 32 roles."; return }
+            let id = studio_flow_next(p, "role")
+            let requirement = studio_flow_requirement(mut hs.graph)
+            hs.flow_focus = "role-$id"
+            p.roles.push(harness.FlowRole { id: move id, requirement: move requirement, responsibility: "Review the supplied information." })
+        }
+        .RemoveRole(id) => {
+            if p.steps.any(|s| s.role == id) { hs.error = "Reassign this role’s steps before removing it."; return }
+            p.roles.retain(|r| r.id != id)
+        }
+        .Responsibility(id, value) => {
+            for r in mut p.roles { if r.id == id { r.responsibility = value.clone() } }
+        }
+        .Requirement(id, value) => {
+            for r in mut p.roles { if r.id == id { r.requirement = value.clone() } }
+        }
+        .Parallelism(value) => p.parallelism = std.num.clamp(value, 1, 8)
+        .Result(id) => p.result = move id
+        .AddStep => {
+            if p.steps.len() >= 64 { hs.error = "A plan can hold 64 steps."; return }
+            let id = studio_flow_next(p, "step")
+            hs.flow_focus = "step-$id"
+            p.steps.push(harness.FlowStep { id: id.clone(), needs: [p.result.clone()] })
+            p.result = move id
+        }
+        .RemoveStep(id) => {
+            if p.result == id || p.steps.any(|s| s.needs.contains(id)) {
+                hs.error = "Choose a different result and unlink this step first."
+                return
+            }
+            p.steps.retain(|s| s.id != id)
+        }
+        .Assign(id, role) => {
+            for s in mut p.steps { if s.id == id { s.role = role.clone() } }
+        }
+        .Need(id, dep) => {
+            for s in mut p.steps {
+                if s.id != id || id == dep { continue }
+                if s.needs.contains(dep) {
+                    s.needs.retain(|name| name != dep)
+                    if s.when is .Some(w) && w.step == dep { s.when = .None }
+                } else if s.needs.len() < 16 { s.needs.push(dep.clone()) }
+                else { hs.error = "A step can have 16 dependencies."; return }
+            }
+        }
+        .Branch(id, dep, status) => {
+            for s in mut p.steps {
+                if s.id != id { continue }
+                if dep.is_empty() { s.when = .None }
+                else if s.needs.contains(dep) { s.when = .Some(harness.FlowWhen { step: dep.clone(), status: status.clone() }) }
+            }
+        }
+        .Equals(id, value) => {
+            for s in mut p.steps {
+                if s.id == id && s.when is .Some(w) && w.status == "ok" {
+                    s.when = .Some(harness.FlowWhen { step: w.step.clone(), equals: value.clone() })
+                }
+            }
+        }
+        .Repeat(id, value) => {
+            for s in mut p.steps {
+                if s.id == id {
+                    s.repeat = std.num.clamp(value, 1, 8)
+                    if s.repeat == 1 { s.until = .None }
+                }
+            }
+        }
+        .Retries(id, value) => {
+            for s in mut p.steps { if s.id == id { s.retries = std.num.min(value, 3) } }
+        }
+        .Until(id, value) => {
+            for s in mut p.steps { if s.id == id && s.repeat > 1 { s.until = value.clone() } }
+        }
+    }
+    hs.graph.flow = .Some(move p)
+    studio_changed(mut hs)
+}
