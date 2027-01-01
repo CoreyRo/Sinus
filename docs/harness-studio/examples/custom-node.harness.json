@@ -1,0 +1,25 @@
+{
+  "$schema": "../harness-v0.2.schema.json",
+  "format": "sinus.harness",
+  "version": "0.2",
+  "id": "release-note-example",
+  "title": "Format a release note",
+  "limits": { "maxSteps": 8, "maxTokens": 2048, "timeoutSeconds": 10 },
+  "nodeTypes": [
+    {
+      "id": "release-note",
+      "label": "Release note",
+      "template": "Release {channel}",
+      "fields": [{ "name": "channel", "type": "string" }]
+    }
+  ],
+  "nodes": [
+    { "id": "input", "type": "input" },
+    { "id": "format", "type": "custom.release-note", "config": { "channel": "stable" } },
+    { "id": "output", "type": "output" }
+  ],
+  "edges": [
+    { "id": "source", "from": { "node": "input", "port": "text" }, "to": { "node": "format", "port": "text" } },
+    { "id": "result", "from": { "node": "format", "port": "text" }, "to": { "node": "output", "port": "text" } }
+  ]
+}

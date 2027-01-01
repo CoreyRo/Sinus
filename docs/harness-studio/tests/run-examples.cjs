@@ -57,7 +57,7 @@ function checkExamples(binary) {
     // Reopen each generation under the same host, preserving the author's schema
     // and exact bytes. Exports go into a new private directory, never the examples.
     const versions = new Set();
-    for (const name of ['starter', 'advanced', 'lookup', 'template', 'catalog', 'orchestration']) {
+    for (const name of ['starter', 'advanced', 'lookup', 'template', 'catalog', 'orchestration', 'custom-node']) {
       const source = graphFile(name);
       const graph = JSON.parse(read(source));
       const copy = path.join(root, path.basename(source));
@@ -67,6 +67,8 @@ function checkExamples(binary) {
       versions.add(graph.version);
     }
     assert.deepEqual([...versions].sort(), ['0.1', '0.2', '0.3']);
+    const formatted = run('run', path.join(root, 'custom-node.harness.json'), ['--input', input], {});
+    assert.equal(formatted.output, 'Release stable\n' + input);
 
     const writer = { role: 'writer', executable: process.execPath, cwd: root,
       capabilities: ['text-generation'], context: 4096 };
@@ -120,7 +122,7 @@ function checkExamples(binary) {
       {step:'review', role:'reviewer', status:'ok', output:'accepted'},
       {step:'accepted', role:'', status:'ok', output:'accepted'},
     ]);
-    console.log('Reopened six graphs across v0.1–0.3. Verified local writer, Markdown, template, six simulated tools and role outputs.');
+    console.log('Reopened seven graphs across v0.1–0.3. Verified local writer, Markdown, template, custom node, six simulated tools and role outputs.');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }

@@ -61,6 +61,53 @@ module.exports = function acceptanceMatrix(ajv, validate, invalidDesigns) {
     for (const [index,[mutate]] of invalidDesigns.entries()) changed('invalid design '+(index+1),advanced,mutate);
     const catalog = read('catalog');
     const flow = read('orchestration');
+    const custom = read('custom-node');
+    changed('v0.1 forbids empty node registry',starter,s => { s.nodeTypes = []; });
+    changed('v0.3 custom node with existing flow',flow,s => {
+      s.nodeTypes = structuredClone(custom.nodeTypes);
+      s.nodes.push(structuredClone(custom.nodes[1]));
+      const edge = s.edges.find(e => e.to.node === 'answer');
+      edge.to.node = 'format';
+      s.edges.push({id:'formatted',from:{node:'format',port:'text'},to:{node:'answer',port:'text'}});
+    },true);
+    changed('optional custom registry on old graph',starter,s => { s.version='0.2'; s.nodeTypes=structuredClone(custom.nodeTypes); },true);
+    function fields(s, definitions, config, template) {
+      Object.assign(s.nodeTypes[0], {fields:definitions, template});
+      s.nodes[1].config = config;
+    }
+    changed('zero custom fields',custom,s => fields(s,[],{},'Prefix'),true);
+    changed('custom field scalar boundaries and literal values',custom,s => fields(s,
+      [{name:'count',type:'integer'},{name:'on',type:'boolean'},{name:'input',type:'string'}],
+      {count:-1000000,on:false,input:'🚀'.repeat(1024)},'{count}{count}:{on}'),true);
+    for (const [label, change] of [
+      ['empty nodeTypes',s => {s.nodeTypes=[];}],
+      ['unknown custom node',s => {s.nodes[1].type='custom.missing';}],
+      ['duplicate declaration',s => {s.nodeTypes.push(s.nodeTypes[0]);}],
+      ['duplicate field',s => {s.nodeTypes[0].fields.push(s.nodeTypes[0].fields[0]);}],
+      ['missing config',s => {delete s.nodes[1].config;}],
+      ['missing field',s => {delete s.nodes[1].config.channel;}],
+      ['extra config field',s => {s.nodes[1].config.extra='x';}],
+      ['unknown host property',s => {s.nodeTypes[0].program='fixture';}],
+      ['undeclared port',s => {s.edges[0].to.port='channel';}],
+      ['wrong field type',s => {s.nodes[1].config.channel=true;}],
+      ['oversize field',s => {s.nodes[1].config.channel='🚀'.repeat(1025);}],
+      ['fractional field',s => fields(s,[{name:'i',type:'integer'}],{i:0.5},'{i}')],
+      ['out of range integer',s => fields(s,[{name:'i',type:'integer'}],{i:1000001},'{i}')],
+    ]) changed(label,custom,change);
+    for (const template of ['{unknown}','{','}', '{{channel}}', '{}']) {
+      changed('invalid custom placeholder '+template,custom,s => { s.nodeTypes[0].template=template; });
+    }
+    for (const count of [16,17]) changed('custom field count '+count,custom,s => {
+      const names=Array.from({length:count},(_,i) => 'p'+i);
+      fields(s,names.map(name => ({name,type:'string'})),Object.fromEntries(names.map(name => [name,''])), 'Constant');
+    },count === 16);
+    for (const count of [32,33]) changed('custom type count '+count,custom,s => {
+      while (s.nodeTypes.length < count) s.nodeTypes.push({...s.nodeTypes[0],id:'node-'+s.nodeTypes.length});
+    },count === 32);
+    for (const count of [256,257]) changed('custom rendered prefix '+count,custom,s => {
+      s.nodeTypes[0].template='{channel}'.repeat(count);
+      s.nodes[1].config.channel='🚀'.repeat(1024);
+    },count === 256);
     for (const sample of [catalog,flow]) {
       const tool = {id:'x'.repeat(64),binding:'b'.repeat(64),description:'🚀'.repeat(512),kind:'custom.call'};
       changed('custom declaration at its bounds',sample,s => { (s.tools ??= []).push(tool); },true);

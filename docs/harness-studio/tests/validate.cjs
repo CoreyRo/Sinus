@@ -7,6 +7,7 @@ const directory = path.resolve(__dirname, '..');
 const load = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
 const schema = load('harness.schema.json');
 const ports = load('ports.json').types;
+const customField = /\{([a-z][a-z0-9_-]{0,63})\}/g;
 let checkV01, checkV02, checkV03;
 
 function index(items, label) {
@@ -24,6 +25,16 @@ function validate(document) {
     throw new Error(checkShape.errors.map(e => `${e.instancePath || '/'} ${e.message}`).join('\n'));
   }
   const nodes = index(document.nodes, 'node');
+  const customTypes = index(document.nodeTypes || [], 'custom node type');
+  for (const definition of customTypes.values()) {
+    const names = new Set(definition.fields.map(field => field.name));
+    if (names.size !== definition.fields.length) throw new Error('Duplicate custom field in ' + definition.id);
+    const remainder = definition.template.replace(customField, (_, name) => {
+      if (!names.has(name)) throw new Error('Undeclared template field: ' + name);
+      return '';
+    });
+    if (/[{}]/.test(remainder)) throw new Error('Invalid template placeholder in ' + definition.id);
+  }
   const tools = index(document.tools || [], 'tool declaration');
   for (const tool of tools.values()) {
     if (tool.kind === 'text.template' && Buffer.byteLength(tool.template, 'utf8') > 8192) {
@@ -37,7 +48,9 @@ function validate(document) {
   }
   index(document.edges, 'edge');
   const models = index(document.modelRequirements || [], 'model requirement');
-  const portCatalog = document.version === '0.3' ? {...ports, orchestrate: ports.prompt} : ports;
+  const portCatalog = {...ports};
+  if (document.version === '0.3') portCatalog.orchestrate = ports.prompt;
+  for (const id of customTypes.keys()) portCatalog['custom.' + id] = ports.prompt;
   if (document.version === '0.3') require('./flow.cjs')(document, models);
   const credentials = index(document.credentialRefs || [], 'credential reference');
   for (const model of models.values()) {
@@ -50,6 +63,21 @@ function validate(document) {
   const incoming = new Map();
   const outgoing = new Map();
   for (const node of nodes.values()) {
+    if (node.type.startsWith('custom.')) {
+      const definition = customTypes.get(node.type.slice(7));
+      if (!definition) throw new Error('Undeclared custom node type: ' + node.type);
+      if (Object.keys(node.config).length !== definition.fields.length) throw new Error('Custom config field count: ' + node.id);
+      for (const {name, type} of definition.fields) {
+        if (!Object.hasOwn(node.config, name) || typeof node.config[name] !== (type === 'integer' ? 'number' : type)) {
+          throw new Error('Missing or incorrectly typed custom config field: ' + name);
+        }
+      }
+      let bytes = Buffer.byteLength(definition.template);
+      for (const [marker, name] of definition.template.matchAll(customField)) {
+        bytes += Buffer.byteLength(String(node.config[name])) - marker.length;
+      }
+      if (bytes > 1048576) throw new Error('Custom node prefix exceeds 1 MiB: ' + node.id);
+    }
     incoming.set(node.id, new Map());
     outgoing.set(node.id, []);
     if (node.type === 'model' && !models.get(node.requirement)?.capabilities.includes('text-generation')) {
