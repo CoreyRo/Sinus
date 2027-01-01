@@ -214,7 +214,7 @@ priv fn center_command_at(base: str, op: str, raw: str, credential: str, interac
     }
     let changes: Vec<CenterMutation> = []
     if op == "batch.apply" {
-        if a.changes.is_empty() || a.changes.len() > 128 { return center_command_error("invalid_batch_size", c.revision) }
+        if a.changes.is_empty() || a.changes.len() > 64 { return center_command_error("invalid_batch_size", c.revision) }
         if !center_batch_shape(raw, expected) { return center_command_error("invalid_batch_change", c.revision) }
         for item in a.changes {
             let .Some(index) = center_widget_index(c, item.widget_id) else { return center_command_error("widget_not_found", c.revision) }

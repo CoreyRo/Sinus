@@ -5,8 +5,14 @@ priv struct CenterInvocation { op: str, raw: str = "{}", shorthand: bool = false
 priv fn center_cli_help(op: str) -> CenterStoreResult {
     if !op.is_empty() && !center_command_operations().contains(op) { return center_command_error("unknown_operation") }
     if !op.is_empty() {
-        let data = "{\"operation\":${std.json.encode(op)},\"fields\":${std.json.encode(center_command_fields(op))},\"requires_revision_and_request_id\":${center_command_write(op)}}"
-        return center_json_result(data)
+        let .Ok(catalog) = try center_mcp_catalog() else { return center_command_error("discovery_unavailable") }
+        for tool in catalog.tools() {
+            if tool.name != op { continue }
+            let schema = std.text.from_utf8_slice(tool.input_schema.as_bytes()) ?? "{}"
+            let data = "{\"operation\":${std.json.encode(op)},\"description\":${std.json.encode(tool.description)},\"fields\":${std.json.encode(center_command_fields(op))},\"input_schema\":$schema,\"requires_revision_and_request_id\":${center_command_write(op)}}"
+            return center_json_result(data)
+        }
+        return center_command_error("unknown_operation")
     }
     let usage = "Sinus --command-center <operation> <json-object|--stdin>. Use help <operation> for accepted fields. Short commands include dashboard list, dashboard inspect development, widget list development, widget describe in_flight, widget update usage_meter --value 72, card move task-104 needs_attention and metric record burndown --value 8 --label Friday. Add --project <absolute folder> to select a project scope. The default is the global Development dashboard. Machine writes supply expected_revision and a stable request_id. Configure the scoped token from the native UI in SINUS_CENTER_TOKEN."
     center_json_result("{\"operations\":${std.json.encode(center_command_operations())},\"widget_types\":${std.json.encode(center_manifest())},\"usage\":${std.json.encode(usage)}}")
