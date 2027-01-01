@@ -1,0 +1,215 @@
+namespace pulse
+
+priv struct StudioToolEditor {
+    owner: str = ""
+    editing: str = ""
+    draft: harness.HarnessTool = harness.HarnessTool { id: "", kind: "markdown.lookup", binding: "", description: "" }
+    choosing: bool = false
+    kinds: bool = false
+    removing: bool = false
+}
+
+priv enum StudioToolOp { Browse, New, Edit, Cancel, Kinds, Kind(str), Field(str, str), Use(str), Apply, Remove }
+priv struct StudioToolAction { node: str, op: StudioToolOp }
+
+priv fn studio_tool_name(kind: str) -> str {
+    match kind {
+        "markdown.lookup" => "Markdown lookup"
+        "sqlite.query" => "SQLite query"
+        "vector.search" => "Vector search"
+        "rag.retrieve" => "RAG retrieval"
+        "mcp.call" => "MCP server"
+        "custom.call" => "Custom tool"
+        _ => kind.clone()
+    }
+}
+
+priv fn studio_tool_hint(kind: str) -> str {
+    match kind {
+        "markdown.lookup" => "Look up a topic in a local Markdown file."
+        "sqlite.query" => "Run a host-defined read-only database query."
+        "vector.search" => "Find similar passages in a local vector index."
+        "rag.retrieve" => "Retrieve context for the next prompt."
+        "mcp.call" => "Call a tool on a locally configured MCP server."
+        "custom.call" => "Call a custom adapter registered by the host."
+        _ => ""
+    }
+}
+
+// The declaration names a local binding. No executable, credential or host grant
+// is part of this draft. All nodes that use one ID share the same declaration.
+priv fn studio_tool_commit(mut hs: StudioGraph, move cap: str) {
+    for node in mut hs.graph.nodes {
+        if node.id == hs.selected && node.kind == "tool" { node.capability = cap.clone(); break }
+    }
+    if !hs.graph.permissions.allow.contains(cap) { hs.graph.permissions.allow.push(cap.clone()) }
+    hs.tools_editor = StudioToolEditor {}
+    studio_changed(mut hs)
+    hs.note = "Requested $cap. Execution still needs host permission and approval."
+}
+
+priv fn studio_tool_apply(mut hs: StudioGraph) {
+    let editor = hs.tools_editor
+    let candidate = hs.graph.tools.clone()
+    if editor.editing.is_empty() {
+        candidate.push(editor.draft.clone())
+    } else {
+        let .Some(i) = candidate.find_index(|tool| tool.id == editor.editing) else { return }
+        if editor.draft.id != editor.editing { return }
+        candidate[i] = editor.draft.clone()
+    }
+    let issue = harness.harness_catalog_error(candidate)
+    if !issue.is_empty() { hs.error = issue.clone(); return }
+    let cap = "tool.${editor.draft.id}"
+    hs.graph.tools = move candidate
+    if hs.graph.version == "0.1" { hs.graph.version = "0.2" }
+    studio_tool_commit(mut hs, move cap)
+}
+
+priv fn studio_tool_update(mut hs: StudioGraph, move action: StudioToolAction) {
+    if action.node != hs.selected { return }
+    let .Some(index) = hs.graph.nodes.find_index(|n| n.id == action.node && n.kind == "tool") else { return }
+    let cap = hs.graph.nodes[index].capability.clone()
+    let owner = action.node.clone()
+    let local = hs.tools_editor.owner == owner
+    match move action.op {
+        .Browse => hs.tools_editor = StudioToolEditor { owner, choosing: true }
+        .New => hs.tools_editor = StudioToolEditor { owner }
+        .Cancel => hs.tools_editor = StudioToolEditor {}
+        .Use(value) => {
+            if !local || !hs.tools_editor.choosing { return }
+            if harness.harness_tool_find(hs.graph.tools, value).is_none() &&
+                !(hs.graph.permissions.allow.contains(value) && (value == "workspace.read" || value == "workspace.propose_edit" || value == "test.run")) { return }
+            studio_tool_commit(mut hs, move value)
+        }
+        .Edit => {
+            let .Some(tool) = harness.harness_tool_find(hs.graph.tools, cap) else { return }
+            hs.tools_editor = StudioToolEditor { owner, editing: tool.id.clone(), draft: move tool }
+        }
+        .Remove => {
+            if !local || hs.tools_editor.editing.is_empty() || cap != "tool.${hs.tools_editor.editing}" { return }
+            if hs.graph.nodes.any(|n| n.id != owner && n.capability == cap) {
+                hs.error = "Other nodes still use this tool. Choose another tool for them first."
+                return
+            }
+            if !hs.tools_editor.removing { hs.tools_editor.removing = true; return }
+            hs.graph.tools.retain(|tool| "tool.${tool.id}" != cap)
+            hs.graph.permissions.allow.retain(|name| name != cap)
+            hs.graph.nodes[index].capability = ""
+            hs.tools_editor = StudioToolEditor {}
+            studio_changed(mut hs)
+            hs.note = "Choose a tool for this node."
+        }
+        other => {
+            if !local || hs.tools_editor.choosing { return }
+            hs.tools_editor.removing = false
+            match move other {
+                .Kinds => hs.tools_editor.kinds = !hs.tools_editor.kinds
+                .Kind(kind) => {
+                    if !harness.harness_tool_kinds().contains(kind) { return }
+                    hs.tools_editor.draft.kind = move kind
+                    hs.tools_editor.kinds = false
+                }
+                .Field(key, value) => match key {
+                    "id" => if hs.tools_editor.editing.is_empty() { hs.tools_editor.draft.id = move value }
+                    "binding" => hs.tools_editor.draft.binding = move value
+                    "description" => hs.tools_editor.draft.description = move value
+                    _ => ()
+                }
+                .Apply => studio_tool_apply(mut hs)
+                _ => ()
+            }
+        }
+    }
+}
+
+priv fn studio_tool_field(pa: Palette, mut v: ui.View<Event>, node: str, key: str, title: str, hint: str, value: str) {
+    caption(pa, mut v, "$key-label", title, 13.0, pa.text)
+    let style = studio_input_style(pa, mut v)
+    v.field(key, hint, value, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } },
+        { move text => Event.StudioGraph(.Tool(StudioToolAction { node: node.clone(), op: .Field(key.clone(), move text) })) })
+    v.describe_label(title)
+}
+
+priv fn studio_tool_form(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    let edit = hs.tools_editor
+    let card = edit.draft
+    let event = StudioToolAction { node: node.id.clone(), op: .Cancel }
+    caption(pa, mut v, "kind-title", "Tool type", 13.0, pa.text)
+    let kind = studio_tool_name(card.kind)
+    studio_button(pa, mut v, "kind", kind, .Tool(StudioToolAction { op: .Kinds, ..event.clone() }), edit.kinds)
+    if edit.kinds {
+        let kinds = harness.harness_tool_kinds()
+        v.col("kinds", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            for item in kinds {
+                settings_option(pa, mut v, item, studio_tool_name(item), card.kind == item,
+                    .StudioGraph(.Tool(StudioToolAction { op: .Kind(item.clone()), ..event.clone() })))
+            }
+        }
+    }
+    caption(pa, mut v, "hint", studio_tool_hint(card.kind), 13.0, pa.muted)
+    if edit.editing.is_empty() {
+        studio_tool_field(pa, mut v, node.id, "id", "Tool ID", "e.g. project_notes", card.id)
+    } else {
+        let count: u64 = 0
+        for item in hs.graph.nodes { if item.capability == node.capability { count += 1 } }
+        caption(pa, mut v, "shared", "${card.id}  ·  Shared by $count node(s)", 13.0, pa.text)
+    }
+    studio_tool_field(pa, mut v, node.id, "binding", "Local binding ID", "e.g. local_docs", card.binding)
+    caption(pa, mut v, "privacy", "Enter the host’s binding ID. Keep paths, commands and secrets out of the graph.", 13.0, pa.muted)
+    studio_tool_field(pa, mut v, node.id, "description", "Description", "What this tool does", card.description)
+    caption(pa, mut v, "scope", "Saving requests tool.${card.id} for this graph. Execution requires host permission and approval.", 13.0, pa.muted)
+    v.row("controls", ui.Box.row(6.0)) { mut v =>
+        studio_button(pa, mut v, "save", "Save tool", .Tool(StudioToolAction { op: .Apply, ..event.clone() }))
+        studio_button(pa, mut v, "cancel", "Cancel", .Tool(event.clone()))
+    }
+    if !edit.editing.is_empty() {
+        studio_button(pa, mut v, "delete", if edit.removing { "Confirm removal" } else { "Remove tool" },
+            .Tool(StudioToolAction { op: .Remove, ..event.clone() }))
+    }
+}
+
+priv fn studio_tool_inspector(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    let draft = hs.tools_editor
+    let target = StudioToolAction { node: node.id.clone(), op: .Cancel }
+    v.col("tool", ui.Box { w: .Fill, gap: 7.0 }) { mut v =>
+        if draft.owner == node.id && !draft.choosing {
+            studio_tool_form(pa, hs, node, mut v)
+            return
+        }
+        if draft.owner == node.id && draft.choosing {
+            caption(pa, mut v, "heading", "Choose a tool for this node", 14.0, pa.title)
+            for item in hs.graph.tools {
+                let cap = "tool.${item.id}"
+                settings_option(pa, mut v, "use-${item.id}", item.id, node.capability == cap,
+                    .StudioGraph(.Tool(StudioToolAction { op: .Use(cap.clone()), ..target.clone() })))
+                caption(pa, mut v, "type-${item.id}", "${studio_tool_name(item.kind)}  ·  ${item.binding}", 13.0, pa.muted)
+            }
+            for cap in ["workspace.read", "workspace.propose_edit", "test.run"] {
+                if hs.graph.permissions.allow.contains(cap) {
+                    settings_option(pa, mut v, "builtin-$cap", cap, node.capability == cap,
+                        .StudioGraph(.Tool(StudioToolAction { op: .Use(cap.clone()), ..target.clone() })))
+                }
+            }
+            studio_button(pa, mut v, "cancel", "Cancel", .Tool(target.clone()))
+            return
+        }
+        if harness.harness_tool_find(hs.graph.tools, node.capability) is .Some(tool) {
+            caption(pa, mut v, "type", studio_tool_name(tool.kind), 14.0, pa.title)
+            caption(pa, mut v, "summary", tool.description, 13.0, pa.text)
+            caption(pa, mut v, "bound", "Host binding  ·  ${tool.binding}", 13.0, pa.muted)
+            settings_checkbox(pa, mut v, "request", node.capability, hs.graph.permissions.allow.contains(node.capability),
+                .StudioGraph(.Allow(node.capability.clone())))
+            studio_button(pa, mut v, "edit", "Edit tool", .Tool(StudioToolAction { op: .Edit, ..target.clone() }))
+        } else {
+            caption(pa, mut v, "current", if node.capability.is_empty() { "Choose or create a tool." } else { node.capability.clone() }, 13.0, pa.text)
+        }
+        v.row("actions", ui.Box.row(6.0)) { mut v =>
+            if !hs.graph.tools.is_empty() || !hs.graph.permissions.allow.is_empty() {
+                studio_button(pa, mut v, "choose", "Choose", .Tool(StudioToolAction { op: .Browse, ..target.clone() }))
+            }
+            studio_button(pa, mut v, "new", "New tool", .Tool(StudioToolAction { op: .New, ..target.clone() }))
+        }
+        caption(pa, mut v, "approval", "Wire both text and approved from the same approval node.", 13.0, pa.muted)
+    }
+}
