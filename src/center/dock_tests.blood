@@ -89,6 +89,7 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
     s.center.expanded = true
     s.center.workspaces = [center_new("space","Operations")]
     let full = ui.key("workspace").child("screen").child("center-dock")
+    s.center.page = "create"
     let wide = layout_scene(s,1440.0)
     let head = full.child("header")
     let assert .Some(header) = wide.rect_of(head)
@@ -99,6 +100,11 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
         let assert .Some(bounds) = wide.rect_of(head.child(id))
         assert bounds.x >= last && bounds.w > 0.0 && bounds.x + bounds.w <= 1440.0
         assert bounds.y >= header.y && bounds.y + bounds.h <= header.y + header.h + 1.0
+        if id != "name" {
+            let assert .Some(index) = wide.slab.v.decl.find(head.child(id))
+            let style = wide.slab.v.decl.style_of(index.to_u64())
+            assert style.border_w == 0.0 || style.border == .Some(ui.Color.clear())
+        }
         last = bounds.x + bounds.w
     }
     s.center.expanded = false
