@@ -18,8 +18,14 @@ priv fn material_dark_plus() -> ThemeItem {
 }
 
 priv fn blood_theme() -> ThemeItem {
-    ThemeItem { name: "Blood", author: "Sinus", background: "#0A0A0A", foreground: "#E3E1DD",
-        accent: "#FF4057", sidebar: "#101010", panel: "#171717" }
+    let t = material_dark_plus()
+    t.name = "Blood"
+    t.author = "Sinus"
+    t.accent = "#CC2740"
+    t.syntax[syntax_slot(.Keyword)] = "#EF7789"
+    t.syntax[syntax_slot(.Heading)] = "#EF7789"
+    t.syntax[syntax_slot(.Property)] = "#FFB1BA"
+    move t
 }
 
 priv fn one_dark() -> ThemeItem {
@@ -52,6 +58,7 @@ priv fn mix(a: u32, b: u32, t: f32) -> u32 {
 priv struct Palette {
     ui_scale: f32 = 1.0
     blood: bool = false
+    active_line: Option<u32> = .None
     link: Option<u32> = .None
     syntax: Vec<u32> = []
     rules: Vec<ThemeRule> = []
@@ -81,13 +88,6 @@ priv fn readable(bg: u32, color: u32, fallback: u32) -> u32 {
 }
 
 priv fn palette(theme: ThemeItem, custom: bool) -> Palette {
-    if theme.name == "Blood" && theme.author == "Sinus" {
-        return Palette { blood: true, bg: 0x0a0a0a, rail: 0x1c191b, surface: 0x171717,
-            control: 0x202020, selected: 0x3e161e, hover: 0x2c1a1e, line: 0x746b70,
-            text: 0xe3e1dd, title: 0xf2f2f2, muted: 0xa6a3a2, accent: 0xff4057, on_accent: 0x080808,
-            warning: 0xff896f, violet: 0xff91a3, orange: 0xf4b284, green: 0xa3cc82,
-            yellow: 0xe9bf80, blue: 0x9dbece, face: if custom { 19 } else { ui.FACE_REGULAR } }
-    }
     let bg = rgb_value(theme.background, 0x282c34)
     let bright: u32 = if luma(bg) > 0.18 { 0x101216 } else { 0xf8f9fc }
     let text = readable(bg, rgb_value(theme.foreground, 0xabb2bf), bright)
@@ -107,13 +107,16 @@ priv fn palette(theme: ThemeItem, custom: bool) -> Palette {
     for color in theme.syntax {
         syntax.push(readable(bg, rgb_value(color, bg), bg))
     }
-    if theme.name == "Material Dark+" && theme.author == "SteveSevetS" {
+    let blood = theme.name == "Blood" && theme.author == "Sinus"
+    if blood || (theme.name == "Material Dark+" && theme.author == "SteveSevetS") {
         // Keep the editor and rail neutral. Lift cards above the canvas and
-        // separate link text from the stronger blue used for filled actions.
+        // separate link text from the stronger color used for filled actions.
         return Palette { bg, rail: sidebar, surface: 0x252526, text, accent, syntax: move syntax,
-            control: 0x2b2b2b, selected: 0x333333, hover: 0x282828, line: 0x747474, link: .Some(0x70c0ff),
+            control: 0x2b2b2b, selected: 0x333333, hover: 0x282828, line: 0x747474, active_line: .Some(0x252526),
+            link: .Some(if blood { 0xff8d9c } else { 0x70c0ff }),
             title: 0xffffff, muted: 0xa5afb0, on_accent: 0xffffff, warning: 0xff5370,
-            violet: 0xc586c0, orange: 0xce9178, green: 0xb5cea8, yellow: 0xffcb6b, blue: 0x9cdcfe,
+            violet: 0xc586c0, orange: 0xce9178, green: 0xb5cea8, yellow: 0xffcb6b,
+            blue: if blood { 0xffb1ba } else { 0x9cdcfe },
             match_bg: accent, match_ink: text, face: if custom { 19 } else { ui.FACE_REGULAR } }
     }
     let contextual = for rule in theme.rules { if !rule.context.is_empty() { break true } } else { false }

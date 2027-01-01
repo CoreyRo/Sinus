@@ -19,6 +19,34 @@ test "settings themes switch palettes without losing custom namesakes and share 
     assert active_theme(a).author == "Studio"
 }
 
+priv fn settings_theme_fixture(s: State, mut v: ui.View<Event>) {
+    let width = v.width()
+    settings_themes(workspace_palette(s), s, mut v, width)
+}
+
+test "Blood theme selection keeps the four preview positions and identifies the active catalog theme" {
+    let s = layout_fixture()
+    let scene = ui.Scene.open<Event>(256, 753.0, 220.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let root = ui.key("themes")
+    let first = root.child("swatches-0").child("Material Dark+")
+    let catalog = root.child("heading").child("catalog")
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, settings_theme_fixture)
+    let .Some(before) = scene.rect_of(first) else { assert false; return }
+    assert scene.a11y.speak(first).contains("selected")
+    use_theme(mut s.history.appearance, blood_theme())
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, settings_theme_fixture)
+    let .Some(after) = scene.rect_of(first) else { assert false; return }
+    assert before.x == after.x && before.y == after.y && before.w == after.w && before.h == after.h
+    assert !scene.a11y.speak(first).contains("selected")
+    assert scene.a11y.speak(root.child("heading").child("title")).contains("Blood")
+    assert scene.a11y.speak(catalog).contains("More themes")
+    let items = installed_themes(s.history.appearance)
+    assert items[1].name == "Blood" && items[1].accent == "#CC2740"
+}
+
 test "settings themes keep all four previews clickable across compact and desktop widths" {
     let s = layout_fixture()
     use_theme(mut s.history.appearance, paper_theme())

@@ -58,6 +58,27 @@ test "Material Dark+ starts offline and existing explicit theme choices survive 
     }
 }
 
+test "Blood swaps only blue roles in the Material Dark+ preview and keeps filled actions readable" {
+    let a = Appearance {}
+    let material = palette(active_theme(a), true)
+    assert material.accent == 0x007acc && link_ink(material) == 0x70c0ff
+    use_theme(mut a, blood_theme())
+    let red = palette(active_theme(a), true)
+    assert a.theme == "Blood" && a.author == "Sinus" && a.saved.is_empty()
+    assert red.bg == material.bg && red.rail == material.rail && red.surface == material.surface
+    assert red.control == material.control && red.line == material.line && red.selected == material.selected
+    assert red.hover == material.hover && red.text == material.text && red.title == material.title
+    assert red.muted == material.muted && red.on_accent == material.on_accent && red.face == material.face
+    assert red.warning == material.warning && red.violet == material.violet && red.orange == material.orange
+    assert red.green == material.green && red.yellow == material.yellow && red.blue == 0xffb1ba
+    assert red.accent == 0xcc2740 && link_ink(red) == 0xff8d9c
+    assert luma(red.on_accent) + 0.05 >= 4.5 * (luma(red.accent) + 0.05)
+    for background in [red.bg, red.surface, red.control, red.selected] {
+        assert luma(link_ink(red)) + 0.05 >= 4.5 * (luma(background) + 0.05)
+    }
+    assert active_theme(Appearance {}).name == "Material Dark+"
+}
+
 test "built-in themes switch without duplicating or replacing saved themes" {
     let custom = ThemeItem { name: "Blood", author: "Test", background: "#101010", foreground: "#ffffff", accent: "#ff6600" }
     let items = installed_themes(Appearance { saved: [custom.clone(), blood_theme(), one_dark()] })

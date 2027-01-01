@@ -19,11 +19,12 @@ priv fn serum_theme_json(appearance: Appearance) -> str {
     let colors: Vec<SerumThemeColors> = []
     for t in appearance.saved { colors.push(shared_theme_colors(t)) }
     // Include active colors for older Serum installs without the matching built-in.
-    if (appearance.author == "Sinus" && (appearance.theme == "Graphite" || appearance.theme == "Paper")) ||
-        (appearance.author == "SteveSevetS" && appearance.theme == "Material Dark+") {
-        colors.push(shared_theme_colors(active_theme(appearance)))
+    let active = active_theme(appearance)
+    if (active.author == "Sinus" && (active.name == "Graphite" || active.name == "Paper" || active.name == "Blood")) ||
+        (active.author == "SteveSevetS" && active.name == "Material Dark+") {
+        colors.push(shared_theme_colors(active))
     }
-    std.json.encode(SerumThemes { theme: appearance.theme.clone(), author: appearance.author.clone(), saved: move colors })
+    std.json.encode(SerumThemes { theme: active.name.clone(), author: active.author.clone(), saved: move colors })
 }
 
 priv fn export_serum_themes(mut s: State) needs { std.sys.Fs } {

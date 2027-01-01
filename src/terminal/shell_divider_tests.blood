@@ -11,7 +11,7 @@ test "shell separators use one point and the active palette around open panes" {
     let inspector = root.child("side-panel")
     let daylight = ThemeItem { name: "Daylight", author: "Test", background: "#F3F0E9", foreground: "#302E29",
         accent: "#275B75", panel: "#FFFFFF", sidebar: "#F3F0E9" }
-    for theme in [blood_theme(), one_dark(), daylight] {
+    for theme in [material_dark_plus(), blood_theme(), one_dark(), daylight] {
         use_theme(mut s.history.appearance, theme)
         let pa = palette(theme, false)
         let scene = layout_scene(s, 1440.0)
@@ -24,7 +24,9 @@ test "shell separators use one point and the active palette around open panes" {
         assert serum_scene_style(scene, rail).shadow_alpha == 0.0
         let send = serum_scene_style(scene, composer.child("tools").child("send"))
         assert send.radius == 7.0 && send.shadow_alpha == 0.0
-        assert pa.rail != pa.bg
+        if theme.sidebar == theme.background && theme.background == "#1E1E1E" {
+            assert pa.rail == pa.bg && pa.surface != pa.bg
+        } else { assert pa.rail != pa.bg }
         for bg in [pa.bg, pa.rail] {
             let lighter = std.num.max(luma(bg), luma(pa.line))
             let darker = std.num.min(luma(bg), luma(pa.line))

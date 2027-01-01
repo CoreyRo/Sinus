@@ -54,7 +54,7 @@ priv fn serum_assert_editor_palette(scene: ui.Scene<Event>, s: State, pa: Palett
     for pane in ["pane-left", "pane-right"] {
         let src = editor.child("split").child(pane).child("source-area")
         let row = src.child("source-${buffer.path}-0").child("row-0")
-        assert serum_scene_style(scene, row).bg == .Some(ink(if pa.blood { pa.surface } else { pa.selected }))
+        assert serum_scene_style(scene, row).bg == .Some(ink(syntax_active_bg(pa)))
     }
 }
 
@@ -71,6 +71,10 @@ test "shared Serum themes export only active and installed colors and refresh af
         assert first.theme == "Material Dark+" && first.author == "SteveSevetS"
         assert first.saved.len() == 1 && first.saved[0].background == "#1E1E1E"
         assert first.saved[0].syntax == material_dark_plus().syntax
+        let legacy = Appearance { theme: "Blood", author: "Pulse" }
+        let red = std.json.decode<SerumThemes>(serum_theme_json(legacy))?
+        assert red.author == "Sinus" && red.theme == "Blood" && red.saved.len() == 1
+        assert red.saved[0].accent == "#CC2740" && red.saved[0].syntax == blood_theme().syntax
         let custom = ThemeItem { name: "Imported", author: "Test", foreground: "#ededed", background: "#222222",
             accent: "#469ecf", syntax: ["#aabbcc"], extension_slug: "nonvisual-metadata" }
         apply_serum_theme(mut s, custom)

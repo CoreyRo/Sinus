@@ -374,14 +374,9 @@ priv fn syntax_valid_colors(colors: Vec<str>) -> bool {
     true
 }
 
+priv fn syntax_active_bg(pa: Palette) -> u32 { pa.active_line ?? pa.selected }
+
 priv fn syntax_color(pa: Palette, kind: SyntaxKind) -> u32 {
-    if pa.blood {
-        return match kind {
-            .Plain | .Function | .Property => 0xe3e1dd, .Keyword | .Removed => 0xff4057,
-            .Number | .String => 0xe9b873, .Comment => 0x948f91, .TypeName => 0xc3aa94,
-            .Operator => 0xa69f9e, .Heading => 0xffddd4, .Added => 0xc6c097
-        }
-    }
     let slot = syntax_slot(kind)
     if slot < pa.syntax.len() && pa.syntax[slot] != pa.bg { return pa.syntax[slot] }
     match kind {
@@ -441,7 +436,7 @@ priv fn syntax_view(pa: Palette, b: Buffer, p: Preferences, ed: Studio, interact
     let themed = syntax_language_palette(pa, b.path)
     let provider = syntax_provider_current(p, ed, b)
     let gutter = v.style(ui.Style { color: .Some(ink(pa.muted)), font: ui.Font.aligned(size - 2.0, 18, .Right) })
-    let active = v.style(ui.Style { bg: .Some(ink(if pa.blood { pa.surface } else { pa.selected })) })
+    let active = v.style(ui.Style { bg: .Some(ink(syntax_active_bg(pa))) })
     v.scroll("highlight-${b.path}-$first", ui.Box { h: .Fill }) { mut v =>
         for i in first..end {
             let line = b.lines[i].value

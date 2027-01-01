@@ -32,9 +32,11 @@ test "shared controls center labels and glyphs across button geometries" {
 
 test "shared controls keep dividers visible across dark and light panels" {
     let light = ThemeItem { name: "Paper", author: "Test", background: "#fafafa", foreground: "#242424", accent: "#135ac1", sidebar: "#fafafa", panel: "#ffffff" }
-    for theme in [blood_theme(), one_dark(), light] {
+    for theme in [material_dark_plus(), blood_theme(), one_dark(), light] {
         let pa = palette(theme, false)
-        assert pa.rail != pa.bg
+        if theme.sidebar == theme.background && theme.background == "#1E1E1E" {
+            assert pa.rail == pa.bg && pa.surface != pa.bg
+        } else { assert pa.rail != pa.bg }
         for surface in [pa.bg, pa.rail, pa.surface, pa.control] {
             let edge = luma(pa.line) + 0.05
             let panel = luma(surface) + 0.05
