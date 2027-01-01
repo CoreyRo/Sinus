@@ -1,0 +1,42 @@
+namespace harness_cli
+
+priv fn cli_test_graph() -> str {
+    r#"{"format":"sinus.harness","version":"0.1","id":"test","title":"Test","limits":{"maxSteps":2,"maxTokens":100,"timeoutSeconds":5},"nodes":[{"id":"in","type":"input"},{"id":"out","type":"output"}],"edges":[{"id":"result","from":{"node":"in","port":"text"},"to":{"node":"out","port":"text"}}]}"#
+}
+
+test "Harness CLI validates and exports the checked graph once without normalizing the document" {
+    provide { std.sys.MemFs } {
+        let raw = "  ${cli_test_graph()}\r\n"
+        std.sys.Fs.write_atomic("demo.json", raw)?
+        assert harness_command(["validate", "demo.json"]).status == 0
+        assert harness_command(["export", "demo.json", "saved.json"]).status == 0
+        assert std.sys.Fs.read_text("saved.json")? == raw
+        assert harness_command(["validate", "saved.json"]).status == 0
+        assert harness_command(["export", "demo.json", "demo.json"]).status == 1
+        std.sys.Fs.write_atomic("demo.json", cli_test_graph())?
+        assert harness_command(["export", "demo.json", "saved.json"]).status == 1
+        assert std.sys.Fs.read_text("saved.json")? == raw
+        std.sys.Fs.write_atomic("broken.json", "{}")?
+        assert harness_command(["export", "broken.json", "absent.json"]).status == 1
+        assert !std.sys.Fs.exists("absent.json")?
+    }
+}
+
+test "Harness CLI restricts flags and never upgrades a fixture to a command or approval" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.write_atomic("graph", cli_test_graph())?
+        let malformed: Vec<str> = ["validate", "graph", "--approve", "out"]
+        assert harness_command(malformed).status == 2
+        assert harness_command(["simulate", "graph", "--input", "a", "--input-file", "graph"]).status == 2
+        assert harness_command(["simulate", "graph", "--input", "a", "--live", "yes"]).status == 2
+        assert harness_command(["simulate", "graph", "--input", "a", "--approve", "out"]).status == 1
+        assert harness_command(["simulate", "graph", "--input", "a", "--cancel-before", "unknown"]).status == 1
+        for raw in [r#"{"approve":"review"}"#, r#"{"models":[],"models":[]}"#, r#"{"tools":null}"#,
+            r#"{"tools":[{"node":"out","output":"x","command":"a"}]}"#, r#"{"tools":[]}{}"#] {
+            std.sys.Fs.write_atomic("fixture.json", raw)?
+            let reply = harness_command(["simulate", "graph", "--input", "private", "--fixture", "fixture.json"])
+            assert reply.status == 1
+            assert reply.json.contains("Invalid fixture") && !reply.json.contains("private")
+        }
+    }
+}
