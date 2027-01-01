@@ -1,0 +1,126 @@
+namespace pulse
+
+priv struct CenterTemplateState {
+    scope: str = ""
+    ready: bool = false
+    names: Vec<str> = []
+    global_records: Vec<Center> = []
+    local_records: Vec<Center> = []
+    key: str = "development"
+    json: str = ""
+    notice: str = ""
+    page: u64 = 0
+}
+
+priv enum CenterTemplateAction { Refresh, Key(str), Json(str), Select(str), Page(u64), Save, Restore, Export, Import, Preview }
+
+priv fn center_template_records(base: str, project: str) -> Option<Vec<Center>> needs { std.sys.Fs } {
+    if base.is_empty() { return .None }
+    let result = center_store_list_raw(std.path.join(base, "templates"), project)
+    if !result.ok { return .None }
+    (try std.json.decode<Vec<Center>>(result.data)).ok()
+}
+
+priv fn center_template_lookup(records: [Center], key: str) -> Option<Center> {
+    for c in records { if c.id == key { return .Some(c.clone()) } }
+    .None
+}
+
+priv fn center_template_builtin(key: str) -> Option<Center> {
+    for title in center_templates() {
+        if center_template_key(title) == key { return .Some(center_from_template(key, title, title)) }
+    }
+    .None
+}
+
+priv fn center_template_resolve(base: str, project: str, name: str) -> Option<Center> needs { std.sys.Fs } {
+    let key = center_template_key(name)
+    if !project.is_empty() {
+        let .Some(records) = center_template_records(base, project) else { return .None }
+        if center_template_lookup(records, key) is .Some(c) { return .Some(move c) }
+    }
+    let .Some(records) = center_template_records(base, "") else { return .None }
+    if center_template_lookup(records, key) is .Some(c) { return .Some(move c) }
+    center_template_builtin(key)
+}
+
+priv fn center_template_refresh(mut s: State) needs { std.sys.Fs } {
+    let project = s.center.project
+    if project != s.center.templates.scope { s.center.templates = CenterTemplateState { scope: project.clone() } }
+    s.center.templates.ready = false
+    s.center.templates.notice = "Could not load the template library."
+    let .Some(global) = center_template_records(s.center.base, "") else { return }
+    let local: Vec<Center> = []
+    if !project.is_empty() {
+        let .Some(records) = center_template_records(s.center.base, project) else { return }
+        local = move records
+    }
+    let names: Vec<str> = []
+    for title in center_templates() { names.push(center_template_key(title)) }
+    for record in global { if !names.contains(record.id) { names.push(record.id.clone()) } }
+    for record in local { if !names.contains(record.id) { names.push(record.id.clone()) } }
+    s.center.templates.names = move names
+    s.center.templates.global_records = move global
+    s.center.templates.local_records = move local
+    s.center.templates.page = std.num.min(s.center.templates.page, (s.center.templates.names.len()-1)/4)
+    s.center.templates.ready = true
+    s.center.templates.notice = ""
+}
+
+priv fn center_template_origin(library: CenterTemplateState, key: str) -> str {
+    if center_template_lookup(library.local_records, key).is_some() { return "Project" }
+    if center_template_lookup(library.global_records, key).is_some() { return "Global" }
+    "Built-in"
+}
+
+priv fn center_template_action(mut s: State, move action: CenterTemplateAction) needs { std.sys.Fs, std.sys.Clock } {
+    if action is .Refresh { center_template_refresh(mut s); return }
+    if s.center.page != "templates" { return }
+    if !s.center.templates.ready || s.center.templates.scope != s.center.project { center_template_refresh(mut s); return }
+    match action {
+        .Key(value) | .Select(value) => { if value.len() <= 64 { s.center.templates.key = value.clone() }; s.center.templates.notice = ""; return }
+        .Json(value) => {
+            if value.len() > CENTER_TEMPLATE_MAX { s.center.templates.json = ""; s.center.templates.notice = "Layout JSON exceeds 1 MiB." }
+            else { s.center.templates.json = value.clone(); s.center.templates.notice = "" }
+            return
+        }
+        .Page(n) => { if n <= (s.center.templates.names.len()-1)/4 { s.center.templates.page = n }; return }
+        _ => ()
+    }
+    if s.center.selected >= s.center.workspaces.len() { return }
+    let current = s.center.workspaces[s.center.selected]
+    let key = center_template_key(s.center.templates.key)
+    if action is .Export {
+        let .Some(raw) = center_template_export(current) else { s.center.templates.notice = "This layout cannot be exported."; return }
+        s.center.templates.json = move raw
+        s.center.templates.notice = "Select and copy the layout JSON."
+        return
+    }
+    if action is .Import || action is .Preview {
+        let candidate = if action is .Import { center_template_import(s.center.templates.json) }
+            else { center_template_resolve(s.center.base, s.center.project, key) }
+        let .Some(c) = candidate else { s.center.templates.notice = "Choose an existing template or paste a valid version 1 layout."; return }
+        if designer_preview(mut s, c) { s.center.page = ""; s.center.status = "Review the staged layout before applying it." }
+        else { s.center.templates.notice = "Unlock the workspace and finish the current designer preview first." }
+        return
+    }
+    if !(action is .Save || action is .Restore) { return }
+    if !center_id_valid(key) { s.center.templates.notice = "Use a template ID of up to 64 letters, digits, dots, underscores or hyphens."; return }
+    let base = std.path.join(s.center.base, "templates")
+    let local = if s.center.project.is_empty() { center_template_lookup(s.center.templates.global_records, key) }
+        else { center_template_lookup(s.center.templates.local_records, key) }
+    if action is .Restore {
+        let .Some(prior) = local else { return }
+        let removed = center_store_delete(base, s.center.project, key, prior.revision, "user")
+        center_template_refresh(mut s)
+        s.center.templates.notice = if removed.ok { "Removed the template saved in this scope." } else { removed.error.clone() }
+        return
+    }
+    let .Some(raw) = center_template_export(current) else { s.center.templates.notice = "This layout cannot be saved as a template."; return }
+    let .Some(c) = center_template_import(raw) else { return }
+    c.id = key.clone()
+    let result = if local is .Some(prior) { center_store_save(base, s.center.project, c, prior.revision, "user") }
+        else { center_store_create(base, s.center.project, c, "user") }
+    center_template_refresh(mut s)
+    s.center.templates.notice = if result.ok { "Saved template '$key'." } else { result.error.clone() }
+}

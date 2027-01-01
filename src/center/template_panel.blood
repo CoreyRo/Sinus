@@ -1,0 +1,46 @@
+namespace pulse
+
+priv fn center_templates_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let library = s.center.templates
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
+        border_w: 1.0, pad: ui.Insets.xy(8.0, 4.0), font: ui.Font.sized(13.0, pa.face) })
+    if !library.ready || library.scope != s.center.project {
+        if !library.notice.is_empty() { caption(pa, mut v, "template-error", library.notice, 13.0, pa.warning) }
+        button(pa, mut v, "load-templates", "Load templates", pa.control, pa.text, .CenterTemplate(.Refresh))
+        return
+    }
+    let project = !s.center.project.is_empty()
+    let scope = if project { "Project" } else { "Global" }
+    caption(pa, mut v, "template-library", "$scope templates", 16.0, pa.title)
+    let key = center_template_key(library.key)
+    let origin = center_template_origin(library, key)
+    let first = library.page * 4
+    for i in first..std.num.min(first+4, library.names.len()) {
+        let name = library.names[i]
+        let source = center_template_origin(library, name)
+        button(pa, mut v, "template-$i", "$name · $source", if name == key { pa.selected } else { pa.control }, pa.text, .CenterTemplate(.Select(name.clone())))
+    }
+    if library.names.len() > 4 {
+        v.row("template-pages", ui.Box.row(5.0)) { mut v =>
+            if first > 0 { button(pa, mut v, "previous", "Previous", pa.control, pa.text, .CenterTemplate(.Page(library.page-1))) }
+            if first+4 < library.names.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .CenterTemplate(.Page(library.page+1))) }
+        }
+    }
+    v.field("template-key", "Template ID", library.key, ui.FieldSpec { style, h: .Fixed { pt: 30.0 } },
+        { move value => Event.CenterTemplate(.Key(move value)) })
+    v.row("template-actions", ui.Box.row(5.0)) { mut v =>
+        button(pa, mut v, "template-preview", "Preview layout", pa.control, pa.text, .CenterTemplate(.Preview))
+        button(pa, mut v, "template-save", "Save to $scope", pa.control, pa.text, .CenterTemplate(.Save))
+    }
+    if library.names.contains(key) && origin == scope {
+        button(pa, mut v, "template-restore", "Remove $scope override", pa.control, pa.text, .CenterTemplate(.Restore))
+    }
+    caption(pa, mut v, "template-transfer", "Layout JSON", 16.0, pa.title)
+    v.field("template-json", "Paste a layout or copy an export", library.json, ui.FieldSpec { style, h: .Fixed { pt: 34.0 } },
+        { move value => Event.CenterTemplate(.Json(move value)) })
+    v.row("template-transfer-actions", ui.Box.row(5.0)) { mut v =>
+        button(pa, mut v, "template-export", "Export current", pa.control, pa.text, .CenterTemplate(.Export))
+        button(pa, mut v, "template-import", "Preview import", pa.control, pa.text, .CenterTemplate(.Import))
+    }
+    if !library.notice.is_empty() { caption(pa, mut v, "template-notice", library.notice, 13.0, pa.muted) }
+}
