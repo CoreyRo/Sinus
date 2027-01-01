@@ -132,6 +132,11 @@ Run `node docs/harness-studio/tests/check-shape.cjs docs/harness-studio/examples
 
 In Harness Studio, each box represents a node, each socket represents a named input or output port, and each wire represents an edge. The same IDs and endpoints appear in exported JSON.
 
+1. Choose **View → Harness Studio → Files**. Enter the path to the starter ending in `.harness.json`, then choose **Import**. If an unsaved graph is open, **Replace draft** confirms the replacement.
+2. Select the `brief` prompt node. In **Inspector**, edit **Prompt template**. Drag a node to reposition it. To connect nodes, select an output port and then a compatible input port. **Unlink** removes a connection in the inspector.
+3. Choose **Validate**, then **Simulate**. Change **Sample input**, choose **Run simulation** and inspect **Step trace** and **Simulated output**. For the advanced graph, first observe the denied approval. Choose **Approve once** at the review node, then **Run simulation** again. The CLI fixture walkthrough below uses the same graph with explicit response text.
+4. Under **Files**, enter a new `.harness.json` path and choose **Export**. Reimport the copy and verify the prompt, connections and positions. Keep the original filepath if you want to import it again.
+
 ```text
 note.text ──▶ brief.text
               brief.text ──▶ draft.prompt
