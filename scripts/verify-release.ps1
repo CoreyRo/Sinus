@@ -109,6 +109,12 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                     $entry.FullName.Substring($Prefix.Length) -cin $harnessFiles -or
                     $entry.FullName.Substring($Prefix.Length) -cin @('package.blood', 'workspace.blood'))) {
                     $relative = $entry.FullName.Substring($Prefix.Length)
+                    if ($relative.EndsWith('.png', [StringComparison]::Ordinal)) {
+                        $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath "$PSScriptRoot/../$relative").Hash
+                        $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+                        if ($actual -cne $expected) { throw "Packaged image differs: $relative" }
+                        continue
+                    }
                     $expected = Get-Content -LiteralPath "$PSScriptRoot/../$relative" -Raw -Encoding utf8
                     $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false, $true), $false)
                     try { $actual = $reader.ReadToEnd() } finally { $reader.Dispose() }
