@@ -1,0 +1,80 @@
+namespace harness_cli
+
+test "live builtin tools use exact grants and existing files" {
+    provide { std.sys.Host, std.os.Libc } {
+        let root = provide { std.os.Libc } { std.os.temp_dir(std.sys.temp_dir(), "harness-builtin")? }
+        defer { provide { std.os.Libc } { let _ = (try std.os.remove_all(root)).ok() } }
+        let file = std.path.join(root, "note.txt")
+        std.sys.Fs.write_atomic(file, "before")?
+        let grant = BuiltinGrant { workspace: root.clone(), files: ["note.txt", "../note.txt"], capabilities: ["workspace.read", "workspace.propose_edit", "test.run"] }
+        let call = harness.HarnessCall { node: "one", text: r#"{"path":"note.txt"}"#, capability: "workspace.read", remaining_ms: 5000, remaining_tokens: 1024 }
+        assert !live_builtin_tool(call, BuiltinGrant {}, "one").ok
+        assert !live_builtin_tool(call, grant, "").ok
+        assert live_builtin_tool(call, grant, "one").output == "before"
+        call.text = r#"{"path":"../note.txt"}"#
+        assert !live_builtin_tool(call, grant, "one").ok
+        call.text = r#"{"path":"note.txt","content":"after"}"#
+        call.capability = "workspace.propose_edit"
+        let reply = live_builtin_tool(call, grant, "one")
+        assert reply.ok && reply.output.contains("edit_proposal")
+        assert std.sys.Fs.read_regular_bounded_nofollow(file, 1024)?.to_str()? == "before"
+        call.capability = "test.run"
+        call.text = r#"{"test":"fixture"}"#
+        assert !live_builtin_tool(call, grant, "one").ok
+    }
+}
+
+
+
+test "live builtin tools run only registered tests on private snapshots" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("harness-builtin-test")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path().clone()
+        let path = temp.join("note.txt")?
+        std.sys.Fs.write_atomic(path, "sample")?
+        std.sys.Fs.write_atomic(temp.join("extra.txt")?, "out-of-scope")?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let source = r#"const fs=require("node:fs");if(fs.readFileSync("note.txt","utf8")!=="sample"||fs.existsSync("extra.txt"))process.exit(3);fs.writeFileSync("note.txt","snapshot-only");"#
+        let grant = BuiltinGrant { workspace: root, files: ["note.txt"], capabilities:["test.run"], tests:[BuiltinTest { name: "fixture", executable: node, args:["-e", source] }] }
+        let call = harness.HarnessCall { node:"check", capability:"test.run", text:r#"{"test":"fixture"}"#, remaining_ms:5000, remaining_tokens:1000 }
+        assert !live_builtin_tool(call, grant, "other").ok
+        let reply = live_builtin_tool(call, grant, "check")
+        assert reply.ok && reply.output == "Test passed."
+        assert std.sys.Fs.read_regular_bounded_nofollow(path,64)?.to_str()? == "sample"
+        call.text = r#"{"test":"fixture","args":["untrusted"]}"#
+        assert !live_builtin_tool(call, grant, "check").ok
+        call.text = r#"{"test":"unknown"}"#
+        assert !live_builtin_tool(call, grant, "check").ok
+    }
+}
+
+test "live builtin tools reject link aliases and nonregular files" {
+    provide { std.sys.Host, std.os.Libc } {
+        let temp = std.r#test.TempDir.with_prefix("harness-builtin-links")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path().clone()
+        let dir = temp.join("nested")?
+        assert (try std.os.mkdir(dir,448)).is_ok()
+        let path = std.path.join(dir,"note")
+        std.sys.Fs.write_atomic(path,"inside")?
+        assert builtin_read_bytes(root,"nested/note",6).is_some()
+        assert builtin_read_bytes(root,"nested/note",5).is_none()
+        assert builtin_read_bytes(root,"nested",64).is_none()
+        for invalid in ["../note","/nested/note","nested//note","nul.txt","a:b","nested\\note"] {
+            assert builtin_read_bytes(root,invalid,64).is_none()
+        }
+        let link = temp.join("hard")?
+        let alias = temp.join("alias")?
+        std.sys.Fs.write_atomic(std.path.join(dir, "unlinked"),"secret")?
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let setup = std.sys.command(node)
+        setup.args = ["-e", r#"const fs=require("node:fs");fs.linkSync(process.argv[1],process.argv[2]);fs.symlinkSync(process.argv[3],process.argv[4],process.platform==="win32"?"junction":"dir");"#,
+            path.clone(), link.clone(), dir.clone(), alias.clone()]
+        let made = std.sys.Process.run_status(setup)?
+
+        assert made.status == (std.sys.Exit.Code { code: 0 })
+        assert builtin_read_bytes(root,"hard",64).is_none()
+        assert builtin_read_bytes(root,"alias/unlinked",64).is_none()
+    }
+}
