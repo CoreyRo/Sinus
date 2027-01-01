@@ -1,0 +1,41 @@
+{
+  "$schema": "../harness-v0.2.schema.json",
+  "format": "sinus.harness",
+  "version": "0.2",
+  "id": "release-title",
+  "title": "Format a release heading",
+  "modelRequirements": [],
+  "credentialRefs": [],
+  "limits": {
+    "maxSteps": 4,
+    "maxTokens": 4096,
+    "timeoutSeconds": 10
+  },
+  "tools": [
+    {
+      "id": "title",
+      "kind": "text.template",
+      "description": "Format a release label as an uppercase heading.",
+      "template": "Release notes for {input}",
+      "transform": "upper"
+    }
+  ],
+  "nodes": [
+    { "id": "request", "type": "input" },
+    { "id": "review", "type": "approval", "message": "Format this text as a release heading?" },
+    { "id": "headline", "type": "tool", "capability": "tool.title" },
+    { "id": "result", "type": "output" }
+  ],
+  "edges": [
+    { "id": "requested", "from": { "node": "request", "port": "text" }, "to": { "node": "review", "port": "text" } },
+    { "id": "label", "from": { "node": "review", "port": "text" }, "to": { "node": "headline", "port": "text" } },
+    { "id": "consent", "from": { "node": "review", "port": "approved" }, "to": { "node": "headline", "port": "approved" } },
+    { "id": "heading", "from": { "node": "headline", "port": "text" }, "to": { "node": "result", "port": "text" } }
+  ],
+  "permissions": {
+    "default": "deny",
+    "allow": [
+      "tool.title"
+    ]
+  }
+}

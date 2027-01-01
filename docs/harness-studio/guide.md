@@ -6,6 +6,7 @@ Harness Studio edits portable `.harness.json` workflows. Start with an [offline 
 | --- | --- | --- |
 | Add a trusted CLI to **Agents** | `harnesses.json` in the [Sinus profile](../../README.md#data-locations) | Register the executable and its arguments, restart Sinus and select the agent. |
 | Share how a workflow should behave | A project file such as `review.harness.json` | Edit and [validate the graph](#validate-a-graph), then review the proposed execution plan. |
+| Create a tool that travels with the graph | [Release heading](examples/template.harness.json) | [Format text and call one tool directly over MCP](#build-a-portable-text-tool). |
 | Use a graph with a real local file or adapter | A graph and a private JSON policy on the host | Review the graph and [pin the policy to its digest](#try-a-local-markdown-lookup) before running it. |
 | Give an agent a standalone workflow | A new [bundle directory](#export-a-standalone-bundle) | Check the executable and graph. Configure local grants on the receiving host. |
 | Check the document structure | [0.1 schema](harness.schema.json), [0.2 schema](harness-v0.2.schema.json) or [0.3 schema](harness-v0.3.schema.json) | Use the schema matching the graph version. Run the checker for cross-node constraints. |
@@ -68,6 +69,8 @@ sinus-harness validate reviewed-copy.harness.json
 ## Run a live graph
 
 Use `simulate` to check wiring and decisions with fixtures. Use `run` when you intend to read a real file, start an adapter or call a service. Live calls can incur charges and expose input to the configured provider. The CLI rejects simulation options such as `--fixture`, `--approve` and `--cancel-before` on a live run.
+
+To see live steps as they happen, append `--progress-stdio` to `run`. For example, with the [release heading policy](#authorize-one-exact-input) in place, run `sinus-harness run template.harness.json --input "release" --progress-stdio`. Read stdout one line at a time. Each line beginning with `progress ` carries JSON with `sequence`, `node`, `kind` and `status`. A `running` event marks dispatch. Watch for `ok`, `denied`, `error` or `failed`. Read the final JSON report on the last line to determine the outcome. Progress omits prompt and reply text. The final report may contain private output.
 
 ### Run from the desktop
 
@@ -175,11 +178,74 @@ In a model binding, set `executable` to the installed Sinus desktop binary's abs
 
 Graph calls start fresh. Check the billing route and model availability with your provider. Keep API keys out of the policy, graph and argument list.
 
+## Build a portable text tool
+
+The [release heading example](examples/template.harness.json) turns `release` into `Release notes for RELEASE`. The formatter travels with the graph. Run it with a reviewed local policy on any compatible host. It needs no model account, process adapter or network connection.
+
+### Author and preview the tool
+
+1. Open **View → Harness Studio → Files** and import `template.harness.json`. Select the `headline` node, then **Edit tool** in the **Inspector**. To create a new declaration instead, select a tool node and choose **New tool**. Under **Tool type**, pick **Text template**.
+2. For a new tool, set **Tool ID** to `title`. When editing, check which nodes share that ID. Set **Template** to `Release notes for {input}` and **Input format** to **Uppercase (ASCII)**. Type `release` in **Sample input** and check the preview for `Release notes for RELEASE`. The sample stays in the editor. Review **Description** and choose **Save tool**.
+3. Follow the two wires from `review` into `headline`. The approval supplies both the original text and the decision. The tool declares `title`, the node requests `tool.title`, and the graph lists that capability in `permissions.allow`.
+4. Validate and export to a new file. If you follow the commands below with your own copy, substitute its name and hash its exact bytes.
+
+In [0.2](harness-v0.2.schema.json) and [0.3](harness-v0.3.schema.json), choose `kind: "text.template"` and omit `binding`. Supply one literal `{input}` in up to 8,192 UTF-8 bytes of template text. The formatter processes the input once, then inserts it. The prefix and suffix keep their original case. Markers within the inserted value stay literal.
+
+| `transform` in JSON | Effect on the input |
+| --- | --- |
+| `raw` or omitted | Keep the original text. |
+| `trim` | Remove surrounding whitespace. |
+| `upper` or `lower` | Change ASCII letter case. |
+| `json` | Escape JSON string contents, omitting the outer quotation marks. |
+
+Both input and rendered output must fit in 65,536 UTF-8 bytes each. The remaining graph token budget can impose a smaller output limit. If you need to start a trusted program, use [a host-bound adapter](#bind-a-tool) and review its permissions separately.
+
+### Authorize one exact input
+
+From `docs/harness-studio/examples`, inspect the [graph](examples/template.harness.json) and run the following commands. The second command computes the SHA-256 of the original file, including spacing and line endings.
+
+```sh
+sinus-harness validate template.harness.json
+node -e "const data=require('node:fs').readFileSync('template.harness.json'); console.log(require('node:crypto').createHash('sha256').update(data).digest('hex'))"
+```
+
+Save the following JSON in a private `title-policy.json` outside the graph folder. Replace the placeholder with the lowercase digest. The host grants the requested capability and approves the text for one pair of nodes. This grant covers matching calls while the policy is in use.
+
+```json
+{
+  "graph": "release-title",
+  "sha256": "REPLACE_WITH_THE_REVIEWED_GRAPH_DIGEST",
+  "grants": ["tool.title"],
+  "approvals": [
+    { "node": "review", "tool": "headline", "capability": "tool.title", "text": "release" }
+  ]
+}
+```
+
+Set `SINUS_HARNESS_POLICY` to the absolute path of this file for the runner. In PowerShell, use `$env:SINUS_HARNESS_POLICY = 'C:/Users/me/private/title-policy.json'`. In a POSIX shell, use `export SINUS_HARNESS_POLICY=/home/me/private/title-policy.json`. Substitute your own path, then run each command separately.
+
+```sh
+sinus-harness run template.harness.json --input "release"
+sinus-harness run template.harness.json --input "draft"
+```
+
+The first run should return `ok: true` and `output: "Release notes for RELEASE"`. The second should stop at `review` because the input changed. Review the graph and pin a new digest after any edit. In Studio, use **Run → Run graph** with the same input after [exporting the current draft](#run-from-the-desktop) and pinning its exact digest.
+
+### Call the formatter independently over MCP
+
+Start `sinus-harness serve /absolute/path/to/template.harness.json` with the template policy in the server environment. You can also [bundle](#export-a-standalone-bundle) the graph and launch its native runner without arguments. Each recipient supplies their own policy. After [MCP initialization](#connect-an-mcp-client), inspect `tools/list` and send this `tools/call` request on one line.
+
+```json
+{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"node.headline","arguments":{"input":"release"}}}
+```
+
+The address uses the tool **node** ID `headline`. A direct call skips upstream work and checks the local grant and approval against the supplied text. Check `result.structuredContent.output` for `Release notes for RELEASE`. Repeat with ID 10 and input `draft` to confirm rejection. Use `harness.run` with `{"input":"release"}` to traverse all four nodes. Stop the server and clear the private override after testing. In PowerShell use `Remove-Item Env:SINUS_HARNESS_POLICY`. In a POSIX shell use `unset SINUS_HARNESS_POLICY`.
+
 ## Bind a tool
 
-Select a tool node in Studio and open **Inspector**. Choose **New tool** to declare an operation, or **Choose** to reuse one. Pick the tool type, name the tool, enter the **Local binding ID** and describe what the tool does. Choose **Save tool** and inspect the requested capability. **Edit tool** can change the declaration used by several nodes. Check the shared-node count before saving. Keep local settings such as a filesystem path or command in your private policy.
+For a host-bound operation, select a tool node in Studio and open **Inspector**. Choose **New tool** to declare an operation, or **Choose** to reuse one. Pick the tool type, name the tool, enter the **Local binding ID** and describe what the tool does. Choose **Save tool** and inspect the requested capability. **Edit tool** can change the declaration used by several nodes. Check the shared-node count before saving. Keep local settings such as a filesystem path or command in your private policy.
 
-Compare the [six declarations](examples/catalog.harness.json) with the [0.2 schema](harness-v0.2.schema.json). Each declaration has an `id`, `kind`, `binding` and `description`. Connect an approval node's text and decision to the tool node. Add `tool.<id>` to the graph's `permissions.allow` and set the tool node's `capability` to the same value. These steps describe what the graph requests.
+Compare the [six host-bound declarations](examples/catalog.harness.json) with the [0.2 schema](harness-v0.2.schema.json). Each of these declarations has an `id`, `kind`, `binding` and `description`. Connect an approval node's text and decision to the tool node. Add `tool.<id>` to the graph's `permissions.allow` and set the tool node's `capability` to the same value. These steps describe what the graph requests.
 
 On the host, put the capability in `grants`. Add exactly one matching entry in `bindings`. Its `id` matches the graph's **binding name**, its `node` matches the **tool node ID**, and its `kind` and `capability` must agree with the graph. In the lookup example those values are `docs-read`, `lookup`, `markdown.lookup` and `tool.docs`. Bind each operation as narrowly as possible.
 
@@ -524,7 +590,7 @@ For an agent handoff, start with `./sinus --agent-help command-center` and `./si
 
 ### Format and execution scope
 
-Version 0.1 supports the basic model, approval and built-in tool workflows. Version 0.2 adds tool declarations and named host bindings. Version 0.3 adds roles and bounded orchestration plans. The CLI can execute a reviewed graph through local adapters. Simulation uses deterministic fixtures. Operators control provider access, local policy, deployment, scheduling and reporting.
+Version 0.1 supports the basic model, approval and built-in tool workflows. Version 0.2 supports [portable text templates](#build-a-portable-text-tool) and tools with named host bindings. Version 0.3 adds roles and bounded orchestration plans. The CLI can execute a reviewed graph through local adapters. Simulation uses deterministic fixtures. Operators control provider access, local policy, deployment, scheduling and reporting.
 
 ## Troubleshooting
 
@@ -537,7 +603,7 @@ Version 0.1 supports the basic model, approval and built-in tool workflows. Vers
 | Every node looks valid but the graph fails. | Check duplicate IDs, missing endpoints, incompatible ports, unconnected inputs and cycles. Follow the edges from the input and backward from the output. |
 | A canvas wire disappeared after an edit. | Compare endpoint IDs and port names with the old file. Moving a node in `layout` cannot repair an edge. |
 | My live run was denied. | Check `SINUS_HARNESS_POLICY`, graph ID and the lowercase SHA-256 of the actual file. Verify role constraints, graph permissions, host grants and approved input. |
-| MCP discovery works but a node is missing. | Inspect the server’s environment and policy. Check `bindings[].node`, `id`, `kind` and `capability`. Restart the client session after changing grants. |
+| MCP discovery works but a node is missing. | Check the exact graph digest and local grants. A `text.template` node needs `tool.<id>` and an exact approval. Omit the host binding for this kind. For an adapter, check its node ID, binding ID, kind and capability. Restart the client session after changing grants. |
 | My exported server works only on the original machine. | Repoint the command in `mcp.json`, preserve executable permissions, verify platform compatibility and provision the reviewed resources locally. |
 | The model gives a different answer after import. | Compare the graph revision, model binding, provider defaults and exact input. Review success criteria instead of testing exact wording. |
 | A tool is blocked. | Inspect the requested operation, local policy and approval record. Correct the request or decline it. |

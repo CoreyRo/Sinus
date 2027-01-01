@@ -108,6 +108,23 @@
       ]
     },
     {
+      "id": "harness-template",
+      "title": "Run a portable text template or call it directly over MCP",
+      "tags": ["harness", "text.template", "template.harness.json", "tool.title", "node.headline", "transform", "upper"],
+      "steps": [
+        "Read docs/harness-studio/examples/template.harness.json. The title tool formats one literal {input}. Its upper transform changes ASCII letters in the input. Omit binding for this tool kind.",
+        "Validate with sinus-harness validate template.harness.json. Give the owner the exact graph bytes for review. The host policy pins graph release-title and its SHA-256, grants tool.title and approves node review, tool headline, capability tool.title and exact text release.",
+        "For a permitted local run, use sinus-harness run template.harness.json --input release. Add --progress-stdio to read step events before the final JSON report.",
+        "For an independent call, start sinus-harness serve GRAPH under the same local policy, initialize MCP and check tools/list. With permission, call node.headline with an input string of release. Use harness.run to traverse the graph."
+      ],
+      "verify": [
+        "Check ok and output for Release notes for RELEASE. For MCP inspect isError and structuredContent. The owner must explicitly authorize a different input."
+      ],
+      "errors": [
+        "On rejection, compare the exact raw file digest, grants, approval IDs and original text, including case and whitespace. Keep the policy private. A template requires no executable, model or local tool binding."
+      ]
+    },
+    {
       "id": "harness-bundle",
       "title": "Export a Harness Studio graph or distribute its standalone bundle",
       "tags": [
