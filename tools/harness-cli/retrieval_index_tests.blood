@@ -1,7 +1,14 @@
 namespace harness_cli
 
+priv fn retrieval_test_call(b: ToolBinding, call: harness.HarnessCall) -> harness.HarnessReply
+    needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks,scopedfs.Bootstrap,scopedfs.ReadOps,scopedfs.IndexAdmin,scopedfs.IndexOps } {
+    let session = policy_reads_prepare(BuiltinGrant {}, [b.clone()])
+    defer policy_reads_close(move session)
+    retrieval_index_call(b,call,"",session.reads)
+}
+
 test "Studio vector index persists embeddings and replaces removed passages on reindex" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let temp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let corpus=temp.join("corpus")?
@@ -12,34 +19,34 @@ test "Studio vector index persists embeddings and replaces removed passages on r
         std.sys.Fs.write_atomic(file,"# Apples\nAmber orchard\n\n# Steel\nSteel tower")?
         let b=ToolBinding { id:"search",node:"node",capability:"tool.search",kind:"rag.retrieve",root:corpus.clone(),path:"library.md",index_root:store.clone() }
         let call=harness.HarnessCall {node:"node",text:"Amber",remaining_ms:10000,remaining_tokens:4096}
-        let first=retrieval_index_call(b,call,"")
+        let first=retrieval_test_call(b,call)
         assert first.ok && first.output.contains("Amber orchard")
         assert std.sys.Fs.list(store)?.len()==1
-        assert retrieval_index_call(b,call,"").output==first.output
+        assert retrieval_test_call(b,call).output==first.output
         assert std.sys.Fs.list(store)?.len()==1
         std.sys.Fs.write_atomic(file,"# Changed\nAmber meadow")?
-        let next=retrieval_index_call(b,call,"")
+        let next=retrieval_test_call(b,call)
         assert next.ok && next.output.contains("Amber meadow") && !next.output.contains("orchard")
         assert std.sys.Fs.list(store)?.len()==2
         b.embedding="local-char-v1"
-        assert retrieval_index_call(b,call,"").ok && std.sys.Fs.list(store)?.len()==3
+        assert retrieval_test_call(b,call).ok && std.sys.Fs.list(store)?.len()==3
         // A damaged generation is ignored and repaired without replacing any file.
         let only=temp.join("repair")?
         std.sys.Fs.create_dir_mode(only,448)?
         b.index_root=only.clone()
-        assert retrieval_index_call(b,call,"").ok
+        assert retrieval_test_call(b,call).ok
         let records=std.sys.Fs.list(only)?
         assert records.len()==1
         std.sys.Fs.write_atomic(std.path.join(only,records[0].name),"incomplete")?
-        let repaired=retrieval_index_call(b,call,"")
+        let repaired=retrieval_test_call(b,call)
         assert repaired.ok && repaired.output.contains("Amber meadow") && std.sys.Fs.list(only)?.len()==2
         b.index_root=corpus.clone()
-        assert !retrieval_index_call(b,call,"").ok
+        assert !retrieval_test_call(b,call).ok
     }
 }
 
 test "Studio vector index reuses a bound embedding process and validates dimensions" {
-    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
         let assert .Some(node)=std.sys.which("node",.BinaryOnly)
         let temp=std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -53,11 +60,41 @@ test "Studio vector index reuses a bound embedding process and validates dimensi
         let b=ToolBinding { id:"search",node:"node",capability:"tool.search",kind:"vector.search",root:corpus.clone(),path:"library.md",index_root:store.clone(),
             embedding:"process-v1:fixture-1",embedding_program:node.clone(),embedding_cwd:temp.path().clone(),embedding_args:["-e",script,log.clone()] }
         let call=harness.HarnessCall {node:"node",text:"Amber",remaining_ms:10000,remaining_tokens:4096}
-        let first=retrieval_index_call(b,call,"")
+        let first=retrieval_test_call(b,call)
         assert first.ok && first.output.contains("Amber orchard") && !first.output.contains("Steel tower")
-        assert retrieval_index_call(b,call,"").output==first.output
+        assert retrieval_test_call(b,call).output==first.output
         assert std.sys.Fs.read_text(log)?=="211"
         b.embedding_args=["-e","process.stdout.write(JSON.stringify({vectors:[[1],[1,2]]}))"]
-        assert !retrieval_index_call(b,call,"").ok
+        assert !retrieval_test_call(b,call).ok
+    }
+}
+
+test "Studio vector index reads existing v1 records without rebuilding embeddings" {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("corpus")?
+        let index = temp.join("index")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.create_dir_mode(index,448)?
+        let path = "notes.md"
+        let raw = "Amber orchard"
+        std.sys.Fs.write_atomic(std.path.join(root,path),raw)?
+        let config:Vec<str> = ["sinus-vector-index-v1", retrieval_directory_key(std.sys.Fs.resolve(root)?), path.clone(), "", "", "[]", "", retrieval_digest(raw)]
+        let generation = retrieval_digest(std.json.encode(config))
+        // A persisted v1 record with a valid, deliberately unrelated unit vector.
+        // Re-embedding the source would return a hit rather than the empty list.
+        let vector:Vec<f64> = []
+        for i in 0..128 { vector.push(if i == (std.hash.fnv1a(std.bytes.of_str("amber").view_of()) + 1) % 128 { 1.0 } else { 0.0 }) }
+        let data = RetrievalVectors { vectors:[move vector] }
+        let record = RetrievalRecord { generation:generation.clone(), checksum:retrieval_digest(std.json.encode(data)), data:move data }
+        let old = std.json.encode(record)
+        let file = std.path.join(index,"$generation-0.json")
+        std.sys.Fs.write_atomic(file,old)?
+        let binding=ToolBinding {id:"search",node:"node",capability:"tool.search",kind:"vector.search",root:root.clone(),path:path.clone(),index_root:index.clone()}
+        let call=harness.HarnessCall {node:"node",text:"Amber",remaining_ms:10000,remaining_tokens:4096}
+        let reply = retrieval_test_call(binding,call)
+        assert reply.ok && reply.output == "[]"
+        assert std.sys.Fs.list(index)?.len() == 1 && std.sys.Fs.read_text(file)? == old
     }
 }
