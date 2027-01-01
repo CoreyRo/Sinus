@@ -1,0 +1,25 @@
+namespace pulse
+
+test "bdiff advisory counts local scan findings without repeating repository text" {
+    let json = r#"{"coverage":{"scanned":3},"alerts":[{"kind":"TEXT_CONFLICT","summary":"private text"},{"kind":"SEMANTIC_BREAK"}],"stats":{"parse_incomplete_files":0},"omitted_count":0}"#
+    assert bdiff_summary(json) == "bdiff-live found 2 alerts across 3 scanned peers. SEMANTIC_BREAK 1, TEXT_CONFLICT 1."
+    let partial = r#"{"coverage":{"scanned":2,"partial_reason":"one omitted"},"alerts":[],"stats":{"parse_incomplete_files":0},"omitted_count":1}"#
+    assert bdiff_summary(partial).contains("Partial coverage")
+    let clean = r#"{"coverage":{"scanned":2},"alerts":[],"stats":{"parse_incomplete_files":0},"omitted_count":0}"#
+    assert bdiff_summary(clean) == "bdiff-live found 0 alerts across 2 scanned peers."
+}
+
+test "bdiff advisory groups changed APIs and counts unknown alerts without exposing their labels" {
+    let json = r#"{"coverage":{"scanned":2},"alerts":[{"kind":"EXPORT_BREAK"},{"kind":"FLAG_BREAK"},{"kind":"SCHEMA_BREAK"},{"kind":"EXPORT_BREAK"},{"kind":"untrusted label"}],"stats":{"parse_incomplete_files":0},"omitted_count":0}"#
+    assert bdiff_summary(json) == "bdiff-live found 5 alerts across 2 scanned peers. EXPORT_BREAK 2, FLAG_BREAK 1, SCHEMA_BREAK 1, Other 1."
+}
+
+test "bdiff advisory keeps Git evidence when the optional tool is unavailable" {
+    provide { std.sys.Host } {
+        assert bdiff_scan("", "").is_empty()
+        assert bdiff_scan(".", "bdiff-live").contains("unavailable")
+    }
+    for invalid in ["{}", "bad json", r#"{"error":"private repository diagnostic"}"#] {
+        assert bdiff_summary(invalid).contains("unavailable")
+    }
+}

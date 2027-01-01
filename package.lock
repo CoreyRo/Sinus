@@ -17,6 +17,14 @@ Lock {
       path: "pkg/color"
     }
     LockedDep {
+      name: "crypto"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:bb934588460e3c31e33b46d53c679eb2a00e62da28ca910b33445e5480ef4abb"
+      path: "pkg/crypto"
+    }
+    LockedDep {
       name: "gpu"
       url: "https://github.com/anomalyco/blood.git"
       version: "0.1.0"
@@ -32,6 +40,64 @@ Lock {
       commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
       hash: "blake3:8aaa27cadfc5679d94e1f2318e46d7585da73fc8a3e0a0219c65487ca7d1b53b"
       path: "pkg/image"
+    }
+    LockedDep {
+      name: "jsonrpc"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:245700435de6d6a1007a35778e382963ac56afad661491534338b2658ca22230"
+      path: "pkg/jsonrpc"
+    }
+    LockedDep {
+      name: "mcp"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:8c4e894021eb561499cf65c1eea1940252637fd6d082d6ea37338be80ce6444e"
+      path: "pkg/mcp"
+      deps: ["jsonrpc"]
+    }
+    LockedDep {
+      name: "mcp.client"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:596b1fe04db2b4b49fab41d186afd65e46f7ade77e09a75aa63e3a544ab097e0"
+      path: "pkg/mcp/client"
+      deps: ["jsonrpc", "mcp"]
+    }
+    LockedDep {
+      name: "mcp.events"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:776b884f86d6ac911b26cae18e97ca7b01ce91cd3537b7568b4e8349b9879222"
+      path: "pkg/mcp/events"
+      deps: ["crypto", "jsonrpc", "mcp", "mcp.client"]
+    }
+    LockedDep {
+      name: "mcp.skills"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:b132fddc661586f9664280efd303c143813cf31277f62422c33d53c3088e4c4f"
+      path: "pkg/mcp/skills"
+      deps: ["jsonrpc", "mcp", "mcp.client", "yaml"]
+    }
+    LockedDep {
+      name: "mcp.tasks"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      ref: "refs/tags/v0.0.29"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:512ecca385c09b0c8e7b297475d6f28e2fd10d75864ac5d4effc67f4db4a2385"
+      path: "pkg/mcp/tasks"
+      deps: ["jsonrpc", "mcp", "mcp.client"]
     }
     LockedDep {
       name: "motion"
@@ -142,6 +208,14 @@ Lock {
       commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
       hash: "blake3:ff4f0fedfeb32e30a958a8ae7d5752855892ff19112e95068f67894653d331df"
       path: "pkg/xml"
+    }
+    LockedDep {
+      name: "yaml"
+      url: "https://github.com/anomalyco/blood.git"
+      version: "0.1.0"
+      commit: "e81cbcb1b714fe58b5f7105029795fb684385674"
+      hash: "blake3:f539986e616f05daf0702f54ca9af1760a7d30eaeccb40ad11eff20d3739e9a0"
+      path: "pkg/yaml"
     }
     LockedDep {
       name: "zip"

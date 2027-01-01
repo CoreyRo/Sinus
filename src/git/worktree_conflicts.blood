@@ -1,0 +1,158 @@
+namespace pulse
+
+@derive(std.Json)
+pub struct ConflictLocation { path: str, identity: str = "" }
+@derive(std.Json)
+pub struct WorktreeOverlap { path: str, owners: Vec<str>, locations: Vec<ConflictLocation> = [], pinned_for: str = "" }
+@derive(std.Json)
+pub struct ConflictReport {
+    version: u64 = 1, project: str, repository: str = "", project_prefix: str = "", checked: u64 = 0, overlaps: Vec<WorktreeOverlap> = [],
+    incomplete: bool = false, advisory: str = ""
+}
+
+priv struct ConflictCheckout { path: str, branch: str, owner: str, identity: str = "" }
+priv struct ConflictSnapshot { project: str, stamp: u64, queued: bool = false, report: ConflictReport }
+pub struct ConflictMonitor {
+    pending: bool = false, last_check: u64 = 0, stamp: u64 = 0, project: str = "", selected: u64 = 0,
+    report: Option<ConflictReport> = .None
+}
+
+priv fn conflict_checkout(top: str, path: str, branch: str) -> Option<ConflictCheckout> {
+    let parts = branch.split("/")
+    if parts.len() != 3 || parts[0] != "pulse" || !valid_worktree_key(parts[1]) { return .None }
+    let owner = parts[2].replace("+", " ")
+    if (!agents().contains(owner) && !harness_name(owner)) || path != "${top}.pulse-${parts[1]}-$owner" { return .None }
+    .Some(ConflictCheckout { path: path.clone(), branch: branch.clone(), owner: "$owner (${parts[1]})" })
+}
+
+priv fn conflict_record_path(path: str, mut paths: Set<str>, mut report: ConflictReport) {
+    if path.is_empty() { return }
+    if paths.len() >= 8192 { report.incomplete = true; return }
+    let _ = paths.insert(path.clone())
+}
+
+// Live checks run on workers. Bound each read and avoid refreshing Git's index.
+priv fn conflict_git(root: str, args: Vec<str>) -> Option<str> needs { std.sys.Process, std.sys.Env } {
+    let cmd = std.sys.command(pulse_program("git"))
+    cmd.cwd = root.clone()
+    cmd.env = .Some(git_project_env())
+    cmd.args = ["--no-pager", "--no-optional-locks", "--literal-pathspecs", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true"]
+    for arg in args { cmd.args.push(arg.clone()) }
+    cmd.timeout_ns = 1500000000
+    let .Ok(out) = try std.sys.run_bytes(cmd, 1048576) else { return .None }
+    if out.timed_out || out.truncated || out.status != (std.sys.Exit.Code { code: 0 }) { return .None }
+    let .Ok(value) = try std.text.from_utf8_slice(out.stdout.view_of()) else { return .None }
+    if value.ends_with("\r\n") { return .Some(value[0..value.len() - 2].clone()) }
+    if value.ends_with("\n") { return .Some(value[0..value.len() - 1].clone()) }
+    .Some(move value)
+}
+
+priv fn conflict_collect(tree: ConflictCheckout, mut report: ConflictReport,
+    mut first: Map<str,ConflictCheckout>, mut positions: Map<str,u64>) needs { std.sys.Process, std.sys.Env } {
+    let paths = Set.new<str>()
+    let .Some(raw) = conflict_git(tree.path, ["status", "--porcelain=v1", "--branch", "-z", "--renames", "--untracked-files=all"]) else {
+        report.incomplete = true; return
+    }
+    let status = git_porcelain(raw)
+    if !status.ok { report.incomplete = true; return }
+    for item in status.files {
+        conflict_record_path(item.path, mut paths, mut report)
+        conflict_record_path(item.original, mut paths, mut report)
+    }
+    if !tree.branch.is_empty() {
+        let .Some(base) = conflict_git(tree.path, ["config", "--local", "--get", "branch.${tree.branch}.sinusBase"]) else {
+            report.incomplete = true
+            conflict_merge_paths(paths, tree, mut first, mut positions, mut report)
+            return
+        }
+        if git_branch_name(base) && conflict_git(tree.path, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", "refs/heads/${base}...HEAD", "--"]) is .Some(changes) {
+            for path in changes.split("\u{0}") { conflict_record_path(path, mut paths, mut report) }
+        } else { report.incomplete = true }
+    }
+    report.checked += 1
+    conflict_merge_paths(paths, tree, mut first, mut positions, mut report)
+}
+
+priv fn conflict_merge_paths(paths: Set<str>, tree: ConflictCheckout, mut first: Map<str,ConflictCheckout>, mut positions: Map<str,u64>, mut report: ConflictReport) {
+    for path in paths.items_view() {
+        if positions.get_cloned(path) is .Some(i) {
+            report.overlaps[i].owners.push(tree.owner.clone())
+            report.overlaps[i].locations.push(ConflictLocation { path: tree.path.clone(), identity: tree.identity.clone() })
+            continue
+        }
+        if first.get_cloned(path) is .Some(other) {
+            if report.overlaps.len() >= 256 { report.incomplete = true; continue }
+            positions.insert(path.clone(), report.overlaps.len())
+            report.overlaps.push(WorktreeOverlap { path: path.clone(), owners: [other.owner.clone(), tree.owner.clone()], locations: [ConflictLocation { path: other.path.clone(), identity: other.identity.clone() }, ConflictLocation { path: tree.path.clone(), identity: tree.identity.clone() }] })
+        } else { first.insert(path.clone(), tree.clone()) }
+    }
+}
+
+priv fn worktree_conflicts(root: str, checkout: str = "", agent: str = "", pins: Vec<str> = []) -> ConflictReport needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let report = ConflictReport { project: root.clone() }
+    if !std.path.OsPath.from_str(root).is_absolute() { report.incomplete = true; return report }
+    let .Some(top) = conflict_git(root, ["rev-parse", "--show-toplevel"]) else { report.incomplete = true; return report }
+    let .Some(records) = conflict_git(top, ["worktree", "list", "--porcelain", "-z"]) else { report.incomplete = true; return report }
+    let common_args: Vec<str> = ["rev-parse", "--path-format=absolute", "--git-common-dir"]
+    let .Some(common) = conflict_git(top, common_args) else { report.incomplete = true; return report }
+    // Git may spell the checkout differently from the selected folder (for
+    // example an 8.3 Windows path). Map through the project-relative prefix.
+    let .Some(prefix) = conflict_git(root, ["rev-parse", "--show-prefix"]) else { report.incomplete = true; return report }
+    report.repository = top.clone()
+    report.project_prefix = prefix.clone()
+    let original = top.clone()
+    let current_branch = conflict_git(top, ["symbolic-ref", "--short", "HEAD"]) ?? ""
+    let parts = current_branch.split("/")
+    if parts.len() == 3 && parts[0] == "pulse" && valid_worktree_key(parts[1]) {
+        let suffix = ".pulse-${parts[1]}-${parts[2].replace("+", " ")}"
+        if top.ends_with(suffix) { original = top[0..top.len() - suffix.len()].clone() }
+    }
+    let first = Map.new<str,ConflictCheckout>()
+    let positions = Map.new<str,u64>()
+    let path = ""
+    let started = std.sys.Clock.now()
+    let count: u64 = 0
+    for field in records.split("\u{0}") {
+        if field.starts_with("worktree ") { path = field[9..field.len()].clone(); continue }
+        if field.is_empty() { path = ""; continue }
+        if !field.starts_with("branch refs/heads/pulse/") { continue }
+        let branch = field[18..field.len()].clone()
+        let .Some(tree) = conflict_checkout(original, path, branch) else { continue }
+        if count >= 24 || std.sys.Clock.now() - started > 5000000000 { report.incomplete = true; break }
+        count += 1
+        if !project_allowed(tree.path, tree.path, true) || conflict_git(tree.path, ["symbolic-ref", "HEAD"]) != .Some("refs/heads/$branch") ||
+            conflict_git(tree.path, ["rev-parse", "--show-toplevel"]) != .Some(tree.path.clone()) ||
+            conflict_git(tree.path, common_args) != .Some(common.clone()) {
+            report.incomplete = true; continue
+        }
+        tree.identity = context_link_id(tree.path)
+        conflict_collect(tree, mut report, mut first, mut positions)
+    }
+    let own_identity = if pins.is_empty() || checkout.is_empty() { "" } else { context_link_id(checkout) }
+    for i in 0..std.num.min(4, pins.len()) {
+        let pin = project_path(pins[i])
+        let local = context_relative(project_path(root), pin)
+        if local.is_empty() { continue }
+        let relative = "${prefix}${local}"
+        if positions.get_cloned(relative) is .Some(index) { report.overlaps[index].pinned_for = agent.clone(); continue }
+        if first.get_cloned(relative) is .Some(peer) && peer.path != checkout && (own_identity.is_empty() || peer.identity != own_identity) {
+            if report.overlaps.len() >= 256 { report.incomplete = true; break }
+            positions.insert(relative.clone(), report.overlaps.len())
+            report.overlaps.push(WorktreeOverlap { path: relative.clone(), owners: [peer.owner.clone()], locations: [ConflictLocation { path: peer.path.clone(), identity: peer.identity.clone() }], pinned_for: agent.clone() })
+        }
+    }
+    report.overlaps.sort_by({ a, b => std.text.cmp(a.path, b.path) })
+    report.advisory = bdiff_advisory(root)
+    report
+}
+
+priv fn conflict_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    if args.is_empty() || args[0] != "--worktree-conflicts" { return .None }
+    if args.len() != 2 || !std.path.OsPath.from_str(args[1]).is_absolute() {
+        let _ = try std.sys.Stdio.write_out("{\"error\":\"expected_absolute_project_path\"}\n")
+        return .Some(2)
+    }
+    let report = worktree_conflicts(args[1])
+    if (try std.sys.Stdio.write_out("${std.json.encode(report)}\n")).is_err() { return .Some(1) }
+    .Some(if report.incomplete { 1 } else { 0 })
+}

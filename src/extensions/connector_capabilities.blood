@@ -1,0 +1,44 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct ConnectorCapabilities {
+    tools: bool
+    prompts: bool
+    resources: bool
+    skills: bool
+    directory_read: bool
+    events: bool
+    tasks: bool
+}
+
+priv fn connector_capabilities(raw: str) -> Option<ConnectorCapabilities> {
+    if raw.len() > 65536 { return .None }
+    let .Ok(reply) = try jsonrpc.parse_response_view(raw) else { return .None }
+    if reply.is_error || reply.id is .Null { return .None }
+    let .Ok(doc) = try std.json.Doc.parse_bytes_with(reply.result_raw, std.json.ParseOptions { surrogates: .Reject }) else { return .None }
+    let .Some(node) = doc.root().get("capabilities") else { return .None }
+    let .Ok(caps) = try mcp.JsonObject.from_value(node.to_value()) else { return .None }
+    let skills = mcp.skills.server_supports(caps)
+    .Some(ConnectorCapabilities {
+        tools: node.get("tools") is .Some(t) && t.is_object(),
+        prompts: node.get("prompts") is .Some(p) && p.is_object(),
+        resources: node.get("resources") is .Some(r) && r.is_object(),
+        skills: skills.is_some(),
+        directory_read: skills is .Some(s) && s.directory_read,
+        events: mcp.events.server_supports(caps).is_some(),
+        tasks: mcp.tasks.server_supports(caps)
+    })
+}
+
+priv fn connector_cli(args: Vec<str>) -> Option<u8> needs { std.sys.Stdio } {
+    if args.is_empty() || args[0] != "--inspect-mcp" { return .None }
+    let report: Option<ConnectorCapabilities> = .None
+    if args.len() == 1 {
+        if (try std.sys.Stdio.read_all_bytes(65537)) is .Ok(input) && (try input.to_str()) is .Ok(raw) {
+            report = connector_capabilities(raw)
+        }
+    }
+    let output = if report is .Some(value) { std.json.encode(value) } else { r#"{"error":"invalid_mcp_response"}"# }
+    if (try std.sys.Stdio.write_out("$output\n")).is_err() { return .Some(1) }
+    .Some(if report.is_some() { 0 } else { 2 })
+}

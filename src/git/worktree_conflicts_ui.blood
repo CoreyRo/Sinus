@@ -1,0 +1,89 @@
+namespace pulse
+
+priv enum ConflictAction { Refresh, Next, Open(str) }
+
+priv fn conflict_queue(mut s: State, jobs: std.sync.Channel<Job>, manual: bool) {
+    let room = s.history.rooms[s.current]
+    if room.tree.is_empty() || room.workspace.is_empty() || s.conflicts.pending { return }
+    if !manual && (!s.pending.contains(room.id) || (s.conflicts.project == room.workspace && s.now < s.conflicts.last_check + 12)) { return }
+    let turn = Turn { workspace: room.workspace.clone(), agent: "Worktree conflicts", session: "", prompt: "" }
+    if jobs.try_send(Job { id: 0, conflict_check: true, turn: move turn }).is_ok() {
+        s.conflicts.pending = true
+        s.conflicts.last_check = s.now
+    }
+}
+
+priv fn conflict_accept(mut s: State, snapshot: ConflictSnapshot) {
+    if snapshot.queued { s.conflicts.pending = false }
+    if s.history.rooms[s.current].workspace != snapshot.project || snapshot.stamp < s.conflicts.stamp { return }
+    s.conflicts.project = snapshot.project.clone()
+    s.conflicts.stamp = snapshot.stamp
+    s.conflicts.report = .Some(snapshot.report.clone())
+    if s.conflicts.selected >= snapshot.report.overlaps.len() { s.conflicts.selected = 0 }
+}
+
+priv fn conflict_snapshot(root: str, queued: bool, checkout: str = "", agent: str = "", pins: Vec<str> = []) -> ConflictSnapshot needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let stamp = std.sys.Clock.now()
+    ConflictSnapshot { project: root.clone(), stamp, queued, report: worktree_conflicts(root, checkout, agent, pins) }
+}
+
+priv fn conflict_publish(snapshot: ConflictSnapshot, replies: std.sync.Channel<ResultMessage>) {
+    let entry = Entry { author: "Worktree conflicts", target: "", text: "", demo: false }
+    let _ = replies.try_send(ResultMessage { id: 0, entry: move entry, conflict: .Some(snapshot.clone()) })
+}
+
+priv fn conflict_ui(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
+    if room.tree.is_empty() || room.workspace.is_empty() { return }
+    v.row("worktree-check", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+        button(pa, mut v, "refresh-conflicts", if s.conflicts.pending { "Checking worktrees…" } else { "Check worktrees" },
+            pa.control, pa.text, .Conflict(.Refresh))
+        if s.conflicts.project != room.workspace { return }
+        let .Some(r) = s.conflicts.report else { return }
+        if r.incomplete { caption(pa, mut v, "incomplete", "Partial scan", 12.0, pa.warning) }
+        if r.overlaps.is_empty() { caption(pa, mut v, "clear", "No overlaps found", 12.0, pa.muted); return }
+        let i = s.conflicts.selected
+        if i >= r.overlaps.len() { return }
+        let hit = r.overlaps[i]
+        button(pa, mut v, "open-conflict", hit.path, pa.control, pa.warning, .Conflict(.Open(hit.path.clone())))
+        if r.overlaps.len() > 1 {
+            button(pa, mut v, "next-conflict", "${i + 1}/${r.overlaps.len()} · Next", pa.control, pa.title, .Conflict(.Next))
+        }
+    }
+    if s.conflicts.project != room.workspace { return }
+    let .Some(r) = s.conflicts.report else { return }
+    if s.conflicts.selected < r.overlaps.len() {
+        let hit = r.overlaps[s.conflicts.selected]
+        let owners = std.text.join(hit.owners, ", ")
+        let label = if hit.pinned_for.is_empty() { "Overlapping changes · $owners" } else { "Pinned for ${hit.pinned_for} · changed by $owners" }
+        caption(pa, mut v, "overlap-owners", label, 12.0, pa.warning)
+    }
+    if !r.advisory.is_empty() { caption(pa, mut v, "semantic-advisory", r.advisory, 12.0, pa.muted) }
+}
+
+priv fn conflict_open(mut s: State, file: str, mut cmds: ui.Cmds<Event>) needs { std.sys.Fs } {
+    let room = s.history.rooms[s.current]
+    if room.tree.is_empty() || room.workspace != s.conflicts.project { return }
+    let .Some(report) = s.conflicts.report else { return }
+    if s.conflicts.selected >= report.overlaps.len() || report.overlaps[s.conflicts.selected].path != file { return }
+    let root = project_path(room.workspace)
+    if !file.starts_with(report.project_prefix) { s.warning = "This file is outside the selected project folder."; return }
+    let path = project_path(std.path.join(root, file[report.project_prefix.len()..file.len()].clone()))
+    if !std.path.is_under_in(std.path.host_flavor(), path, root) { s.warning = "This file is outside the selected project folder."; return }
+    if !project_allowed(root, path, false) {
+        for location in report.overlaps[s.conflicts.selected].locations {
+            if location.identity.is_empty() || location.identity != context_link_id(location.path) { continue }
+            let candidate = project_path(std.path.join(location.path, file))
+            if project_allowed(location.path, candidate, false) { root = location.path.clone(); path = move candidate; break }
+        }
+    }
+    if !project_allowed(root, path, false) {
+        s.warning = "This file is absent or cannot be opened in the reported checkouts."
+        return
+    }
+    if s.studio.root != root && editor_has_dirty_tabs(s.studio) { s.warning = "Finish your open edits before switching projects."; return }
+    if !s.studio.open || s.studio.root != root {
+        s.studio.open = false
+        studio_action(mut s.studio, root, .Toggle, mut cmds)
+    }
+    if s.studio.open && s.studio.root == root { studio_action(mut s.studio, root, .File(move path), mut cmds) }
+}

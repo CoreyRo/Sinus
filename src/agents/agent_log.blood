@@ -113,6 +113,17 @@ priv fn agent_log_event(mut log: AgentLog, component: str, event: str, result: s
     }
 }
 
+// Observe only turns accepted by the file sink, including its opt-out and code filters.
+priv fn agent_log_turn(mut log: AgentLog, component: str, result: str,
+    correlation_id: u64, duration_ms: u64, run_id: u64) needs { std.sys.Clock, std.sys.Fs, std.Log } {
+    let before = log.sequence
+    agent_log_event(mut log, component, "turn", result, correlation_id, duration_ms, run_id)
+    if log.sequence != before {
+        std.Log.info("turn", [.Str("component", component), .Str("result", result),
+            .Uint("correlation_id", correlation_id), .Uint("run_id", run_id), .Uint("duration_ms", duration_ms)])
+    }
+}
+
 priv fn agent_log_matches(record: AgentLogRecord, component: str, query: AgentLogQuery) -> bool {
     if !component.is_empty() && record.component != component { return false }
     if !query.event.is_empty() && record.event != query.event { return false }

@@ -7,15 +7,16 @@ priv fn icon_text(glyph: str, windows: bool) -> str {
         "\u{e710}" => "+",
         "\u{e711}" => "×",
         "\u{e70d}" => "↓",
-        "\u{e70e}" | "\u{e74a}" => "↑",
+        "\u{e70e}" => "↑",
         "\u{e70f}" => "✎",
-        "\u{e716}" => "♙",
+        "\u{e716}" => "☺",
         "\u{e718}" => "⚑",
         "\u{e71a}" => "■",
         "\u{e721}" => "⚲",
         "\u{e72b}" | "\u{e76b}" => "←",
         "\u{e72c}" => "↻",
         "\u{e73e}" => "✓",
+        "\u{e74a}" => "➤",
         "\u{e74d}" => "⌫",
         "\u{e74e}" => "S",
         "\u{e768}" => "▶",
@@ -35,9 +36,13 @@ priv fn icon_text(glyph: str, windows: bool) -> str {
 
 priv fn action_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, label: str, active: bool, move event: Event) {
     let style = v.style(ui.Style {
-        font: ui.Font.aligned(13.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap, radius: 6.0,
-        color: .Some(ink(if active { pa.title } else { pa.muted })), hover_color: .Some(ink(pa.title)),
-        bg: .Some(if active { ink(pa.selected) } else { ui.Color.clear() }), hover_bg: .Some(ink(pa.hover))
+        font: ui.Font.aligned(16.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap, radius: 2.0,
+        color: .Some(ink(if active { readable(pa.selected, pa.accent, pa.title) } else { pa.text })),
+        bg: .Some(if active { ink(pa.selected) } else { ui.Color.clear() }),
+        hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
+        pressed_bg: .Some(ink(pa.selected)), pressed_color: .Some(ink(pa.title)),
+        border_w: 2.0, border: .Some(if active { ink(pa.accent) } else { ui.Color.clear() }),
+        hover_border: .Some(ink(if active { pa.accent } else { pa.line })), pressed_border: .Some(ink(pa.title))
     })
     v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, style, move event)
     v.describe_label(label)
@@ -47,7 +52,7 @@ priv fn action_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, la
 
 priv fn disabled_icon(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, label: str) {
     let style = v.style(ui.Style {
-        font: ui.Font.aligned(13.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap,
+        font: ui.Font.aligned(16.0, 17, .Center), pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap,
         color: .Some(ink(mix(pa.muted, pa.bg, 0.45))), bg: .Some(ui.Color.clear())
     })
     v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 30.0 }, .Fixed { pt: 30.0 }, style, .LeaveHint)

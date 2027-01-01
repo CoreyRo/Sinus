@@ -40,15 +40,51 @@ test "extension manager imports reviewed skill text for the selected thread proj
         review_project_change(mut s, .Preview(source.clone()))
         assert s.history.rooms[0].local_skill.body.is_empty()
         review_project_change(mut s, .Recipient("Codex"))
-        std.sys.Fs.write_atomic("/app/$source", "Changed after review.")?
         review_project_change(mut s, .Attach)
+        assert s.history.rooms[0].local_skill.digest == "sha256:f61eb0de7def7cdf852c1e17bbca79fec87478465a1bdbe11cf4da22ba7aad5f"
+        std.sys.Fs.write_atomic("/app/$source", "Changed after attachment.")?
         assert thread_skill_prompt(s.history.rooms[0], "Claude").contains("Review existing tests.")
         assert thread_skill_prompt(s.history.rooms[0], "Codex").is_empty()
+        s.history.rooms[0].local_skill.body = "Modified stored copy."
+        assert thread_skill_prompt(s.history.rooms[0], "Claude").is_empty()
+        s.history.rooms[0].local_skill.body = "Review existing tests."
         s.history.rooms[0].workspace = "/other"
         assert thread_skill_prompt(s.history.rooms[0], "Claude").is_empty()
         review_project_change(mut s, .Preview("../app/.agents/skills/review/SKILL.md"))
         assert s.lib.project.preview.body.is_empty()
     }
+}
+
+test "extension manager expires a changed or missing skill preview and keeps the prior attachment" {
+    provide { std.sys.MemFs } {
+        let s = State { path: "", skills_open: true, lib: Library { kind: "Project" }, history: History { rooms: [Room { id: 8, workspace: "/app", enabled: ["Claude"] }] } }
+        std.sys.Fs.make_dir_all("/app")?
+        let path = "/app/SKILL.md"
+        std.sys.Fs.write_atomic(path, "v1")?
+        review_project_change(mut s, .Preview("SKILL.md"))
+        review_project_change(mut s, .Attach)
+        review_project_change(mut s, .Preview("SKILL.md"))
+        std.sys.Fs.write_atomic(path, "v2")?
+        review_project_change(mut s, .Attach)
+        assert s.lib.project.preview.path.is_empty() && s.lib.project.notice.contains("Preview")
+        assert s.history.rooms[0].local_skill.body == "v1"
+        review_project_change(mut s, .Preview("SKILL.md"))
+        std.sys.Fs.remove(path)?
+        review_project_change(mut s, .Attach)
+        assert s.lib.project.preview.path.is_empty() && s.history.rooms[0].local_skill.body == "v1"
+        std.sys.Fs.write_atomic(path, "v2")?
+        review_project_change(mut s, .Preview("SKILL.md"))
+        review_project_change(mut s, .Attach)
+        assert s.history.rooms[0].local_skill.body == "v2"
+    }
+}
+
+test "extension manager reads approved copies stored before skill digests" {
+    let legacy = std.json.decode<ThreadSkill>(r#"{"root":"/app","path":"SKILL.md","body":"Earlier review.","agents":["Claude"]}"#)?
+    assert legacy.digest.is_empty()
+    let room = Room { id: 8, workspace: "/app", local_skill: move legacy }
+    assert thread_skill_prompt(room, "Claude").contains("Earlier review.")
+    assert thread_skill_prompt(room, "Codex").is_empty()
 }
 
 test "extension manager changes one reviewed native registration and preserves unrelated JSON" {

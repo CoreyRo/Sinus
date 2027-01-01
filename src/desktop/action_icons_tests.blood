@@ -2,7 +2,6 @@ namespace pulse
 
 test "compact icons use readable Linux symbols and preserve Windows glyphs" {
     assert icon_text("\u{e710}", false) == "+"
-    assert icon_text("\u{e74a}", false) == "↑"
     assert icon_text("\u{e76b}", false) == "←"
     assert icon_text("\u{e76c}", false) == "→"
     assert icon_text("\u{e710}", true) == "\u{e710}"
@@ -15,4 +14,38 @@ test "compact icons show thread pins and CLI status in DejaVu Sans" {
     assert icon_text("\u{e73e}", false) == "✓"
     assert icon_text("\u{e718}", true) == "\u{e718}"
     assert icon_text("\u{e946}", true) == "\u{e946}"
+}
+
+test "compact icons distinguish sending from uploading and identify agents" {
+    assert icon_text("\u{e74a}", false) == "➤"
+    assert icon_text("\u{e70e}", false) == "↑"
+    assert icon_text("\u{e716}", false) == "☺"
+    assert icon_text("\u{e74a}", true) == "\u{e74a}"
+}
+
+test "compact icons keep focus visible and disabled arrows quiet" {
+    let scene = ui.Scene.open<Event>(128, 160.0, 100.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(blood_theme(), mut window, ui.OutlineText {}, { t, mut v =>
+        let pa = palette(t, false)
+        v.row("tools", ui.Box {}) { mut v =>
+            action_icon(pa, mut v, "back", "\u{e76b}", "Back", false, .Cancel)
+            action_icon(pa, mut v, "pin", "\u{e718}", "Unpin", true, .Cancel)
+            disabled_icon(pa, mut v, "next", "\u{e76c}", "Forward")
+        }
+    })
+    for key in ["back", "pin", "next"] {
+        let id = ui.key("tools").child(key)
+        let .Some(i) = scene.slab.v.decl.find(id) else { assert false; return }
+        let style = scene.slab.v.decl.style_of(i.to_u64())
+        assert style.font.size_pt == 16.0
+        assert style.font.align is .Center && style.text_trim is .Cap
+        if key == "next" {
+            assert style.hover_bg is .None && style.pressed_border is .None
+        } else {
+            assert style.border_w == 2.0 && style.pressed_border is .Some(_)
+            assert style.hover_bg is .Some(_) && style.pressed_bg is .Some(_)
+        }
+    }
 }

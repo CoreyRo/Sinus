@@ -2,6 +2,7 @@ namespace pulse
 
 test "Aorta PTY starts chat and queues user replies only after submission" {
     assert shell_arguments("C:\\Test & Tools\\Aorta\\AORTA.EXE") == ["chat"]
+    assert shell_arguments("/opt/Test & Tools/aorta") == ["chat"]
     let s = State { history: History {}, path: "" }
     let requests = std.sync.Channel.unbounded<ShellRequest>()
     defer std.sync.Channel.release(move requests)
@@ -21,13 +22,13 @@ test "Aorta PTY starts chat and queues user replies only after submission" {
     assert requests.len() == 0 && !s.shell.input.is_empty()
 }
 
-test "Aorta shell selection uses the installed Windows binary or reports unavailable" {
+test "Aorta shell selection uses the installed native binary or reports unavailable" {
     provide { std.sys.Host } {
         let exe = artery_program()
         assert shell_program("C:\\Windows", "Aorta") == exe
-        if !pulse_windows() { assert exe.is_empty() }
+        if !pulse_windows() { assert artery_linux_program("", ":.:relative/bin").is_empty() }
         if !exe.is_empty() {
-            assert std.text.ascii_lower_str(std.path.file_name_in(.Windows, exe) ?? "") == "aorta.exe"
+            assert std.text.ascii_lower_str(std.path.file_name_in(.Windows, exe) ?? "") == pulse_program("aorta.exe")
             assert std.path.OsPath.from_str(exe).is_absolute() && debug_executable(exe)
         }
     }

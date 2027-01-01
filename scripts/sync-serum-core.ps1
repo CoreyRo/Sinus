@@ -38,7 +38,13 @@ if ($SerumRoot) {
                            elseif ($name -cmatch '^(project|explorer)[_.]') { "project/$name" }
                            else { throw "Unknown Serum feature for $name" }
     }
-    Confirm-Inventory "$SerumRoot/core" @($upstream.Values)
+    $inventory = @($upstream.Values)
+    if (!$flat) {
+        # Recognize Serum's editor-only modules without copying them into the pinned package.
+        $inventory += 'language/index.blood', 'language/index_tests.blood',
+                      'language/diagnostics.blood', 'language/diagnostics_tests.blood'
+    }
+    Confirm-Inventory "$SerumRoot/core" $inventory
 }
 if (Test-Path -LiteralPath $vendor) { Confirm-Inventory $vendor $names }
 

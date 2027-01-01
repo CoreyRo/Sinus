@@ -23,7 +23,7 @@ priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32) -> ui
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 4.0), text_trim: .Cap,
         bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)),
-        color: .Some(ink(fg)), radius: 9.0, font: ui.Font.aligned(13.0, pa.face, .Center)
+        color: .Some(ink(fg)), radius: 2.0, font: ui.Font.aligned(13.0, pa.face, .Center)
     })
 }
 
@@ -40,7 +40,7 @@ priv fn panel(pa: Palette, mut v: ui.View<Event>, bg: u32, radius: f32) -> ui.St
 priv fn field(pa: Palette, mut v: ui.View<Event>, key: str, hint: str, value: str, folder: bool, blocked: str = "") {
     let style = v.style(ui.Style {
         bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
-        border_w: if folder { 1.0 } else { 0.0 }, radius: 9.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font.sized(15.0, pa.face)
+        border_w: if folder { 1.0 } else { 0.0 }, radius: 2.0, pad: ui.Insets.xy(12.0, 7.0), font: ui.Font.sized(15.0, pa.face)
     })
     let spec = ui.FieldSpec { style, h: .Fixed { pt: 44.0 } }
     if folder {
@@ -62,7 +62,7 @@ priv fn icon_button(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, bg
     let style = v.style(ui.Style {
         bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), color: .Some(ink(fg)),
         hover_color: .Some(ink(pa.title)), font: ui.Font.aligned(17.0, 17, .Center),
-        radius: 10.0, pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap
+        radius: 3.0, pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap
     })
     v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 44.0 }, .Fixed { pt: 42.0 }, style, move event)
     v.describe_label(if key == "add" { "Manage agents" } else { "Send message" })
@@ -83,17 +83,17 @@ priv fn rail_action_style(pa: Palette, mut v: ui.View<Event>, bg: u32, radius: f
 
 priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
     let rail = panel(pa, mut v, pa.rail, 0.0)
-    v.col("rail", ui.Box { style: rail, w: .Fixed { pt: 250.0 }, h: .Fill, gap: 6.0, pad: ui.Insets.xy(10.0, 5.0) }) { mut v =>
+    v.col("rail", ui.Box { style: rail, w: .Fixed { pt: project_rail_width(v.width()) }, h: .Fill, gap: 6.0, pad: ui.Insets.xy(12.0, 5.0) }) { mut v =>
         v.row("workspace-heading", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
             if !s.art.pulse_logo.is_none() { v.image("pulse-brand", ui.Size { w: 96.0, h: 32.0 }, s.art.pulse_logo) }
             v.col("space", ui.Box { w: .Fill }) { mut _v => () }
-            action_icon(pa, mut v, "filter", "\u{e8ef}", "Show threads by status", false, .Panel("Threads"))
-            action_icon(pa, mut v, "find", "\u{e721}", "Search conversations", false, .Panel("ThreadSearch"))
+            rail_header_action(pa, mut v, "filter", "Show threads by status", .Panel("Threads"))
+            rail_header_action(pa, mut v, "find", "Search conversations", .Panel("ThreadSearch"))
         }
         shell_divider(pa, mut v, "brand-divider")
         rail_destination(pa, s, "New chat", mut v)
         hover_help(mut v, "Start a new conversation", false)
-        let active = rail_action_style(pa, mut v, pa.surface, 8.0)
+        let active = rail_action_style(pa, mut v, pa.surface, 2.0)
         v.row("studio", ui.Box { style: active, align: .Center, h: .Fixed { pt: 42.0 }, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
             if !s.art.logo.is_none() { v.image("plasma", ui.Size { w: 87.0, h: 24.0 }, s.art.logo) }
             let label = v.style(ui.Style { color: .Some(ink(pa.accent)), font: ui.Font.aligned(15.0, pa.face, .Center) })
@@ -125,7 +125,7 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
                 let tone = if group.unread { pa.accent } else if group.active { pa.title } else { pa.muted }
                 let header = v.style(ui.Style {
                     font: ui.Font.aligned(13.0, pa.face, .Left), color: .Some(ink(tone)),
-                    pad: ui.Insets.xy(6.0, 5.0), hover_bg: .Some(ink(pa.hover)), radius: 7.0
+                    pad: ui.Insets.xy(6.0, 5.0), hover_bg: .Some(ink(pa.hover)), radius: 2.0
                 })
                 let toggle: RailAction = if group.pinned { .TogglePinned } else { .ToggleProject(group.path.clone()) }
                 let name = rail_title(pa, group.label, mut v)
@@ -137,16 +137,17 @@ priv fn sidebar(pa: Palette, s: State, mut v: ui.View<Event>) {
                     let bg: u32 = if i == s.current { pa.selected } else { pa.rail }
                     let prefix = if room.needs_reply { "?   " } else if s.pending.contains(room.id) { "◌   " } else if room.unread { "●   " } else { "›   " }
                     let tone = if room.unread || room.needs_reply { pa.accent } else { pa.title }
-                    let row = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Left), color: .Some(ink(tone)), bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), radius: 7.0, pad: ui.Insets.xy(9.0, 6.0) })
+                    let row = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Left), color: .Some(ink(tone)), bg: .Some(ink(bg)), hover_bg: .Some(ink(pa.hover)), radius: 2.0, pad: ui.Insets.xy(15.0, 6.0) })
                     let text = rail_title(pa, room.title, mut v)
                     v.button_box("room-$i", "$prefix$text", .Fill, .Fixed { pt: 31.0 }, row, .Open(i))
+                    if i == s.current { v.describe(ui.SELECTED, "") }
                     hover_help(mut v, room.title, false)
                     if i == s.current && !room.log.is_empty() {
                         for agent in room.enabled {
                             let active = for item in room.log { if item.author == agent { break true } } else { false }
                             if active || room.waiting.contains(agent) {
                                 let child = v.style(ui.Style { font: ui.Font.aligned(12.0, pa.face, .Left), pad: ui.Insets.xy(22.0, 3.0),
-                                    color: .Some(ink(tint(pa, agent))), hover_bg: .Some(ink(pa.hover)), radius: 5.0 })
+                                    color: .Some(ink(tint(pa, agent))), hover_bg: .Some(ink(pa.hover)), radius: 2.0 })
                                 v.button_box("child-$agent", "└   $agent", .Fill, .Fixed { pt: 22.0 }, child, .Target(agent.clone()))
                             }
                         }
@@ -219,9 +220,9 @@ priv fn draw(s: State, mut v: ui.View<Event>) {
 
 priv fn rail_title(pa: Palette, title: str, mut v: ui.View<Event>) -> str {
     let font = ui.Font.sized(13.0, pa.face)
-    if v.measure_text(title, font) <= 185.0 { return title.clone() }
+    if v.measure_text(title, font) <= project_rail_width(v.width()) - 70.0 { return title.clone() }
     let end = title.floor_char_boundary(std.num.min(title.len(), 48))
-    while end > 0 && v.measure_text(title[0..end], font) > 168.0 { end = title.floor_char_boundary(end - 1) }
+    while end > 0 && v.measure_text(title[0..end], font) > project_rail_width(v.width()) - 86.0 { end = title.floor_char_boundary(end - 1) }
     "${title[0..end]}…"
 }
 
@@ -229,10 +230,18 @@ priv fn show_project_rail(s: State, width: f32) -> bool {
     s.history.preferences.sidebar && width >= 780.0 && (!side_visible(s.side, width) || width >= 1160.0)
 }
 
+priv fn project_rail_width(width: f32) -> f32 {
+    if width < 1000.0 { 216.0 } else { 250.0 }
+}
+
+priv fn chat_gutter(width: f32) -> f32 {
+    if width < 780.0 { 10.0 } else { 18.0 }
+}
+
 priv fn pulse_chat_width(s: State, width: f32) -> f32 {
-    let rail: f32 = if show_project_rail(s, width) { 251.0 } else { 0.0 }
+    let rail: f32 = if show_project_rail(s, width) { project_rail_width(width) + 1.0 } else { 0.0 }
     let side: f32 = if side_visible(s.side, width) { 329.0 } else { 0.0 }
-    width - rail - side - 36.0
+    width - rail - side - 2.0 * chat_gutter(width)
 }
 
 priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
@@ -248,9 +257,9 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
             sidebar(pa, s, mut v)
             shell_divider(pa, mut v, "rail-divider", true)
         }
-        v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(18.0, 5.0) }) { mut v =>
+        v.col("chat", ui.Box { w: .Fill, h: .Fill, gap: 10.0, pad: ui.Insets.xy(chat_gutter(viewport), 7.0) }) { mut v =>
             v.row("top", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-                caption(pa, mut v, "title", room.title, 14.0, pa.title)
+                caption(pa, mut v, "title", room.title, 19.0, pa.title)
                 action_icon(pa, mut v, "pin", "\u{e718}", if room.pinned { "Unpin thread" } else { "Pin thread" }, room.pinned, .Board(.Pin(room.id)))
                 action_icon(pa, mut v, "side", "\u{e8a0}", "Agents and side tabs", side, .Side(.Toggle(viewport)))
                 v.col("skill-button", ui.Box { w: .Hug }) { mut v =>
@@ -272,7 +281,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
             if s.settings { settings(pa, s, room, mut v) } else if s.skills_open { extensions_view(pa, s, room, mut v) } else {
                 let tabs: Vec<str> = ["All agents"]
                 for name in room.enabled { tabs.push(name.clone()) }
-                let dedicated = pulse_windows() && room.artery_tab
+                let dedicated = room.artery_tab
                 if dedicated && !tabs.contains("Aorta") { tabs.push("Aorta") }
                 for row in 0..((tabs.len() + 3) / 4) {
                     v.row("tabs-$row", ui.Box.row(8.0)) { mut v =>
@@ -289,6 +298,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     }
                 }
                 if s.artery.selected && dedicated { artery_view(pa, s, mut v); return }
+                conflict_ui(pa, s, room, mut v)
                 if !s.warning.is_empty() { caption(pa, mut v, "error", s.warning, 13.0, pa.warning) }
                 let inset: f32 = if chat_width > 934.0 { (chat_width - 864.0) / 2.0 } else if chat_width >= 640.0 { 32.0 } else { 2.0 }
                 let available = chat_width - inset * 2.0 - 20.0
@@ -304,7 +314,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         }
                         caption(pa, mut v, "pending", "Waiting for ${std.text.join(room.waiting, ", ")}", 13.0, pa.accent)
                     }
-                    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 16.0, border_w: 1.0, border: .Some(ink(pa.line)) })
+                    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), shadow_blur: 5.0, shadow_dy: 2.0, shadow_alpha: 0.18, border_w: 1.0, border: .Some(ink(pa.line)) })
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
                             button(pa, mut v, "remove-image", if s.review_image.area.is_some() { "Selection attached for Codex · Remove" } else { "Whole PNG attached for Codex · Remove" }, pa.surface, pa.text, .RemoveImage)
@@ -338,7 +348,7 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                         let local = room.enabled == ["Ollama"]
                         let tip = if local { "Local Ollama · Chat only" } else if room.workspace.trim().is_empty() { "Demo · Choose a project for CLI agents" } else { "Provider charges may apply" }
                         caption(pa, mut v, "mode", tip, 12.0, pa.muted)
-                        let shortcut = v.style(ui.Style { font: ui.Font.aligned(12.0, pa.face, .Center), text_trim: .Cap, color: .Some(ink(pa.text)), hover_bg: .Some(ink(pa.hover)), radius: 5.0, pad: ui.Insets.xy(6.0, 0.0) })
+                        let shortcut = v.style(ui.Style { font: ui.Font.aligned(12.0, pa.face, .Center), text_trim: .Cap, color: .Some(ink(pa.text)), hover_bg: .Some(ink(pa.hover)), radius: 2.0, pad: ui.Insets.xy(6.0, 0.0) })
                         v.button_box("library", "Models", .Hug, .Fixed { pt: 22.0 }, shortcut, .Panel("Models"))
                         v.button_box("usage", "Usage", .Hug, .Fixed { pt: 22.0 }, shortcut, .Panel("Usage"))
                     }

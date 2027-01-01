@@ -1,0 +1,108 @@
+namespace pulse
+
+test "worktree conflict scan reports committed, dirty and untracked overlaps across owners" {
+    provide { std.sys.Host } {
+        let temp = tree_review_fixture_dir()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("source")?
+        std.sys.Fs.make_dir_all(root)?
+        assert worktree_git(root, ["init", "-b", "base"]).is_some()
+        assert worktree_git(root, ["config", "user.name", "Sinus Test"]).is_some()
+        assert worktree_git(root, ["config", "user.email", "sinus@example.invalid"]).is_some()
+        std.sys.Fs.write_atomic(std.path.join(root, "a.txt"), "base")?
+        assert worktree_git(root, ["add", "a.txt"]).is_some()
+        assert worktree_git(root, ["-c", "commit.gpgSign=false", "commit", "-m", "base"]).is_some()
+        let key = "0735a4e2-429a-4bf2-a1bb-c905b1d41d11"
+        let a = worktree(root, key, "Codex", "base")
+        let b = worktree(root, key, "Claude", "base")
+        assert !a.is_empty() && !b.is_empty()
+        std.sys.Fs.write_atomic(std.path.join(a, "a.txt"), "committed")?
+        assert worktree_git(a, ["-c", "commit.gpgSign=false", "commit", "-am", "update"]).is_some()
+        std.sys.Fs.write_atomic(std.path.join(b, "a.txt"), "uncommitted")?
+        std.sys.Fs.write_atomic(std.path.join(b, "mine"), "secret text")?
+        for checkout in [a.clone(), b.clone()] { std.sys.Fs.write_atomic(std.path.join(checkout, "new file"), "private")? }
+        let r = worktree_conflicts(root)
+        assert !r.incomplete && r.checked == 2 && r.overlaps.len() == 2
+        assert r.overlaps[0].path == "a.txt" && r.overlaps[1].path == "new file" && r.overlaps[0].owners.len() == 2
+        assert !std.json.encode(r).contains("private") && !std.json.encode(r).contains("secret text")
+        assert std.sys.Fs.read_text(std.path.join(b, "a.txt"))? == "uncommitted"
+        let pins: Vec<str> = [project_path(std.path.join(root, "a.txt")), project_path(std.path.join(root, "mine")), project_path(std.path.join(root,"../elsewhere"))]
+        let preflight = worktree_conflicts(root, a, "Codex", pins)
+        assert preflight.overlaps.len() == 3 && preflight.overlaps[1].path == "mine" && preflight.overlaps[1].pinned_for == "Codex"
+        assert preflight.overlaps[0].pinned_for == "Codex" && preflight.overlaps[0].owners.len() == 2
+        assert worktree_conflicts(root, b, "Claude", pins).overlaps.len() == 2
+        let alias = "${project_path(root)}/."
+        let alias_pins: Vec<str> = ["$alias/mine"]
+        let alias_report = worktree_conflicts(alias, a, "Codex", alias_pins)
+        assert alias_report.overlaps.len() == 3 && alias_report.overlaps[1].pinned_for == "Codex"
+        assert worktree_conflicts(alias, "$b/.", "Claude", alias_pins).overlaps.len() == 2
+        let peer = worktree_conflicts(a)
+        assert peer.overlaps.len() == 2
+        assert worktree_conflicts(std.path.join(root,"missing")).incomplete
+        std.sys.Fs.rename(b, temp.join("original-owner")?)?
+        std.sys.Fs.make_dir_all(b)?
+        assert worktree_git(b, ["init", "-b", "pulse/$key/Claude"]).is_some()
+        std.sys.Fs.write_atomic(std.path.join(b, "a.txt"), "foreign repository")?
+        let s = layout_fixture()
+        s.history.rooms[s.current].workspace = root.clone()
+        s.history.rooms[s.current].tree = key.clone()
+        s.studio = Studio {}
+        s.conflicts.project = root.clone()
+        s.conflicts.report = .Some(r.clone())
+        s.conflicts.selected = 1
+        std.sys.Fs.write_atomic(std.path.join(b, "new file"), "foreign")?
+        let cmds = ui.Cmds.new<Event>()
+        conflict_open(mut s, "new file", mut cmds)
+        assert s.studio.open && s.studio.root == a && buffer_text(s.studio.tabs[0]) == "private"
+        let stale = worktree_conflicts(root)
+        assert stale.incomplete && stale.checked == 1 && stale.overlaps.is_empty()
+    }
+}
+
+test "worktree conflict selection preserves an unsaved buffer and rejects a stale report" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/src")?
+        std.sys.Fs.write_atomic("/src/a", "on disk")?
+        let s = layout_fixture()
+        s.history.rooms[s.current].workspace = "/src"
+        s.history.rooms[s.current].tree = "owner"
+        let report = ConflictReport { project: "/src", repository: "/src", overlaps: [WorktreeOverlap { path: "a", owners: ["one","two"] }] }
+        conflict_accept(mut s, ConflictSnapshot { project: "/src", stamp: 2, report: report })
+        conflict_accept(mut s, ConflictSnapshot { project: "/src", stamp: 1, report: ConflictReport { project: "/src" } })
+        let cmds = ui.Cmds.new<Event>()
+        s.studio = Studio { root: "/src", folder: "/src", tabs: [source_buffer("/src/a", "draft")] }
+        s.studio.tabs[0].dirty = true
+        conflict_open(mut s, "a", mut cmds)
+        assert s.studio.open && s.studio.tabs.len() == 1 && s.studio.tabs[0].dirty && buffer_text(s.studio.tabs[0]) == "draft"
+        assert std.sys.Fs.read_text("/src/a")? == "on disk"
+    }
+}
+
+test "worktree conflict refresh queues one worker scan per interval for the visible active project" {
+    let jobs = std.sync.Channel.new<Job>(2)
+    defer std.sync.Channel.release(move jobs)
+    let s = layout_fixture()
+    s.history.rooms[s.current].workspace = "/src"
+    s.history.rooms[s.current].tree = "owner"
+    let id = s.history.rooms[s.current].id
+    s.now = 20
+    conflict_queue(mut s, jobs, false)
+    assert jobs.try_recv().is_err()
+    s.pending.push(id)
+    conflict_queue(mut s, jobs, false)
+    conflict_queue(mut s, jobs, true)
+    let .Ok(job) = jobs.try_recv() else { assert false; return }
+    assert job.conflict_check && job.turn.workspace == "/src" && jobs.try_recv().is_err()
+    let report = ConflictReport { project: "/src" }
+    conflict_accept(mut s, ConflictSnapshot { stamp: 1, project: "/src", report: report.clone(), queued: true })
+    assert !s.conflicts.pending
+    s.now = 31
+    conflict_queue(mut s, jobs, false)
+    assert jobs.try_recv().is_err()
+    s.now = 32
+    conflict_queue(mut s, jobs, false)
+    assert jobs.try_recv().is_ok()
+    s.history.rooms[s.current].workspace = "/other"
+    conflict_accept(mut s, ConflictSnapshot { stamp: 2, project: "/src", report, queued: true })
+    assert !s.conflicts.pending && s.conflicts.stamp == 1
+}

@@ -130,7 +130,7 @@ Sinus saves these items and comments locally in [conversation history](#privacy-
 
 ### Chat with Aorta
 
-On Windows x64, use an installed copy of Aorta 0.3.1 with a trusted Blood project. Sinus inherits your existing Aorta provider settings. A live request can send code and compiler output to the provider and incur charges.
+Use a trusted Blood project with Aorta 0.3.1 on Windows x64 or a trusted native Aorta build on Linux x64. Sinus inherits your existing Aorta provider settings. A live request can send code and compiler output to the provider and incur charges.
 
 1. Enter the full path to a folder containing `package.blood` or `workspace.blood` and choose **Local**. Start a new conversation if the existing one uses **Worktrees**.
 2. Choose **Agents → Aorta** to show the dedicated tab. Select **Aorta** to open its panel. Review the project path shown in the panel before starting.
@@ -202,6 +202,14 @@ For a Blood project, select **Set up Blood**. Sinus checks the compiler and bund
 Open **Agents and side tabs → Subagents → Assign a child task**. Pick an enabled, installed agent. Enter **Task scope** and **Success criteria** (23,500 bytes combined). Choose **Requires** for prerequisites in this parent, then **Assign task**. Ready assignments start immediately. In **Local**, parent and child share the same files. In **Worktrees**, the child has its own checkout. For a blocked task, choose **Start assignment** after the parent approves every prerequisite. Enable **Start on final approval** before assigning to launch the first run automatically when the last approval arrives. Retries and interrupted runs require manual action.
 
 Check the **Child report** and files against the success criteria. Under **Parent check result**, choose **Passed**, **Failed** or **Not applicable** and enter evidence up to 4,000 bytes. Choose **Approve run** for a passing or inapplicable check, or **Return findings** and use **Retry this child** for a revision. Each run needs its own review.
+
+### Check for overlapping changes
+
+In a Worktrees conversation, select **Check worktrees** to compare registered Sinus agent checkouts, including checkouts from other threads in this project. Sinus also checks before a CLI starts, periodically while the visible thread is working, and when a CLI finishes. At launch, Sinus also flags explicitly pinned project files that a peer already changed. An overlap means two checkouts changed the same path. Their edits may still merge cleanly.
+
+Choose the filename to open the project copy in Serum. When the file exists only in an agent checkout, Serum can open that copy. Existing drafts take priority when switching between checkouts. **Next** cycles through the reported files and their owners.
+
+A local tool such as Aorta can run `Sinus --worktree-conflicts <absolute-project-folder>`. Standard output contains a versioned JSON report with the number of checkouts examined, overlapping paths and owners, and the optional semantic advisory. Exit 0 indicates a complete Git scan even when overlaps exist. Exit 1 indicates partial Git coverage or an output failure. Exit 2 indicates invalid arguments. Each scan is bounded to 24 managed checkouts, 8,192 paths per checkout and 256 overlapping paths. Configuring `SINUS_BDIFF_LIVE` to an absolute trusted bdiff-live executable outside the checkout enables an additional local advisory.
 
 ### Review a worktree
 
@@ -527,6 +535,12 @@ From the directory containing the Sinus executable, use the same local guide and
 | Trace GitHub operations | `./Sinus.exe --agent-log github` | `./sinus --agent-log github` |
 
 The guide returns one JSON object with steps, checks and common errors. The log command returns up to 30 valid matching records as JSON Lines, oldest first. Use the lowercase component name to filter before the limit applies. [Read the event fields, group a request and troubleshoot gaps](diagnostics.md).
+
+### Inspect an MCP connector response
+
+Save the JSON-RPC response from your MCP host’s `initialize` or `server/discover` request. From PowerShell, run `Get-Content -Raw reply.json | ./Sinus.exe --inspect-mcp`. On Linux, run `./sinus --inspect-mcp < reply.json`.
+
+Sinus reads up to 64 KiB from standard input and prints the advertised tools, prompts, resources, skills, directory-read, events and tasks capabilities as booleans. The inspection runs offline and leaves the connector’s permissions with its host. An invalid response or an oversized input returns exit code 2.
 
 ## Privacy and local files
 

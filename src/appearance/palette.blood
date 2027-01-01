@@ -70,8 +70,8 @@ priv fn readable(bg: u32, color: u32, fallback: u32) -> u32 {
 
 priv fn palette(theme: ThemeItem, custom: bool) -> Palette {
     if theme.name == "Blood" && theme.author == "Sinus" {
-        return Palette { blood: true, bg: 0x0a0a0a, rail: 0x151416, surface: 0x171717,
-            control: 0x202020, selected: 0x351319, hover: 0x2c1a1e, line: 0x4c4548,
+        return Palette { blood: true, bg: 0x0a0a0a, rail: 0x1c191b, surface: 0x171717,
+            control: 0x202020, selected: 0x3e161e, hover: 0x2c1a1e, line: 0x746b70,
             text: 0xe3e1dd, title: 0xf2f2f2, muted: 0xa6a3a2, accent: 0xff4057, on_accent: 0x080808,
             warning: 0xff896f, violet: 0xff91a3, orange: 0xf4b284, green: 0xa3cc82,
             yellow: 0xe9bf80, blue: 0x9dbece, face: if custom { 19 } else { ui.FACE_REGULAR } }
@@ -101,7 +101,7 @@ priv fn palette(theme: ThemeItem, custom: bool) -> Palette {
         match_bg: rgb_value(theme.match_background, accent), match_ink: rgb_value(theme.match_foreground, text),
         match_custom: !theme.match_background.is_empty() || !theme.match_foreground.is_empty(),
         control: mix(surface, text, 0.055), selected: mix(bg, accent, 0.18), hover: mix(bg, accent, 0.25),
-        line: mix(outer, if light_ink { 0xf8f9fc } else { 0x101216 }, 0.32),
+        line: mix(outer, if light_ink { 0xf8f9fc } else { 0x101216 }, 0.52),
         text, title: mix(text, bright, 0.75), muted: mix(text, bg, 0.13),
         accent, on_accent: if luma(accent) > 0.18 { 0x14161a } else { 0xffffff },
         warning: readable(bg, 0xe06c75, text), violet: readable(bg, 0xc678dd, text),

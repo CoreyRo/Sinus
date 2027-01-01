@@ -207,3 +207,21 @@ test "layout GitHub exposes issue detail and the external link" {
     assert inside_frame(scene, issue.child("body").child("detail"), 960.0)
     assert scene.control(issue.child("body").child("open")) is .Some(_)
 }
+
+test "shell fits its rail and chat gutters to the viewport" {
+    let s = layout_fixture()
+    s.side.open = false
+    s.history.preferences.sidebar = true
+    let root = ui.key("workspace").child("screen").child("root")
+    for (width, expected_rail, gutter) in [(760.0f32, 0.0f32, 10.0f32), (960.0f32, 216.0f32, 18.0f32), (1200.0f32, 250.0f32, 18.0f32)] {
+        let scene = layout_scene(s, width)
+        let chat = root.child("chat")
+        let assert .Some(pane) = scene.rect_of(chat)
+        let assert .Some(header) = scene.rect_of(chat.child("top"))
+        assert header.x == pane.x + gutter && header.w == pulse_chat_width(s, width)
+        if expected_rail > 0.0 {
+            let assert .Some(rail) = scene.rect_of(root.child("rail"))
+            assert rail.w == expected_rail && pane.x == rail.x + rail.w + 1.0
+        } else { assert scene.rect_of(root.child("rail")).is_none() }
+    }
+}
