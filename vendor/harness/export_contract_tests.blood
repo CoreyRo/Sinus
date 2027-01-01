@@ -1,0 +1,26 @@
+namespace harness
+
+test "Harness export manifest selects only the bundled sibling graph and stdio entry" {
+    let raw = export_manifest_json()
+    assert export_manifest_error(raw).is_empty()
+    for bad in [raw.replace("graph.harness.json", "../graph.harness.json"), raw.replace("mcp-stdio", "shell"),
+        raw.replace("\"version\":", "\"version\":\"1\",\"version\":"),
+        raw.replace("\"entry\":", "\"credential\":\"placeholder\",\"entry\":"),
+        raw.replace("sinus.harness.export", "sinus.harness"), "{}", "null"] {
+        assert !export_manifest_error(bad).is_empty()
+    }
+}
+
+test "Harness v0.2 tool capabilities resolve only to portable declarations" {
+    let source = harness_tiny_fixture()
+    let empty_catalog = source.replace("\"nodes\":", "\"tools\":[],\"nodes\":")
+    assert !harness_parse(empty_catalog).ok
+    assert harness_parse(empty_catalog.replace("0.1", "0.2")).ok
+    let extended = source.replace("0.1", "0.2").replace("\"nodes\":",
+        r#""tools":[{"id":"lookup","kind":"markdown.lookup","binding":"notes","description":"Search approved notes."}],"permissions":{"default":"deny","allow":["tool.lookup"]},"nodes":"#)
+    assert harness_parse(extended).ok
+    assert !harness_parse(extended.replace("tool.lookup", "tool.unknown")).ok
+    assert !harness_parse(extended.replace("markdown.lookup", "shell.exec")).ok
+    assert !harness_parse(extended.replace("\"binding\":\"notes\"", "\"binding\":\"../program\"")).ok
+    assert !harness_parse(extended.replace("\"binding\":", "\"command\":\"example\",\"binding\":")).ok
+}

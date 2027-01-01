@@ -7,7 +7,7 @@ const directory = path.resolve(__dirname, '..');
 const load = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
 const schema = load('harness.schema.json');
 const ports = load('ports.json').types;
-let checkShape;
+let checkV01, checkV02;
 
 function index(items, label) {
   const byId = new Map();
@@ -19,10 +19,17 @@ function index(items, label) {
 }
 
 function validate(document) {
+  const checkShape = document?.version === '0.2' ? checkV02 : checkV01;
   if (!checkShape(document)) {
     throw new Error(checkShape.errors.map(e => `${e.instancePath || '/'} ${e.message}`).join('\n'));
   }
   const nodes = index(document.nodes, 'node');
+  const tools = index(document.tools || [], 'tool declaration');
+  for (const requested of document.permissions?.allow || []) {
+    if (requested.startsWith('tool.') && !tools.has(requested.slice(5))) {
+      throw new Error('Undeclared tool capability: ' + requested);
+    }
+  }
   index(document.edges, 'edge');
   const models = index(document.modelRequirements || [], 'model requirement');
   const credentials = index(document.credentialRefs || [], 'credential reference');
@@ -123,6 +130,21 @@ function invalidDesigns() {
 }
 
 function selfTest() {
+  const catalog = load('examples/catalog.harness.json');
+  validate(catalog);
+  for (const change of [
+    d => { d.version = '0.1'; },
+    d => { d.tools.push({...d.tools[0]}); },
+    d => { d.tools[0].binding = '/untrusted/program'; },
+    d => { d.tools[0].args = ['unexpected']; },
+    d => { d.tools[0].kind = 'shell'; },
+    d => { d.tools[0].description = 'one\u2028two'; },
+    d => { d.tools.shift(); },
+  ]) {
+    const invalid = structuredClone(catalog);
+    change(invalid);
+    assert.throws(() => validate(invalid));
+  }
   const starter = load('examples/starter.harness.json');
   const advanced = load('examples/advanced.harness.json');
   validate(starter);
@@ -135,12 +157,14 @@ function selfTest() {
   }
   assert.deepEqual(Object.keys(ports).sort(),
     schema.properties.nodes.items.oneOf.map(ref => schema.$defs[ref.$ref.slice(8)].properties.type.const).sort());
-  console.log(`Validated both examples, the port catalog, and ${variants.length} negative fixtures.`);
+  console.log(`Validated three examples, the port catalog, and ${variants.length + 7} negative fixtures.`);
 }
 
 function main() {
   const Ajv2020 = require('ajv/dist/2020');
-  checkShape = new Ajv2020({ allErrors: true }).compile(schema);
+  const ajv = new Ajv2020({ allErrors: true });
+  checkV01 = ajv.compile(schema);
+  checkV02 = ajv.compile(load('harness-v0.2.schema.json'));
   if (!process.argv[2]) selfTest();
   else {
     for (const filename of process.argv.slice(2)) {

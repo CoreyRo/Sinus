@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:sinus:harness:export:1",
+  "title": "Standalone Sinus harness export manifest",
+  "description": "The bundled native executable serves its validated sibling graph over stdio. Installations provide live bindings separately.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "const": "sinus.harness.export"
+    },
+    "version": {
+      "const": "1"
+    },
+    "graph": {
+      "const": "graph.harness.json"
+    },
+    "entry": {
+      "const": "mcp-stdio"
+    }
+  },
+  "required": [
+    "format",
+    "version",
+    "graph",
+    "entry"
+  ],
+  "additionalProperties": false
+}

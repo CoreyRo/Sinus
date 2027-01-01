@@ -2,5 +2,13 @@ Package {
     name: "harness_cli"
     version: "0.1.0"
     entry: "harness_cli.main"
-    deps: [Dep { name: "harness", source: .Path { path: "../../vendor/harness" }, caps: [] }]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "harness", source: .Path { path: "../../vendor/harness" }, caps: [] },
+        Dep { name: "mcp", source: .Blood },
+        Dep { name: "mcp.client", source: .Blood },
+        Dep { name: "mcp.stdio", source: .Blood, caps: [.Stdio] },
+        Dep { name: "jsonrpc", source: .Blood },
+        Dep { name: "bsqlite", source: .Blood, caps: [.Clock, .Fs, .Random, .Stdio] }
+    ]
 }
