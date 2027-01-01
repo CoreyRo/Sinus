@@ -13,6 +13,8 @@ Run the Sinus executable from its installed folder or use its absolute path. The
 ./sinus dashboard list
 ```
 
+Use `data.operations` and `data.widget_types` from the top-level help for discovery. For an individual operation, read `data.input_schema` from `--command-center help <operation>`. It is the same argument schema the MCP server advertises. `widget.describe` returns the current widget in `data.widget` and its kind’s permitted mutations in `data.manifest.operations`.
+
 The default scope is **Global**. For a project dashboard, add `--project <absolute-project-path>` to each short command, or include `project` in each JSON/MCP request. Select the same scope in the desktop dock. Inspect the chosen dashboard before choosing a widget. Record its stable ID, the widget ID or alias, the available lanes or metric units, and the current revision.
 
 The Development template includes the `in_flight` Kanban board, `needs_attention` card, `usage_meter` meter and `burndown` series. To flag a board item, move it to the `needs_attention` lane **on the board**. The separate card widget can hold a summary.
