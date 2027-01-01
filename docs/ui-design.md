@@ -14,6 +14,14 @@ Trace each affected action from its visible control to its handler. Check existi
 
 ## Native acceptance
 
+### Whole-screen design review
+
+Review every new review screen as a complete composition at desktop and compact widths. Verify a clear hierarchy between the title, navigation, section headings, supporting text and actions. Reject layouts where the title and tabs compete for space, text has uniform visual weight, actions are scattered, or previews and modal content lack clear grouping. Passing hit tests alone does not satisfy this review.
+
+Use consistent spacing to separate sections and keep related controls together. Group the preview with its heading and distinguish it from package details and permissions. Use neutral language for ordinary permissions and reserve danger styling for destructive actions. Keep actions scoped to the section or modal they affect, with the primary action and cancel action grouped together. Check both widths for wrapping, clipping and clear selected and inactive navigation states.
+
+### Integrated verification
+
 Assign one writer per file. Share the reference measurements, focused test results and captures. Give one owner the integrated verification run and reuse passing evidence while the relevant files are unchanged.
 
 Render the integrated native application with synthetic data. Capture desktop and compact widths, open and closed panels or pickers, and sparse and empty content. Include the surrounding viewport and the edges of open surfaces so clipped text, icons, rows and hit targets can be checked. Confirm that the actions still work at each affected width.
