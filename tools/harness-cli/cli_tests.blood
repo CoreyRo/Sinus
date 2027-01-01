@@ -42,6 +42,10 @@ test "Harness CLI plans a local run and preserves exact checked bytes for bundle
             let .Run(graph, text, checked) = harness_plan(["run", "graph", flag.clone(), value.clone()]) else { assert false; return }
             assert graph.id == "test" && text == input && checked == raw
         }
+        let .Run(_, body, _) = harness_plan(["run", "graph", "--input-file", "sample file", "--progress-stdio"]) else { assert false; return }
+        assert body == input
+        assert harness_rejection(harness_plan(["run", "graph", "--input", input.clone(), "--progress-file"])).status == 2
+        assert harness_rejection(harness_plan(["serve", "graph", "--progress-stdio"])).status == 2
         let .Serve(graph, source) = harness_plan(["serve", "graph"]) else { assert false; return }
         assert graph.id == "test" && source == raw
         let digest = std.enc.hex_32(std.crypto.sha256(raw))

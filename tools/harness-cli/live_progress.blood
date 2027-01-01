@@ -1,0 +1,21 @@
+namespace harness_cli
+
+// The graph validator limits identifiers and the runtime admits at most 256
+// steps. Keep the event transport independent of replies, prompts and policy.
+priv struct LiveProgress { enabled: bool, sequence: u64 = 0 }
+
+@derive(std.Json)
+priv struct LiveStepEvent { sequence: u64, node: str, kind: str, status: str }
+
+priv fn live_progress(mut progress: LiveProgress, node: str, kind: str, status: str) needs { std.sys.Stdio } {
+    if !progress.enabled || progress.sequence >= 512 { return }
+    progress.sequence += 1
+    let frame = LiveStepEvent { sequence: progress.sequence, node: node.clone(), kind: kind.clone(), status: status.clone() }
+    if (try std.sys.Stdio.write_out("progress ${std.json.encode(frame)}\n")).is_err() { progress.enabled = false }
+}
+
+priv fn live_failed(mut progress: LiveProgress, node: harness.HarnessNode, move run: harness.HarnessRun) -> harness.HarnessRun needs { std.sys.Stdio } {
+    let denied = !run.steps.is_empty() && run.steps[run.steps.len() - 1].status == "denied"
+    live_progress(mut progress, node.id, node.kind, if denied { "denied" } else { "error" })
+    move run
+}

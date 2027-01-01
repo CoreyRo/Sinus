@@ -3,7 +3,7 @@ namespace harness_cli
 // Model and MCP transports use child processes. The runner itself needs no network or terminal.
 priv layer HarnessHost = { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.SystemStdio, std.sys.Clock.Live, std.sys.Random.Live }
 
-priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE] | run GRAPH (--input TEXT | --input-file FILE) | serve GRAPH | bundle GRAPH NEW_DIRECTORY | session-run GRAPH --session-dir DIR (--input TEXT | --input-file FILE) | session-resume GRAPH --session-dir DIR | session-memory GRAPH --session-dir DIR [--set TEXT | --reset] | propose-graph BASE_OR_- CANDIDATE NEW_PROPOSAL | review-graph BASE_OR_- PROPOSAL | accept-graph BASE_OR_- PROPOSAL REVIEW_SHA256 NEW_GRAPH | agent-run GRAPH --sha256 DIGEST --input-stdin | --report-to PROFILE [run, serve, agent-run, session-run or session-resume]"
+priv const USAGE: str = "sinus-harness validate GRAPH | export GRAPH NEW_FILE | simulate GRAPH (--input TEXT | --input-file FILE) [--approve NODE]... [--fixture FILE] [--cancel-before NODE] | run GRAPH (--input TEXT | --input-file FILE) [--progress-stdio] | serve GRAPH | bundle GRAPH NEW_DIRECTORY | session-run GRAPH --session-dir DIR (--input TEXT | --input-file FILE) | session-resume GRAPH --session-dir DIR | session-memory GRAPH --session-dir DIR [--set TEXT | --reset] | propose-graph BASE_OR_- CANDIDATE NEW_PROPOSAL | review-graph BASE_OR_- PROPOSAL | accept-graph BASE_OR_- PROPOSAL REVIEW_SHA256 NEW_GRAPH | agent-run GRAPH --sha256 DIGEST --input-stdin | --report-to PROFILE [run, serve, agent-run, session-run or session-resume]"
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
@@ -135,7 +135,7 @@ priv fn harness_plan(args: Vec<str>, executable: str = "") -> CliPlan needs { st
             if args.len() != 5 || args[2] != "--sha256" || args[4] != "--input-stdin" { return .Reply(rejected(USAGE, 2)) }
         }
         "run" => {
-            if args.len() != 4 || (args[2] != "--input" && args[2] != "--input-file") {
+            if (args.len() != 4 && !(args.len() == 5 && args[4] == "--progress-stdio")) || (args[2] != "--input" && args[2] != "--input-file") {
                 return .Reply(rejected(USAGE, 2))
             }
         }
@@ -216,7 +216,8 @@ pub fn main() -> u8 {
                     input = move text
                 }
                 let id = standalone_start(target)
-                let run = harness_live_run(graph, input, raw)
+                let stream = args[0] == "run" && args.len() == 5 && args[4] == "--progress-stdio"
+                let run = harness_live_run(graph, input, raw, stream)
                 standalone_finish(target,id,run)
                 if args[0] == "agent-run" {
                     if !run.ok { std.sys.Stdio.eprintln(run.error); return 1 }

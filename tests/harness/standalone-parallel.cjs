@@ -41,11 +41,23 @@ function checkParallel({ runtime, root, env }) {
     models: [{ role: 'writer', executable: process.execPath, args: [script, input],
       cwd: work, capabilities: ['text-generation'], context: 4096 }],
   }));
-  const run = spawnSync(runtime, ['run', graphPath, '--input', input], { cwd: work,
+  const run = spawnSync(runtime, ['run', graphPath, '--input', input, '--progress-stdio'], { cwd: work,
     env: { ...env, SINUS_HARNESS_POLICY: policy }, encoding: 'utf8', windowsHide: true, timeout: 25000 });
   assert.ifError(run.error);
   assert.equal(run.status, 0, run.stdout + run.stderr);
-  const reply = JSON.parse(run.stdout);
+  const lines = run.stdout.trimEnd().split(/\r?\n/);
+  const reply = JSON.parse(lines.pop());
+  const progress = lines.map((line, index) => {
+    assert.ok(line.startsWith('progress ') && !line.includes(input));
+    const event = JSON.parse(line.slice(9));
+    assert.equal(event.sequence, index + 1);
+    return [event.node, event.kind, event.status];
+  });
+  assert.deepEqual(progress.filter(([node]) => node.startsWith('workflow.')), [
+    ['workflow.draft', 'agent', 'running'], ['workflow.review', 'agent', 'running'],
+    ['workflow.draft', 'agent', 'ok'], ['workflow.review', 'agent', 'ok'],
+    ['workflow.summary', 'aggregate', 'running'], ['workflow.summary', 'aggregate', 'ok'],
+  ]);
   assert.ok(reply.ok);
   assert.deepEqual(JSON.parse(reply.output), [
     { step: 'review', role: 'reviewer', status: 'ok', output: 'reviewer:' + input },

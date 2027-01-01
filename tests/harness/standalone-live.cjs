@@ -296,6 +296,13 @@ async function main(runtime, root) {
   assert.deepEqual(fs.readFileSync(receipt, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line)),
     [expectedPrompt, expectedPrompt, expectedPrompt, expectedPrompt]);
   savePolicy({ ...policy, approvals: [] });
+  const denied = cli(binary, ['run', deliveredGraph, '--input', input, '--progress-stdio'], cwd, host, false)
+    .trimEnd().split(/\r?\n/);
+  const stopped = JSON.parse(denied.pop());
+  assert.equal(stopped.ok, false);
+  assert.equal(stopped.steps.at(-1).status, 'denied');
+  assert.ok(denied.every(line => line.startsWith('progress ') && !line.includes(query) && !line.includes(passage)));
+  assert.equal(JSON.parse(denied.at(-1).slice(9)).status, 'denied');
   await withServer(binary, cwd, host, async request => {
     rejected(await callTool(request, 'node.proposal', { input: query }));
     rejected(await callTool(request, 'node.proposal', { input: query, approval: true }));
@@ -326,6 +333,7 @@ async function main(runtime, root) {
     'Missing model or cancelled graph unexpectedly launched a model process.');
   const testTool = toolDriver(runtime, root, cwd, env);
   await checkRetrievalAndCommand(root, testTool);
+  await require('./standalone-progress.cjs')({ runtime: binary, root, env });
   await require('./standalone-builtins.cjs')({ root, testTool });
   await require('./standalone-database-mcp.cjs')({ root, testTool });
   await require('./standalone-checkpoint.cjs')({ runtime: binary, root, env });

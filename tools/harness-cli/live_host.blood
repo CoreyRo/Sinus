@@ -32,12 +32,12 @@ priv fn live_elapsed(start: u64) -> u64 needs { std.sys.Clock } {
 // OS effects are confined to this outer driver. Each request and response runs
 // through the same validated plan, protected edge and token accounting as the
 // pure adapter API. Consent is consumed by exactly one protected call.
-priv fn harness_live_run(graph: harness.HarnessGraph, input: str, raw: str) -> harness.HarnessRun
+priv fn harness_live_run(graph: harness.HarnessGraph, input: str, raw: str, stream: bool = false) -> harness.HarnessRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
-    harness_live_continue(graph, input, raw, LiveCheckpoint {})
+    harness_live_continue(graph, input, raw, LiveCheckpoint {}, stream)
 }
 
-priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str, session: LiveCheckpoint) -> harness.HarnessRun
+priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str, session: LiveCheckpoint, stream: bool = false) -> harness.HarnessRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
     let order: Vec<u64> = []
     let error = harness.execute_plan(graph, mut order)
@@ -49,11 +49,12 @@ priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str,
     if !session.directory.is_empty() && session.policy_hash != std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))) {
         return harness.HarnessRun { error: "session policy changed" }
     }
-    live_drive(graph, input, policy, order, session, "")
+    live_drive(graph, input, policy, order, session, "", stream)
 }
 
-priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, order: Vec<u64>, session: LiveCheckpoint, direct: str) -> harness.HarnessRun
+priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, order: Vec<u64>, session: LiveCheckpoint, direct: str, stream: bool = false) -> harness.HarnessRun
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    let progress = LiveProgress { enabled: stream }
     let start = std.sys.Clock.now()
     let run = session.run.clone()
     let values = session.values.clone()
@@ -62,16 +63,17 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
     }
     for position in session.next..order.len() {
         let node = graph.nodes[order[position]]
+        live_progress(mut progress, node.id, node.kind, "running")
         let elapsed = session.elapsed_ms + live_elapsed(start)
         harness.execute_budget(graph, node, elapsed, live_cancelled(policy.cancel_file), mut run)
-        if !run.error.is_empty() { return move run }
+        if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
         if !checkpoint_claim(session, position) { return harness.HarnessRun { error: "session step already claimed or unavailable" } }
         let value = ""
         if node.kind == "input" || (!direct.is_empty() && node.kind == "approval") { value = input.clone() }
         else {
             let .Some(prior) = harness.runtime_prior(graph, node.id, mut values) else {
                 harness.runtime_stop(mut run, node, "missing input")
-                return move run
+                return live_failed(mut progress, node, move run)
             }
             value = move prior
         }
@@ -79,23 +81,24 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
         // deadline. Charge them before constructing any external request.
         let dispatch_ms = session.elapsed_ms + live_elapsed(start)
         harness.execute_budget(graph, node, dispatch_ms, live_cancelled(policy.cancel_file), mut run)
-        if !run.error.is_empty() { return move run }
+        if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
         if harness.execute_request(graph, node, mut value, dispatch_ms, mut run) is .Some(call) {
             let reply = if node.kind == "orchestrate" {
-                live_orchestrate(graph, policy, call, mut run)
+                live_orchestrate(graph, policy, call, mut run, mut progress)
             } else if node.kind == "approval" {
                 harness.HarnessReply { ok: live_consent(policy, call) }
             } else {
                 live_dispatch(graph, policy, call)
             }
-            if !run.error.is_empty() { return move run }
+            if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
             harness.execute_budget(graph, node, session.elapsed_ms + live_elapsed(start), live_cancelled(policy.cancel_file), mut run)
-            if !run.error.is_empty() { return move run }
+            if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
             harness.execute_response(graph, node, reply, mut value, mut run)
         }
-        if !run.error.is_empty() { return move run }
-        if value.len() > 1048576 { harness.runtime_stop(mut run, node, "output too large"); return move run }
+        if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
+        if value.len() > 1048576 { harness.runtime_stop(mut run, node, "output too large"); return live_failed(mut progress, node, move run) }
         run.steps.push(harness.HarnessStep { node: node.id.clone(), kind: node.kind.clone(), status: "ok" })
+        live_progress(mut progress, node.id, node.kind, "ok")
         if node.kind == "output" || node.id == direct { run.output = move value; run.ok = true }
         else { values.insert(node.id.clone(), move value) }
         if !checkpoint_commit(session, position + 1, run, values, session.elapsed_ms + live_elapsed(start)) {
