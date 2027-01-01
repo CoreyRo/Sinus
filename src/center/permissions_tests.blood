@@ -1,0 +1,98 @@
+namespace pulse
+
+priv fn center_permission_fixture() -> Center {
+    Center { id: "review", title: "Original", revision: 7, widgets: [
+        CenterWidget { id: "status", alias: "summary", title: "Status", kind: "text" },
+        CenterWidget { id: "other", title: "Other", kind: "text", y: 4 },
+        CenterWidget { id: "bound", title: "Live", kind: "text", source: "tasks", y: 8 },
+        CenterWidget { id: "decision", title: "Approve", kind: "control", y: 12 }
+    ] }
+}
+
+test "center permissions require a native grant and check every write against a stable widget ID" {
+    let c = center_permission_fixture()
+    let key = "00000000-0000-4000-8000-000000000001"
+    let grant = CenterStoreRequest { actor: "agent", kind: "grant", widget_id: "status", enable: true, credential: key.clone() }
+    assert !center_authorize_apply(mut c, grant).is_empty()
+    assert c.grants.is_empty()
+    grant.actor = "user"
+    for blocked in ["summary", "bound", "decision", "missing"] {
+        grant.widget_id = blocked.clone()
+        assert !center_authorize_apply(mut c, grant).is_empty()
+    }
+    grant.widget_id = "status"
+    assert center_authorize_apply(mut c, grant).is_empty()
+    assert c.grants.len() == 1 && !std.json.encode(c).contains(key)
+    assert center_public_view(c).grants.is_empty()
+    let write = CenterStoreRequest { actor: "agent", kind: "apply", changes: [
+        CenterMutation { widget_id: "status", op: "set_content", content: "ready" }] }
+    assert !center_authorize_apply(mut c, write).is_empty()
+    write.credential = key
+    write.changes.push(CenterMutation { widget_id: "other", op: "clear" })
+    assert !center_authorize_apply(mut c, write).is_empty()
+    assert c.widgets[0].content.is_empty()
+    let _ = (try write.changes.pop()).ok()
+    assert center_authorize_apply(mut c, write).is_empty()
+    assert c.widgets[0].content == "ready"
+    grant.enable = false
+    assert center_authorize_apply(mut c, grant).is_empty()
+    assert !center_can_retry(c, write)
+    assert !center_authorize_apply(mut c, write).is_empty()
+}
+
+test "center permissions preview exact layouts and reject self approval, stale reviews and injected grants" {
+    let c = center_permission_fixture()
+    let incoming = c.clone()
+    incoming.title = "Proposed"
+    incoming.grants.push(CenterGrant { widget_id: "status", digest: center_grant_digest("forged") })
+    let proposal = CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(incoming.clone()) }
+    assert center_authorize_apply(mut c, proposal).is_empty()
+    c.revision += 1
+    assert center_valid(c)
+    assert c.title == "Original" && c.grants.is_empty()
+    assert center_public_view(c).proposals.is_empty()
+    let review = CenterStoreRequest { actor: "agent", kind: "review", enable: true, proposal_id: c.proposals[0].id.clone() }
+    assert !center_authorize_apply(mut c, review).is_empty()
+    assert !center_authorize_apply(mut c, CenterStoreRequest { actor: "agent", kind: "save", replacement: .Some(incoming.clone()) }).is_empty()
+    assert c.title == "Original" && c.proposals.len() == 1
+    review.actor = "user"
+    let stale = c.clone()
+    stale.revision += 1
+    assert !center_authorize_apply(mut stale, review).is_empty()
+    let declined = c.clone()
+    review.enable = false
+    assert center_authorize_apply(mut declined, review).is_empty()
+    assert declined.title == "Original" && declined.proposals.is_empty()
+    review.enable = true
+    assert center_authorize_apply(mut c, review).is_empty()
+    assert c.title == "Proposed" && c.grants.is_empty() && c.proposals.is_empty()
+    assert !center_authorize_apply(mut c, review).is_empty()
+}
+
+test "center permissions reject a stale native button and a modified preview before storage" {
+    provide { std.sys.Host } {
+        let s = layout_fixture()
+        let c = center_permission_fixture()
+        let layout = c.clone()
+        layout.title = "Changed"
+        let request = CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(layout.clone()) }
+        assert center_authorize_apply(mut c, request).is_empty()
+        c.revision += 1
+        s.center.workspaces = [c.clone()]
+        s.center.page = "permissions"
+        let action = CenterPermissionAction { op: "preview", id: c.proposals[0].id.clone(),
+            workspace: c.id.clone(), project: s.center.project.clone(), revision: c.revision - 1 }
+        center_permission_action(mut s, action)
+        assert s.center.designer.preview.is_none()
+        action.revision = c.revision
+        center_permission_action(mut s, action)
+        assert s.center.designer.preview.is_some() && !s.center.permissions.review_id.is_empty()
+        assert s.center.workspaces[0].title == "Original"
+        layout.title = "Not reviewed"
+        s.center.designer.preview = .Some(move layout)
+        center_permission_apply(mut s)
+        assert s.center.status.contains("Preview")
+        assert s.center.workspaces[0].title == "Original"
+        assert !s.center.workspaces[0].proposals.is_empty()
+    }
+}
