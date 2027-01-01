@@ -106,6 +106,8 @@ priv fn artery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let term = s.artery.terminal
     v.col("artery", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         aorta_harness_heading(pa, s.art, mut v)
+        let back = button_style(pa, mut v, pa.surface, pa.text)
+        v.button_box("return-to-thread", "Back to ${room.target}", .Hug, .Fixed { pt: 30.0 }, back, .Target(room.target.clone()))
         caption(pa, mut v, "folder", room.workspace, 13.0, pa.muted)
         if !s.artery.installed { caption(pa, mut v, "missing", "Install the native Aorta executable for your account and restart Sinus.", 14.0, pa.warning); return }
         if !room.tree.is_empty() { caption(pa, mut v, "mode", "Choose Local mode for Aorta.", 14.0, pa.warning); return }

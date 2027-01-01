@@ -1,5 +1,33 @@
 namespace pulse
 
+test "split editor shows one merge toolbar per conflicted file" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = false
+    let conflict = "<<<<<<< current\na\n=======\nb\n>>>>>>> topic"
+    s.studio.tabs[1] = source_buffer("main.blood", conflict)
+    s.studio.tabs[0] = source_buffer("other.blood", conflict)
+    split_same_file(mut s.studio)
+    let split = editor_group_scope(false).child("split")
+    let left = split.child("pane-left").child("merge-toolbar").child("open-merge")
+    let right = split.child("pane-right").child("merge-toolbar").child("open-merge")
+    for width in [680.0f32, 1280.0] {
+        let scene = layout_scene(s, width)
+        assert scene.control(left).is_some() && scene.control(right).is_none()
+    }
+    activate_split_side(mut s.studio, true)
+    let switched = layout_scene(s, 1280.0)
+    assert switched.control(left).is_none() && switched.control(right).is_some()
+    s.studio.changes = true
+    let changes = layout_scene(s, 1280.0)
+    assert changes.control(left).is_some() && changes.control(right).is_none()
+    s.studio.changes = false
+    select_editor_tab(mut s.studio, 0)
+    let distinct = layout_scene(s, 1280.0)
+    assert distinct.control(left).is_some() && distinct.control(right).is_some()
+}
+
 test "split editor keeps both panes visible in narrow and wide workspaces" {
     let state = layout_fixture()
     state.studio.open = true

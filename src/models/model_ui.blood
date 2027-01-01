@@ -35,18 +35,19 @@ priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.Vie
     }
     let active = selectable(room.target)
     let c = choice(room, room.target)
-    let label = if !active { "Choose model" }
+    let label = if !active { "" }
         else if !c.model.is_empty() { c.model.clone() }
         else if direct_grok_selected(s, room, room.target) { GROK_API_DEFAULT_MODEL.clone() }
-        else { "${c.agent}  ·  CLI default" }
-    let tab = if active { room.target.clone() } else { "Codex" }
+        else { "CLI default" }
     let effort = effort_label(c.effort)
-    let show_effort = active && width >= 175.0
+    let show_effort = active && width >= 245.0
     let effort_width = std.num.min(111.0, v.measure_text(effort, ui.Font.sized(14.0, pa.face)) + 48.0)
     let space = if show_effort { width - effort_width - 8.0 } else { width }
-    let detail = if active { model_identity(s, room, room.target, c.model) } else { "Choose model" }
-    composer_chip(pa, mut v, "models", label, "Model", detail, std.num.min(230.0, space),
-        !s.picker.is_empty() && s.picker != "Effort", .Picker(if s.picker.is_empty() { tab.clone() } else { "" }))
+    let identity = if active { model_identity(s, room, room.target, c.model) } else { "Choose model" }
+    let route = composer_recipient(room)
+    let detail = "$route · History: ${room.target} · $identity"
+    composer_chip(pa, mut v, "models", if active { "$route  ·  $label" } else { route }, route, detail, std.num.min(290.0, space),
+        !s.picker.is_empty() && s.picker != "Effort", .Picker(if s.picker.is_empty() { "Recipients" } else { "" }))
     if show_effort {
         composer_chip(pa, mut v, "level", effort, "Effort", "Reasoning effort · $effort", effort_width,
             s.picker == "Effort", .Picker(if s.picker == "Effort" { "" } else { "Effort" }))
@@ -104,7 +105,9 @@ priv fn model_row(pa: Palette, s: State, room: Room, agent: str, model: str, key
 priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
     let width = pulse_chat_width(s, v.width()) - 94.0
     let style = panel(pa, mut v, pa.surface, 0.0)
-    v.col("model-picker", ui.Box { style, h: .Fill, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+    let height = if s.picker == "Recipients" { ui.Sizing.Hug }
+        else { ui.Sizing.Fixed { pt: std.num.clamp(v.height() * 0.4, 246.0, 356.0) } }
+    v.col("model-picker", ui.Box { style, h: height, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
         if s.picker == "Effort" {
             caption(pa, mut v, "reason", "Reasoning effort   /   ${room.target}", 17.0, tint(pa, room.target))
             v.scroll("levels", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
@@ -118,6 +121,10 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                 }
             }
             button(pa, mut v, "close", "Close", pa.control, pa.muted, .Picker(""))
+        } else if s.picker == "Recipients" {
+            picker_recipients(pa, s, room, width, mut v)
+            let tab = if selectable(room.target) { room.target.clone() } else { "Codex" }
+            button(pa, mut v, "browse", "Browse models…", pa.control, pa.text, .Picker(move tab))
         } else {
             let special = s.picker == "Unfiltered"
             let agent = if special { if room.target == "OpenCode" { "OpenCode" } else { "Pi" } } else { s.picker.clone() }
@@ -132,7 +139,6 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                         button(pa, mut v, name, name, if s.picker == name { pa.selected } else { pa.control }, tint(pa, name), .Picker(name.clone()))
                         if s.picker == name { v.describe(ui.SELECTED, "") }
                     }
-                    if line + 1 == lines { action_icon(pa, mut v, "add", "", "Manage agents", false, .Settings) }
                 }
             }
             v.row("lookup", ui.Box.row(6.0)) { mut v =>

@@ -157,7 +157,8 @@ priv fn image_point_controls(pa: Palette, s: State, mut v: ui.View<Event>) {
         if !preview.point_error.is_empty() { caption(pa, mut v, "point-error", preview.point_error, 13.0, pa.warning) }
     } else {
         if preview.focus_point is .Some(point) { caption(pa, mut v, "focus-point", "${point.number}. ${point.text}", 14.0, pa.title) }
-        button(pa, mut v, "back-to-draft", if room.image_points.is_empty() { "Back to chat" } else { "Review draft (${room.image_points.len()})" },
-            pa.surface, pa.title, .SpaceImage(.BackToDraft))
+        if !room.image_points.is_empty() {
+            caption(pa, mut v, "draft-count", "${room.image_points.len()} in draft · Esc to review", 13.0, pa.muted)
+        }
     }
 }

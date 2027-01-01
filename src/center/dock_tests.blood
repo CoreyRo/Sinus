@@ -81,3 +81,59 @@ test "command center dock rejects widget actions from a previous scope or revisi
     s.center.workspaces[0].revision += 1
     assert !center_action_matches(s,original)
 }
+
+test "command center dock keeps a wide toolbar on one line and wraps a narrow dock" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    s.center.workspaces = [center_new("space","Operations")]
+    let full = ui.key("workspace").child("screen").child("center-dock")
+    s.center.page = "create"
+    let wide = layout_scene(s,1440.0)
+    let head = full.child("header")
+    let assert .Some(header) = wide.rect_of(head)
+    let assert .Some(content) = wide.rect_of(full.child("content"))
+    assert content.y <= header.y + header.h + 8.0
+    let last: f32 = 0.0
+    for id in ["name","global","project","switch","add","new","edit","rules","templates","permissions","refresh","expand","hide"] {
+        let assert .Some(bounds) = wide.rect_of(head.child(id))
+        assert bounds.x >= last && bounds.w > 0.0 && bounds.x + bounds.w <= 1440.0
+        assert bounds.y >= header.y && bounds.y + bounds.h <= header.y + header.h + 1.0
+        if id != "name" {
+            let assert .Some(index) = wide.slab.v.decl.find(head.child(id))
+            let style = wide.slab.v.decl.style_of(index.to_u64())
+            assert style.border_w == 0.0 || style.border == .Some(ui.Color.clear())
+        }
+        last = bounds.x + bounds.w
+    }
+    s.center.expanded = false
+    s.center.width = 300.0
+    let small = layout_scene(s,1200.0)
+    let dock = ui.key("workspace").child("screen").child("root").child("center-dock")
+    let assert .Some(frame) = small.rect_of(dock)
+    let assert .Some(scope) = small.rect_of(dock.child("scope").child("project"))
+    let assert .Some(add) = small.rect_of(dock.child("workspace-actions").child("add"))
+    let assert .Some(refresh) = small.rect_of(dock.child("access").child("refresh"))
+    assert scope.y + scope.h <= add.y && add.y + add.h <= refresh.y
+    assert scope.x + scope.w <= frame.x + frame.w && add.x + add.w <= frame.x + frame.w && refresh.x + refresh.w <= frame.x + frame.w
+}
+
+test "command center dock offers one action for first workspace and pending review" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.expanded = true
+    let dock = ui.key("workspace").child("screen").child("center-dock")
+    let header = dock.child("header")
+    let body = dock.child("content").child("body")
+    let empty = layout_scene(s,1440.0)
+    assert empty.control(body.child("first")).is_some()
+    assert empty.control(header.child("new")).is_none() && empty.control(header.child("switch")).is_none()
+    s.center.workspaces = [Center { id: "custom", title: "Custom", proposals: [CenterProposal { id: "layout", title: "Review" }] }]
+    let pending = layout_scene(s,1440.0)
+    assert pending.control(body.child("proposals")).is_some() && pending.control(header.child("permissions")).is_none()
+    s.center.page = "permissions"
+    let review = layout_scene(s,1440.0)
+    assert review.control(body.child("proposals")).is_none() && review.control(header.child("permissions")).is_some()
+}

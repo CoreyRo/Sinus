@@ -10,12 +10,22 @@ test "settings typography fits wide and narrow panes and lists the installed fac
         let window = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, { s, mut v => settings_typography(workspace_palette(s), s, mut v, width) })
         let root = ui.key("typography")
+        let .Some(i) = scene.slab.v.decl.find(root.child("heading")) else { assert false; return }
+        let title = scene.slab.v.decl.style_of(i.to_u64())
+        assert title.font.size_pt == 16.0 && title.font.face == settings_semibold(workspace_palette(s))
         for key in ["interface", "editor"] {
             let row = root.child(key).child(if width < 560.0 { "controls" } else { "row" })
             let .Some(family) = scene.rect_of(row.child("family")) else { assert false; return }
             let .Some(size) = scene.rect_of(row.child("size")) else { assert false; return }
             assert family.x >= 0.0 && family.x + family.w < size.x && size.x + size.w <= width + 1.0
             assert scene.control(row.child("family").child("action")).is_some()
+            let .Some(field) = scene.slab.v.decl.find(row.child("family").child("action")) else { assert false; return }
+            let style = scene.slab.v.decl.style_of(field.to_u64())
+            assert style.radius == 3.0 && style.border_w == 1.0
+            if width == 753.0 {
+                let y: f32 = if key == "interface" { 41.0 } else { 108.0 }
+                assert std.f32.abs(family.y - y) <= 1.0
+            }
         }
         let choices = root.child("editor").child("choices")
         assert scene.control(choices.child("face-Google:Kripa|Bold")).is_some()

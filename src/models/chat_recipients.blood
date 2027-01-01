@@ -1,0 +1,42 @@
+namespace pulse
+
+// The composer selector and Send share the same addressing rules. An explicit
+// @mention changes the outgoing turn, while history stays on the current agent.
+priv fn composer_recipient(room: Room) -> str {
+    let route = composer_intent(room)
+    let name = if route.issue.is_empty() { route.target.clone() } else { room.target.clone() }
+    if name == "All agents" { return "Broadcast · ${room.enabled.len()} agents" }
+    "To: $name"
+}
+
+priv fn picker_recipients(pa: Palette, s: State, room: Room, width: f32, mut v: ui.View<Event>) {
+    caption(pa, mut v, "routing", "Send to and show history for", 14.0, pa.title)
+    let list: Vec<str> = ["All agents"]
+    for agent in room.enabled {
+        if !list.contains(agent) && !(agent == "Aorta" && room.artery_tab) { list.push(agent.clone()) }
+    }
+    let count = list.len()
+    let columns: u64 = if width < 385.0 { 2 } else if width < 620.0 { 3 } else { 4 }
+    v.col("recipients", ui.Box { gap: 4.0 }) { mut v =>
+        for row in 0..((count + columns - 1) / columns) {
+            v.row("row-$row", ui.Box { gap: 5.0, align: .Center }) { mut v =>
+                for i in row * columns..std.num.min((row + 1) * columns, count) {
+                    let agent = list[i]
+                    let selected = room.target == agent
+                    let waiting = room.waiting.contains(agent)
+                    let title = if agent == "All agents" { "Broadcast (${room.enabled.len()})" }
+                        else if waiting { "$agent · Waiting" } else { agent.clone() }
+                    let color = if selected { pa.title } else { pa.text }
+                    let style = button_style(pa, mut v, if selected { pa.selected } else { pa.control }, color)
+                    v.button_box(agent, title, .Fill, .Fixed { pt: 30.0 }, style, .Target(agent.clone()))
+                    if selected { v.describe(ui.SELECTED, "") }
+                    let detail = if agent == "All agents" { "Broadcast to all ${room.enabled.len()} enabled agents and show all replies" }
+                        else { "Send to $agent and show its replies" }
+                    v.describe_label(if waiting { "$detail · Waiting for a reply" } else { detail })
+                    composer_help(mut v, detail)
+                }
+            }
+        }
+        if room.artery_tab { aorta_tab_button(pa, s, mut v) }
+    }
+}

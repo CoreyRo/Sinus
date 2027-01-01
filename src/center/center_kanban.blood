@@ -94,10 +94,62 @@ priv fn center_board_drop(drag: ui.DragEvent, origin: u64, count: u64) -> Option
     .Some(target)
 }
 
+priv fn center_lane_name(lane: str) -> str {
+    match lane {
+        "backlog" => "Backlog"
+        "in_flight" => "In progress"
+        "needs_attention" => "Needs attention"
+        "review" | "in_review" => "Review"
+        "pending" => "Pending"
+        "done" => "Done"
+        "approved" => "Approved"
+        _ => lane.replace("_", " ")
+    }
+}
+
+priv fn center_lane_mark(pa: Palette, lane: str, mut v: ui.View<Event>) {
+    let status = std.text.ascii_lower_str(lane).replace(" ", "_").replace("-", "_")
+    let tone = match status {
+        "done" | "approved" => pa.green
+        "needs_attention" => pa.warning
+        "in_flight" | "in_progress" => pa.blue
+        "review" | "in_review" => pa.violet
+        _ => pa.muted
+    }
+    v.canvas("status", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+        let pen = ui.canvas.StrokeStyle { width: 1.5, ink: ink(tone) }
+        let mid = ui.canvas.Pt.new(8.0, 8.0)
+        match status {
+            "done" | "approved" => {
+                ctx.arc(mid, 6.0, 0.0, 6.283185, pen)
+                ctx.line(ui.canvas.Pt.new(4.8, 8.1), ui.canvas.Pt.new(7.0, 10.3), pen)
+                ctx.line(ui.canvas.Pt.new(7.0, 10.3), ui.canvas.Pt.new(11.2, 6.0), pen)
+            }
+            "in_flight" | "in_progress" => {
+                ctx.arc(mid, 5.5, 0.0, 6.283185, ui.canvas.StrokeStyle { width: 1.5, ink: ink(pa.line) })
+                ctx.arc(mid, 5.5, -1.570796, 2.8, ui.canvas.StrokeStyle { width: 2.5, ..pen })
+            }
+            "review" | "in_review" => {
+                ctx.arc(ui.canvas.Pt.new(6.5, 6.5), 4.8, 0.0, 6.283185, pen)
+                ctx.line(ui.canvas.Pt.new(10.0, 10.0), ui.canvas.Pt.new(14.0, 14.0), pen)
+            }
+            "needs_attention" => {
+                ctx.arc(mid, 6.0, 0.0, 6.283185, pen)
+                ctx.line(ui.canvas.Pt.new(8.0, 4.5), ui.canvas.Pt.new(8.0, 8.0), pen)
+                ctx.line(ui.canvas.Pt.new(8.0, 10.5), ui.canvas.Pt.new(8.0, 11.0), pen)
+            }
+            _ => ctx.arc(mid, 5.5, 0.0, 6.283185, pen)
+        }
+    }
+}
+
 priv fn center_board_control(pa: Palette, mut v: ui.View<Event>, key: str, title: str, lane: str, move action: CenterBoardAction) {
-    let style = button_style(pa, mut v, pa.control, pa.accent)
-    let name = lane.replace("_", " ")
-    let label = if key == "back" { "‹ $name" } else { "$name ›" }
+    let back = key == "back"
+    let style = v.style(ui.Style { font: ui.Font.aligned(12.0 * pa.ui_scale, pa.face, if back { .Left } else { .Right }),
+        color: .Some(ink(readable(pa.control, pa.muted, pa.text))), bg: .Some(ink(pa.control)), text_trim: .Cap,
+        hover_bg: .Some(ink(pa.hover)), hover_color: .Some(ink(pa.title)), pressed_bg: .Some(ink(pa.selected)), radius: 4.0 })
+    let name = center_lane_name(lane)
+    let label = if back { "← $name" } else { "$name →" }
     v.button_box(key, label, .Fill, .Fixed { pt: 28.0 }, style, .CenterBoard(move action))
     v.describe_click_label("Move $title to $name")
     hover_help(mut v, "Move to $name", false)
@@ -120,7 +172,9 @@ priv fn center_board_card(pa: Palette, target: CenterBoardAction, widget: Center
     let action = CenterBoardAction { card: card.id.clone(), ..target.clone() }
     v.col("card-${card.id}", ui.Box { style: surface, w: .Fill, gap: 5.0, pad: ui.Insets.all(8.0) }) { mut v =>
         if editable {
-            let style = button_style(pa, mut v, pa.control, pa.title)
+            let style = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left), text_trim: .Cap,
+                color: .Some(ink(pa.title)), bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
+                pressed_bg: .Some(ink(pa.selected)), radius: 4.0 })
             v.button_box("title", card.title, .Fill, .Fixed { pt: 28.0 }, style,
                 .CenterBoard(CenterBoardAction { op: .Edit, lane: card.lane.clone(), ..action.clone() }))
             v.describe_click_label("Edit ${card.title}")
@@ -169,24 +223,28 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
             for card in widget.cards { if card.lane == lane { count += 1 } }
             v.col("lane-$i", ui.Box { w: .Fill, gap: 6.0 }) { mut v =>
                 v.row("heading", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-                    let tone = if i == 0 { pa.muted } else if i + 1 == widget.lanes.len() { pa.green } else { pa.accent }
-                    let badge = v.style(ui.Style { bg: .Some(ink(tone)), radius: 4.0 })
-                    v.col("color", ui.Box { style: badge, w: .Fixed { pt: 7.0 }, h: .Fixed { pt: 7.0 } }) { mut _v => () }
-                    let name = lane.replace("_", " ")
+                    center_lane_mark(pa, lane, mut v)
+                    let name = center_lane_name(lane)
                     caption(pa, mut v, "label", "$name · $count", 13.0, pa.text)
                     v.describe_heading()
                 }
                 let action = CenterBoardAction { project: s.center.project.clone(), workspace: center.id.clone(), revision: center.revision,
                     widget: widget.id.clone(), lane: lane.clone(), card: "" }
                 for card in widget.cards {
-                    if card.lane == lane { center_board_card(pa, action, widget, card, i, wide, editable && !editing, mut v) }
+                    if card.lane != lane { continue }
+                    if editable && editing && draft.widget == widget.id && draft.card.id == card.id {
+                        center_board_editor(pa, draft.card, CenterBoardAction { card: card.id.clone(), ..action.clone() }, mut v)
+                    } else { center_board_card(pa, action, widget, card, i, wide, editable && !editing, mut v) }
                 }
                 if editable {
-                    if editing && draft.widget == widget.id && draft.card.lane == lane {
+                    if editing && draft.widget == widget.id && draft.card.id.is_empty() && draft.card.lane == lane {
                         center_board_editor(pa, draft.card, CenterBoardAction { card: draft.card.id.clone(), ..action }, mut v)
                     } else if !editing {
-                        button(pa, mut v, "add", "+ Add card", pa.surface, pa.accent, .CenterBoard(CenterBoardAction { op: .Edit, ..action }))
-                        let name = lane.replace("_", " ")
+                        let add = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left), pad: ui.Insets.xy(8.0, 2.0),
+                            bg: .Some(ink(pa.surface)), color: .Some(ink(pa.muted)), hover_color: .Some(ink(pa.title)),
+                            hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(pa.selected)), radius: 4.0 })
+                        v.button_box("add", "+ Add card", .Fill, .Fixed { pt: 30.0 }, add, .CenterBoard(CenterBoardAction { op: .Edit, ..action }))
+                        let name = center_lane_name(lane)
                         v.describe_click_label("Add card to $name")
                     }
                 }

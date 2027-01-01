@@ -56,7 +56,8 @@ priv fn code_view(pa: Palette, b: Buffer, ed: Studio, p: Preferences, width: f32
     let page = if same_peer { std.num.min(ed.split_view.page, (b.lines.len()-1)/100) } else { b.page }
     let (first, end) = split_code_range(ed, b, same_peer)
     let (plan, snapshot) = inline_merge_plan(b)
-    if !plan.hunks.is_empty() || !b.merge_undo.is_empty() || !b.merge_redo.is_empty() {
+    // A same-file split shares merge history. Changes replaces the active code view.
+    if (!same_peer || ed.changes) && (!plan.hunks.is_empty() || !b.merge_undo.is_empty() || !b.merge_redo.is_empty()) {
         v.col("merge-toolbar", ui.Box { gap: 3.0 }) { mut v =>
             if !plan.hunks.is_empty() { button(pa, mut v, "open-merge", "Resolve in Merge Editor", pa.control, pa.title, .Merge(.Open(b.path.clone()))) }
             if !b.merge_undo.is_empty() || !b.merge_redo.is_empty() {

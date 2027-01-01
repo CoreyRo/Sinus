@@ -32,7 +32,7 @@ pub struct SpaceImageState {
 priv enum ImagePointer { Down, Move, Up, Cancel }
 priv enum SpaceImageAction {
     Reload, OpenAttached, Pointer(u64, u64, ImagePointer, u64, u64),
-    Comment(bool), PointText(str), ConfirmPoint, CancelPoint, Zoom(u64), BackToDraft
+    Comment(bool), PointText(str), ConfirmPoint, CancelPoint, Zoom(u64)
 }
 
 priv fn space_image_fit(width: u32, height: u32, available: ui.Size) -> ui.Size {
@@ -151,7 +151,6 @@ priv fn space_image_update(mut s: State, move action: SpaceImageAction) needs { 
         .PointText(value) => { if s.space_image.pending_point.is_some() { s.space_image.comment = move value } }
         .CancelPoint => image_point_cancel(mut s.space_image)
         .ConfirmPoint => confirm_image_point(mut s)
-        .BackToDraft => { s.panel = "" }
         .Zoom(scale) => {
             if !s.space_image.commenting || (scale != 1 && scale != 2 && scale != 4) { return }
             s.space_image.zoom = scale

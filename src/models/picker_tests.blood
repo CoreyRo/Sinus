@@ -25,7 +25,8 @@ test "model picker splits harnesses and keeps search and refresh accessible at n
     s.available = ["Pi"]
     let scene = layout_scene(s, 800.0)
     let picker = ui.key("workspace").child("screen").child("root").child("chat").child("center").child("model-picker")
-    for (row, name) in [("harnesses", "Codex"), ("harnesses-1", "Unfiltered"), ("harnesses-1", "add"), ("lookup", "filter-Pi")] {
+    assert scene.control(picker.child("harnesses-1").child("add")).is_none()
+    for (row, name) in [("harnesses", "Codex"), ("harnesses-1", "Unfiltered"), ("lookup", "filter-Pi")] {
         let key = picker.child(row).child(name)
         assert scene.control(key) is .Some(_)
         assert inside_frame(scene, key, 800.0)

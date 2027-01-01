@@ -1,0 +1,28 @@
+namespace pulse
+
+test "settings heading weights use native system slots or the selected family" {
+    let system = palette(blood_theme(), false)
+    let custom = palette(blood_theme(), true)
+    assert settings_semibold(system) == ui.FACE_SEMIBOLD && settings_bold(system) == ui.FACE_BOLD
+    assert settings_semibold(custom) != settings_bold(custom) && settings_bold(custom) != custom.face
+    provide { std.sys.MemFs } {
+        let s = State { history: History { rooms: [Room { id: 1 }] }, path: "/profile/state.json", font_path: "/app/regular.ttf", gallery: Gallery { folder: "/profile", bundled: "/app" } }
+        let bundled = google_directory("/app", "Montserrat", true)
+        for name in ["SemiBold.ttf", "Bold.ttf"] { std.sys.Fs.write_atomic(std.path.join(bundled, name), name)? }
+        assert settings_weight_path(s, false) == std.path.join(bundled, "SemiBold.ttf")
+        assert settings_weight_path(s, true) == std.path.join(bundled, "Bold.ttf")
+        s.history.appearance.font = "Google:Roboto"
+        s.font_path = "/profile/roboto.ttf"
+        assert settings_weight_path(s, false) == s.font_path
+        let base = google_directory("/profile", "Roboto", true)
+        let bold = std.path.join(face_directory(base, "Bold", true), "Regular.ttf")
+        std.sys.Fs.write_atomic(bold, "bold")?
+        assert settings_weight_path(s, false) == bold && settings_weight_path(s, true) == bold
+        s.history.appearance.font = "Google:Roboto|Italic"
+        s.font_path = "/profile/italic.ttf"
+        assert settings_weight_path(s, true) == s.font_path
+        let italic = std.path.join(face_directory(base, "Bold Italic", true), "Regular.ttf")
+        std.sys.Fs.write_atomic(italic, "bold italic")?
+        assert settings_weight_path(s, false) == italic
+    }
+}

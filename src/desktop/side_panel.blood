@@ -138,7 +138,7 @@ priv fn side_update(mut s: State, action: SideAction, mut _cmds: ui.Cmds<Event>,
 priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: str) {
     let tile = v.style(ui.Style {
         bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
-        border: .Some(ink(pa.line)), border_w: 1.0, radius: 2.0
+        pressed_bg: .Some(ink(mix(pa.hover, pa.title, 0.08))), radius: 2.0
     })
     v.col(title, ui.Box { w: .Fill, h: .Fixed { pt: 71.0 }, align: .Center, justify: .Center, gap: 4.0, style: tile }) { mut v =>
         glyph(pa, mut v, icon, pa.accent)
@@ -149,7 +149,7 @@ priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: s
     v.describe_click_label("Open $title")
 }
 
-priv fn side_launcher(pa: Palette, s: State, mut v: ui.View<Event>) {
+priv fn side_launcher(pa: Palette, s: State, projects_visible: bool, mut v: ui.View<Event>) {
     let tab = s.side.tabs[s.side.active]
     let input = v.style(ui.Style {
         bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
@@ -170,7 +170,7 @@ priv fn side_launcher(pa: Palette, s: State, mut v: ui.View<Event>) {
             side_launch_tile(pa, mut v, "Terminal", "\u{e768}")
         }
         v.row("second-row", ui.Box { gap: 8.0 }) { mut v =>
-            side_launch_tile(pa, mut v, "Page", "\u{e8ef}")
+            if !projects_visible { side_launch_tile(pa, mut v, "Page", "\u{e8ef}") }
             side_launch_tile(pa, mut v, "Files", "\u{e8b7}")
         }
         let agents_present = for tab in s.side.tabs { if tab.title == "Agents" { break true } } else { false }
@@ -182,7 +182,8 @@ priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     let side = s.side
     let width = v.width()
     let bg = panel(pa, mut v, pa.rail, 0.0)
-    v.col("side-panel", ui.Box { w: if side.expanded || width < 785.0 { .Fill } else { .Fixed { pt: 328.0 } }, h: .Fill, style: bg }) { mut v =>
+    let full = side.expanded || width < 785.0
+    v.col("side-panel", ui.Box { w: if full { .Fill } else { .Fixed { pt: 328.0 } }, h: .Fill, style: bg }) { mut v =>
         v.row("toolbar", ui.Box { align: .Center, gap: 2.0, pad: ui.Insets.xy(6.0, 5.0) }) { mut v =>
             let i = side.active
             let title = side.tabs[i].title
@@ -209,7 +210,8 @@ priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
             if width >= 785.0 {
                 action_icon(pa, mut v, "expand", if side.expanded { "\u{e89f}" } else { "\u{ea86}" }, if side.expanded { "Restore panel width" } else { "Maximize panel" }, side.expanded, .Side(.Expand))
             }
-            action_icon(pa, mut v, "hide", "\u{e8a0}", "Hide side panel", false, .Side(.Toggle(width)))
+            // The chat toolbar already toggles the panel while both panes are visible.
+            if full { action_icon(pa, mut v, "hide", "\u{e8a0}", "Hide side panel", false, .Side(.Toggle(width))) }
         }
         shell_divider(pa, mut v, "toolbar-divider")
         if side.choosing {
@@ -249,7 +251,7 @@ priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
                 }) { mut v => shell_surface(pa, s, terminal, mut v, true) }
             }
             "Files" => side_files(pa, s, mut v)
-            _ => side_launcher(pa, s, mut v)
+            _ => side_launcher(pa, s, !full && show_project_rail(s, width), mut v)
         }
     }
 }

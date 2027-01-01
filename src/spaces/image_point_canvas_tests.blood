@@ -7,7 +7,9 @@ test "image point canvas maps fitted and zoomed clicks to the full PNG and still
     s.space.selected = 7
     s.space_image = SpaceImageState { item: 7, path: "map.png", width: 400, height: 200, commenting: true }
     let scene = layout_scene(s, 1000.0)
-    let key = ui.key("workspace").child("screen").child("panel").child("space-doc-7").child("document-and-comments").child("detail-0").child("image-preview")
+    let panel = ui.key("workspace").child("screen").child("panel")
+    let detail = panel.child("space-doc-7").child("document-and-comments").child("detail-0")
+    let key = detail.child("image-preview")
     let .Some(rect) = scene.rect_of(key.child("selection")) else { assert false; return }
     let x = rect.x + rect.w * 0.5
     let y = rect.y + rect.h * 0.75
@@ -23,6 +25,13 @@ test "image point canvas maps fitted and zoomed clicks to the full PNG and still
     scene.input_with(mut s, .Up { x, y }, draw, record_image_click)
     assert s.space_image.pending_point == .Some((5000, 6250))
     assert review_region(s, 7, 0).is_none()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert scene.rect_of(detail.child("point-actions").child("cancel-point")).is_some()
+    image_point_cancel(mut s.space_image)
+    assert s.space_image.pending_point.is_none()
+    let _ = scene.step_with(s, mut host, ui.OutlineText {}, draw)
+    assert scene.rect_of(detail.child("back-to-draft")).is_none()
+    assert scene.rect_of(panel.child("hub").child("close")).is_some()
 }
 
 test "image point canvas panning clamps the crop and cancelling never creates a comment" {
@@ -61,6 +70,10 @@ test "image point canvas confirms to the draft only and reopens the exact image 
         assert s.history.rooms[0].image_points.len() == 1 && s.history.rooms[0].log.is_empty()
         assert s.review_image.approved.is_empty() && s.pending.is_empty()
         let point = s.history.rooms[0].image_points[0].clone()
+        let scene = layout_scene(s, 1000.0)
+        let detail = ui.key("workspace").child("screen").child("panel").child("space-doc-7").child("document-and-comments").child("detail-0")
+        assert scene.rect_of(detail.child("draft-count")).is_some()
+        assert scene.rect_of(detail.child("back-to-draft")).is_none()
         assert "${image_point_label(point)} ${point.text}" == "1. (x: 54.3%, y: 82.2%) this works"
         s.space.selected = 8
         review_test_preview(mut s, "/src", "other.png")
@@ -73,7 +86,8 @@ test "image point canvas confirms to the draft only and reopens the exact image 
         space_image_update(mut s, .Zoom(4))
         space_image_update(mut s, .Comment(false))
         assert s.space_image.zoom == 1 && s.space_image.refresh_crop && !s.space_image.commenting
-        space_image_update(mut s, .BackToDraft)
+        scene.input_with(mut s, .Key { key: .Escape, mods: ui.Mods {} }, draw, usage_offline_event)
+        assert s.panel.is_empty() && s.history.rooms[0].image_points.len() == 1
         open_image_point(mut s, point.clone())
         assert s.panel == "Space" && s.space.selected == 7 && s.space_image.focus_point.is_some()
         s.panel = ""

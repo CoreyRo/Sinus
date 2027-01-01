@@ -70,7 +70,7 @@ $common = @(
     'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses/blood/LICENSE', 'docs/help.md', 'assets/Orbit.svg',
     'assets/Aorta-Icon-coral-64x64.png', 'assets/Aorta-Logo-coral-860x256.png',
     'assets/compat/host.cjs', 'assets/compat/api.cjs', 'assets/compat/types.cjs',
-    'fonts/google/Montserrat/Regular.ttf', 'fonts/google/Montserrat/OFL.txt',
+    'fonts/google/Montserrat/Regular.ttf', 'fonts/google/Montserrat/SemiBold.ttf', 'fonts/google/Montserrat/Bold.ttf', 'fonts/google/Montserrat/OFL.txt',
     'fonts/google/FiraCode/Regular.ttf', 'fonts/google/FiraCode/OFL.txt',
     'fonts/google/FiraMono/Regular.ttf', 'fonts/google/FiraMono/OFL.txt',
     'fonts/google/Kripa/Regular.ttf', 'fonts/google/Kripa/OFL.txt'

@@ -1542,7 +1542,10 @@ pub fn main() -> u8 {
                 } else { runner.font(20 + i.to_u8(), editor_face(state.gallery.bundled, ligatures)) }
             }
             let registered = state.font_path.clone()
-            if !registered.is_empty() { runner.font(19, registered) }
+            if !registered.is_empty() {
+                runner.font(19, registered)
+                register_settings_weights(mut runner, state)
+            }
             agent_log_event(mut state.diagnostics, "app", "startup", "ok")
             let drawn_theme = state.gallery.theme_revision
             let last_editor_window = PulseWindow.Main
@@ -1692,7 +1695,10 @@ pub fn main() -> u8 {
                 }
                 if registered != state.font_path {
                     registered = state.font_path.clone()
-                    if !registered.is_empty() { runner.font(19, registered) }
+                    if !registered.is_empty() {
+                        runner.font(19, registered)
+                        register_settings_weights(mut runner, state)
+                    }
                 }
                 if runner.has_open_error(.Main) { code = 2; break }
                 if runner.open_error_count() > 0 {

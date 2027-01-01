@@ -35,15 +35,15 @@ priv fn typography_field(pa: Palette, s: State, mut v: ui.View<Event>, editor: b
     let family_key = "$key-family"
     let size_key = "$key-size"
     let narrow = width < 560.0
-    v.col(key, ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
-        v.row("row", ui.Box { w: .Fill, align: .Center, gap: 9.0 }) { mut v =>
+    v.col(key, ui.Box { w: .Fill, gap: 5.0, pad: ui.Insets { bottom: if editor { 3.0 } else { 8.0 } } }) { mut v =>
+        v.row("row", ui.Box { w: .Fill, align: .Center, gap: 10.0, min_h: if narrow { 0.0 } else { 43.0 } }) { mut v =>
             v.col("description", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
-                caption(pa, mut v, "label", if editor { "Editor font" } else { "Interface font" }, 15.0, pa.title)
-                if !narrow { caption(pa, mut v, "detail", if editor { "Code and terminal text" } else { "Menus, conversations and settings" }, 13.0, pa.muted) }
+                caption(pa, mut v, "label", if editor { "Editor font" } else { "Interface font" }, 14.5, pa.title)
+                if !narrow { caption(pa, mut v, "detail", if editor { "Code and terminal text" } else { "Menus, conversations and settings" }, 12.5, pa.muted) }
             }
             if !narrow {
                 settings_select(pa, mut v, "family", typography_font_label(face), 219.0, .SettingsDropdown(family_key.clone()), editor, if editor { "Editor font" } else { "Interface font" })
-                settings_select(pa, mut v, "size", "$size pt", 78.0, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
+                settings_select(pa, mut v, "size", "$size pt", 79.0, .SettingsDropdown(size_key.clone()), false, if editor { "Editor font size" } else { "Interface font size" })
             }
         }
         if narrow {
@@ -78,13 +78,13 @@ priv fn typography_field(pa: Palette, s: State, mut v: ui.View<Event>, editor: b
 
 priv fn settings_typography(pa: Palette, s: State, mut v: ui.View<Event>, width: f32) {
     v.col("typography", ui.Box { w: .Fill, gap: 16.0 }) { mut v =>
-        caption(pa, mut v, "heading", "Typography", 19.0, pa.title)
+        settings_section_title(pa, mut v, "heading", "Typography")
         typography_field(pa, s, mut v, false, width)
         typography_field(pa, s, mut v, true, width)
-        v.col("ligatures", ui.Box { gap: 3.0 }) { mut v =>
+        v.col("ligatures", ui.Box { gap: 0.0 }) { mut v =>
             settings_checkbox(pa, mut v, "toggle", "Programming ligatures", s.history.preferences.ligatures, .Preference(.Ligatures))
-            v.col("description", ui.Box { pad: ui.Insets { left: 28.0 } }) { mut v =>
-                caption(pa, mut v, "detail", "Switch between Fira Code for joined operators and Fira Mono for separate characters.", 13.0, pa.muted)
+            v.col("description", ui.Box { min_h: 20.0, pad: ui.Insets { left: 28.0 } }) { mut v =>
+                caption(pa, mut v, "detail", "Use Fira Code to join operators such as != and =>.", 12.5, pa.muted)
             }
         }
     }
