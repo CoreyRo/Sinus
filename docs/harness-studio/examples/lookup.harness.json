@@ -1,0 +1,26 @@
+{
+  "$schema": "../harness-v0.2.schema.json",
+  "format": "sinus.harness",
+  "version": "0.2",
+  "id": "notes-lookup",
+  "title": "Look up approved release notes",
+  "modelRequirements": [],
+  "credentialRefs": [],
+  "limits": { "maxSteps": 4, "maxTokens": 4096, "timeoutSeconds": 10 },
+  "tools": [
+    { "id": "docs", "kind": "markdown.lookup", "binding": "docs-read", "description": "Find passages in the approved release notes." }
+  ],
+  "nodes": [
+    { "id": "request", "type": "input" },
+    { "id": "review", "type": "approval", "message": "Look up this query in the approved release notes?" },
+    { "id": "lookup", "type": "tool", "capability": "tool.docs" },
+    { "id": "result", "type": "output" }
+  ],
+  "edges": [
+    { "id": "requested", "from": { "node": "request", "port": "text" }, "to": { "node": "review", "port": "text" } },
+    { "id": "query", "from": { "node": "review", "port": "text" }, "to": { "node": "lookup", "port": "text" } },
+    { "id": "consent", "from": { "node": "review", "port": "approved" }, "to": { "node": "lookup", "port": "approved" } },
+    { "id": "passages", "from": { "node": "lookup", "port": "text" }, "to": { "node": "result", "port": "text" } }
+  ],
+  "permissions": { "default": "deny", "allow": ["tool.docs"] }
+}
