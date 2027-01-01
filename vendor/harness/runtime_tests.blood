@@ -1,0 +1,39 @@
+namespace harness
+
+test "runtime deadlines fail closed for a reversed host clock and at the exact simulated boundary" {
+    let host = synthetic_host()
+    let driver = Execution { adapters: .Some(host.clone()) }
+    assert runtime_elapsed(driver, 101, 0) == std.u64.MAX
+    assert runtime_elapsed(driver, 31, 0) == 69
+    let graph = fixture_document().graph.clone()
+    graph.limits.timeout_seconds = 1
+    let expired = simulate(graph, "safe test", [])
+    assert !expired.ok && expired.error == "timeout: brief" && expired.output.is_empty()
+    assert expired.steps.len() == 2 && expired.steps[0].status == "ok" && expired.steps[1].status == "error"
+}
+
+test "runtime simulation is deterministic and bounds both sides of each model exchange" {
+    let graph = fixture_document().graph.clone()
+    let input = "trial"
+    let run = simulate(graph, input, ["review"])
+    let text = "Draft an edit.\ntrial"
+    assert run.ok && run.output == "[simulation: workspace.propose_edit] [simulation] $text"
+    assert run.tokens == text.len() * 2 + "[simulation] ".len()
+    graph.limits.max_tokens = run.tokens
+    assert simulate(graph, input, ["review"]).ok
+    graph.limits.max_tokens -= 1
+    let exhausted = simulate(graph, input, ["review"])
+    assert !exhausted.ok && exhausted.error == "token limit exceeded: draft"
+    assert exhausted.output.is_empty() && exhausted.steps.len() == 3
+}
+
+test "runtime preflight rejects unknown kinds, invalid cancellation and unexpected fixture claims without stepping" {
+    let graph = fixture_document().graph.clone()
+    let bad = simulate(graph, "sample", [], "absent")
+    assert !bad.ok && bad.output.is_empty() && bad.steps.is_empty()
+    assert !simulate(graph, "sample", ["review", "review"]).ok
+    assert !simulate_fixture(graph, "sample", ["review"], [], []).ok
+    graph.nodes[1].kind = "shell"
+    let refused = execute(graph, "sample", synthetic_host())
+    assert !refused.ok && refused.steps.is_empty() && refused.output.is_empty()
+}
