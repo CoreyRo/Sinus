@@ -96,3 +96,31 @@ test "center permissions reject a stale native button and a modified preview bef
         assert !s.center.workspaces[0].proposals.is_empty()
     }
 }
+
+test "center permissions keep the reviewed layout immutable across observation commits" {
+    let c = center_permission_fixture()
+    c.widgets.push(CenterWidget { id: "usage", source: "provider-usage", kind: "meter", y: 16, value: 4.0 })
+    let layout = c.clone()
+    layout.widgets[4].title = "Reviewed meter"
+    layout.widgets[4].value = 999.0
+    let propose = CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(layout.clone()) }
+    assert center_authorize_apply(mut c, propose).is_empty()
+    c.revision += 1
+    let reviewed = std.json.encode(c.proposals[0].widgets)
+    let prior = c.clone()
+    let latest = c.clone()
+    latest.widgets[4].value = 72.0
+    latest.widgets[4].title = "Do not accept this title"
+    let observe = CenterStoreRequest { actor: "monitor", kind: "observe", replacement: .Some(latest.clone()) }
+    assert center_authorize_apply(mut c, observe).is_empty()
+    c.revision += 1
+    assert center_valid(c) && c.widgets[4].value == 72.0
+    assert std.json.encode(c.proposals[0].widgets) == reviewed
+    assert c.proposals[0].id == prior.proposals[0].id
+    assert c.revision != prior.revision
+    let preview = center_proposed_layout(c, c.proposals[0])
+    assert preview.widgets[4].title == "Reviewed meter" && preview.widgets[4].value == 72.0
+    let approve = CenterStoreRequest { kind: "review", actor: "user", enable: true, proposal_id: c.proposals[0].id.clone() }
+    assert center_authorize_apply(mut c, approve).is_empty()
+    assert std.json.encode(c) == std.json.encode(preview)
+}

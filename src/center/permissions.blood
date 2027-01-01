@@ -57,8 +57,12 @@ pub fn center_proposals_valid(c: Center) -> bool {
 }
 
 priv fn center_proposed_layout(c: Center, proposal: CenterProposal) -> Center {
-    Center { id: c.id.clone(), title: proposal.title.clone(), revision: c.revision,
+    let proposed = Center { id: c.id.clone(), title: proposal.title.clone(), revision: c.revision,
         locked: c.locked, widgets: proposal.widgets.clone(), rules: c.rules.clone() }
+    // Both the preview and acceptance use the same layout and current native
+    // data. A proposal cannot freeze or replace an existing live observation.
+    center_overlay_observations(mut proposed, c)
+    move proposed
 }
 
 pub fn center_can_retry(c: Center, request: CenterStoreRequest) -> bool {
@@ -98,10 +102,7 @@ priv fn center_change_grant(mut c: Center, request: CenterStoreRequest) -> str {
 pub fn center_authorize_apply(mut c: Center, request: CenterStoreRequest) -> str {
     let native = request.actor == "user"
     if !center_can_retry(c, request) { return "Permission denied for this widget or operation." }
-    if request.actor == "monitor" {
-        if !c.proposals.is_empty() { return "Review the pending layout before refreshing observations." }
-        return center_accept_observation(mut c, request)
-    }
+    if request.actor == "monitor" { return center_accept_observation(mut c, request) }
     if request.kind == "propose" {
         if native || c.locked || !c.proposals.is_empty() { return "Layout review is unavailable." }
         let .Some(layout) = request.replacement else { return "A layout is required." }
