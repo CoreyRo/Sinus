@@ -304,6 +304,7 @@ async function main(runtime, root) {
   await checkRetrievalAndCommand(root, testTool);
   await require('./standalone-builtins.cjs')({ root, testTool });
   await require('./standalone-database-mcp.cjs')({ root, testTool });
+  await require('./standalone-checkpoint.cjs')({ runtime: binary, root, env });
 }
 
 async function run() {
