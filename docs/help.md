@@ -130,7 +130,7 @@ Sinus saves these items and comments locally in [conversation history](#privacy-
 
 ### Chat with Aorta
 
-On Windows x64, use an installed copy of Aorta 0.3.1 with a trusted Blood project. Sinus inherits your existing Aorta provider settings. A live request can send code and compiler output to the provider and incur charges.
+Use a trusted Blood project with Aorta 0.3.1 on Windows x64 or a trusted native Aorta build on Linux x64. Sinus inherits your existing Aorta provider settings. A live request can send code and compiler output to the provider and incur charges.
 
 1. Enter the full path to a folder containing `package.blood` or `workspace.blood` and choose **Local**. Start a new conversation if the existing one uses **Worktrees**.
 2. Choose **Agents → Aorta** to show the dedicated tab. Select **Aorta** to open its panel. Review the project path shown in the panel before starting.
