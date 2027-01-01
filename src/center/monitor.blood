@@ -254,26 +254,43 @@ priv fn center_monitor_update(mut s: State) -> bool {
     changed
 }
 
-// Called inside the store's native monitor transaction. Copy only observations
-// onto the stored layout. Grants, workspaces and user-authored content stay
-// under their own update paths.
+priv fn center_copy_observed_widget(mut target: CenterWidget, current: CenterWidget) {
+    if target.id != current.id || target.kind != current.kind || target.source != current.source ||
+        !center_bound_source(current.source) { return }
+    if current.source == "tasks" {
+        target.cards = current.cards.clone()
+        target.lanes = current.lanes.clone()
+    } else {
+        target.value = current.value
+        target.available = current.available
+        target.content = current.content.clone()
+        if current.source == "burndown" { target.points = current.points.clone() }
+    }
+}
+
+// A proposed layout may reorder or rebind widgets. Only an unchanged binding
+// inherits live observations when showing or accepting its proposed layout.
+priv fn center_overlay_observations(mut target: Center, current: Center) {
+    for widget in mut target.widgets {
+        if center_widget_index(current, widget.id) is .Some(i) {
+            center_copy_observed_widget(mut widget, current.widgets[i])
+        }
+    }
+}
+
 priv fn center_accept_observation(mut c: Center, request: CenterStoreRequest) -> str {
     let .Some(observed) = request.replacement else { return "Missing observations." }
     if observed.id != c.id || observed.widgets.len() != c.widgets.len() { return "The observed layout has changed." }
     for i in 0..c.widgets.len() {
         let w = observed.widgets[i]
-        if w.id != c.widgets[i].id || w.source != c.widgets[i].source { return "The observed binding has changed." }
-        if !center_bound_source(w.source) { continue }
-        if w.source == "tasks" {
-            c.widgets[i].cards = w.cards.clone()
-            c.widgets[i].lanes = w.lanes.clone()
-        } else {
-            c.widgets[i].value = w.value
-            c.widgets[i].available = w.available
-            c.widgets[i].content = w.content.clone()
-            if w.source == "burndown" { c.widgets[i].points = w.points.clone() }
+        if w.id != c.widgets[i].id || w.kind != c.widgets[i].kind || w.source != c.widgets[i].source {
+            return "The observed binding has changed."
         }
+        center_copy_observed_widget(mut c.widgets[i], w)
     }
+    // The store increments the revision after applying the observation under
+    // its lock. The reviewed snapshot stays intact and valid at that revision.
+    if !c.proposals.is_empty() { c.proposals[0].base = c.revision }
     ""
 }
 
@@ -290,16 +307,14 @@ priv fn center_monitor_sync(mut s: State) -> bool needs { std.sys.Fs, std.sys.Cl
                 if attempt > 0 { s.center.workspaces[i] = space.clone() }
                 break
             }
-            if !space.proposals.is_empty() {
-                s.center.workspaces[i] = space.clone()
-                changed = true
-                break
-            }
             let result = center_store_transaction(s.center.base, s.center.project, space.id, space.revision,
                 CenterStoreRequest { kind: "observe", actor: "monitor", replacement: .Some(space.clone()) })
             if result.ok {
-                space.revision = result.revision
-                s.center.workspaces[i] = space.clone()
+                let .Ok(committed) = try std.json.decode<Center>(result.data) else {
+                    s.center.status = "Could not read committed observations."
+                    break
+                }
+                s.center.workspaces[i] = move committed
                 changed = true
                 break
             }

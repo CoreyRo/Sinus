@@ -96,3 +96,46 @@ test "center monitor stores transitions and keeps competing layout edits" {
         assert audit[audit.len()-1].actor == "monitor" && audit[audit.len()-1].operation == "observe"
     }
 }
+
+test "center monitor persists live data through pending layout review" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-observe-review")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = monitor_fixture()
+        s.center.base = temp.join("centers")?
+        s.center.project = ""
+        let base = s.center.base.clone()
+        let created = center_store_create(base, "", s.center.workspaces[0], "user")
+        assert created.ok
+        s.center.workspaces[0].revision = created.revision
+        assert center_monitor_sync(mut s)
+        let layout = s.center.workspaces[0].clone()
+        layout.title = "Reviewed dashboard"
+        layout.widgets[0].title = "Reviewed task board"
+        let proposed = center_store_transaction(base, "", "ops", layout.revision,
+            CenterStoreRequest { actor: "agent", kind: "propose", replacement: .Some(layout.clone()) })
+        assert proposed.ok
+        let pending = std.json.decode<Center>(proposed.data)?
+        let proposal_id = pending.proposals[0].id.clone()
+        let original = std.json.encode(pending.proposals[0].widgets)
+        s.now += 1
+        s.history.children[0].status = "Completed"
+        s.history.children[0].reviewed_run = 1
+        s.history.children[0].review_check = "Passed"
+        assert !s.center.open && center_monitor_sync(mut s)
+        let stored = std.json.decode<Center>(center_store_get(base, "", "ops").data)?
+        assert stored.revision == proposed.revision + 1 && stored.proposals.len() == 1
+        assert stored.proposals[0].id == proposal_id && stored.proposals[0].base == proposed.revision
+        assert std.json.encode(stored.proposals[0].widgets) == original
+        assert stored.widgets[0].cards[0].lane == "done" && stored.widgets[1].points.len() == 2
+        assert s.center.workspaces[0].proposals[0].base == stored.proposals[0].base
+        let review = CenterStoreRequest { actor: "user", kind: "review", enable: true, proposal_id }
+        assert !center_store_transaction(base, "", "ops", proposed.revision, review).ok
+        let accepted = center_store_transaction(base, "", "ops", stored.revision, review)
+        assert accepted.ok
+        let after = std.json.decode<Center>(accepted.data)?
+        assert after.proposals.is_empty() && after.title == "Reviewed dashboard"
+        assert after.widgets[0].title == "Reviewed task board" && after.widgets[0].cards[0].lane == "done"
+        assert after.widgets[1].points.len() == 2 && after.widgets[1].value == 0.0
+    }
+}
