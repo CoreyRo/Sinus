@@ -28,7 +28,7 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
     let bar = ui.Box { style: top, gap: 7.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(14.0, 0.0) }
     v.col("harness-studio", ui.Box { h: .Fill }) { mut v =>
         v.row("header", bar) { mut v =>
-            if v.width() >= 840.0 {
+            if width >= 840.0 {
                 v.row("identity", ui.Box { w: .Fill, align: .Center, gap: 16.0 }) { mut v =>
                     let title = v.style(ui.Style { font: ui.Font.sized(20.0, 16), color: .Some(ink(pa.title)) })
                     v.text_box("title", "Harness Studio", .Hug, .Hug, title)
@@ -65,7 +65,7 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                 v.col("design", ui.Box { h: .Fill, w: .Fill }) { mut v =>
                     v.row("tools", ui.Box { gap: 6.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                         if !compact {
-                            if v.width() >= 1040.0 {
+                            if width >= 1040.0 {
                                 v.col("add-title", ui.Box { w: .Fixed { pt: 83.0 } }) { mut v =>
                                     caption(pa, mut v, "label", "Add node", 14.0, pa.muted)
                                 }
