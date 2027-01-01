@@ -2,6 +2,7 @@ namespace pulse
 
 @derive(std.Json)
 pub struct ChildTask {
+    auth_route: str = "default"
     room: u64, parent: u64, parent_turn: u64, owner: str, scope: str, criteria: str
     workspace: str, tree: str, adapter: str, model: str, effort: str
     draft_run: u64 = 0, draft_check: str = "", draft_note: str = "", manual_completion: bool = false
@@ -110,7 +111,7 @@ priv fn child_start(mut s: State, index: u64, expected: u64, jobs: std.sync.Chan
     let room = s.history.rooms[i]
     let selected = choice(room, task.owner)
     if s.pending.contains(room.id) || room.archived || room.workspace != task.workspace || room.tree != task.tree ||
-        !s.available.contains(task.owner) || room.enabled != [task.owner.clone()] || room.target != task.owner ||
+        agent_auth_route(room, task.owner) != task.auth_route || !agent_auth_available(s, room, task.owner) || room.enabled != [task.owner.clone()] || room.target != task.owner ||
         selected.model != task.model || selected.effort != task.effort || schedule_adapter(s, task.owner) != task.adapter {
         s.history.children[index].detail = "Restore the assigned project, agent and model before starting."
         return
@@ -156,7 +157,7 @@ priv fn child_assign(mut s: State, parent: u64, turn: u64, next: u64, jobs: std.
     let scope = editor.scope.trim()
     let criteria = editor.criteria.trim()
     if s.path.is_empty() || source.archived || !std.path.OsPath.from_str(source.workspace.trim()).is_absolute() ||
-        !source.enabled.contains(owner) || !s.available.contains(owner) {
+        !source.enabled.contains(owner) || !agent_auth_available(s, source, owner) {
         s.child_editor.notice = "Choose a project and an installed, enabled agent."
         return
     }
@@ -176,13 +177,14 @@ priv fn child_assign(mut s: State, parent: u64, turn: u64, next: u64, jobs: std.
     while s.history.next == 0 || activity_room(s.history, s.history.next).is_some() { s.history.next += 1 }
     let id = s.history.next
     let selected = choice(source, owner)
-    let room = Room { id, parent_id: parent, title: "Task #${id} · ${outline_preview(scope, owner)}", target: owner.clone(),
+    let auth_route = agent_auth_route(source, owner)
+    let room = Room { id, auth_routes: source.auth_routes.clone(), parent_id: parent, title: "Task #${id} · ${outline_preview(scope, owner)}", target: owner.clone(),
         enabled: [owner.clone()], choices: [selected.clone()], workspace: source.workspace.clone(), tree_base: source.tree_base.clone(), tree: tree.clone(),
         blood_enabled: source.blood_enabled }
     s.history.rooms[s.current].log.push(Entry { author: "Assignment", target: owner.clone(), demo: false, text: "Assigned #$id to $owner\nScope: $scope\nSuccess criteria: $criteria" })
     s.history.children.push(ChildTask { room: id, parent, parent_turn: turn + 1, owner: owner.clone(), scope, criteria,
         auto_start: editor.auto_start && !editor.dependencies.is_empty(), dependencies: editor.dependencies.clone(), workspace: room.workspace.clone(), tree, model: selected.model.clone(),
-        effort: selected.effort.clone(), adapter: schedule_adapter(s, owner) })
+        auth_route: move auth_route, effort: selected.effort.clone(), adapter: schedule_adapter(s, owner) })
     s.history.next += 1
     s.history.rooms.push(move room)
     s.child_editor = ChildEditor {}
