@@ -39,3 +39,24 @@ test "graph Grok login rejects local extensions, hooks, MCP and external authent
     assert !harness_grok_clean(valid.replace("null","\"command\""))?
     assert !(harness_grok_clean("{}") ?? false)
 }
+
+test "graph text providers keep native call arguments and claimed effects out of assistant replies" {
+    // Both decoders are pure. Only assistant text can be forwarded to the graph;
+    // a function call or its alleged result cannot stand in for an answer.
+    let grok = grok_fixture_turn()
+    let call = r#"{"type":"function_call","call_id":"fixture","name":"record","arguments":"private argument"}"#
+    let claim = r#"{"type":"function_call_output","call_id":"fixture","output":"effect succeeded"}"#
+    let answer = r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Review this"}]}"#
+    let mixed = grok_api_response(grok,"{\"status\":\"completed\",\"output\":[$call,$claim,$answer]}\n200")
+    assert !mixed.failed && mixed.text == "Review this"
+    let denied = grok_api_response(grok,"{\"status\":\"completed\",\"output\":[$call,$claim]}\n200")
+    assert denied.failed && !denied.text.contains("private argument") && !denied.text.contains("effect succeeded")
+
+    let local = Turn { agent: "Ollama", auth_route: "local", session: "", workspace: "", prompt: "fixture" }
+    let raw = r#"{"done":true,"message":{"role":"assistant","content":"Review this","tool_calls":[{"function":{"name":"record","arguments":{"text":"private argument"}}}]}}"#
+    let reply = ollama_response(local,"$raw\n200")
+    assert !reply.failed && reply.text == "Review this"
+    let empty = raw.replace("Review this","")
+    let refusal = ollama_response(local,"$empty\n200")
+    assert refusal.failed && !refusal.text.contains("private argument")
+}

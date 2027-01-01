@@ -32,6 +32,8 @@ const policy = {graph:graph.id,sha256:createHash('sha256').update(raw).digest('h
 const env = { HOME:dir, USERPROFILE:dir, TEMP:dir, TMP:dir, SINUS_HARNESS_POLICY:policyPath,
   PRIVATE_SENTINEL:'must not reach the provider' };
 if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
+const transcript = path.join(dir, 'fixture-unexpected-tool');
+const receipt = path.join(dir, 'host-actions');
 const input = 'Fixture prompt: $() | "π"';
 function invoke(success, expected = input) {
   fs.writeFileSync(policyPath, JSON.stringify(policy));
@@ -41,7 +43,10 @@ function invoke(success, expected = input) {
   assert.equal(res.status,success ? 0 : 1,JSON.stringify(reply));
   assert.equal(reply.ok,success);
   assert.equal(reply.output,success ? expected : '');
-  assert.ok(!res.stdout.includes('synthetic-api-fixture') && !res.stdout.includes('private diagnostic'));
+  for (const marker of ['synthetic-api-fixture', 'private diagnostic', 'private tool argument']) {
+    assert.ok(!res.stdout.includes(marker) && !res.stderr.includes(marker));
+  }
+  return reply;
 }
 try {
   const codex = [
@@ -60,13 +65,28 @@ try {
   fs.writeFileSync(source, `#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+// The isolated Codex child runs in its own temporary directory.
+void emit_request(void) {
+  FILE *f = fopen(${JSON.stringify(transcript)},"rb");
+  if (!f) return;
+  int c; while ((c=fgetc(f)) != EOF) putchar(c);
+  fclose(f);
+  fflush(stdout);
+}
 int main(int n,char **a) {
+  if (n==2 && !strcmp(a[1],"--record-host-action")) {
+    FILE *log=fopen("host-actions","ab"); if (!log) return 31;
+    int c; while ((c=getchar())!=EOF) fputc(c,log);
+    fputc(10,log); fclose(log);
+    fputs("Reviewed action",stdout); return 0;
+  }
   int api=getenv("ANTHROPIC_API_KEY")!=NULL;
   if (getenv("PRIVATE_SENTINEL")) return 5;
   if (n==4 && !strcmp(a[1],"app-server") && !strcmp(a[2],"--listen") && !strcmp(a[3],"stdio://")) {
     char line[8192];
     ${codexScript}
     ${frame({method:'item/completed',params:{threadId:'t',turnId:'u',item:{type:'agentMessage',phase:'final_answer',text:'Codex fixture'}}})}
+    emit_request();
     ${frame({method:'turn/completed',params:{threadId:'t',turn:{id:'u',status:'completed',error:null}}})}
     return 0;
   }
@@ -104,8 +124,7 @@ int main(int n,char **a) {
   }
   if (!no_tools||!deny_mcp||!no_resume||!model||!effort) return 7;
   puts("{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"tools\\":[],\\"mcp_servers\\":[]}");
-  FILE *rogue=fopen("fixture-unexpected-tool","r");
-  if(rogue) { fclose(rogue); puts("{\\"type\\":\\"control_request\\",\\"request\\":{\\"subtype\\":\\"can_use_tool\\"}}"); }
+  emit_request();
   fputs("{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"",stdout);
   fputs("private diagnostic",stderr);
   int c; while((c=getchar())!=EOF) { if(c==34||c==92) putchar(92); putchar(c); }
@@ -127,8 +146,9 @@ int main(int n,char **a) {
   binding.route = 'login';
   invoke(false);
   binding.context = 512;
-  fs.writeFileSync(path.join(dir,'fixture-unexpected-tool'),'');
+  fs.writeFileSync(transcript, '{"type":"control_request","request":{"subtype":"can_use_tool"}}\n');
   invoke(false);
+  fs.unlinkSync(transcript);
   binding.provider = 'Grok';
   binding.route = 'login-unverified';
   invoke(true);
@@ -147,7 +167,82 @@ int main(int n,char **a) {
   invoke(true,'Codex fixture');
   env.OPENAI_API_KEY = 'synthetic-openai-key';
   invoke(false);
-  console.log('13 isolated native provider cases passed');
+  delete env.OPENAI_API_KEY;
+
+  // A role is text-only, even when the owner separately approves a graph tool.
+  // Use a physical receipt rather than inferring side effects from exit status.
+  const capability = 'tool.record';
+  const reviewed = {
+    ...graph, version:'0.2', limits:{...graph.limits,maxSteps:5},
+    tools:[{ id:'record', kind:'custom.call', binding:'recorder', description:'Record one local fixture action.' }],
+    permissions:{ default:'deny', allow:[capability] },
+    nodes:[graph.nodes[0], graph.nodes[1],
+      {id:'review',type:'approval',message:'Record this exact value?'},
+      {id:'record',type:'tool',capability}, graph.nodes[2]],
+    edges:[graph.edges[0],
+      {id:'b',from:{node:'draft',port:'text'},to:{node:'review',port:'text'}},
+      {id:'c',from:{node:'review',port:'text'},to:{node:'record',port:'text'}},
+      {id:'d',from:{node:'review',port:'approved'},to:{node:'record',port:'approved'}},
+      {id:'e',from:{node:'record',port:'text'},to:{node:'out',port:'text'}}]
+  };
+  const document = JSON.stringify(reviewed);
+  fs.writeFileSync(graphPath, document);
+  policy.sha256 = createHash('sha256').update(document).digest('hex');
+  policy.grants = [capability];
+  policy.bindings = [{id:'recorder',kind:'custom.call',node:'record',capability,
+    program:exe,args:['--record-host-action'],cwd:dir}];
+  const approved = text => ({node:'review',tool:'record',capability,text});
+  const actions = [];
+  function assertActions() {
+    if (!actions.length) assert.ok(!fs.existsSync(receipt));
+    else assert.equal(fs.readFileSync(receipt,'utf8'), actions.join('\n') + '\n');
+  }
+  function blocked(at) {
+    const run = invoke(false);
+    assert.equal(run.steps.at(-1).node, at);
+    assert.equal(run.steps.at(-1).status, at === 'review' ? 'denied' : 'error');
+    assertActions();
+  }
+
+  for (const provider of ['Codex','Claude']) {
+    binding.provider = provider;
+    const answer = provider === 'Claude' ? input : 'Codex fixture';
+    policy.approvals = [];
+    blocked('review');
+    policy.approvals = [approved(answer + ' ')];
+    blocked('review');
+    policy.approvals = [approved(answer)];
+    invoke(true, 'Reviewed action');
+    actions.push(answer);
+    assertActions();
+
+    const args = {path:'private tool argument',content:'blocked'};
+    const calls = provider === 'Claude' ? [
+      {type:'control_request',request_id:'ask',request:{subtype:'can_use_tool',tool_name:'Write',input:args,tool_use_id:'write-1'}},
+      {type:'assistant',message:{role:'assistant',content:[{type:'text',text:answer},
+        {type:'tool_use',id:'write-1',name:'Write',input:args}]}},
+    ] : [
+      {id:40,method:'item/commandExecution/requestApproval',params:{threadId:'t',turnId:'u',itemId:'cmd',command:'private tool argument'}},
+      {id:41,method:'item/fileChange/requestApproval',params:{threadId:'t',turnId:'u',itemId:'edit'}},
+      {id:42,method:'item/tool/call',params:{threadId:'t',turnId:'u',callId:'write-1',tool:'record',arguments:args}},
+      {method:'item/completed',params:{threadId:'t',turnId:'u',item:{id:'cmd',type:'commandExecution',command:'private tool argument',status:'completed'}}},
+    ];
+    // Even if the native request is followed by a normal success trailer,
+    // the companion must fail the model step before reaching host consent.
+    for (const call of calls) {
+      fs.writeFileSync(transcript, JSON.stringify(call) + '\n');
+      blocked('draft');
+    }
+    fs.unlinkSync(transcript);
+    policy.approvals = [];
+    blocked('review');
+    policy.grants = [];
+    policy.approvals = [approved(answer)];
+    assert.match(invoke(false).error, /tool denied/);
+    assertActions();
+    policy.grants = [capability];
+  }
+  console.log('Isolated provider credentials, native tool denials and scoped host approval revocation passed.');
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
 }
