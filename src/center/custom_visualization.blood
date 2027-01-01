@@ -1,6 +1,7 @@
 namespace pulse
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 pub struct CenterField {
     name: str = ""
     kind: str = ""
@@ -8,6 +9,7 @@ pub struct CenterField {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 pub struct CenterComponent {
     kind: str = ""
     field: str = ""
@@ -16,6 +18,7 @@ pub struct CenterComponent {
 }
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 pub struct CenterVisualization {
     id: str = ""
     fields: Vec<CenterField> = []

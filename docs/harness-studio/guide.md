@@ -322,17 +322,17 @@ The last line illustrates an answer from a bound model. Use the standalone simul
 Treat a downloaded graph as data. Use the schema and checker from a trusted checkout. You can inspect a graph in a text editor without running its companion scripts.
 
 1. **Parse the JSON.** Save the graph with double-quoted names and strings. Remove comments, trailing commas and duplicate property names. Once a parser has discarded a duplicate value, a schema checker may never see it.
-2. **Check the document against the schema.** In an editor with JSON Schema support, associate `*.harness.json` with the local [Draft 2020-12 schema](harness.schema.json) through the editor's file associations. Keep editor settings separate from the graph. Verify the format, version, required fields, allowed values and data types.
+2. **Check the document against the schema.** In an editor with JSON Schema support, select the local Draft 2020-12 schema matching the graph version. The published examples include a relative `$schema` reference for [0.1](harness.schema.json), [0.2](harness-v0.2.schema.json) and [0.3](harness-v0.3.schema.json). Keep editor settings separate from the graph. Verify the format, version, required fields, allowed values and data types.
 3. **Check graph relationships.** Follow each edge to a named port on a real node. Check uniqueness, required connections, matching types, reachability and cycles. Run the [local checker](tests/validate.cjs) for the checks it implements.
 4. **Review the proposed run.** Identify the model and tool bindings, allowed data and operations, approval decisions and limits. Test these separately in a compatible runtime before using private data or allowing writes.
 
 Use **Node.js 18 or later** with **Ajv 8**. If you need the validator dependency, run `npm install --prefix docs/harness-studio/tests --ignore-scripts --no-audit --no-fund` from the repository root. This step downloads packages unless they are already cached. For an offline checkout, use an existing installation and set `NODE_PATH` to its `node_modules` directory.
 
-Run these commands from the repository root. The first checks the examples, port catalog and intentionally broken fixtures. The second checks only your copy. Both run locally without signing in or contacting a model.
+Run these commands from the repository root. The first checks all three graph versions, export manifests, widget package and visualization examples, and Command Center layout and batch schemas. To compare graph acceptance with the native parser, set `SINUS_SCHEMA_CLI` to the absolute path of your trusted local `sinus-harness` executable. The second command checks one graph. Both work offline with Ajv installed.
 
 ```sh
 node docs/harness-studio/tests/validate.cjs
-node docs/harness-studio/tests/validate.cjs docs/harness-studio/examples/review.harness.json
+node docs/harness-studio/tests/validate.cjs docs/harness-studio/examples/orchestration.harness.json
 ```
 
 Look for `Valid harness design:` followed by the filename. If a check fails, fix the first error and rerun it. The checker uses exit code 0 for success, 1 for invalid input or a failed check and 2 when Ajv is unavailable.
@@ -346,9 +346,14 @@ To see why, save this optional snippet as `docs/harness-studio/tests/check-shape
 ```js
 const fs = require('node:fs')
 const Ajv = require('ajv/dist/2020')
-const schema = require('../harness.schema.json')
-const check = new Ajv().compile(schema)
 const document = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))
+const schemas = new Map([
+  ['0.1', require('../harness.schema.json')],
+  ['0.2', require('../harness-v0.2.schema.json')],
+  ['0.3', require('../harness-v0.3.schema.json')]
+])
+if (!schemas.has(document.version)) throw new Error('Unsupported graph version')
+const check = new Ajv().compile(schemas.get(document.version))
 if (!check(document)) {
   console.error(check.errors)
   process.exitCode = 1

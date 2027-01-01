@@ -1,0 +1,153 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const {pathToFileURL} = require('node:url');
+const {spawnSync} = require('node:child_process');
+const studio = path.resolve(__dirname, '..');
+const docs = path.dirname(studio);
+const examples = path.resolve(docs, '../examples/command-center');
+const json = file => JSON.parse(fs.readFileSync(file, 'utf8'));
+
+function jsonExamples(name) {
+  const source = fs.readFileSync(path.join(docs, name), 'utf8');
+  return [...source.matchAll(/^```json\r?\n([\s\S]*?)^```/gm)].map(match => JSON.parse(match[1]));
+}
+
+module.exports = function acceptanceMatrix(ajv, validate, invalidDesigns) {
+  const native = process.env.SINUS_SCHEMA_CLI;
+  if (native) assert.ok(path.isAbsolute(native) && fs.statSync(native).isFile(), 'Expected an absolute native CLI path');
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'sinus-schema-'));
+  let graphs = 0, dashboard = 0;
+  function graph(label, sample, expected = true) {
+    if (expected) assert.doesNotThrow(() => validate(sample), label);
+    else assert.throws(() => validate(sample), undefined, label);
+    if (native) {
+      const file = path.join(folder, 'case.json');
+      fs.writeFileSync(file, JSON.stringify(sample));
+      const result = spawnSync(native, ['validate', file], {encoding:'utf8', timeout:15000});
+      if (result.error) throw result.error;
+      assert.notEqual(result.status, null, label);
+      // The validate command distinguishes an invalid graph from runner/usage errors.
+      const report = JSON.parse(result.stdout);
+      assert.equal(report.ok, expected, label + ': ' + result.stdout);
+      assert.equal(result.status === 0, expected, label);
+    }
+    graphs++;
+  }
+  function changed(label, input, update, expected = false) {
+    const sample = structuredClone(input);
+    update(sample);
+    graph(label, sample, expected);
+  }
+  try {
+    const files = fs.readdirSync(path.join(studio,'examples')).filter(f => f.endsWith('.harness.json'));
+    const schemaNames = {'0.1':'harness.schema.json','0.2':'harness-v0.2.schema.json','0.3':'harness-v0.3.schema.json'};
+    const versions = new Set();
+    for (const file of files) {
+      const dir = path.join(studio,'examples');
+      const sample = json(path.join(dir,file));
+      assert.equal(path.resolve(dir, sample.$schema), path.join(studio,schemaNames[sample.version]), file);
+      graph(file, sample);
+      versions.add(sample.version);
+    }
+    assert.deepEqual([...versions].sort(), Object.keys(schemaNames));
+    const read = name => json(path.join(studio,'examples',name + '.harness.json'));
+    const starter = read('starter');
+    changed('v0.1 forbids even an empty registry',starter,s => { s.tools = []; });
+    const advanced = read('advanced');
+    for (const [index,[mutate]] of invalidDesigns.entries()) changed('invalid design '+(index+1),advanced,mutate);
+    const catalog = read('catalog');
+    const flow = read('orchestration');
+    for (const sample of [catalog,flow]) {
+      const tool = {id:'x'.repeat(64),binding:'b'.repeat(64),description:'🚀'.repeat(512),kind:'custom.call'};
+      changed('custom declaration at its bounds',sample,s => { (s.tools ??= []).push(tool); },true);
+      for (const [field,value] of Object.entries({id:'x'.repeat(65),binding:'file:///host',description:'🚀'.repeat(513),kind:'shell',executable:'/host'})) {
+        changed('invalid custom '+field,sample,s => { (s.tools ??= []).push({...tool,[field]:value}); });
+      }
+      const fill = (s,size) => {
+        s.tools ??= [];
+        while (s.tools.length < size) s.tools.push({...tool,id:'entry-'+s.tools.length});
+      };
+      changed('64 declarations',sample,s => fill(s,64),true);
+      changed('65 declarations',sample,s => fill(s,65));
+    }
+    changed('unresolved role',flow,s => { s.flow.steps[0].role = 'missing'; });
+    changed('cross-version flow',flow,s => { s.version = '0.2'; });
+
+    // Resolve the published relative schema links entirely from the checkout.
+    for (const guide of [path.join(studio,'guide.md'),path.join(docs,'custom-widgets.md'),path.join(docs,'widget-packages.md')]) {
+      const links = [...fs.readFileSync(guide,'utf8').matchAll(/\]\(([^):]+\.schema\.json)\)/g)];
+      assert.ok(links.length,guide);
+      for (const [,link] of links) assert.ok(fs.statSync(path.resolve(path.dirname(guide),link)).isFile(),link);
+    }
+    const exported = ajv.compile(json(path.join(studio,'export.schema.json')));
+    const manifest = {format:'sinus.harness.export',version:'1',graph:'graph.harness.json',entry:'mcp-stdio'};
+    assert.ok(exported(manifest));
+    for (const change of [{graph:'../graph.harness.json'}, {entry:'shell'}, {version:1}, {program:'shell'}]) {
+      assert.equal(exported({...manifest,...change}),false);
+    }
+    const checks = {};
+    for (const name of ['custom-widget','widget-package','command-center-layout','command-center-batch']) {
+      const file = path.join(docs,name+'.schema.json'), key = pathToFileURL(file).href;
+      ajv.addSchema(json(file),key);
+      checks[name] = ajv.getSchema(key);
+    }
+    function check(name, sample, expected=true) {
+      const matches = checks[name](sample);
+      assert.equal(matches,expected,name + ' '+JSON.stringify(checks[name].errors));
+      dashboard++;
+    }
+    for (const [schema,guide] of [['custom-widget','custom-widgets.md'],['widget-package','widget-packages.md']]) {
+      const snippets = jsonExamples(guide);
+      assert.ok(snippets.length,guide);
+      for (const snippet of snippets) check(schema,snippet);
+    }
+    for (const file of fs.readdirSync(examples).filter(f => f.endsWith('.json'))) {
+      const data = json(path.join(examples,file));
+      if (data.changes) check('command-center-batch',data);
+      else if (data.layout) check('command-center-layout',{format:'sinus-command-center-layout',version:1,...data.layout});
+      else if (data.format === 'sinus-command-center-layout') check('command-center-layout',data);
+      else {
+        // metric.record is a separate CLI payload. Its example is exercised by the native agent guide tests.
+        assert.equal(file,'record-usage.json');
+      }
+    }
+    const layout = json(path.join(examples,'usage-layout.json'));
+    check('command-center-layout',{...layout,unrecognized:true},false);
+    const definition = {id:'a'.repeat(64),components:Array.from({length:48},()=>({kind:'text',text:'shown'}))};
+    check('custom-widget',definition);
+    check('custom-widget',{...definition,id:'a'.repeat(65)},false);
+    check('custom-widget',{...definition,components:[...definition.components,{kind:'text',text:'extra'}]},false);
+    const pkg = jsonExamples('widget-packages.md')[0];
+    check('widget-package',{...pkg,unrecognized:true},false);
+    check('widget-package',{...pkg,permissions:['display','sandbox']},false);
+    const {visualization,...sandbox} = pkg;
+    sandbox.permissions = ['display','sandbox'];
+    sandbox.content = JSON.stringify({html:'<p>Ready</p>'});
+    check('widget-package',sandbox);
+    check('widget-package',{...sandbox,content:'<p>Ready</p>'});
+    check('widget-package',{...sandbox,content:'unstructured text'},false);
+    check('widget-package',{...sandbox,visualization:{}},false);
+    const batch = json(path.join(examples,'update-release.json'));
+    const row = {op:'clear',widget_id:'checks'};
+    check('command-center-batch',{...batch,changes:Array(64).fill(row)});
+    check('command-center-batch',{...batch,changes:Array(65).fill(row)},false);
+    for (const [op,fields,extra] of [
+      ['clear',{}, {label:'ignored'}], ['move_card',{id:'a',lane:'next'},{title:'ignored'}],
+      ['upsert_card',{id:'a',title:'card'},{value:1}], ['remove_card',{id:'a'},{content:'ignored'}],
+      ['set_value',{value:1},{label:'ignored'}], ['append_point',{value:1,label:'sample'},{title:'ignored'}],
+      ['set_content',{content:'text'},{id:'unused'}],
+    ]) {
+      const change = {op,widget_id:'checks',...fields};
+      check('command-center-batch',{...batch,changes:[change]});
+      check('command-center-batch',{...batch,changes:[{...change,...extra}]},false);
+    }
+    check('command-center-batch',{...batch,changes:[{op:'upsert_card',id:'a',widget_id:'checks'}]},false);
+    console.log('Schema matrix: '+graphs+' graph cases, '+dashboard+' dashboard cases, 5 export manifests; native graph comparison '+(native?'enabled':'disabled')+'.');
+  } finally {
+    fs.rmSync(folder,{recursive:true,force:true});
+  }
+};

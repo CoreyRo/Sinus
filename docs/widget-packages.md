@@ -4,14 +4,14 @@ Use the [version 1 package schema](widget-package.schema.json) and [visualizatio
 
 Open the target Command Center workspace, then open **Extension marketplace → Widgets**. Choose a bundled release or paste a local JSON package into **Local package**. Review the workspace, package ID, version, data, definition and permissions. Select **Install** or **Update** to save. The dashboard store persists the installed widget in that workspace. No network connection is required.
 
-A package declares schema version 1. Use a unique ASCII dashboard ID (letters, digits, dots, underscores and hyphens, up to 64 bytes), a three-part numeric version and a title. The embedded content is a JSON **string**. The full package is limited to 65,536 bytes.
+A package declares schema version 1. Use a unique ASCII dashboard ID (letters, digits, dots, underscores and hyphens, up to 64 bytes), a three-part numeric version and a title. The package encodes its widget content as a **string**. The full package is limited to 65,536 bytes.
 
 ```json
 {"schema":1,"id":"example.score","version":"1.0.0","title":"Score","permissions":["display"],"visualization":{"id":"example.score","fields":[{"name":"score","kind":"number"}],"components":[{"kind":"metric","field":"score","text":"Score"}]},"content":"{\"score\":72}"}
 ```
 
 - Declarative widgets request `display` only. The visualization ID must equal the package ID. Define up to 32 fields of kind `string`, `number` or `boolean` and up to 48 components. Use `status` for booleans and `metric` or `meter` for numbers. The data must match the declared schema and fit in 16,384 bytes.
-- HTML widgets request both `display` and `sandbox`. Omit the visualization. Content holds a JSON document with `html` and optional `css` and `js`, together up to 8,192 bytes. The renderer checks supported syntax inside the sandbox when the widget opens.
+- HTML widgets request both `display` and `sandbox`. Omit the visualization. Content holds raw HTML or a JSON document with `html` and optional `css` and `js`, together up to 8,192 UTF-8 bytes. The renderer checks supported syntax inside the sandbox when the widget opens.
 - The dashboard owner manages agent access separately. Packages cannot declare grants, host commands, formulas or data bindings. Unknown permissions block installation.
 
 Install a higher version of the same package ID and renderer to update it. Layout and compatible live declarative data carry forward. Sandbox updates replace the entire sandbox document. The marketplace rejects a conflicting ID, downgrade, incompatible live data or stale confirmation. Open **Installed on this dashboard → Remove…** and confirm to remove the widget, current data and its grants from the active layout. The dashboard's configured history and audit retention still apply.

@@ -131,7 +131,7 @@ function invalidDesigns() {
   ];
 }
 
-function selfTest() {
+function selfTest(ajv) {
   const catalog = load('examples/catalog.harness.json');
   validate(catalog);
   for (const change of [
@@ -159,7 +159,8 @@ function selfTest() {
   }
   assert.deepEqual(Object.keys(ports).sort(),
     schema.properties.nodes.items.oneOf.map(ref => schema.$defs[ref.$ref.slice(8)].properties.type.const).sort());
-  console.log(`Validated three examples, the port catalog, and ${variants.length + 7} negative fixtures.`);
+  console.log(`Validated the port catalog and ${variants.length + 7} graph rejection cases.`);
+  require('./matrix.cjs')(ajv, validate, variants);
 }
 
 function main() {
@@ -168,7 +169,7 @@ function main() {
   checkV01 = ajv.compile(schema);
   checkV02 = ajv.compile(load('harness-v0.2.schema.json'));
   checkV03 = ajv.compile(load('harness-v0.3.schema.json'));
-  if (!process.argv[2]) selfTest();
+  if (!process.argv[2]) selfTest(ajv);
   else {
     for (const filename of process.argv.slice(2)) {
       validate(JSON.parse(fs.readFileSync(filename, 'utf8')));

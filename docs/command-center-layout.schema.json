@@ -3,6 +3,7 @@
   "title": "Sinus Command Center layout exchange v1",
   "description": "Portable widget layout and displayed data. Sinus also checks the 1 MiB UTF-8 limit, ID collisions, parents, references, formulas, lane membership and grid geometry.",
   "type": "object",
+  "additionalProperties": false,
   "required": ["format", "version", "id", "title", "widgets"],
   "properties": {
     "format": { "const": "sinus-command-center-layout" },
@@ -33,7 +34,7 @@
         "formula": { "type": "string", "maxLength": 1024 },
         "available": { "type": "boolean" },
         "value": { "$ref": "#/$defs/number" },
-        "maximum": { "$ref": "#/$defs/number", "exclusiveMinimum": 0 },
+        "maximum": { "$ref": "#/$defs/number", "type": "number", "exclusiveMinimum": 0 },
         "content": { "type": "string", "maxLength": 16384 },
         "visualization": {
           "anyOf": [
@@ -48,7 +49,7 @@
             "type": "object", "required": ["id", "title"],
             "properties": {
               "id": { "$ref": "#/$defs/id" }, "lane": { "$ref": "#/$defs/optionalId" },
-              "title": { "$ref": "#/$defs/label", "minLength": 1 }, "content": { "type": "string", "maxLength": 4096 }
+              "title": { "$ref": "#/$defs/label", "type": "string", "minLength": 1 }, "content": { "type": "string", "maxLength": 4096 }
             }
           }
         },

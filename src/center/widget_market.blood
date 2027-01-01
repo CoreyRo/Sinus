@@ -1,6 +1,7 @@
 namespace pulse
 
 @derive(std.Json)
+@std.Json(deny_unknown_fields)
 priv struct WidgetPackage {
     schema: u64
     id: str
@@ -31,6 +32,7 @@ priv struct WidgetSandboxDocument { html: str, css: str = "", js: str = "" }
 
 priv fn widget_sandbox_valid(content: str) -> bool {
     if content.is_empty() || content.len() > 8192 { return false }
+    if content.trim().starts_with("<") { return true }
     let .Ok(doc) = try std.json.decode<WidgetSandboxDocument>(content) else { return false }
     !doc.html.trim().is_empty()
 }
@@ -45,6 +47,7 @@ priv fn widget_package_decode(raw: str) -> Option<CenterWidget> {
     let w = CenterWidget { id: pkg.id.clone(), package_id: pkg.id.clone(), package_version: pkg.version.clone(),
         title: pkg.title.clone(), content: pkg.content.clone(), visualization: pkg.visualization.clone() }
     if pkg.visualization.id.is_empty() {
+        if (try std.json.Cursor.new(raw).field("visualization")).is_ok() { return .None }
         if pkg.permissions.len() != 2 || !pkg.permissions.contains("display") || !pkg.permissions.contains("sandbox") ||
             !widget_sandbox_valid(pkg.content) { return .None }
         w.kind = "html"
