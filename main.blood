@@ -47,6 +47,8 @@ pub struct Room {
 @derive(std.Json)
 pub struct History {
     center_prefs: CenterDockPrefs = CenterDockPrefs {}
+    harness_reports: Vec<CenterHarnessReport> = []
+    next_harness_report: u64 = 1
     legacy_aorta: Option<HarnessBinding> = .None
     children: Vec<ChildTask> = []
     schedule: ScheduledState = ScheduledState {}
@@ -482,6 +484,7 @@ pub fn load(path: str) -> State needs { std.sys.Fs } {
                 }
                 s.history.rooms[i].waiting.clear()
             }
+            center_harness_recover(mut s.history)
             child_recover(mut s)
             return s
         }

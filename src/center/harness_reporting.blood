@@ -1,0 +1,75 @@
+namespace pulse
+
+// Only status and counts cross from the live runner into dashboard history.
+@derive(std.Json)
+pub struct CenterHarnessReport {
+    id: u64
+    project: str
+    phase: str
+    steps: u64 = 0
+}
+
+priv fn center_harness_start(mut s: State, project: str) -> u64 {
+    let id = s.history.next_harness_report
+    if id == 0 || id == std.u64.MAX { return 0 }
+    if s.history.harness_reports.len() >= 256 {
+        let oldest = for i in 0..s.history.harness_reports.len() {
+            if s.history.harness_reports[i].phase != "running" { break i }
+        } else { return 0 }
+        let _ = (try s.history.harness_reports.remove(oldest)).ok()
+    }
+    s.history.next_harness_report += 1
+    s.history.harness_reports.push(CenterHarnessReport { id, project: project.clone(), phase: "running" })
+    id
+}
+
+priv fn center_harness_finish(mut s: State, id: u64, run: harness.HarnessRun) {
+    for report in mut s.history.harness_reports {
+        if report.id != id || report.phase != "running" { continue }
+        report.steps = run.steps.len()
+        report.phase = if run.ok { "completed" } else { "failed" }
+        if !run.ok {
+            if run.error == "missing or invalid host policy" || run.error == "unbound orchestration role" ||
+                run.error.starts_with("unbound role: ") || run.error.starts_with("tool denied: ") { report.phase = "blocked" }
+            for step in run.steps {
+                if step.kind == "approval" && step.status == "denied" { report.phase = "approval"; break }
+                if step.status == "blocked" { report.phase = "blocked"; break }
+            }
+        }
+        return
+    }
+}
+
+priv fn center_harness_recover(mut history: History) {
+    for report in mut history.harness_reports {
+        if report.phase == "running" { report.phase = "interrupted" }
+    }
+}
+
+priv fn center_harness_observe(mut data: CenterObserved, history: History, scope: str) {
+    for offset in 0..history.harness_reports.len() {
+        let report = history.harness_reports[history.harness_reports.len()-1-offset]
+        if !center_scope_matches(scope, report.project) { continue }
+        let lane = match report.phase {
+            "running" => "in_flight", "completed" => "done", _ => "needs_attention"
+        }
+        let status = match report.phase {
+            "running" => "Running", "completed" => "Completed", "blocked" => "Blocked",
+            "approval" => "Approval denied", "interrupted" => "Interrupted", _ => "Failed"
+        }
+        let id = "harness-${report.id}"
+        let title = "Harness run #${report.id}"
+        let content = "$status · ${report.steps} traced steps"
+        center_observe_card(mut data, id, lane, title, content)
+        let card = CenterCard { id, title, lane, content }
+        data.harness_cards.push(card.clone())
+        if report.phase == "blocked" { data.blocked_cards.push(card.clone()) }
+        if report.phase == "approval" { data.approval_cards.push(card.clone()) }
+        if report.phase == "failed" || report.phase == "interrupted" { data.failure_cards.push(card.clone()) }
+    }
+}
+
+priv fn center_card_binding(source: str) -> bool {
+    source == "tasks" || source == "attention-tasks" || source == "harness-runs" ||
+        source == "harness-failures" || source == "harness-approvals" || source == "harness-blocked"
+}

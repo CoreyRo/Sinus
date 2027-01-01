@@ -134,8 +134,8 @@ priv fn center_store_revision(base: str, project: str, id: str, revision: u64) -
     CenterStoreResult { error: "Revision is outside retained history." }
 }
 
-priv fn center_store_commit(path: str, mut doc: CenterDocument, request: CenterStoreRequest, digest: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
-    let widgets: Vec<str> = []
+priv fn center_store_commit(path: str, mut doc: CenterDocument, request: CenterStoreRequest, digest: str, observed_widgets: Vec<str> = []) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    let widgets = observed_widgets.clone()
     for change in request.changes { if !widgets.contains(change.widget_id) { widgets.push(change.widget_id.clone()) } }
     if !request.widget_id.is_empty() && !widgets.contains(request.widget_id) { widgets.push(request.widget_id.clone()) }
     doc.audit.push(CenterAudit { revision: doc.center.revision, time_unix_s: pulse_seconds(), actor: request.actor.clone(), operation: request.kind.clone(), widgets: move widgets })
@@ -217,9 +217,15 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
     }
     doc.center.revision = current + 1
     if doc.center.id != id || !center_valid(doc.center) { return CenterStoreResult { error: "Invalid dashboard.", revision: current } }
+    let observed_widgets: Vec<str> = []
+    if request.kind == "observe" {
+        for i in 0..doc.center.widgets.len() {
+            if std.json.encode(before.widgets[i]) != std.json.encode(doc.center.widgets[i]) { observed_widgets.push(doc.center.widgets[i].id.clone()) }
+        }
+    }
     doc.history.push(move before)
     if doc.history.len() > 8 { let _ = (try doc.history.remove(0)).ok() }
-    center_store_commit(path, mut doc, request, fingerprint)
+    center_store_commit(path, mut doc, request, fingerprint, observed_widgets)
 }
 
 pub fn center_store_create(base: str, project: str, center: Center, actor: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {

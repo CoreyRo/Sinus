@@ -2,6 +2,8 @@ namespace pulse
 
 priv struct CenterObserved {
     cards: Vec<CenterCard> = []
+    blocked_cards: Vec<CenterCard> = []
+    harness_cards: Vec<CenterCard> = [], approval_cards: Vec<CenterCard> = [], failure_cards: Vec<CenterCard> = [], attention_cards: Vec<CenterCard> = []
     ready: u64 = 0, active: u64 = 0, attention: u64 = 0, done: u64 = 0
     tokens: TokenUsage = TokenUsage {}, usage_valid: bool = true
     cost_usd: f64 = 0.0, costs_reported: u64 = 0, cost_valid: bool = true
@@ -23,9 +25,10 @@ priv fn center_observe_card(mut data: CenterObserved, id: str, lane: str, title:
         "done" => data.done += 1
         _ => data.ready += 1
     }
-    if data.cards.len() < 256 {
-        data.cards.push(CenterCard { id: id.clone(), lane: lane.clone(), title: outline_preview(title, ""), content: outline_preview(content, "") })
-    }
+    if data.cards.len() >= 256 && (lane != "needs_attention" || data.attention_cards.len() >= 256) { return }
+    let card = CenterCard { id: id.clone(), lane: lane.clone(), title: outline_preview(title, ""), content: outline_preview(content, "") }
+    if lane == "needs_attention" && data.attention_cards.len() < 256 { data.attention_cards.push(card.clone()) }
+    if data.cards.len() < 256 { data.cards.push(move card) }
 }
 
 priv fn center_task_lane(history: History, task: ChildTask) -> str {
@@ -120,6 +123,7 @@ priv fn center_observe(s: State, scope: str, usage: bool) -> CenterObserved {
     let data = CenterObserved {}
     data.codex_quota = center_quota(s.codex_limits, s.now)
     data.claude_quota = center_quota(s.claude_limits, s.now)
+    center_harness_observe(mut data, s.history, scope)
     let names = agents()
     names.push("Ollama")
     names.push("Aorta")
@@ -148,8 +152,9 @@ priv fn center_observe(s: State, scope: str, usage: bool) -> CenterObserved {
 }
 
 priv fn center_bound_source(source: str) -> bool {
+    if center_card_binding(source) { return true }
     match source {
-        "tasks" | "burndown" | "in-flight" | "needs-attention" | "completed" | "provider-usage" | "provider-cost" | "codex-quota" | "claude-quota" => true
+        "burndown" | "in-flight" | "needs-attention" | "completed" | "provider-usage" | "provider-cost" | "codex-quota" | "claude-quota" => true
         _ => false
     }
 }
@@ -158,12 +163,17 @@ priv fn center_project_widget(mut w: CenterWidget, slot: u64, data: CenterObserv
     let value = w.value
     let available = true
     let content = ""
-    if w.source == "tasks" {
+    if center_card_binding(w.source) {
+        let selected = match w.source {
+            "harness-runs" => data.harness_cards, "harness-failures" => data.failure_cards,
+            "harness-blocked" => data.blocked_cards, "harness-approvals" => data.approval_cards, "attention-tasks" => data.attention_cards,
+            _ => data.cards
+        }
         let lanes: Vec<str> = ["backlog", "in_flight", "needs_attention", "done"]
         let cards: Vec<CenterCard> = []
-        let changed = w.lanes != lanes || w.cards.len() != data.cards.len()
-        for i in 0..data.cards.len() {
-            let card = data.cards[i].clone()
+        let changed = w.lanes != lanes || w.cards.len() != selected.len()
+        for i in 0..selected.len() {
+            let card = selected[i].clone()
             card.id = "bind-$slot-${card.id}"
             if !changed {
                 let old = w.cards[i]
@@ -258,7 +268,7 @@ priv fn center_monitor_update(mut s: State) -> bool {
 priv fn center_copy_observed_widget(mut target: CenterWidget, current: CenterWidget) {
     if target.id != current.id || target.kind != current.kind || target.source != current.source ||
         !center_bound_source(current.source) { return }
-    if current.source == "tasks" {
+    if center_card_binding(current.source) {
         target.cards = current.cards.clone()
         target.lanes = current.lanes.clone()
     } else {

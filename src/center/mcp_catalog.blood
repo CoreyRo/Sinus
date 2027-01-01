@@ -57,7 +57,7 @@ priv fn center_mcp_catalog() -> mcp.Catalog fails { mcp.Error } {
         ["expected_revision","request_id","changes"])?)
     tools.push(center_mcp_tool("history.query", "Read audit records in ascending order after a revision.",
         [])?)
-    tools.push(center_mcp_tool("event.subscribe", "Poll once for audit events after a revision. Pass the last revision on the next poll.",
+    tools.push(center_mcp_tool("event.subscribe", "Poll after a revision. Optionally filter by actor, operation and widget ID. Resume after the last matching record, or the response revision for an empty page.",
         [])?)
     mcp.Catalog.new(tools: move tools, resources: .Static([mcp.Resource {
         uri: "sinus://command-center/guide", name: "Command Center agent guide", mime_type: .Some("text/plain")
