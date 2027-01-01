@@ -79,25 +79,29 @@ function relocateBundle(runtime, root, graph, env) {
   fs.writeFileSync(path.join(author, 'private sibling.txt'), privateMarker);
   cli(runtime, ['bundle', source, bundle], author, { ...env, SINUS_HARNESS_POLICY: privateFile });
   const executable = process.platform === 'win32' ? 'sinus-harness.exe' : 'sinus-harness';
-  const names = [executable, 'harness-export.json', 'graph.harness.json', 'mcp.json', 'README.md'];
+  const names = [executable, 'harness-export.json', 'graph.harness.json', 'mcp.json', 'README.md', 'LICENSE-scopedfs.txt'];
   assert.deepEqual(fs.readdirSync(bundle).sort(), names.sort());
   for (const name of names) assert.ok(fs.lstatSync(path.join(bundle, name)).isFile(), name);
   assert.deepEqual(fs.readFileSync(path.join(bundle, 'graph.harness.json')), fs.readFileSync(source));
   assert.ok(fs.readFileSync(path.join(bundle, executable)).equals(fs.readFileSync(runtime)), 'Bundled executable differs');
   for (const name of names.filter(name => name !== executable)) {
-    assert.ok(!fs.readFileSync(path.join(bundle, name), 'utf8').includes(privateMarker), name);
+    const text = fs.readFileSync(path.join(bundle, name), 'utf8');
+    assert.ok(!text.includes(privateMarker), name);
+    assert.ok(!text.includes(path.basename(root)), name);
   }
   const manifest = fs.readFileSync(path.join(bundle, 'harness-export.json'), 'utf8');
   assert.deepEqual(JSON.parse(manifest), { format: 'sinus.harness.export', version: '1', graph: 'graph.harness.json', entry: 'mcp-stdio' });
-  const client = JSON.parse(fs.readFileSync(path.join(bundle, 'mcp.json'))).mcpServers['sinus-harness'];
-  assert.deepEqual(client.args, []);
-  assert.equal(fs.realpathSync.native(client.command), fs.realpathSync.native(path.join(bundle, executable)));
   const before = fs.readFileSync(path.join(bundle, 'graph.harness.json'));
   fs.writeFileSync(source, JSON.stringify({ ...graph, title: 'Replacement' }));
   cli(runtime, ['bundle', source, bundle], author, env, false);
   assert.deepEqual(fs.readFileSync(path.join(bundle, 'graph.harness.json')), before);
   fs.renameSync(bundle, delivery);
   fs.rmSync(author, { recursive: true });
+  assert.deepEqual(fs.readFileSync(path.join(delivery, 'LICENSE-scopedfs.txt')),
+    fs.readFileSync(path.join(__dirname, '../../licenses/scopedfs/LICENSE')));
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(delivery, 'mcp.json'))), {
+    mcpServers: { 'sinus-harness': { command: './' + executable, args: [] } },
+  });
   return path.join(delivery, executable);
 }
 
@@ -255,7 +259,9 @@ async function main(runtime, root) {
     checkOutput(run.output);
   };
   savePolicy(policy);
-  await withServer(binary, cwd, host, async request => {
+  const delivery = path.dirname(binary);
+  const client = JSON.parse(fs.readFileSync(path.join(delivery, 'mcp.json'))).mcpServers['sinus-harness'];
+  await withServer(client.command, delivery, host, async request => {
     const names = await listTools(request);
     assert.deepEqual(names.sort(), ['graph.propose', 'harness.describe', 'harness.run', 'node.proposal']);
     const describe = await callTool(request, 'harness.describe', {});

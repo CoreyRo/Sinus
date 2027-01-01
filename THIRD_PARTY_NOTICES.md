@@ -12,6 +12,7 @@ retain their own licenses. Keep their notices with copies of the software.
   [Blood MIT license](licenses/blood/LICENSE), [component notices](licenses/blood/THIRD-PARTY-NOTICES.md)
   and [Unicode License V3](licenses/blood/UNICODE-LICENSE.txt). Some notices
   cover build tools only. Sinus applies the [native host changes](vendor/blood-host/README.md) to verified copies of these sources at build time. The application source archive includes the changes and Linux AT-SPI companion source.
+* The standalone harness links blood-scoped-fs for bounded file reads, checkpoint storage and retrieval indexes. The [MIT license](licenses/scopedfs/LICENSE) accompanies the binaries. The application source archive includes the corresponding Blood and native C sources under `vendor/upstream/scopedfs/`.
 * Linux packages contain [wgpu-native v29.0.1.1](https://github.com/gfx-rs/wgpu-native/releases/tag/v29.0.1.1).
   The library licenses are in `licenses/wgpu-native/LICENSE.MIT` and
   `licenses/wgpu-native/LICENSE.APACHE` inside those downloads. The

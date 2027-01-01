@@ -26,16 +26,19 @@ test "Studio local retrieval ranks sparse term vectors and preserves cited text"
 }
 
 test "Studio local retrieval confines file binding to a bounded Markdown document" {
-    provide { HarnessHost, std.os.Libc } {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin } {
         let temp = std.r#test.TempDir.new()?
         defer std.r#test.TempDir.close_quiet(move temp)
         let root = temp.join("library")?
         std.sys.Fs.create_dir(root)?
         std.sys.Fs.write_atomic(std.path.join(root,"service.md"),retrieval_sample())?
         let call = harness.HarnessCall {node:"lookup",text:"coolant",remaining_tokens:4096,remaining_ms:1000}
-        assert retrieval_catalog_call("rag.retrieve",root,"service.md",call).ok
+        let binding = ToolBinding { id:"lookup",node:"lookup",capability:"tool.lookup",kind:"rag.retrieve",root:root.clone(),path:"service.md" }
+        let session = policy_reads_prepare(BuiltinGrant {}, [move binding])
+        defer policy_reads_close(move session)
+        assert retrieval_catalog_call("rag.retrieve",root,"service.md",call,session.reads).ok
         for path in ["../service.md","/service.md","x\\service.md","./service.md",".notes.md","C:/service.md","service.txt"] {
-            assert !retrieval_catalog_call("markdown.lookup",root,path,call).ok
+            assert !retrieval_catalog_call("markdown.lookup",root,path,call,session.reads).ok
         }
     }
 }

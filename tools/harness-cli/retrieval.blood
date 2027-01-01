@@ -2,11 +2,11 @@ namespace harness_cli
 
 // The binding, including its file name, is selected by the host. Query text is
 // used only to rank passages and is never interpreted as a path or command.
-priv fn retrieval_file(root: str, path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+priv fn retrieval_file(root: str, path: str, reads: PolicyReads) -> Option<str> needs { scopedfs.ReadOps } {
     if path.len() > 256 || !std.text.ascii_lower_str(path).ends_with(".md") { return .None }
     for part in path.split("/") { if part.starts_with(".") { return .None } }
-    let grant = BuiltinGrant { workspace:root.clone(), files:[path.clone()] }
-    builtin_read(grant,path)
+    let raw = policy_read_bytes(reads, root, path, 65536) ?? return .None
+    (try std.text.from_utf8_slice(raw)).ok()
 }
 priv struct RetrievalTerms {
     counts: Map<str, u64> = Map.new()
@@ -122,8 +122,8 @@ priv fn retrieval_results(kind:str, query:str, move found:Vec<RetrievalPassage>,
     harness.HarnessReply { ok:true, output:move encode }
 }
 
-priv fn retrieval_catalog_call(kind:str, root:str, path:str, call:harness.HarnessCall) -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc } {
+priv fn retrieval_catalog_call(kind:str, root:str, path:str, call:harness.HarnessCall, reads:PolicyReads) -> harness.HarnessReply needs { scopedfs.ReadOps } {
     if call.remaining_ms == 0 || call.remaining_tokens == 0 { return harness.HarnessReply {} }
-    let .Some(text) = retrieval_file(root,path) else { return harness.HarnessReply {} }
+    let .Some(text) = retrieval_file(root,path,reads) else { return harness.HarnessReply {} }
     retrieval_search(kind,path,text,call.text,call.remaining_tokens)
 }

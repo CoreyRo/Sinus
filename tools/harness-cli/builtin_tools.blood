@@ -54,82 +54,42 @@ priv fn builtin_component(part: str) -> bool {
     true
 }
 
-// Start at the filesystem root and open each component relative to the
-// preceding directory handle. No path-based reopen occurs before reading.
-priv fn builtin_open_dir(move dir: std.os.DirFd, parts: Vec<str>, index: u64) -> Option<std.os.DirFd> needs { std.os.Libc } {
-    if index == parts.len() { return .Some(move dir) }
-    defer dir.close_quiet()
-    if !builtin_component(parts[index]) { return .None }
-    let .Ok(next) = try dir.open_dir_at_nofollow(parts[index]) else { return .None }
-    builtin_open_dir(move next, parts, index + 1)
-}
-
-priv fn builtin_root(path: str) -> Option<std.os.DirFd> needs { std.os.Libc } {
-    if !builtin_absolute(path) { return .None }
-    let normal = if std.os.target() is .Windows { path.replace("\\", "/") } else { path.clone() }
-    let start: u64 = if std.os.target() is .Windows { 3 } else { 1 }
-    if normal.len() <= start { return .None }
-    let parts = normal[start..normal.len()].clone().split("/")
-    if parts.len() > 64 { return .None }
-    let .Ok(anchor) = try std.os.DirFd.open_dir_nofollow(normal[0..start].clone()) else { return .None }
-    builtin_open_dir(move anchor, parts, 0)
-}
-
-priv fn builtin_read_bytes(workspace: str, path: str, bound: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs, std.os.Libc } {
-    if path.is_empty() || path.starts_with("/") || path.ends_with("/") || path.contains("//") || path.len() > 4096 || bound > 1048576 { return .None }
-    let parts = path.split("/")
-    if parts.is_empty() || parts.len() > 64 { return .None }
-    for part in parts { if !builtin_component(part) { return .None } }
-    let leaf = std.bytes.of_str(parts[parts.len() - 1])
-    let _ = try parts.pop()
-    let .Some(root) = builtin_root(workspace) else { return .None }
-    let .Some(dir) = builtin_open_dir(move root, parts, 0) else { return .None }
-    defer dir.close_quiet()
-    let flags = std.os.O_RDONLY | std.os.o_nofollow() | std.os.O_NONBLOCK
-    let .Ok(fd) = try dir.open_at_bytes(leaf.view_of(), flags, 0u32) else { return .None }
-    defer std.os.close_quiet(move fd)
-    let .Ok(stat) = try std.sys.Fs.stat_fd(fd) else { return .None }
-    if stat.nlink != 1 { return .None }
-    let .Ok(raw) = try std.sys.Fs.read_regular_bounded_fd(fd, bound) else { return .None }
-    .Some(move raw)
-}
-
-priv fn builtin_read(grant: BuiltinGrant, path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+priv fn builtin_read(grant: BuiltinGrant, path: str, reads: PolicyReads) -> Option<str> needs { scopedfs.ReadOps } {
     if !grant.files.contains(path) { return .None }
-    let .Some(raw) = builtin_read_bytes(grant.workspace, path, 65536) else { return .None }
-    let .Ok(text) = try raw.to_str() else { return .None }
+    let .Some(raw) = policy_read_bytes(reads,grant.workspace,path,65536) else { return .None }
+    let .Ok(text) = try std.text.from_utf8(raw) else { return .None }
     .Some(move text)
 }
-priv fn builtin_snapshot(grant: BuiltinGrant, folder: str) -> bool needs { std.sys.Fs, std.os.Libc } {
+priv fn builtin_snapshot(grant: BuiltinGrant, folder: str, reads: PolicyReads) -> bool needs { std.sys.Fs, scopedfs.ReadOps } {
     if grant.files.len() > 64 { return false }
     let total: u64 = 0
     for path in grant.files {
-        let .Some(data) = builtin_read_bytes(grant.workspace, path, 65536) else { return false }
+        let .Some(data) = policy_read_bytes(reads,grant.workspace,path,65536) else { return false }
         total += data.len()
         if total > 1048576 { return false }
         let dest = std.path.join(folder, path)
         let .Ok(parent) = try std.path.parent(dest) else { return false }
-        if (try std.os.mkdir_all(parent)).is_err() { return false }
-        if (try std.sys.Fs.write(dest, data.view_of().to_vec())).is_err() { return false }
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() { return false }
+        if (try std.sys.Fs.write(dest, data)).is_err() { return false }
     }
     true
 }
 
-priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str) -> harness.HarnessReply needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.os.Libc } {
+priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Process, std.sys.Env, std.sys.Fs, scopedfs.ReadOps } {
     let denied = harness.HarnessReply {}
     let matched: Vec<BuiltinTest> = []
     for item in grant.tests { if item.name == name { matched.push(item.clone()) } }
     if name.is_empty() || matched.len() != 1 || !builtin_absolute(matched[0].executable) { return denied }
-    let .Some(root) = builtin_root(grant.workspace) else { return denied }
-    defer root.close_quiet()
+    if reads.test_workspace.is_empty() || grant.workspace != reads.test_workspace { return denied }
     let binding = matched[0]
-    let base = std.text.ascii_lower_str(std.path.file_name(binding.executable) ?? "")
+    let base = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(),binding.executable) ?? "")
     for shell in ["sh","bash","dash","zsh","fish","ksh","cmd","cmd.exe","pwsh","pwsh.exe","powershell","powershell.exe"] {
         if base == shell { return denied }
     }
-    let .Ok(snapshot) = try std.os.temp_dir(std.sys.temp_dir(), "sinus-harness-test") else { return denied }
-    defer { let _ = try std.os.remove_all(snapshot) }
-    if !builtin_snapshot(grant, snapshot) { return denied }
+    let .Ok(scratch) = try std.r#test.TempDir.with_prefix("sinus-harness-test") else { return denied }
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let snapshot = scratch.path()
+    if !builtin_snapshot(grant, snapshot, reads) { return denied }
     let .Some(cmd) = live_command(binding.executable, binding.args, snapshot, std.num.min(call.remaining_ms, 30000), []) else { return denied }
     cmd.stdout = .Null
     cmd.stderr = .Null
@@ -137,22 +97,22 @@ priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str) 
     let passed = result.status == (std.sys.Exit.Code { code: 0 })
     harness.HarnessReply { ok: passed, output: if passed { "Test passed." } else { "Test failed." } }
 }
-priv fn live_builtin_tool(call: harness.HarnessCall, grant: BuiltinGrant, approved_node: str) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.os.Libc } {
+priv fn live_builtin_tool(call: harness.HarnessCall, grant: BuiltinGrant, approved_node: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Process, scopedfs.ReadOps } {
     let denied = harness.HarnessReply {}
     if approved_node.is_empty() || approved_node != call.node || call.remaining_ms == 0 || call.text.len() > 131072 ||
         !live_builtin_granted(call.capability, grant) { return denied }
     if call.capability == "test.run" {
         let .Ok(request) = try std.json.decode<BuiltinTestRequest>(call.text) else { return denied }
-        return builtin_test(call, grant, request.r#test)
+        return builtin_test(call, grant, request.r#test, reads)
     }
     if call.capability == "workspace.read" {
         let .Ok(request) = try std.json.decode<BuiltinRead>(call.text) else { return denied }
-        let .Some(content) = builtin_read(grant, request.path) else { return denied }
+        let .Some(content) = builtin_read(grant, request.path, reads) else { return denied }
         return harness.HarnessReply { ok: true, output: move content }
     }
     let .Ok(request) = try std.json.decode<BuiltinEdit>(call.text) else { return denied }
     if request.content.len() > 65536 { return denied }
-    let .Some(original) = builtin_read(grant, request.path) else { return denied }
+    let .Some(original) = builtin_read(grant, request.path, reads) else { return denied }
     let base = std.enc.hex_32(std.crypto.sha256(original))
     harness.HarnessReply { ok: true, output: "{\"kind\":\"edit_proposal\",\"base_sha256\":${std.json.encode(base)},\"path\":${std.json.encode(request.path)},\"content\":${std.json.encode(request.content)}}" }
 }

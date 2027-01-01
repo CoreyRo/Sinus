@@ -1,7 +1,7 @@
 namespace harness_cli
 
-priv fn live_dispatch(graph: harness.HarnessGraph, policy: LivePolicy, call: harness.HarnessCall) -> harness.HarnessReply
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+priv fn live_dispatch(graph: harness.HarnessGraph, policy: LivePolicy, call: harness.HarnessCall, reads: PolicyReads) -> harness.HarnessReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
     if call.remaining_ms == 0 || live_cancelled(policy.cancel_file) { return harness.HarnessReply {} }
     if call.role is .Some(role) {
         let .Some(adapter) = live_role(role, policy) else { return harness.HarnessReply {} }
@@ -18,9 +18,9 @@ priv fn live_dispatch(graph: harness.HarnessGraph, policy: LivePolicy, call: har
     } else { false }
     if !approved { return harness.HarnessReply {} }
     if harness.harness_tool_find(graph.tools, call.capability) is .Some(tool) {
-        return catalog_host_call(tool, call, policy.grants, policy.bindings, policy.cancel_file)
+        return catalog_host_call(tool, call, policy.grants, policy.bindings, policy.cancel_file, reads)
     }
-    live_builtin_tool(call, policy.tools, call.node)
+    live_builtin_tool(call, policy.tools, call.node, policy_builtin_reads(reads,policy.tools))
 }
 
 priv fn live_elapsed(start: u64) -> u64 needs { std.sys.Clock } {
@@ -33,12 +33,12 @@ priv fn live_elapsed(start: u64) -> u64 needs { std.sys.Clock } {
 // through the same validated plan, protected edge and token accounting as the
 // pure adapter API. Consent is consumed by exactly one protected call.
 priv fn harness_live_run(graph: harness.HarnessGraph, input: str, raw: str, stream: bool = false) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     harness_live_continue(graph, input, raw, LiveCheckpoint {}, stream)
 }
 
-priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str, session: LiveCheckpoint, stream: bool = false) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str, session: LiveCheckpoint, stream: bool = false, slots: Vec<scopedfs.CheckpointSlot> = []) -> harness.HarnessRun
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     let order: Vec<u64> = []
     let error = harness.execute_plan(graph, mut order)
     if !error.is_empty() { return harness.HarnessRun { error: move error } }
@@ -49,11 +49,13 @@ priv fn harness_live_continue(graph: harness.HarnessGraph, input: str, raw: str,
     if !session.directory.is_empty() && session.policy_hash != std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))) {
         return harness.HarnessRun { error: "session policy changed" }
     }
-    live_drive(graph, input, policy, order, session, "", stream)
+    live_drive(graph, input, policy, order, session, "", stream, slots)
 }
 
-priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, order: Vec<u64>, session: LiveCheckpoint, direct: str, stream: bool = false) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, order: Vec<u64>, session: LiveCheckpoint, direct: str, stream: bool = false, slots: Vec<scopedfs.CheckpointSlot> = []) -> harness.HarnessRun
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+    let session_reads = policy_reads_open(graph,policy,order)
+    defer policy_reads_close(move session_reads)
     let progress = LiveProgress { enabled: stream }
     let start = std.sys.Clock.now()
     let run = session.run.clone()
@@ -67,7 +69,7 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
         let elapsed = session.elapsed_ms + live_elapsed(start)
         harness.execute_budget(graph, node, elapsed, live_cancelled(policy.cancel_file), mut run)
         if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
-        if !checkpoint_claim(session, position) { return harness.HarnessRun { error: "session step already claimed or unavailable" } }
+        if !session.directory.is_empty() && !checkpoint_claim(slots, position) { return harness.HarnessRun { error: "session step already claimed or unavailable" } }
         let value = ""
         if node.kind == "input" || (!direct.is_empty() && node.kind == "approval") { value = input.clone() }
         else {
@@ -88,7 +90,7 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
             } else if node.kind == "approval" {
                 harness.HarnessReply { ok: live_consent(policy, call) }
             } else {
-                live_dispatch(graph, policy, call)
+                live_dispatch(graph, policy, call, session_reads.reads)
             }
             if !run.error.is_empty() { return live_failed(mut progress, node, move run) }
             harness.execute_budget(graph, node, session.elapsed_ms + live_elapsed(start), live_cancelled(policy.cancel_file), mut run)
@@ -101,7 +103,7 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
         live_progress(mut progress, node.id, node.kind, "ok")
         if node.kind == "output" || node.id == direct { run.output = move value; run.ok = true }
         else { values.insert(node.id.clone(), move value) }
-        if !checkpoint_commit(session, position + 1, run, values, session.elapsed_ms + live_elapsed(start)) {
+        if !session.directory.is_empty() && !checkpoint_commit(slots, session, position + 1, run, values, session.elapsed_ms + live_elapsed(start)) {
             return harness.HarnessRun { error: "could not persist session boundary" }
         }
     }
@@ -111,7 +113,7 @@ priv fn live_drive(graph: harness.HarnessGraph, input: str, policy: LivePolicy, 
 // Direct MCP invocation is an isolated approval plus the requested graph node.
 // Running unrelated model or tool steps here would exceed the caller's request.
 priv fn harness_live_tool(graph: harness.HarnessGraph, id: str, input: str, raw: str) -> harness.HarnessRun
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
     let error = harness.validate_graph(graph)
     if !error.is_empty() { return harness.HarnessRun { error: move error } }
     let .Some(policy) = live_policy(graph, raw) else { return harness.HarnessRun { error: "missing or invalid host policy" } }
