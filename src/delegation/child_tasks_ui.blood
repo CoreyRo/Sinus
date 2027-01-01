@@ -36,6 +36,25 @@ priv fn child_card(pa: Palette, s: State, task: ChildTask, mut v: ui.View<Event>
     }
 }
 
+priv fn child_assign_action(pa: Palette, parent: u64, turn: u64, mut v: ui.View<Event>) {
+    let name = "Assign a child task"
+    let style = rail_action_style(pa, mut v, pa.control, 7.0)
+    let label = v.style(ui.Style { color: .Some(ink(pa.text)), text_trim: .Cap,
+        font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left) })
+    v.row("delegate", ui.Box { style, w: .Hug, h: .Fixed { pt: 32.0 }, align: .Center, gap: 7.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
+        v.canvas("add", ui.Size { w: 14.0, h: 14.0 }) { mut ctx, _ =>
+            let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(pa.text) }
+            ctx.line(ui.canvas.Pt.new(1.0, 7.0), ui.canvas.Pt.new(13.0, 7.0), pen)
+            ctx.line(ui.canvas.Pt.new(7.0, 1.0), ui.canvas.Pt.new(7.0, 13.0), pen)
+        }
+        v.text_box("label", name, .Hug, .Hug, label)
+    }
+    v.on_click(.Child(.Begin(parent, turn)))
+    v.describe_label(name)
+    v.describe_click_label(name)
+    hover_help(mut v, help_text("delegate", name), false)
+}
+
 priv fn child_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     let room = s.history.rooms[s.current]
     let parent = room.id
@@ -51,7 +70,7 @@ priv fn child_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
             if task.parent == parent { child_card(pa, s, task, mut v) }
         }
         if editor.parent != parent || parent == 0 {
-            button(pa, mut v, "delegate", "Assign a child task", pa.selected, pa.accent, .Child(.Begin(parent, room.log.len())))
+            child_assign_action(pa, parent, room.log.len(), mut v)
         } else {
             caption(pa, mut v, "owner", "Assign to", 12.0, pa.muted)
             for name in room.enabled {
