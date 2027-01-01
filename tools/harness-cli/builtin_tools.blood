@@ -130,13 +130,9 @@ priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str) 
     let .Ok(snapshot) = try std.os.temp_dir(std.sys.temp_dir(), "sinus-harness-test") else { return denied }
     defer { let _ = try std.os.remove_all(snapshot) }
     if !builtin_snapshot(grant, snapshot) { return denied }
-    let cmd = std.sys.command(binding.executable)
-    cmd.args = binding.args.clone()
-    cmd.cwd = snapshot.clone()
-    cmd.env = .Some([])
+    let .Some(cmd) = live_command(binding.executable, binding.args, snapshot, std.num.min(call.remaining_ms, 30000), []) else { return denied }
     cmd.stdout = .Null
     cmd.stderr = .Null
-    cmd.timeout_ns = std.num.min(call.remaining_ms, 30000) * 1000000
     let .Ok(result) = try std.sys.Process.run_status(cmd) else { return denied }
     let passed = result.status == (std.sys.Exit.Code { code: 0 })
     harness.HarnessReply { ok: passed, output: if passed { "Test passed." } else { "Test failed." } }
