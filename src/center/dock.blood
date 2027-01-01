@@ -74,8 +74,7 @@ priv fn center_reload(mut s: State) needs { std.sys.Fs, std.sys.Clock } {
 }
 
 priv fn center_create_record(mut s: State, center: Center, parent_layout: str = "") needs { std.sys.Fs, std.sys.Clock } {
-    let result = center_store_transaction(s.center.base, s.center.project, center.id, 0,
-        CenterStoreRequest { kind: "create", actor: "user", replacement: .Some(center.clone()) }, parent_layout)
+    let result = center_store_create(s.center.base, s.center.project, center, "user", parent_layout)
     if !result.ok { s.center.status = result.error.clone(); return }
     center_reload(mut s)
     for i in 0..s.center.workspaces.len() {

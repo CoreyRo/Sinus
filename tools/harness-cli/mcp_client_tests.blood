@@ -14,8 +14,10 @@ priv fn mcp_synthetic_server() -> str {
         if (mode === 'stall') return;
         if (mode === 'blocked' || mode === 'no-read') {
           process.stdin.pause();
-          if (mode === 'blocked') require('node:fs').writeFileSync('backpressure','');
-          setTimeout(() => require('node:fs').writeFileSync('late',''),950);
+          if (mode === 'blocked') {
+            require('node:fs').writeFileSync('fixture.pid',String(process.pid));
+            require('node:fs').writeFileSync('backpressure','');
+          }
           setTimeout(() => {},30000);
         }
         if (mode === 'oversize') return process.stdout.write('a'.repeat(150000));
@@ -41,7 +43,7 @@ priv fn mcp_synthetic_server() -> str {
 }
 
 test "Harness MCP client exchanges approved local tool input as JSON data" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let temp = std.r#test.TempDir.with_prefix("harness-stdio-client")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -54,13 +56,12 @@ test "Harness MCP client exchanges approved local tool input as JSON data" {
         assert std.sys.Fs.exists(cancel)? && !stopped.ok && stopped.output.is_empty()
         assert std.sys.Clock.now() - start < 2500000000
         let stop = temp.join("backpressure")?
-        let marker = temp.join("late")?
+        let marker = temp.join("fixture.pid")?
         let large = harness.HarnessCall { node: "demo", text: "\n".repeat(16384), remaining_ms: 15000, remaining_tokens: 4096 }
         let began = std.sys.Clock.now()
         let blocked = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), "blocked"], temp.path(), "echo.safe-1", large, stop)
         assert !blocked.ok && std.sys.Fs.exists(stop)? && std.sys.Clock.now() - began < 4500000000
-        std.sys.Clock.sleep(std.time.millis(1100))
-        assert !std.sys.Fs.exists(marker)?
+        assert live_fixture_reaped(marker)
         // The graph can omit its cancellation marker. Pipe backpressure must
         // still stop at the same absolute deadline used by the read loop.
         large.remaining_ms = 700
@@ -71,7 +72,7 @@ test "Harness MCP client exchanges approved local tool input as JSON data" {
 }
 
 test "Harness MCP client refuses malformed excess late and failed tool replies" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let temp = std.r#test.TempDir.with_prefix("harness-stdio-client-negative")?
         defer std.r#test.TempDir.close_quiet(move temp)

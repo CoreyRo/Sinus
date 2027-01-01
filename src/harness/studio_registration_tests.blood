@@ -41,7 +41,7 @@ test "Studio registered agents persist pinned snapshots and reject duplicate nam
         s.studio_executable = ""
         studio_load_agents(mut s)
         assert s.custom.is_empty()
-        s.studio_executable = exe.clone()
+        s.studio_executable = move exe
         studio_load_agents(mut s)
         assert s.custom.len() == 1 && s.custom[0].name == "Local Reviewer"
         std.sys.Fs.write_atomic(saved.args[1], "tampered")?

@@ -1,7 +1,28 @@
 namespace harness_cli
 
+// The fixture records its PID before announcing readiness. Wait for that
+// specific child to be reaped rather than assuming a delay proves cleanup.
+priv fn live_fixture_reaped(path: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let raw = std.sys.Fs.read_text(path) ?? ""
+    let pid = std.num.parse_u64(raw) ?? 0u64
+    if pid == 0 { return false }
+    let started = std.sys.Clock.now()
+    while std.sys.Clock.now() - started < 2000000000 {
+        let probe = try std.sys.Process.kill(pid, 0)
+        if probe is .Err(error) { return error.code == std.os.ESRCH }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    false
+}
+
+priv fn live_fixture_wait_ready(path: str, start: u64) needs { std.sys.Fs, std.sys.Clock } {
+    while !(std.sys.Fs.exists(path) ?? false) && std.sys.Clock.now() - start < 3000000000 {
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+}
+
 test "live custom tool pumps approved bytes through a bounded private process" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let temp = std.r#test.TempDir.with_prefix("harness-live-tool")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -10,7 +31,7 @@ test "live custom tool pumps approved bytes through a bounded private process" {
         let text = "literal \"quotes\"\n$(nothing); | > ✈\n"
         let call = harness.HarnessCall { node: "test", text: text.clone(), capability: "tool.fixture", remaining_ms: 5000, remaining_tokens: 0 }
         let echo = r#"const fs=require('fs');if(Object.keys(process.env).some(k=>k.toLowerCase()!=='systemroot')||process.argv[1]!=='fixed --arg')process.exit(2);process.stderr.write('PRIVATE');process.stdout.write(fs.readFileSync(0));"#
-        let reply = custom_catalog_call(node, ["-e", echo.clone(), "fixed --arg"], cwd, call, cancel)
+        let reply = custom_catalog_call(node, ["-e", move echo, "fixed --arg"], cwd, call, cancel)
         assert reply.ok && reply.output == text
         let boundary = "x".repeat(1048576)
         let large = live_process(node, ["-e", "process.stdin.pipe(process.stdout)"], cwd, boundary, 6000, "")
@@ -36,25 +57,24 @@ test "live custom tool pumps approved bytes through a bounded private process" {
 }
 
 test "live custom tool cancellation interrupts backpressure and cleans up the child" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let temp = std.r#test.TempDir.with_prefix("harness-stop-tool")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let cancel = temp.join("cancel")?
-        let marker = temp.join("escaped")?
-        let script = "const fs=require('fs');fs.writeFileSync(process.argv[1],'');setTimeout(()=>fs.writeFileSync(process.argv[2],'late'),800);setTimeout(()=>{},30000)"
+        let marker = temp.join("fixture.pid")?
+        let script = "const fs=require('fs');fs.writeFileSync(process.argv[2],String(process.pid));fs.writeFileSync(process.argv[1],'');setTimeout(()=>{},30000)"
         let body = "a".repeat(512 * 1024)
         let start = std.sys.Clock.now()
-        let reply = live_process(node, ["-e", script.clone(), cancel.clone(), marker.clone()], temp.path(), body, 15000, cancel)
+        let reply = live_process(node, ["-e", move script, cancel.clone(), marker.clone()], temp.path(), body, 15000, cancel)
         assert !reply.ok && reply.output.is_empty() && std.sys.Clock.now() - start < 5000000000
         assert std.sys.Fs.exists(cancel)?
-        std.sys.Clock.sleep(std.time.millis(950))
-        assert !std.sys.Fs.exists(marker)?
+        assert live_fixture_reaped(marker)
     }
 }
 
 test "live process honours caller scope cancellation after stdout closes without a stop file" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { HarnessHost, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
         let temp = std.r#test.TempDir.with_prefix("harness-cancel-task")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -63,13 +83,11 @@ test "live process honours caller scope cancellation after stdout closes without
         let reply = scope {
             let token = std.tasks.scope_token()
             let stop = fork {
-                while !(std.sys.Fs.exists(ready) ?? false) && std.sys.Clock.now() - start < 3000000000 {
-                    std.sys.Clock.sleep(std.time.millis(10))
-                }
+                live_fixture_wait_ready(ready, start)
                 token.cancel()
             }
             let code = "require('fs').closeSync(1);require('fs').writeFileSync(process.argv[1],'');setTimeout(()=>{},30000)"
-            let result = live_process(node, ["-e", code.clone(), ready.clone()], temp.path(), "", 15000, "")
+            let result = live_process(node, ["-e", move code, ready.clone()], temp.path(), "", 15000, "")
             let _ = std.tasks.Task.join(move stop)
             move result
         }

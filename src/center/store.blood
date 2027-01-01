@@ -262,8 +262,8 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
     center_store_commit(path, mut doc, request, fingerprint, observed_widgets)
 }
 
-pub fn center_store_create(base: str, project: str, center: Center, actor: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
-    center_store_transaction(base, project, center.id, 0, CenterStoreRequest { kind: "create", actor: actor.clone(), replacement: .Some(center.clone()) })
+pub fn center_store_create(base: str, project: str, center: Center, actor: str, parent_layout: str = "") -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
+    center_store_transaction(base, project, center.id, 0, CenterStoreRequest { kind: "create", actor: actor.clone(), replacement: .Some(center.clone()) }, parent_layout)
 }
 pub fn center_store_save(base: str, project: str, center: Center, expected: u64, actor: str) -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {
     center_store_transaction(base, project, center.id, expected, CenterStoreRequest { kind: "save", actor: actor.clone(), replacement: .Some(center.clone()) })
