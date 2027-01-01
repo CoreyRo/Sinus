@@ -44,6 +44,19 @@ priv fn studio_simulation(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
     studio_button(pa, mut v, "edit", "Inspect nodes", .Page("Inspect"))
 }
 
+priv fn studio_body(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)),
+        border: .Some(ink(pa.line)), border_w: 1.0, pressed_border: .Some(ink(pa.accent)), radius: 3.0,
+        pad: ui.Insets.xy(9.0, 8.0), font: ui.Font.sized(14.0, pa.face) })
+    let field = if hs.body_id == node.id { hs.body.clone() } else {
+        ui.TextField { value: if node.kind == "prompt" { node.template.clone() } else { node.message.clone() } }
+    }
+    let id = node.id.clone()
+    let spec = ui.FieldSpec { style, h: .Fixed { pt: 98.0 }, soft_wrap: true, follow_caret: true }
+    v.text_field("body", if node.kind == "prompt" { "Prompt template" } else { "Approval message" }, field, spec,
+        { move change => Event.StudioGraph(.Body(id.clone(), move change)) })
+}
+
 priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v: ui.View<Event>) {
     if compact {
         caption(pa, mut v, "add", "Add a node", 16.0, pa.title)
@@ -55,12 +68,13 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
     for node in hs.graph.nodes {
         if node.id != hs.selected { continue }
         v.col("selected-${node.id}", ui.Box.col(9.0)) { mut v =>
-            caption(pa, mut v, "kind", "${node.kind}  /  ${node.id}", 14.0, pa.accent)
-            studio_field(pa, mut v, "label", "Node label", node.label)
+            caption(pa, mut v, "kind", "${studio_kind_title(node.kind)}   /   ${node.id}", 14.0, studio_kind_color(pa, node.kind))
+            caption(pa, mut v, "label-title", "Display name", 13.0, pa.text)
+            studio_field(pa, mut v, "label", node.id, node.label)
             match node.kind {
                 "prompt" => {
                     caption(pa, mut v, "instruction", "Prompt template", 14.0, pa.title)
-                    studio_field(pa, mut v, "template", "Prompt template", node.template)
+                    studio_body(pa, hs, node, mut v)
                 }
                 "model" => {
                     caption(pa, mut v, "requirement-label", "Model requirement", 14.0, pa.title)
@@ -69,7 +83,7 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
                         caption(pa, mut v, "role-${role.id}", "${role.id}  ·  ${role.min_context_tokens} context tokens", 13.0, pa.muted)
                     }
                 }
-                "approval" => studio_field(pa, mut v, "message", "Approval message", node.message)
+                "approval" => studio_body(pa, hs, node, mut v)
                 "tool" => studio_field(pa, mut v, "capability", "Tool capability", node.capability)
                 _ => ()
             }
@@ -97,6 +111,6 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
     caption(pa, mut v, "limit", "Tools require an approval node. Simulation only returns fixture text.", 13.0, pa.muted)
     for capability in ["workspace.read", "workspace.propose_edit", "test.run"] {
         let allowed = hs.graph.permissions.allow.contains(capability)
-        studio_button(pa, mut v, capability, if allowed { "✓  $capability" } else { capability.clone() }, .Allow(capability.clone()), allowed)
+        settings_checkbox(pa, mut v, capability, capability, allowed, .StudioGraph(.Allow(capability.clone())))
     }
 }
