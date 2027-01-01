@@ -27,7 +27,10 @@ test "settings dialog keeps its rail search and appearance grid aligned at deskt
     scene.prefer(.Instant)
     let window = ui.Window.headless(.Dark)
     let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
-    let card = ui.key("workspace").child("settings").child("center").child("dialog")
+    let overlay = ui.key("workspace").child("settings")
+    let .Some(shade) = scene.rect_of(overlay.child("dismiss").child("shade")) else { assert false; return }
+    assert shade.x == 0.0 && shade.y == 40.0 && shade.w == 1600.0 && shade.y + shade.h == 950.0
+    let card = overlay.child("center").child("dialog")
     let nav = card.child("rail").child("settings-nav")
     let .Some(search) = scene.rect_of(nav.child("find")) else { assert false; return }
     let .Some(active) = scene.rect_of(nav.child("categories").child("Appearance")) else { assert false; return }

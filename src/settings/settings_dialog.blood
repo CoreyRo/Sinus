@@ -37,7 +37,7 @@ priv fn settings_dialog(pa: Palette, s: State, mut v: ui.View<Event>) {
     let close = if !s.settings_dropdown.is_empty() { Event.SettingsDropdown("") }
         else if compact && s.settings_menu { Event.SettingsMenu } else { Event.Panel("") }
     v.stack("settings", ui.Box { style: overlay, w: .Fill, h: .Fill }) { mut v =>
-        v.col("dismiss", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 40.0, bottom: 28.0 } }) { mut v =>
+        v.col("dismiss", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { top: 40.0 } }) { mut v =>
             v.rect("shade", ui.Box { style: shade, w: .Fill, h: .Fill })
         }
         v.on_click(close.clone())
