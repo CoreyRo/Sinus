@@ -45,12 +45,12 @@ priv fn rail_project_name(path: str) -> str {
 
 priv fn rail_destination(pa: Palette, s: State, name: str, mut v: ui.View<Event>) {
     let active = s.panel == name
-    let row = rail_action_style(pa, mut v, if active { pa.selected } else { pa.rail }, 6.0)
-    let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Left) })
     let create = name == "New chat"
+    let row = rail_action_style(pa, mut v, if active { pa.selected } else if create { pa.control } else { pa.rail }, 6.0)
+    let label = v.style(ui.Style { color: .Some(ink(pa.title)), font: ui.Font.aligned(14.0, pa.face, .Left) })
     v.row(if create { "new" } else { name }, ui.Box { w: .Fill, h: .Fixed { pt: 30.0 }, style: row, align: .Center, gap: 8.0, pad: ui.Insets.xy(8.0, 0.0) }) { mut v =>
         v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
-            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(if active { pa.accent } else { pa.title }) }
+            let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(if active || create { pa.accent } else { pa.title }) }
             let points: Vec<(f32, f32)> = match name {
                 "Threads" => [(1.5, 2.5), (14.5, 2.5), (14.5, 10.5), (7.0, 10.5), (3.0, 14.0), (3.0, 10.5), (1.5, 10.5), (1.5, 2.5)]
                 "Space" => [(1.5, 2.5), (14.5, 2.5), (14.5, 13.5), (1.5, 13.5), (1.5, 2.5), (1.5, 10.0), (5.5, 6.0), (9.0, 9.5), (11.0, 7.5), (14.5, 11.0)]

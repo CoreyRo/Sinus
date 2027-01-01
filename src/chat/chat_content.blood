@@ -26,9 +26,11 @@ priv fn pulse_welcome(pa: Palette, room: Room, trace: ui.ImageId, mut v: ui.View
         v.row("signal", ui.Box { w: .Fixed { pt: 208.0 }, h: .Fixed { pt: 64.0 }, align: .Center }) { mut v =>
             if !trace.is_none() { v.image("heartbeat", ui.Size { w: 208.0, h: 64.0 }, trace) }
         }
-        welcome_line(pa, mut v, "title", "What are we working on?", 30.0, pa.title)
+        welcome_line(pa, mut v, "title", "What are we working on?", 32.0, pa.title)
         let hint = if room.enabled.is_empty() {
             "Open Agents to choose who joins this thread."
+        } else if room.enabled.contains(room.target) {
+            "Your next message goes to ${room.target}."
         } else if room.enabled.len() == 1 {
             "Send your first message to ${room.enabled[0]}."
         } else { "Ask the whole team, or pick an agent." }
@@ -41,12 +43,13 @@ priv fn pulse_welcome(pa: Palette, room: Room, trace: ui.ImageId, mut v: ui.View
                     let color = signal_color(pa, name)
                     let active = room.target == name
                     let style = v.style(ui.Style {
-                        font: ui.Font.aligned(13.0, pa.face, .Center), color: .Some(ink(color)),
-                        bg: .Some(ink(if active { mix(pa.surface, color, 0.16) } else { pa.surface })),
-                        hover_bg: .Some(ink(pa.hover)), border: .Some(ink(if active { color } else { pa.line })),
-                        border_w: 1.0, radius: 15.0, pad: ui.Insets.xy(10.0, 6.0)
+                        font: ui.Font.aligned(14.0, pa.face, .Center), color: .Some(ink(if active { pa.title } else { pa.text })),
+                        bg: .Some(ink(if active { mix(pa.surface, color, 0.20) } else { pa.surface })),
+                        hover_bg: .Some(ink(mix(pa.surface, color, 0.12))), pressed_bg: .Some(ink(pa.selected)),
+                        border: .Some(ink(if active { color } else { pa.line })), hover_border: .Some(ink(color)),
+                        border_w: 1.0, radius: 12.0, pad: ui.Insets.xy(12.0, 6.0)
                     })
-                    v.button_box(name, name, .Hug, .Fixed { pt: 32.0 }, style, .Target(name.clone()))
+                    v.button_box(name, name, .Hug, .Fixed { pt: 36.0 }, style, .Target(name.clone()))
                     hover_help(mut v, "Send your next message to $name.", false)
                 }
             }
@@ -83,14 +86,15 @@ priv fn chat_body(pa: Palette, mut v: ui.View<Event>, text: str) {
         let fence = chat_fence(text, start, false)
         if fence > start {
             let end = if fence < text.len() { fence - 1 } else { fence }
-            caption(pa, mut v, "message-$start", text[start..end], 15.0, pa.title)
+            caption(pa, mut v, "message-$start", text[start..end], 16.0, pa.text)
         }
         if fence == text.len() { break }
         let close = chat_fence(text, fence + 3, true)
         let end = text.find_from("\n", close) ?? text.len()
         let style = v.style(ui.Style {
             font: ui.Font.sized(14.0, ui.FACE_MONO), color: .Some(ink(pa.title)),
-            bg: .Some(ink(pa.rail)), pad: ui.Insets.xy(12.0, 10.0), radius: 8.0
+            bg: .Some(ink(pa.rail)), border: .Some(ink(pa.line)), border_w: 1.0,
+            pad: ui.Insets.xy(14.0, 12.0), radius: 10.0
         })
         v.text_box("code-$fence", text[fence..end], .Fill, .Hug, style)
         if end == text.len() { break }
@@ -99,7 +103,7 @@ priv fn chat_body(pa: Palette, mut v: ui.View<Event>, text: str) {
 }
 
 priv fn pulse_transcript(pa: Palette, room: Room, compact: bool, mut v: ui.View<Event>) {
-    v.scroll("log-${room.id}-${room.target}-${room.log.len()}", ui.Box { h: .Fill, gap: if compact { 10.0 } else { 22.0 } }) { mut v =>
+    v.scroll("log-${room.id}-${room.target}-${room.log.len()}", ui.Box { h: .Fill, gap: if compact { 12.0 } else { 26.0 } }) { mut v =>
         let any = false
         for i in display_order(room) {
             let item = room.log[i]
@@ -107,18 +111,21 @@ priv fn pulse_transcript(pa: Palette, room: Room, compact: bool, mut v: ui.View<
             any = true
             let mine = item.author == "You"
             let color = if mine { pa.text } else { signal_color(pa, item.author) }
-            let style = if mine { panel(pa, mut v, pa.control, 14.0) } else { ui.StyleId.none() }
+            let style = if mine { panel(pa, mut v, mix(pa.control, pa.accent, 0.06), 16.0) } else { ui.StyleId.none() }
             v.col("entry-$i", ui.Box { align: if mine { .End } else { .Start } }) { mut v =>
                 v.col("body", ui.Box {
                     style, max_w: if mine { 680.0 } else { 800.0 },
-                    gap: if compact { 4.0 } else { 8.0 },
-                    pad: if mine { ui.Insets.xy(14.0, if compact { 7.0 } else { 12.0 }) } else { ui.Insets.xy(0.0, 2.0) }
+                    gap: if compact { 5.0 } else { 10.0 },
+                    pad: if mine { ui.Insets.xy(16.0, if compact { 8.0 } else { 14.0 }) } else { ui.Insets.xy(0.0, 2.0) }
                 }) { mut v =>
                     v.row("byline", ui.Box { gap: 7.0, align: .Center }) { mut v =>
                         if !mine {
-                            agent_avatar(mut v, "mark", item.author, 18.0)
+                            agent_avatar(mut v, "mark", item.author, if compact { 20.0 } else { 24.0 })
                         }
-                        let author = v.style(ui.Style { font: ui.Font.sized(13.0, if pa.face == 19 { pa.face } else { ui.FACE_SEMIBOLD }), color: .Some(ink(color)) })
+                        let author = v.style(ui.Style {
+                            font: ui.Font.sized(14.0, if pa.face == 19 { pa.face } else { ui.FACE_SEMIBOLD }),
+                            color: .Some(ink(color))
+                        })
                         v.text_box("author", item.author, .Hug, .Hug, author)
                         let source = if item.failed {
                             if item.demo { "Demo · Failed" } else { "Failed" }
