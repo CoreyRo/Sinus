@@ -109,3 +109,18 @@ test('extension state persists across invocations and workspace state is isolate
   run('remove');
   assert.deepEqual(JSON.parse(run('read')), [null, false, []]);
 });
+
+test('a synthetic extension command finds saved workspace files through the host', t => {
+  const run = fixture(t, `
+    const { workspace, commands, window, RelativePattern } = require('vscode');
+    const fs = require('node:fs/promises');
+    const path = require('node:path');
+    exports.activate = () => commands.registerCommand('find', async () => {
+      const folder = workspace.workspaceFolders[0];
+      await fs.writeFile(path.join(folder.uri.fsPath, 'sample.fixture'), '');
+      const found = await workspace.findFiles(new RelativePattern(folder, '*.fixture'));
+      await window.showInformationMessage(found.map(uri => workspace.asRelativePath(uri)).join(','));
+    });
+  `);
+  assert.equal(run('find'), 'sample.fixture');
+});

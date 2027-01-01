@@ -1,0 +1,64 @@
+namespace harness_cli
+
+test "Harness checkpoint restore consumes only completed nodes and blocks ambiguous replay" {
+    provide { std.sys.Host, std.os.Libc } {
+        let directory = std.os.temp_dir(std.sys.temp_dir(), "harness-checkpoint")?
+        defer { let _ = try std.os.remove_all(directory) }
+        let raw = cli_test_graph()
+        let graph = harness.harness_parse(raw).graph
+        let digest = std.enc.hex_32(std.crypto.sha256(raw))
+        let policy = LivePolicy { graph:graph.id.clone(), sha256:digest.clone() }
+        let session = LiveCheckpoint { directory: directory.clone(), graph_hash: digest,
+            policy_hash: std.enc.hex_32(std.crypto.sha256(std.json.encode(policy))), input: "synthetic note" }
+        assert checkpoint_commit(session, 0, session.run, session.values, 0)
+        assert !checkpoint_commit(session, 0, session.run, session.values, 0)
+        assert checkpoint_claim(session, 0)
+        let .Some(interrupted) = checkpoint_restore(directory,graph,raw,policy) else { assert false; return }
+        assert interrupted.next == 0 && !checkpoint_claim(interrupted, 0)
+        let run = harness.HarnessRun { steps:[harness.HarnessStep { node: "in", kind:"input", status:"ok" }] }
+        let values = Map.new<str,str>()
+        values.insert("in", "synthetic note")
+        assert checkpoint_commit(session,1,run,values,3)
+        let .Some(restored) = checkpoint_restore(directory,graph,raw,policy) else { assert false; return }
+        assert restored.next == 1 && restored.input.is_empty() && restored.elapsed_ms == 3 && restored.values == values
+        assert checkpoint_restore(directory,graph,"different",policy).is_none()
+        assert checkpoint_claim(restored,1) && !checkpoint_claim(restored,1)
+        assert checkpoint_create(directory,"memory.txt","")
+        let args: Vec<str> = ["session-memory","graph","--session-dir",directory.clone()]
+        let set = args.clone()
+        set.push("--set")
+        set.push("remember this")
+        assert checkpoint_memory(directory,set).status == 0
+        assert checkpoint_memory(directory,args).json.contains("remember this")
+        let reset = args.clone()
+        reset.push("--reset")
+        assert checkpoint_memory(directory,reset).status == 0 && !checkpoint_memory(directory,args).json.contains("remember this")
+        assert !checkpoint_claim(restored,1)
+        let too_large = args.clone()
+        too_large.push("--set")
+        let memory = "a"
+        for _ in 0..17 { memory = "$memory$memory" }
+        too_large.push(move memory)
+        assert checkpoint_memory(directory,too_large).status == 1
+        assert checkpoint_create(directory,"state-2.json","{broken")
+        assert checkpoint_restore(directory,graph,raw,policy).is_none()
+    }
+}
+
+test "Harness checkpoints validate nested role traces and restored values" {
+    let graph = harness.harness_parse(cli_test_graph()).graph
+    graph.nodes[0].kind = "orchestrate"
+    graph.flow = .Some(harness.FlowPlan { roles: [], steps:[harness.FlowStep {id:"writer",role:"author"}], result:"writer",parallelism:1 })
+    graph.limits.max_steps = 4
+    let state = LiveCheckpoint { next:1, run:harness.HarnessRun {steps:[
+        harness.HarnessStep {node:"in.writer",kind:"agent",status:"ok · iteration 1 attempt 1"},
+        harness.HarnessStep {node:"in",kind:"orchestrate",status:"ok"}
+    ]} }
+    state.values.insert("in","synthetic")
+    assert checkpoint_progress(graph,[0,1],state)
+    state.run.steps[0].node = "in.unknown"
+    assert !checkpoint_progress(graph,[0,1],state)
+    state.run.steps[0].node = "in.writer"
+    state.values.insert("unrelated","unused")
+    assert !checkpoint_progress(graph,[0,1],state)
+}

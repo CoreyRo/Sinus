@@ -1,0 +1,34 @@
+namespace harness_cli
+
+// The host pins a stable filename beneath its granted root. Callers supply one
+// text key. The catalog is a checkpointed SQLite snapshot, capped at 1 MiB.
+priv fn sqlite_catalog_call(root: str, path: str, call: harness.HarnessCall) -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc } {
+    let denied = harness.HarnessReply {}
+    if !builtin_component(path) || call.text.is_empty() || call.text.len() > 512 || call.remaining_ms == 0 { return denied }
+    for i in 0..path.len() {
+        let byte = path.byte(i)
+        let alnum = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        if !alnum && byte != 45 && byte != 46 && byte != 95 { return denied }
+    }
+    let .Some(image) = builtin_read_bytes(root, path, 1048576) else { return denied }
+    // WAL snapshots require sidecars. This handler reads only the selected file.
+    if image.len() < 100 || image.byte(18) != 1 || image.byte(19) != 1 { return denied }
+    let .Ok(db) = try bsqlite.Database.open_memory(image.view_of(), .Reader) else { return denied }
+    defer bsqlite.Database.close(move db)
+    // Only an ordinary catalog table may supply values. Views and generated
+    // columns can contain executable expressions even in a read-only image.
+    let .Ok(schema) = try db.query("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'harness_lookup' LIMIT 2") else { return denied }
+    if schema.len() != 1 { return denied }
+    let .Some(declaration) = schema.cell(0, 0) else { return denied }
+    let .Some(ddl) = declaration.as_str() else { return denied }
+    if ddl.len() > 256 { return denied }
+    let normalized = std.text.ascii_lower_str(ddl).replace(" ", "").replace("\t", "").replace("\r", "").replace("\n", "")
+    if normalized != "createtableharness_lookup(keytextprimarykey,valuetextnotnull)" { return denied }
+    let params: Vec<bsqlite.OwnedVal> = [bsqlite.OwnedVal.text(call.text)]
+    let .Ok(rows) = try db.query_params("SELECT value FROM harness_lookup WHERE key = ? AND typeof(value) = 'text' AND length(CAST(value AS BLOB)) <= 8192 LIMIT 2", params.view_of()) else { return denied }
+    if rows.len() != 1 { return denied }
+    let .Some(value) = rows.cell(0, 0) else { return denied }
+    let .Some(text) = value.as_str() else { return denied }
+    if text.len() > 8192 { return denied }
+    harness.HarnessReply { ok: true, output: text.clone() }
+}

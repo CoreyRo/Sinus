@@ -1,0 +1,110 @@
+namespace harness_cli
+
+// Trust only the launcher's private, local policy. Never merge fields from a
+// portable document, an MCP request or the simulation fixture into this object.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LiveModel {
+    role: str
+    executable: str
+    cwd: str
+    args: Vec<str> = []
+    capabilities: Vec<str> = []
+    context: u64 = 0
+    credential: str = ""
+    provider: str = ""
+    route: str = ""
+    model: str = ""
+    effort: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LiveApproval {
+    node: str
+    tool: str
+    capability: str
+    text: str
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LivePolicy {
+    graph: str
+    sha256: str
+    models: Vec<LiveModel> = []
+    grants: Vec<str> = []
+    bindings: Vec<ToolBinding> = []
+    tools: BuiltinGrant = BuiltinGrant {}
+    approvals: Vec<LiveApproval> = []
+    cancel_file: str = ""
+}
+
+priv fn live_policy(graph: harness.HarnessGraph, raw: str) -> Option<LivePolicy> needs { std.sys.Fs, std.sys.Env } {
+    let .Some(path) = std.sys.Env.var_non_empty("SINUS_HARNESS_POLICY") else { return .None }
+    if !catalog_local_path(path) { return .None }
+    let .Some(json) = read_utf8(path, 2097152) else { return .None }
+    let .Ok(policy) = try std.json.decode<LivePolicy>(json) else { return .None }
+    if policy.graph != graph.id || policy.sha256 != std.enc.hex_32(std.crypto.sha256(raw)) || policy.models.len() > 32 || policy.approvals.len() > 128 ||
+        (!policy.cancel_file.is_empty() && !catalog_local_path(policy.cancel_file)) { return .None }
+    .Some(move policy)
+}
+
+// credential is the local adapter profile's opaque reference. The executable
+// handles its own authentication. The graph cannot read values or set argv.
+priv fn live_role(role: harness.HarnessModelRequirement, policy: LivePolicy) -> Option<LiveModel> {
+    let matched: Option<LiveModel> = .None
+    for model in policy.models {
+        if model.role != role.id { continue }
+        if matched.is_some() || !provider_binding_valid(model) || !catalog_local_path(model.executable) || !catalog_local_path(model.cwd) ||
+            model.context < role.min_context_tokens || model.credential != role.credential_ref ||
+            model.args.len() > 128 { return .None }
+        for feature in role.capabilities { if !model.capabilities.contains(feature) { return .None } }
+        matched = .Some(model.clone())
+    }
+    move matched
+}
+
+priv fn live_permitted(graph: harness.HarnessGraph, policy: LivePolicy, node: harness.HarnessNode) -> bool {
+    if node.kind != "tool" || !graph.permissions.allow.contains(node.capability) { return false }
+    if harness.harness_tool_find(graph.tools, node.capability) is .Some(tool) {
+        return catalog_host_granted(tool, node.id, policy.grants, policy.bindings)
+    }
+    live_builtin_granted(node.capability, policy.tools)
+}
+
+priv fn harness_live_granted(graph: harness.HarnessGraph, id: str, raw: str) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let .Some(policy) = live_policy(graph, raw) else { return false }
+    for node in graph.nodes { if node.id == id { return live_permitted(graph, policy, node) } }
+    false
+}
+
+priv fn live_consent(policy: LivePolicy, call: harness.HarnessCall) -> bool {
+    if call.tool_node.is_empty() || call.capability.is_empty() { return false }
+    for approval in policy.approvals {
+        if approval.node == call.node && approval.tool == call.tool_node &&
+            approval.capability == call.capability && approval.text == call.text { return true }
+    }
+    false
+}
+
+priv fn live_validate(graph: harness.HarnessGraph, policy: LivePolicy) -> str {
+    if graph.flow is .Some(plan) {
+        for task_role in plan.roles {
+            let found = for role in graph.model_requirements {
+                if role.id == task_role.requirement && live_role(role, policy).is_some() { break true }
+            } else { false }
+            if !found { return "unbound orchestration role" }
+        }
+    }
+    for n in graph.nodes {
+        if n.kind == "model" {
+            let bound = for role in graph.model_requirements {
+                if role.id == n.requirement && live_role(role, policy).is_some() { break true }
+            } else { false }
+            if !bound { return "unbound role: ${n.id}" }
+        }
+        if n.kind == "tool" && !live_permitted(graph, policy, n) { return "tool denied: ${n.id}" }
+    }
+    ""
+}

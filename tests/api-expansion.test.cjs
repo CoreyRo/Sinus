@@ -128,3 +128,23 @@ test('range formatters, links, highlights and code lenses dispatch to matching p
   languages.registerCodeLensProvider('*', { provideCodeLenses: () => [new api.CodeLens(range)] });
   assert.equal((await commands.executeCommand('vscode.executeCodeLensProvider', doc.uri))[0].range, range);
 });
+
+test('workspace file search respects scoped globs, excludes, cancellation, and result caps', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sinus-find-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, 'src'));
+  await fs.mkdir(path.join(root, 'generated'));
+  for (const filename of ['one.js', 'src/two.js', 'generated/three.js', 'src/readme.txt']) {
+    await fs.writeFile(path.join(root, filename), '');
+  }
+  await fs.symlink(root, path.join(root, 'src/loop'), process.platform === 'win32' ? 'junction' : 'dir');
+  const { workspace, RelativePattern } = setup(root);
+  const names = async (...args) => (await workspace.findFiles(...args)).map(uri => workspace.asRelativePath(uri)).sort();
+  await workspace.getConfiguration('files').update('exclude', { generated: true });
+  assert.deepEqual(await names('**/*.js'), ['one.js', 'src/two.js']);
+  assert.deepEqual(await names('**/*.js', null), ['generated/three.js', 'one.js', 'src/two.js']);
+  assert.deepEqual(await names(new RelativePattern(path.join(root, 'src'), '*.js')), ['src/two.js']);
+  assert.deepEqual(await names('**/*.js', new RelativePattern(root, 'src')), ['generated/three.js', 'one.js']);
+  assert.equal((await names('**/*', null, 1)).length, 1);
+  assert.deepEqual(await names('**/*', null, undefined, { isCancellationRequested: true }), []);
+});

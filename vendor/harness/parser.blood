@@ -1,6 +1,6 @@
 namespace harness
 
-/// Parse one portable v0.1 document without resolving credentials, paths or models.
+/// Parse a portable graph without resolving credentials, bindings, paths or models.
 pub fn harness_parse(raw: str) -> HarnessParseResult {
     if raw.is_empty() || raw.len() > 2097152 { return HarnessParseResult { error: "Expected a document of at most 2 MiB." } }
     let .Ok(doc) = try std.json.Value.parse(raw) else { return HarnessParseResult { error: "Invalid JSON." } }
@@ -41,12 +41,15 @@ pub fn validate_graph(graph: HarnessGraph) -> str {
 // Validate direct editor/host values as strictly as a parsed document. The
 // runner uses this same checked dependency order before invoking an adapter.
 priv fn plan_harness(graph: HarnessGraph, mut order: Vec<u64>) -> str {
-    if graph.format != "sinus.harness" || graph.version != "0.1" {
-        return "Expected sinus.harness version 0.1."
+    if graph.format != "sinus.harness" || (graph.version != "0.1" && graph.version != "0.2") {
+        return "Expected sinus.harness version 0.1 or 0.2."
     }
+    if graph.version == "0.1" && !graph.tools.is_empty() { return "Tool declarations require version 0.2." }
+    let catalog_error = harness_catalog_error(graph.tools)
+    if !catalog_error.is_empty() { return catalog_error }
     if graph.nodes.len() < 2 || graph.nodes.len() > 128 || graph.edges.is_empty() || graph.edges.len() > 512 ||
         graph.model_requirements.len() > 32 || graph.credential_refs.len() > 32 || graph.layout.len() > 128 {
-        return "Graph exceeds the v0.1 collection bounds."
+        return "Graph exceeds the collection bounds."
     }
     let shape = harness_shape(graph)
     if shape.is_empty() { harness_graph_error(graph, mut order) } else { shape }
@@ -59,9 +62,11 @@ priv fn harness_shape(g: HarnessGraph) -> str {
     if limits.max_steps == 0 || limits.max_steps > 256 || limits.max_tokens == 0 || limits.max_tokens > 1048576 ||
         limits.timeout_seconds == 0 || limits.timeout_seconds > 3600 { return "Invalid execution limits." }
     let allowed = Set.new<str>()
-    if g.permissions.policy != "deny" || g.permissions.allow.len() > 3 { return "Invalid permission policy." }
+    if g.permissions.policy != "deny" || g.permissions.allow.len() > 3 + g.tools.len() { return "Invalid permission policy." }
     for cap in g.permissions.allow {
-        if !harness_capability(cap) || allowed.contains(cap) { return "Unknown or repeated capability." }
+        if (!harness_capability(cap) && harness_tool_find(g.tools, cap).is_none()) || allowed.contains(cap) {
+            return "Unknown or repeated capability."
+        }
         allowed.insert(cap.clone())
     }
     let credentials = Set.new<str>()
@@ -107,6 +112,7 @@ priv fn harness_shape(g: HarnessGraph) -> str {
 }
 
 priv fn harness_wire_fields(g: HarnessGraph, doc: std.json.Value) -> str {
+    if g.version == "0.1" && doc.get_view("tools").is_some() { return "Tool declarations require version 0.2." }
     if doc.get_view("description").is_some() && g.description.is_empty() { return "Empty description." }
     if doc.get_view("modelRequirements") is .Some(models) {
         for i in 0..models.len() {

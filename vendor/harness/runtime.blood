@@ -114,14 +114,14 @@ pub fn execute(graph: HarnessGraph, input: str, adapters: HarnessAdapters) -> Ha
     run_graph(graph, input, Execution { adapters: .Some(adapters.clone()) }, order)
 }
 
-priv fn runtime_stop(mut run: HarnessRun, n: HarnessNode, reason: str, status: str = "error") {
+pub fn runtime_stop(mut run: HarnessRun, n: HarnessNode, reason: str, status: str = "error") {
     run.error = "$reason: ${n.id}"
     run.steps.push(HarnessStep { node: n.id.clone(), kind: n.kind.clone(), status: status.clone() })
 }
 
 // Every v0.1 text input has a single producer. The graph has one sink and no
 // text merge, so each value can be consumed and released at its only reader.
-priv fn runtime_prior(graph: HarnessGraph, node: str, mut values: Map<str, str>) -> Option<str> {
+pub fn runtime_prior(graph: HarnessGraph, node: str, mut values: Map<str, str>) -> Option<str> {
     for e in graph.edges {
         if e.to.node == node && e.to.port != "approved" { return values.remove(e.from.node) }
     }
@@ -154,17 +154,19 @@ priv fn runtime_elapsed(driver: Execution, start: u64, completed: u64) -> u64 {
     completed * 1000
 }
 
-priv fn runtime_step(graph: HarnessGraph, driver: Execution, n: HarnessNode, mut text: str, elapsed: u64, mut run: HarnessRun) {
-    if n.kind == "input" || n.kind == "output" { return }
-    if n.kind == "prompt" { text = "${n.template}\n$text"; return }
-    if n.kind != "model" && n.kind != "approval" && n.kind != "tool" { runtime_stop(mut run, n, "unknown node"); return }
+// Process-owning hosts use the same pure scheduler and accounting as execute.
+// Only model, approval and tool nodes yield an external request.
+pub fn execute_request(graph: HarnessGraph, n: HarnessNode, mut text: str, elapsed: u64, mut run: HarnessRun) -> Option<HarnessCall> {
+    if n.kind == "input" || n.kind == "output" { return .None }
+    if n.kind == "prompt" { text = "${n.template}\n$text"; return .None }
+    if n.kind != "model" && n.kind != "orchestrate" && n.kind != "approval" && n.kind != "tool" { runtime_stop(mut run, n, "unknown node"); return .None }
     let requirement: Option<HarnessModelRequirement> = .None
     if n.kind == "model" {
         for role in graph.model_requirements { if role.id == n.requirement { requirement = .Some(role.clone()); break } }
-        if requirement.is_none() { runtime_stop(mut run, n, "unbound role"); return }
+        if requirement.is_none() { runtime_stop(mut run, n, "unbound role"); return .None }
         // A deterministic upper estimate of one token per UTF-8 byte bounds
         // prompt and completion together without a provider-specific tokenizer.
-        if text.len() > graph.limits.max_tokens - run.tokens { runtime_stop(mut run, n, "token limit exceeded"); return }
+        if text.len() > graph.limits.max_tokens - run.tokens { runtime_stop(mut run, n, "token limit exceeded"); return .None }
         run.tokens += text.len()
     }
     let call = HarnessCall { node: n.id.clone(), text: text.clone(), message: n.message.clone(),
@@ -184,7 +186,11 @@ priv fn runtime_step(graph: HarnessGraph, driver: Execution, n: HarnessNode, mut
             }
         }
     }
-    let reply = runtime_reply(driver, n, move call)
+    .Some(move call)
+}
+
+pub fn execute_response(graph: HarnessGraph, n: HarnessNode, reply: HarnessReply, mut text: str, mut run: HarnessRun) {
+    if !run.error.is_empty() { return }
     if n.kind == "approval" {
         if !reply.ok { runtime_stop(mut run, n, "approval denied", "denied") }
         return
@@ -195,6 +201,17 @@ priv fn runtime_step(graph: HarnessGraph, driver: Execution, n: HarnessNode, mut
         run.tokens += reply.output.len()
     }
     text = reply.output.clone()
+}
+
+pub fn execute_plan(graph: HarnessGraph, mut order: Vec<u64>) -> str {
+    if !order.is_empty() { return "expected an empty execution order" }
+    plan_harness(graph, mut order)
+}
+
+pub fn execute_budget(graph: HarnessGraph, n: HarnessNode, elapsed: u64, stopped: bool, mut run: HarnessRun) {
+    if stopped { runtime_stop(mut run, n, "cancelled") }
+    else if run.steps.len() >= graph.limits.max_steps { runtime_stop(mut run, n, "step limit exceeded") }
+    else if elapsed >= graph.limits.timeout_seconds * 1000 { runtime_stop(mut run, n, "timeout") }
 }
 
 priv fn run_graph(graph: HarnessGraph, input: str, driver: Execution, order: Vec<u64>) -> HarnessRun {
@@ -208,13 +225,7 @@ priv fn run_graph(graph: HarnessGraph, input: str, driver: Execution, order: Vec
         let n = graph.nodes[index]
         let elapsed = runtime_elapsed(driver, start, run.steps.len())
         let stopped = if driver.adapters is .Some(host) { let poll = host.cancelled; poll() } else { false }
-        if n.id == driver.cancel_before || stopped {
-            runtime_stop(mut run, n, "cancelled")
-        } else if run.steps.len() >= graph.limits.max_steps {
-            runtime_stop(mut run, n, "step limit exceeded")
-        } else if elapsed >= graph.limits.timeout_seconds * 1000 {
-            runtime_stop(mut run, n, "timeout")
-        }
+        execute_budget(graph, n, elapsed, n.id == driver.cancel_before || stopped, mut run)
         if !run.error.is_empty() { return move run }
         let value = ""
         if n.kind == "input" { value = input.clone() }
@@ -225,7 +236,11 @@ priv fn run_graph(graph: HarnessGraph, input: str, driver: Execution, order: Vec
             }
             value = move prior
         }
-        runtime_step(graph, driver, n, mut value, elapsed, mut run)
+        if execute_request(graph, n, mut value, elapsed, mut run) is .Some(call) {
+            let reply = if n.kind == "orchestrate" { flow_replay(graph, call, mut run, driver.adapters) }
+                else { runtime_reply(driver, n, move call) }
+            execute_response(graph, n, reply, mut value, mut run)
+        }
         if !run.error.is_empty() { return move run }
         if value.len() > 1048576 { runtime_stop(mut run, n, "output too large"); return move run }
         if driver.adapters is .Some(host) {

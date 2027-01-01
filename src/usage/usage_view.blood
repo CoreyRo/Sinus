@@ -16,7 +16,7 @@ priv fn reply_usage(item: Entry) -> str {
     line
 }
 
-priv fn thread_usage(room: Room, agent: str) -> str {
+priv fn thread_usage(room: Room, agent: str, inherited: u64 = 0) -> str {
     let counts = TokenUsage {}
     let reports: u64 = 0
     let replies: u64 = 0
@@ -24,7 +24,7 @@ priv fn thread_usage(room: Room, agent: str) -> str {
     let anonymous = TokenUsage {}
     let cost: f64 = 0.0
     let known_cost = true
-    for offset in 0..room.log.len() {
+    for offset in 0..room.log.len() - std.num.min(inherited, room.log.len()) {
         let item = room.log[room.log.len() - 1 - offset]
         if item.author != agent || item.demo { continue }
         replies += 1
@@ -54,6 +54,7 @@ priv fn thread_usage(room: Room, agent: str) -> str {
 }
 
 priv fn quota_status(window: QuotaWindow, now: u64) -> str {
+    if window.used > 100 || window.resets > 0 && now == 0 { return "${window.label} · Current usage unavailable" }
     if window.resets > 0 && now >= window.resets { return "${window.label} · Reset passed · Awaiting new report" }
     let line = "${window.label} · ${window.used}% used"
     if window.resets > 0 && now > 0 { line.push(" · Resets in ${activity_time(window.resets - now)}") }
@@ -61,7 +62,7 @@ priv fn quota_status(window: QuotaWindow, now: u64) -> str {
 }
 
 priv fn usage_meter(pa: Palette, mut v: ui.View<Event>, window: QuotaWindow, now: u64, color: u32) {
-    let expired = window.resets > 0 && now >= window.resets
+    let expired = window.used > 100 || window.resets > 0 && (now == 0 || now >= window.resets)
     let tone = if expired { pa.muted } else if window.used >= 90 { pa.warning } else { color }
     caption(pa, mut v, "status", quota_status(window, now), 13.0, if expired { pa.muted } else { pa.text })
     if expired { return }
@@ -123,6 +124,7 @@ priv fn usage_fallback(agent: str, model: str) -> str {
 
 priv fn usage_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let room = s.history.rooms[s.current]
+    let inherited = center_inherited_entries(s.history, room)
     v.scroll("usage", ui.Box { h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
             caption(pa, mut v, "title", "Usage & limits", 25.0, pa.title)
@@ -135,6 +137,7 @@ priv fn usage_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         usage_account(pa, s, "Claude", s.claude_limits, mut v)
         caption(pa, mut v, "thread", "Thread usage · ${room.title}", 18.0, pa.title)
         caption(pa, mut v, "scope", "Cached input and reasoning output are included. Demo replies are excluded. Token counts cannot tell you how much quota remains.", 13.0, pa.muted)
+        if inherited > 0 { caption(pa, mut v, "fork-scope", "Totals exclude replies copied from the parent thread.", 13.0, pa.muted) }
         caption(pa, mut v, "billing", "Costs are estimates for reported replies. Provider links open in your browser.", 13.0, pa.muted)
         let names = agents()
         if !names.contains("Aorta") { names.push("Aorta") }
@@ -157,7 +160,7 @@ priv fn usage_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             let style = panel(pa, mut v, pa.surface, 10.0)
             v.col("agent-$name", ui.Box { style, pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
                 caption(pa, mut v, "name", name, 16.0, tint(pa, name))
-                caption(pa, mut v, "totals", thread_usage(room, name), 13.0, pa.text)
+                caption(pa, mut v, "totals", thread_usage(room, name, inherited), 13.0, pa.text)
                 if links.is_empty() || name != "Codex" && name != "Claude" {
                     caption(pa, mut v, "unavailable", usage_fallback(name, model), 12.0, pa.muted)
                 }

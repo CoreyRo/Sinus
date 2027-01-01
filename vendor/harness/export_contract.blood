@@ -1,0 +1,24 @@
+namespace harness
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct HarnessExportManifest {
+    format: str
+    version: str
+    graph: str
+    entry: str
+}
+
+pub fn export_manifest_json() -> str {
+    std.json.encode(HarnessExportManifest { format: "sinus.harness.export", version: "1", graph: "graph.harness.json", entry: "mcp-stdio" })
+}
+
+/// The manifest denotes a sibling file by convention. It cannot select any other path or command.
+pub fn export_manifest_error(raw: str) -> str {
+    if raw.is_empty() || raw.len() > 65536 { return "Invalid harness export manifest size." }
+    let .Ok(m) = try std.json.decode<HarnessExportManifest>(raw) else { return "Invalid harness export manifest." }
+    if m.format != "sinus.harness.export" || m.version != "1" || m.graph != "graph.harness.json" || m.entry != "mcp-stdio" {
+        return "Unsupported harness export manifest."
+    }
+    ""
+}

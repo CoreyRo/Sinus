@@ -173,9 +173,6 @@ jobs:
               ($finish.stages.name -join ',') -cne 'check,lint,test' -or
               @($finish.stages | Where-Object { $_.ok -isnot [bool] -or !$_.ok -or $_.status -ne 0 }).Count -gt 0 -or
               $finish.stages[-1].counts.passed -lt 1) { throw 'Aorta verification failed.' }
-          $harness = Join-Path $env:RUNNER_TEMP 'sinus-harness.exe'
-          node vendor/blood-host/build.cjs build harness_cli.main -o $harness
-          node tests/harness/acceptance.cjs $harness
           $nodeTests = (Get-ChildItem tests\*.test.cjs).FullName
           node --test @nodeTests
           ./scripts/package-windows.ps1
@@ -188,6 +185,11 @@ jobs:
           ./install.ps1 -Local dist
           node scripts/tests/webview-package.cjs "$env:LOCALAPPDATA/Programs/Sinus/sinus-webview.exe"
           if ($LASTEXITCODE) { throw 'Installed webview helper fixture failed.' }
+          $harness = "$env:LOCALAPPDATA/Programs/Sinus/sinus-harness.exe"
+          node tests/harness/acceptance.cjs $harness
+          if ($LASTEXITCODE) { throw 'Installed harness CLI acceptance failed.' }
+          node tests/harness/standalone-live.cjs $harness
+          if ($LASTEXITCODE) { throw 'Relocated harness bundle acceptance failed.' }
           $guide = & "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" --agent-help worktree | ConvertFrom-Json
           if ($guide.schema -ne 'pulse.help.v1' -or !$guide.topics.Count) { throw 'Agent help smoke failed.' }
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" -PathType Leaf)) { throw 'Missing installed Sinus.exe.' }

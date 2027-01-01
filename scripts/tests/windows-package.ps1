@@ -25,7 +25,7 @@ function Get-PayloadHashes($Folder, [switch] $Previous) {
             if (!$entry.Name) { continue }
             $path = $name.Substring(6)
             if ($path -match '(^|/)(blood-scanner|aorta|blood)(\.exe)?$' -or
-                ($path -cnotin @('Sinus.exe','sinus-webview.exe') -and $path -match '\.(exe|dll|pdb|lib|obj|exp|so|dylib|a|o)$')) {
+                ($path -cnotin @('Sinus.exe','sinus-webview.exe', 'sinus-harness.exe') -and $path -match '\.(exe|dll|pdb|lib|obj|exp|so|dylib|a|o)$')) {
                 throw "Unexpected development binary in Windows payload: $path"
             }
             $stream = $entry.Open()
@@ -39,7 +39,7 @@ function Get-PayloadHashes($Folder, [switch] $Previous) {
         if (!$hashes.ContainsKey($required)) { throw "Missing $required" }
     }
     if (!$Previous) {
-        foreach ($required in 'sinus-webview.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md') {
+        foreach ($required in 'sinus-webview.exe', 'sinus-harness.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md') {
             if (!$hashes.ContainsKey($required)) { throw "Missing $required" }
         }
     }

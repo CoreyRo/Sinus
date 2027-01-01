@@ -1,0 +1,35 @@
+namespace harness_cli
+
+priv fn harness_mcp_fixture(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, frame: str) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+    if session.feed(frame) is .Some(event) { harness_mcp_event(mut session, graph, raw, move event)? }
+    let replies = session.take_outbound()
+    if replies.is_empty() { return "" }
+    assert replies.len() == 1
+    replies[0].bytes.clone().into_str_lossy()
+}
+
+test "Harness MCP negotiates lists declared tools and returns only its checked graph" {
+    provide { std.sys.Host, std.tasks.PoolTasks, std.os.Libc } {
+        let raw = "  ${cli_test_graph()}\n"
+        let graph = harness.harness_parse(raw).graph
+        let session = harness_mcp_session(graph, raw)?
+        let init = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"local","version":"1"}}}"#)?
+        assert init.contains("sinus-harness") && init.contains("2025-11-25")
+        assert harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)?.is_empty()
+        let list = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)?
+        assert list.contains("harness.run") && list.contains("harness.describe") && !list.contains("node.")
+        let describe = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"harness.describe","arguments":{}}}"#)?
+        assert describe.contains("structuredContent") && describe.contains("modelRequirements")
+        let read = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":4,"method":"resources/read","params":{"uri":"harness://graph/definition"}}"#)?
+        assert read.contains(std.json.encode(raw)) && read.contains("application/json")
+        let foreign = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":5,"method":"resources/read","params":{"uri":"file:///other"}}"#)?
+        assert foreign.contains("\"error\"") && !foreign.contains("\"contents\"")
+        let unknown = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"node.fabricated","arguments":{"input":"unused"}}}"#)?
+        assert unknown.contains("\"error\"") && !unknown.contains("structuredContent")
+        let forged = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"harness.run","arguments":{"input":"unused","approval":"private-marker"}}}"#)?
+        assert forged.contains("\"isError\":true") && !forged.contains("private-marker")
+        let missing = harness_mcp_fixture(mut session, graph, raw, r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"harness.run","arguments":{}}}"#)?
+        assert missing.contains("\"isError\":true")
+    }
+}

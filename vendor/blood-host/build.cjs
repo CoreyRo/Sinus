@@ -124,6 +124,8 @@ function prepare(base) {
   // grants only on external dependencies. Every promoted source was verified.
   const manifest = path.join(checkout, 'package.blood');
   write(manifest, text(manifest).replaceAll(', source: .Blood', '').replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', ''));
+  const cliManifest = path.join(checkout, 'tools/harness-cli/package.blood');
+  write(cliManifest, text(cliManifest).replaceAll(', source: .Blood', ''));
   write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.30", members: ' + JSON.stringify(members) + ' }\n');
   const env = { ...process.env, BLOOD_CACHE_DIR: path.join(base, 'cache'), AORTA_NO_UPDATE_CHECK: '1' };
   if (process.platform === 'win32') {

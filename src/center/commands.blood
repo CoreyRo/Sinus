@@ -5,7 +5,7 @@ priv struct CenterCommandArgs {
     project: str = "", dashboard: str = "development", widget: str = "", id: str = "", lane: str = "",
     title: str = "", content: Option<str> = .None, value: Option<f64> = .None, label: str = "",
     expected_revision: Option<u64> = .None, request_id: str = "", changes: Vec<CenterMutation> = [],
-    layout: Option<Center> = .None, after_revision: u64 = 0, limit: u64 = 100
+    layout: Option<Center> = .None, after_revision: u64 = 0, limit: u64 = 100, actor: str = "", operation: str = ""
 }
 
 priv fn center_command_operations() -> Vec<str> {
@@ -33,7 +33,7 @@ priv fn center_command_fields(op: str) -> Vec<str> {
         "card.move" => ["widget", "id", "lane"]
         "metric.record" => ["widget", "value", "label"]
         "batch.apply" => ["changes"]
-        "history.query" => ["after_revision", "limit"]
+        "history.query" => ["after_revision", "limit", "widget", "actor", "operation"]
         _ => []
     }
     for field in extra { fields.push(field.clone()) }
@@ -184,7 +184,9 @@ priv fn center_command_at(base: str, op: str, raw: str, credential: str, interac
         let .Ok(records) = try std.json.decode<Vec<CenterAudit>>(result.data) else { return center_command_error("invalid_store_data") }
         let found: Vec<CenterAudit> = []
         for record in records {
-            if record.revision <= a.after_revision { continue }
+            if record.revision <= a.after_revision || (!a.actor.is_empty() && record.actor != a.actor) ||
+                (!a.operation.is_empty() && record.operation != a.operation) ||
+                (!a.widget.is_empty() && !record.widgets.contains(a.widget)) { continue }
             found.push(record.clone())
             if found.len() >= a.limit { break }
         }

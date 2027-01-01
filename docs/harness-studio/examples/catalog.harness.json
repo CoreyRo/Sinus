@@ -1,0 +1,342 @@
+{
+  "$schema": "../harness-v0.2.schema.json",
+  "format": "sinus.harness",
+  "version": "0.2",
+  "id": "catalog-walkthrough",
+  "title": "Review a sequence of locally bound tools",
+  "tools": [
+    {
+      "id": "notes",
+      "kind": "markdown.lookup",
+      "binding": "example-notes",
+      "description": "Look up a note in the approved Markdown collection."
+    },
+    {
+      "id": "records",
+      "kind": "sqlite.query",
+      "binding": "example-records",
+      "description": "Look up records using the approved database query."
+    },
+    {
+      "id": "similar",
+      "kind": "vector.search",
+      "binding": "example-similar",
+      "description": "Find similar records in the bound vector index."
+    },
+    {
+      "id": "context",
+      "kind": "rag.retrieve",
+      "binding": "example-context",
+      "description": "Retrieve context from the approved corpus."
+    },
+    {
+      "id": "connector",
+      "kind": "mcp.call",
+      "binding": "example-connector",
+      "description": "Pass the reviewed text to the bound MCP tool."
+    },
+    {
+      "id": "formatter",
+      "kind": "custom.call",
+      "binding": "example-formatter",
+      "description": "Format the reviewed text using the bound custom tool."
+    }
+  ],
+  "permissions": {
+    "default": "deny",
+    "allow": [
+      "tool.notes",
+      "tool.records",
+      "tool.similar",
+      "tool.context",
+      "tool.connector",
+      "tool.formatter"
+    ]
+  },
+  "limits": {
+    "maxSteps": 16,
+    "maxTokens": 2048,
+    "timeoutSeconds": 120
+  },
+  "nodes": [
+    {
+      "id": "input",
+      "type": "input"
+    },
+    {
+      "id": "review-notes",
+      "type": "approval",
+      "message": "Review the text and authorize notes?"
+    },
+    {
+      "id": "notes",
+      "type": "tool",
+      "capability": "tool.notes"
+    },
+    {
+      "id": "review-records",
+      "type": "approval",
+      "message": "Review the text and authorize records?"
+    },
+    {
+      "id": "records",
+      "type": "tool",
+      "capability": "tool.records"
+    },
+    {
+      "id": "review-similar",
+      "type": "approval",
+      "message": "Review the text and authorize similar?"
+    },
+    {
+      "id": "similar",
+      "type": "tool",
+      "capability": "tool.similar"
+    },
+    {
+      "id": "review-context",
+      "type": "approval",
+      "message": "Review the text and authorize context?"
+    },
+    {
+      "id": "context",
+      "type": "tool",
+      "capability": "tool.context"
+    },
+    {
+      "id": "review-connector",
+      "type": "approval",
+      "message": "Review the text and authorize connector?"
+    },
+    {
+      "id": "connector",
+      "type": "tool",
+      "capability": "tool.connector"
+    },
+    {
+      "id": "review-formatter",
+      "type": "approval",
+      "message": "Review the text and authorize formatter?"
+    },
+    {
+      "id": "formatter",
+      "type": "tool",
+      "capability": "tool.formatter"
+    },
+    {
+      "id": "output",
+      "type": "output"
+    }
+  ],
+  "edges": [
+    {
+      "id": "to-review-notes",
+      "from": {
+        "node": "input",
+        "port": "text"
+      },
+      "to": {
+        "node": "review-notes",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-notes",
+      "from": {
+        "node": "review-notes",
+        "port": "text"
+      },
+      "to": {
+        "node": "notes",
+        "port": "text"
+      }
+    },
+    {
+      "id": "grant-notes",
+      "from": {
+        "node": "review-notes",
+        "port": "approved"
+      },
+      "to": {
+        "node": "notes",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "to-review-records",
+      "from": {
+        "node": "notes",
+        "port": "text"
+      },
+      "to": {
+        "node": "review-records",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-records",
+      "from": {
+        "node": "review-records",
+        "port": "text"
+      },
+      "to": {
+        "node": "records",
+        "port": "text"
+      }
+    },
+    {
+      "id": "grant-records",
+      "from": {
+        "node": "review-records",
+        "port": "approved"
+      },
+      "to": {
+        "node": "records",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "to-review-similar",
+      "from": {
+        "node": "records",
+        "port": "text"
+      },
+      "to": {
+        "node": "review-similar",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-similar",
+      "from": {
+        "node": "review-similar",
+        "port": "text"
+      },
+      "to": {
+        "node": "similar",
+        "port": "text"
+      }
+    },
+    {
+      "id": "grant-similar",
+      "from": {
+        "node": "review-similar",
+        "port": "approved"
+      },
+      "to": {
+        "node": "similar",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "to-review-context",
+      "from": {
+        "node": "similar",
+        "port": "text"
+      },
+      "to": {
+        "node": "review-context",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-context",
+      "from": {
+        "node": "review-context",
+        "port": "text"
+      },
+      "to": {
+        "node": "context",
+        "port": "text"
+      }
+    },
+    {
+      "id": "grant-context",
+      "from": {
+        "node": "review-context",
+        "port": "approved"
+      },
+      "to": {
+        "node": "context",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "to-review-connector",
+      "from": {
+        "node": "context",
+        "port": "text"
+      },
+      "to": {
+        "node": "review-connector",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-connector",
+      "from": {
+        "node": "review-connector",
+        "port": "text"
+      },
+      "to": {
+        "node": "connector",
+        "port": "text"
+      }
+    },
+    {
+      "id": "grant-connector",
+      "from": {
+        "node": "review-connector",
+        "port": "approved"
+      },
+      "to": {
+        "node": "connector",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "to-review-formatter",
+      "from": {
+        "node": "connector",
+        "port": "text"
+      },
+      "to": {
+        "node": "review-formatter",
+        "port": "text"
+      }
+    },
+    {
+      "id": "reviewed-formatter",
+      "from": {
+        "node": "review-formatter",
+        "port": "text"
+      },
+      "to": {
+        "node": "formatter",
+        "port": "text"
+      }
+    },
+    {
+      "id": "grant-formatter",
+      "from": {
+        "node": "review-formatter",
+        "port": "approved"
+      },
+      "to": {
+        "node": "formatter",
+        "port": "approved"
+      }
+    },
+    {
+      "id": "finish",
+      "from": {
+        "node": "formatter",
+        "port": "text"
+      },
+      "to": {
+        "node": "output",
+        "port": "text"
+      }
+    }
+  ]
+}

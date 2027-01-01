@@ -19,6 +19,18 @@ assert.equal(response.version, 1);
 assert.equal(response.ok, true);
 assert.ok(response.nodes.some(node => node.tag === 'text' && node.text === 'Hello'));
 assert.ok(response.nodes.some(node => node.tag === 'button' && node.id === 'toggle' && node.text === 'Toggle [on]'));
+function disclosure(events) {
+  return render({ version: 1, kind: 'panel', entry: 'details.html', events,
+    source: '<button id=open aria-controls=info>Details</button><div id=info hidden><p>Options</p><button id=apply>Apply</button></div>' });
+}
+const closed = disclosure([]);
+assert.equal(closed.ok, true);
+assert.deepEqual(closed.nodes.map(node => node.text), ['Details [off]']);
+const opened = disclosure(['open', 'apply']);
+assert.equal(opened.ok, true);
+assert.deepEqual(opened.nodes.map(node => node.text), ['Details [on]', 'Options', 'Apply [on]']);
+assert.deepEqual(disclosure(['open', 'apply', 'open']).nodes, closed.nodes);
+assert.equal(disclosure(['open', 'open', 'apply']).ok, false);
 const activation = render({
   version: 1, kind: 'browser', entry: 'browser.js', command: 'sample.open', events: [],
   source: "const vscode=require('vscode');exports.activate=function(ctx){vscode.commands.registerCommand('sample.open',()=>vscode.window.showInformationMessage('Ready'));};"

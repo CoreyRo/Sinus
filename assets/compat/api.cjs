@@ -510,6 +510,36 @@ function workspaceFileSystem(root) {
   };
 }
 
+function workspaceFileSearch(root, fileSystem, configuration) {
+  function matcher(glob) {
+    const base = typeof glob === 'string' ? root : glob?.baseUri?.fsPath;
+    const pattern = typeof glob === 'string' ? glob : glob?.pattern;
+    if (!base || typeof pattern !== 'string') throw new TypeError('Expected a workspace glob pattern.');
+    return filename => isWithin(base, filename) &&
+      path.posix.matchesGlob(path.relative(base, filename).split(path.sep).join('/'), pattern);
+  }
+  return async function findFiles(include, exclude, maxResults = Infinity, token) {
+    const matches = matcher(include);
+    const configured = exclude === undefined ? configuration.getConfiguration('files').get('exclude', {}) : {};
+    const ignored = exclude == null
+      ? Object.entries(configured).filter(([, enabled]) => enabled === true).map(([pattern]) => matcher(pattern))
+      : [matcher(exclude)];
+    const found = [];
+    const pending = [root];
+    while (pending.length && found.length < maxResults && !token?.isCancellationRequested) {
+      const directory = pending.pop();
+      for (const [name, type] of await fileSystem.readDirectory(Uri.file(directory))) {
+        if (token?.isCancellationRequested || found.length >= maxResults) break;
+        const filename = path.join(directory, name);
+        if (ignored.some(skip => skip(filename))) continue;
+        if (type === extraTypes.FileType.Directory) pending.push(filename);
+        if (type === extraTypes.FileType.File && matches(filename)) found.push(Uri.file(filename));
+      }
+    }
+    return found;
+  };
+}
+
 function createApi(input, root, manifest) {
   const documentChanged = new extraTypes.EventEmitter();
   const selectionChanged = new extraTypes.EventEmitter();
@@ -843,14 +873,17 @@ function createApi(input, root, manifest) {
   register('default:type', typeText);
   const folder = { index: 0, name: path.basename(root), uri: Uri.file(root) };
   const showMessage = async value => { message = String(value); };
+  const configuration = createConfiguration(manifest);
+  const fileSystem = workspaceFileSystem(root);
   const api = {
     ...extraTypes,
     RelativePattern, Hover, MarkdownString, CompletionItem, CompletionList, CompletionItemKind, CompletionTriggerKind,
     languages: createLanguageFeatures(editor, register, openDocument, createDiagnostics()),
     Uri, Position, Range, Selection, Disposable, TextEdit, WorkspaceEdit, EndOfLine: { LF: 1, CRLF: 2 }, commands,
     workspace: {
-      ...createConfiguration(manifest),
-      fs: workspaceFileSystem(root), onDidChangeTextDocument: documentChanged.event,
+      ...configuration,
+      findFiles: workspaceFileSearch(root, fileSystem, configuration),
+      fs: fileSystem, onDidChangeTextDocument: documentChanged.event,
       workspaceFolders: [folder], name: folder.name, rootPath: root, isTrusted: true,
       getWorkspaceFolder: uri => uri.scheme === 'file' && isWithin(root, uri.fsPath) ? folder : undefined,
       asRelativePath(resource, includeWorkspaceFolder = false) {

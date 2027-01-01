@@ -80,6 +80,7 @@ $lock = (Get-Content -LiteralPath "$PSScriptRoot/../package.lock" -Raw).Replace(
 $serumLock = (Get-Content -LiteralPath "$PSScriptRoot/serum-core.lock.json" -Raw).Replace("`r`n", "`n")
 $serumFiles = ($serumLock | ConvertFrom-Json -AsHashtable).files
 $harnessFiles = Get-Content -LiteralPath "$PSScriptRoot/harness-source.txt"
+$common += $harnessFiles | Where-Object { $_.StartsWith("docs/harness-studio/", [StringComparison]::Ordinal) }
 function Test-Zip($Archive, $Prefix, $Required, $LockName) {
     $zipFile = [IO.Compression.ZipFile]::OpenRead("$Dist/$Archive")
     try {
@@ -136,7 +137,7 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
     } finally { $zipFile.Dispose() }
 }
 
-Test-Zip $zip 'Sinus/' ($common + @('Sinus.exe', 'sinus-webview.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'assets/Sinus.ico'))
+Test-Zip $zip 'Sinus/' ($common + @('Sinus.exe', 'sinus-webview.exe', 'sinus-harness.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'assets/Sinus.ico'))
 $sourceFiles = $common + @(
     'package.blood', 'package.lock', 'main.blood', 'Build-Linux.sh', 'Build-Windows.ps1', 'install.ps1', 'install.sh',
     'scripts/package-windows.ps1', 'scripts/package-linux.sh', 'scripts/package-inno.ps1', 'scripts/package-deb.sh',
@@ -219,7 +220,7 @@ function Test-TarListing($Listing, $Prefix, $Required, $Archive) {
         if (!$seen.Add($path.TrimEnd('/'))) { throw "Duplicate $Archive entry: $path" }
         if ($mode.StartsWith('d') -or !$size) { continue }
         [void]$files.Add($path)
-        if ($path -cin @('Sinus/sinus', 'Sinus/sinus-webview', 'usr/lib/sinus/sinus-webview', 'Sinus/install.sh', 'usr/bin/sinus', 'usr/lib/sinus/sinus') -and $mode[3] -ne 'x') {
+        if ($path -cin @('Sinus/sinus', 'Sinus/sinus-webview', 'Sinus/sinus-harness', 'usr/lib/sinus/sinus-harness', 'usr/lib/sinus/sinus-webview', 'Sinus/install.sh', 'usr/bin/sinus', 'usr/lib/sinus/sinus') -and $mode[3] -ne 'x') {
             throw "Missing execute permission for $path"
         }
     }
@@ -227,7 +228,7 @@ function Test-TarListing($Listing, $Prefix, $Required, $Archive) {
 }
 
 $shared = $common + @(
-    'sinus', 'sinus-webview', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'lib/libwgpu_native.so', 'lib/libsinus-atspi.so', 'assets/Sinus.svg', 'licenses/wgpu-native/LICENSE.MIT',
+    'sinus', 'sinus-webview', 'sinus-harness', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'lib/libwgpu_native.so', 'lib/libsinus-atspi.so', 'assets/Sinus.svg', 'licenses/wgpu-native/LICENSE.MIT',
     'licenses/wgpu-native/LICENSE.APACHE', 'licenses/wgpu-deps/NOTICE.txt'
 )
 $portable = $shared + @('sinus.desktop', 'install.sh')
