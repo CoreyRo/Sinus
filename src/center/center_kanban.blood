@@ -3,6 +3,7 @@ namespace pulse
 priv enum CenterBoardOp { Move, Edit, Title(str), Details(str), Save, Cancel }
 
 priv struct CenterBoardDraft {
+    project: str = ""
     widget: str = ""
     workspace: str = ""
     revision: u64 = 0
@@ -10,6 +11,7 @@ priv struct CenterBoardDraft {
 }
 
 priv struct CenterBoardAction {
+    project: str = ""
     op: CenterBoardOp = .Move
     workspace: str
     revision: u64
@@ -34,7 +36,7 @@ priv fn center_board_update(mut s: State, move action: CenterBoardAction) {
     if s.center.selected >= s.center.workspaces.len() { return }
     let index = s.center.selected
     let center = s.center.workspaces[index]
-    if center.id != action.workspace || center.revision != action.revision {
+    if s.center.project != action.project || center.id != action.workspace || center.revision != action.revision {
         s.center.status = "The board changed. Review it before moving this card."
         return
     }
@@ -48,12 +50,12 @@ priv fn center_board_update(mut s: State, move action: CenterBoardAction) {
             if !action.card.is_empty() { return }
             CenterCard { lane: action.lane.clone() }
         }
-        s.center.board = CenterBoardDraft { workspace: center.id.clone(), revision: center.revision, widget: board.id.clone(), card: move card }
+        s.center.board = CenterBoardDraft { project: action.project.clone(), workspace: center.id.clone(), revision: center.revision, widget: board.id.clone(), card: move card }
         s.center.status = ""
         return
     }
     let draft = s.center.board
-    if !(action.op is .Move) && (draft.workspace != action.workspace || draft.revision != action.revision ||
+    if !(action.op is .Move) && (draft.project != action.project || draft.workspace != action.workspace || draft.revision != action.revision ||
         draft.widget != action.widget || draft.card.id != action.card || draft.card.lane != action.lane) { return }
     let change = CenterMutation { widget_id: board.id.clone(), id: action.card.clone(), lane: action.lane.clone(), expected_revision: action.revision }
     match move action.op {
@@ -71,7 +73,7 @@ priv fn center_board_update(mut s: State, move action: CenterBoardAction) {
         }
         .Move => {
             let .Some(i) = found else { return }
-            if board.cards[i].lane == action.lane || (draft.workspace == center.id && draft.revision == center.revision) { return }
+            if board.cards[i].lane == action.lane || (draft.project == action.project && draft.workspace == center.id && draft.revision == center.revision) { return }
             change.op = "move_card"
         }
     }
@@ -113,22 +115,23 @@ priv fn center_board_editor(pa: Palette, card: CenterCard, action: CenterBoardAc
     }
 }
 
-priv fn center_board_card(pa: Palette, center: Center, widget: CenterWidget, card: CenterCard, lane: u64, wide: bool, editable: bool, mut v: ui.View<Event>) {
+priv fn center_board_card(pa: Palette, target: CenterBoardAction, widget: CenterWidget, card: CenterCard, lane: u64, wide: bool, editable: bool, mut v: ui.View<Event>) {
     let surface = v.style(ui.Style { bg: .Some(ink(pa.control)), border: .Some(ink(pa.line)), border_w: 1.0, radius: 7.0 })
-    let action = CenterBoardAction { workspace: center.id.clone(), revision: center.revision,
-        widget: widget.id.clone(), card: card.id.clone(), lane: "" }
+    let action = CenterBoardAction { card: card.id.clone(), ..target.clone() }
     v.col("card-${card.id}", ui.Box { style: surface, w: .Fill, gap: 5.0, pad: ui.Insets.all(8.0) }) { mut v =>
-        if editable && wide {
-            v.on_drag { drag =>
-                let .Some(destination) = center_board_drop(drag, lane, widget.lanes.len()) else { return .None }
-                .Some(Event.CenterBoard(CenterBoardAction { lane: widget.lanes[destination].clone(), ..action.clone() }))
-            }
-        }
         if editable {
             let style = button_style(pa, mut v, pa.control, pa.title)
             v.button_box("title", card.title, .Fill, .Fixed { pt: 28.0 }, style,
                 .CenterBoard(CenterBoardAction { op: .Edit, lane: card.lane.clone(), ..action.clone() }))
             v.describe_click_label("Edit ${card.title}")
+            if wide {
+                // The title owns the pointer press. Recover the card edges from its inset.
+                v.on_drag { drag =>
+                    let bounds = ui.Rect { x: drag.rect.x - 8.0, w: drag.rect.w + 16.0, ..drag.rect }
+                    let .Some(destination) = center_board_drop(ui.DragEvent { rect: bounds, ..drag }, lane, widget.lanes.len()) else { return .None }
+                    .Some(Event.CenterBoard(CenterBoardAction { lane: widget.lanes[destination].clone(), ..action.clone() }))
+                }
+            }
             hover_help(mut v, if wide { "Edit card or drag it to another lane" } else { "Edit card" }, false)
         } else { caption(pa, mut v, "title", card.title, 14.0, pa.title) }
         if !card.content.is_empty() { caption(pa, mut v, "details", outline_preview(card.content, ""), 12.0, pa.muted) }
@@ -152,7 +155,7 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
     let center = s.center.workspaces[s.center.selected]
     let draft = s.center.board
     let editable = widget.source.is_empty() && widget.formula.is_empty() && s.center.designer.preview.is_none()
-    let editing = draft.workspace == center.id && draft.revision == center.revision
+    let editing = draft.project == s.center.project && draft.workspace == center.id && draft.revision == center.revision
     if widget.lanes.is_empty() { caption(pa, mut v, "empty", "Add a lane to start this board.", 13.0, pa.muted); return }
     let width = center_visible_width(s, v.width()) * widget.w.to_f32() / 12.0 - 40.0
     let wide = width >= widget.lanes.len().to_f32() * 192.0
@@ -173,12 +176,12 @@ priv fn center_kanban(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
                     caption(pa, mut v, "label", "$name · $count", 13.0, pa.text)
                     v.describe_heading()
                 }
+                let action = CenterBoardAction { project: s.center.project.clone(), workspace: center.id.clone(), revision: center.revision,
+                    widget: widget.id.clone(), lane: lane.clone(), card: "" }
                 for card in widget.cards {
-                    if card.lane == lane { center_board_card(pa, center, widget, card, i, wide, editable && !editing, mut v) }
+                    if card.lane == lane { center_board_card(pa, action, widget, card, i, wide, editable && !editing, mut v) }
                 }
                 if editable {
-                    let action = CenterBoardAction { workspace: center.id.clone(), revision: center.revision, widget: widget.id.clone(),
-                        lane: lane.clone(), card: "" }
                     if editing && draft.widget == widget.id && draft.card.lane == lane {
                         center_board_editor(pa, draft.card, CenterBoardAction { card: draft.card.id.clone(), ..action }, mut v)
                     } else if !editing {

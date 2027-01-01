@@ -23,6 +23,10 @@ priv fn center_kanban_event(mut s: State, move event: Event, move cmds: ui.Cmds<
 test "command center kanban preserves card identity and rejects stale or bound moves" {
     let s = center_kanban_fixture()
     let change = CenterBoardAction { workspace: "desk", revision: 0, widget: "work", card: "bug", lane: "review" }
+    s.center.project = "/other"
+    center_board_update(mut s, change.clone())
+    assert s.center.workspaces[0].revision == 0 && s.center.workspaces[0].widgets[0].cards[0].lane == "backlog"
+    s.center.project = ""
     center_board_update(mut s, CenterBoardAction { lane: "unknown", ..change.clone() })
     assert s.center.workspaces[0].revision == 0
     center_board_update(mut s, change.clone())
