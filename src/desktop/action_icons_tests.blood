@@ -45,6 +45,8 @@ test "compact icons keep focus visible and disabled arrows quiet" {
             assert style.hover_bg is .None && style.pressed_border is .None
         } else {
             assert style.border_w == 2.0 && style.pressed_border is .Some(_)
+            assert style.border == .Some(ui.Color.clear()) && style.hover_border == .Some(ui.Color.clear())
+            assert style.pressed_border != style.border && style.pressed_border != style.bg
             assert style.hover_bg is .Some(_) && style.pressed_bg is .Some(_)
         }
     }

@@ -131,17 +131,16 @@ test "rail and tooltip audit displays project leaves and aligned labeled navigat
     let rail = ui.key("workspace").child("screen").child("root").child("rail")
     let heading = scene.a11y.speak(rail.child("threads").child("folder-0"))
     let folder = rail.child("threads").child("folder-0")
-    assert hint_stamp(scene.slab.v, folder) == folder.child("⌄   專案-Blue")
+    assert hint_stamp(scene.slab.v, folder) == folder.child("專案-Blue")
     assert heading.contains("Blue") && !heading.contains("Workspaces")
     let actions = rail.child("workspace-heading")
-    for (name, hint) in [("filter", "Show threads by status"), ("find", "Search conversations")] {
-        let action = actions.child(name)
-        let assert .Some(box) = scene.rect_of(action)
-        let assert .Some(mark) = scene.rect_of(action.child("icon"))
-        assert mark.w == 16.0 && mark.h == 16.0
-        assert mark.x + 8.0 == box.x + box.w / 2.0 && mark.y + 8.0 == box.y + box.h / 2.0
-        assert scene.control(action).is_some() && scene.a11y.speak(action).contains(hint)
-    }
+    let find = actions.child("find")
+    let assert .Some(box) = scene.rect_of(find)
+    let assert .Some(mark) = scene.rect_of(find.child("icon"))
+    assert mark.w == 16.0 && mark.h == 16.0
+    assert mark.x + 8.0 == box.x + box.w / 2.0 && mark.y + 8.0 == box.y + box.h / 2.0
+    assert scene.control(find).is_some() && scene.a11y.speak(find).contains("Search conversations")
+    assert scene.control(actions.child("filter")).is_none()
     let base = rail.child("destinations")
     let previous: f32 = 0.0
     for name in ["Threads", "Space", "Context", "Scheduled"] {
@@ -177,9 +176,14 @@ test "compact rail keeps the selected room and full editable project path access
     assert scene.rect_of(rail.child("studio-help")).is_none()
     let field = rail.child("folder-99")
     assert scene.control(field).is_some() && scene.a11y.speak(field).contains(path)
-    assert scene.a11y.speak(rail.child("hint")).contains("Emberfall")
+    assert scene.a11y.speak(list.child("folder-1")).contains("Emberfall")
+    assert scene.rect_of(rail.child("hint")).is_none()
     s.studio.status = "Skipped an unreadable manifest."
     scene.invalidate()
     let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
     assert scene.rect_of(rail.child("studio-help")).is_some()
+    s.history.rooms[0].workspace = ""
+    scene.invalidate()
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    assert scene.a11y.speak(rail.child("hint")).contains("demo mode")
 }
