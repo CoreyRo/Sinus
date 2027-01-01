@@ -1,0 +1,148 @@
+namespace pulse
+
+priv const GROK_API_DEFAULT_MODEL: str = "grok-4.7"
+
+// Grok resolves auth per model. A signed-in account can be overridden by a
+// model key, and managed SSO can replace a first-party API key at send time.
+priv fn grok_session_confirmed(raw: str) -> bool {
+    let json = std.json.Cursor.new(raw)
+    let .Ok(entry) = try json.next_doc() else { return false }
+    let .Some(item) = entry else { return false }
+    json.at_end() && (item.str_or("status", "") ?? "") == "authenticated" &&
+        (item.bool_or("isAuthenticated", false) ?? false) && (item.bool_or("hasAccessToken", false) ?? false) &&
+        (item.bool_or("hasRefreshToken", false) ?? false)
+}
+
+priv fn grok_login_probe(cmd: std.sys.Command) -> std.sys.Command {
+    let probe = std.sys.command(cmd.program)
+    probe.cwd = cmd.cwd.clone()
+    probe.env = cmd.env.clone()
+    probe.args = ["whoami", "--format", "json"]
+    probe.timeout_ns = 8000000000
+    probe.stderr = .Null
+    probe
+}
+
+priv fn grok_auth_issue(cmd: std.sys.Command, route: str) -> str needs { std.sys.Process, std.sys.Env } {
+    if route != "login-unverified" { return "Choose a supported Grok sign-in or the direct xAI API." }
+    for name in ["XAI_API_KEY", "GROK_XAI_API_BASE_URL", "GROK_MODELS_BASE_URL"] {
+        if agent_auth_env_present(cmd, name) { return "An API key or endpoint override is configured for Grok. Remove the override and restart Sinus to use CLI login." }
+    }
+    let issue = "Grok could not confirm a signed-in CLI session. Run grok login and check grok whoami --format json."
+    let .Ok(result) = try std.sys.run_bytes(grok_login_probe(cmd), 16384) else { return issue }
+    if grok_session_confirmed(catalog_output(result)) { "" } else { issue }
+}
+
+priv fn grok_api_request(room: Room, turn: Turn) -> Turn {
+    let api = turn.clone()
+    api.session = ""
+    if api.model.is_empty() { api.model = GROK_API_DEFAULT_MODEL.clone() }
+    if room.log.is_empty() { return api }
+    api.prompt = replay_prompt(room, "Grok", room.log[room.log.len()-1].text)
+    let guidance = thread_skill_prompt(room, "Grok")
+    if !guidance.is_empty() { api.prompt = "$guidance\n\n${api.prompt}" }
+    api
+}
+
+@derive(std.Json)
+priv struct GrokReasoning { effort: str }
+@derive(std.Json)
+priv struct GrokApiPayload { model: str, input: str, reasoning: GrokReasoning, store: bool }
+@derive(std.Json)
+priv struct GrokApiPart { r#type: str, text: str = "", refusal: str = "" }
+@derive(std.Json)
+priv struct GrokApiItem { r#type: str, role: str = "", content: Vec<GrokApiPart> = [] }
+@derive(std.Json)
+priv struct GrokApiReply { status: str, output: Vec<GrokApiItem> }
+
+priv fn grok_curl_quote(text: str) -> str {
+    text.replace("\\", "\\\\").replace("\"", "\\\"")
+}
+
+priv fn grok_api_input(turn: Turn, key: str) -> str {
+    let header = voice_header(key)
+    if header.is_empty() || turn.model.is_empty() || turn.model.len() > 256 || turn.prompt.len() > 1048576 { return "" }
+    let body = std.json.encode(GrokApiPayload { model: turn.model.clone(), input: turn.prompt.clone(),
+        reasoning: GrokReasoning { effort: if turn.effort.is_empty() { "low" } else { turn.effort.clone() } }, store: false })
+    if body.len() > 1048576 { return "" }
+    // curl reads both values from stdin. JSON quotes and backslashes must
+    // survive the additional double-quoted curl configuration string.
+    "header = \"${grok_curl_quote(header.trim())}\"\ndata-binary = \"${grok_curl_quote(body)}\"\n"
+}
+
+priv fn grok_api_command(curl: str) -> std.sys.Command needs { std.sys.Env, std.sys.Fs } {
+    let cmd = std.sys.command(curl)
+    cmd.cwd = std.path.parent(curl) ?? ""
+    cmd.env = .Some(isolated_child_env())
+    cmd.timeout_ns = 300000000000
+    cmd.args = ["--disable", "--silent", "--proto", "=https", "--max-redirs", "0", "--connect-timeout", "8",
+        "--max-time", "295", "--max-filesize", "4194304", "--header", "Content-Type: application/json",
+        "--write-out", "\n%{http_code}", "--config", "-", "--", "https://api.grok.com/v1/responses"]
+    cmd
+}
+
+priv fn grok_api_usage(json: std.json.Cursor) -> TokenUsage fails { std.json.Bad } {
+    let usage = json.field("usage")?
+    let input = usage.field("input_tokens")?.as_u64()?
+    let output = usage.field("output_tokens")?.as_u64()?
+    let cached = if (try usage.field("input_tokens_details")) is .Ok(detail) { detail.u64_or("cached_tokens", 0)? } else { 0u64 }
+    let reasoning = if (try usage.field("output_tokens_details")) is .Ok(detail) { detail.u64_or("reasoning_tokens", 0)? } else { 0u64 }
+    if cached > input { return TokenUsage {} }
+    let counts = usage_counts(input-cached, output, cached, reasoning, 0)
+    if !counts.reported || usage.u64_or("total_tokens", input+output)? != input+output { return TokenUsage {} }
+    if (try usage.field("cost_in_usd_ticks")) is .Ok(cost) && (try cost.as_u64()) is .Ok(ticks) {
+        // The Responses API bills in ten-billionths of a dollar.
+        let scale: u64 = 10000000000
+        let fraction = "${scale + ticks % scale}"
+        counts.cost_usd = "${ticks / scale}.${fraction[1..fraction.len()]}"
+    }
+    counts
+}
+
+priv fn grok_api_response(turn: Turn, raw: str) -> Entry {
+    let .Ok(body) = try std.text.strip_suffix(raw, "\n200") else {
+        let issue = if raw.ends_with("\n401") || raw.ends_with("\n403") { "xAI rejected this API key or model access." }
+            else if raw.ends_with("\n402") || raw.ends_with("\n429") { "Check xAI API billing, credits and rate limits." }
+            else { "xAI could not complete the API request. Check the selected API model and connection." }
+        return ollama_chat_failure(turn, issue)
+    }
+    let invalid = ollama_chat_failure(turn, "xAI returned an incomplete or invalid response.")
+    if body.len() > 4194304 { return invalid }
+    let .Ok(reply) = try std.json.decode<GrokApiReply>(body) else { return invalid }
+    if reply.status != "completed" { return invalid }
+    let parts: Vec<str> = []
+    for item in reply.output {
+        if item.r#type != "message" || item.role != "assistant" { continue }
+        for part in item.content {
+            if part.r#type == "output_text" && !part.text.is_empty() { parts.push(part.text.clone()) }
+            if part.r#type == "refusal" && !part.refusal.is_empty() { parts.push(part.refusal.clone()) }
+        }
+    }
+    if parts.is_empty() { return invalid }
+    Entry { author: "Grok", target: "", demo: false, requested_model: turn.model.clone(), text: std.text.join(parts, "\n"),
+        usage: grok_api_usage(std.json.Cursor.new(body)) ?? TokenUsage {} }
+}
+
+priv fn grok_api_turn(turn: Turn, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> Entry
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if turn.agent != "Grok" || turn.custom.is_some() || turn.auth_route != "api" || !turn.image.is_empty() || !turn.review_png.is_empty() {
+        return ollama_chat_failure(turn, "The direct xAI API requires a text turn addressed to Grok.")
+    }
+    let key = std.sys.Env.var_non_empty("XAI_API_KEY") ?? ""
+    if voice_header(key).is_empty() { return ollama_chat_failure(turn, "Set a valid XAI_API_KEY and restart Sinus to use the direct xAI API.") }
+    let stdin = grok_api_input(turn, key)
+    if stdin.is_empty() { return ollama_chat_failure(turn, "Choose an xAI API model and keep the request under 1 MiB.") }
+    let curl = pulse_system_tool("curl")
+    if !std.path.OsPath.from_str(curl).is_absolute() { return ollama_chat_failure(turn, "System curl is unavailable.") }
+    let out = agent_stream(grok_api_command(curl), "Grok", id, run, stops, replies, stdin)
+    if out.cancelled {
+        let failed = ollama_chat_failure(turn, cancelled_text(""))
+        failed.cancelled_run = run
+        return failed
+    }
+    if out.timed_out { return ollama_chat_failure(turn, "The xAI API request timed out.") }
+    if out.failed || out.status != (std.sys.Exit.Code { code: 0 }) { return ollama_chat_failure(turn, "Could not reach the xAI API.") }
+    let result = grok_api_response(turn, out.stdout)
+    if result.text.contains(key) { return ollama_chat_failure(turn, "xAI returned an invalid response.") }
+    result
+}

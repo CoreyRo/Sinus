@@ -35,7 +35,10 @@ priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.Vie
     }
     let active = selectable(room.target)
     let c = choice(room, room.target)
-    let label = if !active { "Choose model" } else if c.model.is_empty() { "${c.agent}  ·  CLI default" } else { c.model.clone() }
+    let label = if !active { "Choose model" }
+        else if !c.model.is_empty() { c.model.clone() }
+        else if direct_grok_selected(s, room, room.target) { GROK_API_DEFAULT_MODEL.clone() }
+        else { "${c.agent}  ·  CLI default" }
     let tab = if active { room.target.clone() } else { "Codex" }
     let effort = effort_label(c.effort)
     let show_effort = active && width >= 175.0
@@ -51,6 +54,10 @@ priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.Vie
 }
 
 priv fn model_identity(s: State, room: Room, agent: str, model: str) -> str {
+    if direct_grok_selected(s, room, agent) {
+        let id = if model.is_empty() { GROK_API_DEFAULT_MODEL.clone() } else { model.clone() }
+        return "Grok · $id · Direct xAI API"
+    }
     let title = if model.is_empty() { "CLI default · Exact model unknown" } else { model.clone() }
     let label = "$agent · $title"
     if !s.available.contains(agent) { return "$label · CLI unavailable" }
@@ -67,7 +74,8 @@ priv fn model_identity(s: State, room: Room, agent: str, model: str) -> str {
     "$label · Saved ID outside the list"
 }
 
-priv fn model_scope(s: State, agent: str) -> str {
+priv fn model_scope(s: State, room: Room, agent: str) -> str {
+    if direct_grok_selected(s, room, agent) { return "Direct xAI API · Enter an xAI model ID. API charges apply." }
     if !s.available.contains(agent) { return "$agent CLI unavailable · Install it and restart for live turns." }
     if agent == "Codex" { return "Local Codex cache · Enter an exact ID for other models." }
     if agent == "Claude" { return "Claude Code aliases · The CLI resolves the model." }
@@ -84,7 +92,8 @@ priv fn model_row(pa: Palette, s: State, room: Room, agent: str, model: str, key
     let current = c.model == model
     c.model = model.clone()
     let detail = model_identity(s, room, agent, model)
-    let title = if model.is_empty() { "CLI default · Exact model unknown" } else if current { detail.clone() } else { model.clone() }
+    let title = if model.is_empty() && !direct_grok_selected(s, room, agent) { "CLI default · Exact model unknown" }
+        else if current || model.is_empty() { detail.clone() } else { model.clone() }
     let style = button_style(pa, mut v, if current { pa.selected } else { pa.control }, if current { pa.accent } else { pa.text })
     v.button_box(key, title, .Fill, .Hug, style, .Pick(move c))
     if current { v.describe(ui.SELECTED, "") }
@@ -130,7 +139,7 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                 let field_style = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 2.0, pad: ui.Insets.xy(9.0, 5.0) })
                 v.field("filter-$agent", if width < 455.0 { "Search or enter ID" } else { "Search models or enter a model ID" }, s.search, ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }, { move t => Event.Search(move t) })
                 hover_help(mut v, "Filter available models or enter an exact model ID.", false)
-                if !special && cli_catalog(agent) && s.available.contains(agent) {
+                if !special && cli_catalog(agent) && s.available.contains(agent) && !direct_grok_selected(s, room, agent) {
                     v.col("refresh", ui.Box { w: .Fixed { pt: 105.0 } }) { mut v =>
                         button(pa, mut v, "load", if s.scanning.contains(agent) { "Loading…" } else { "Refresh" }, pa.selected, pa.text, .Refresh(agent.clone()))
                     }
@@ -139,7 +148,7 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
             if special {
                 caption(pa, mut v, "scope", "Configured Pi and OpenCode models matching uncensored, abliterated or unfiltered.", 12.0, pa.muted)
             } else {
-                caption(pa, mut v, "scope", model_scope(s, agent), 12.0, pa.muted)
+                caption(pa, mut v, "scope", model_scope(s, room, agent), 12.0, pa.muted)
             }
             let query = s.search.trim()
             let lower = std.text.ascii_lower_str(query)
@@ -153,14 +162,16 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                     let current = choice(room, source)
                     if !current.model.is_empty() { options.push(current.model.clone()) }
                     if source == "Claude" { options.push("opus"); options.push("sonnet"); options.push("haiku") }
-                    for item in s.models { if item.agent == source { options.push(item.model.clone()) } }
+                    if !direct_grok_selected(s, room, source) {
+                        for item in s.models { if item.agent == source { options.push(item.model.clone()) } }
+                    }
                     let heading = false
                     for model in options {
                         if special && !unfiltered(model) { continue }
                         if !lower.is_empty() && !std.text.contains(std.text.ascii_lower_str(model), lower) { continue }
                         let key = "$source/$model"
                         if shown.contains(key) { continue }
-                        if special && !heading { caption(pa, mut v, "label-$source", model_scope(s, source), 13.0, tint(pa, source)); heading = true }
+                        if special && !heading { caption(pa, mut v, "label-$source", model_scope(s, room, source), 13.0, tint(pa, source)); heading = true }
                         shown.push(key.clone())
                         model_row(pa, s, room, source, model, key, mut v)
                     }

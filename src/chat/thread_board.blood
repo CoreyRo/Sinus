@@ -24,7 +24,7 @@ priv fn related_room(history: History, index: u64) -> Option<Room> needs { std.s
     let id = history.next
     while activity_room(history, id).is_some() || id == 0 { id += 1 }
     let source = history.rooms[index]
-    let child = Room { id, target: source.target.clone(), tree_base: source.tree_base.clone(), workspace: source.workspace.clone(),
+    let child = Room { id, auth_routes: source.auth_routes.clone(), target: source.target.clone(), tree_base: source.tree_base.clone(), workspace: source.workspace.clone(),
         skill: if source.local_skill.path.is_empty() { source.skill.clone() } else { "" },
         blood_enabled: source.blood_enabled, enabled: source.enabled.clone(),
         model: source.model.clone(), choices: source.choices.clone() }

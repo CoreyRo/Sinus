@@ -66,10 +66,10 @@ test "model picker distinguishes CLI defaults presets saved IDs aliases and per-
     assert model_identity(s, room, "Claude", "sonnet").contains("alias")
     assert model_identity(s, room, "Pi", "vendor/model").contains("Saved ID")
     assert model_identity(s, room, "OpenCode", "vendor/model").contains("Listed by OpenCode")
-    assert model_scope(s, "Grok").contains("unavailable")
+    assert model_scope(s, room, "Grok").contains("unavailable")
     s.scanning = ["OpenCode"]
     receive_models(mut s, message("OpenCode", ""))
-    assert model_scope(s, "OpenCode").contains("last known") && s.models.len() == 1
+    assert model_scope(s, room, "OpenCode").contains("last known") && s.models.len() == 1
     assert model_identity(s, room, "OpenCode", "vendor/model").contains("Last known")
     receive_models(mut s, message("OpenCode", "late/duplicate"))
     assert s.models[0].model == "vendor/model"
@@ -267,4 +267,19 @@ test "model discovery restricts adapters, validates bundled files and uses fixed
         tools.script = "./bundle.js"
         assert discovery_command("Pi", tools).is_none()
     }
+}
+
+test "agent route picker identifies direct xAI models without claiming an installed CLI or checked credentials" {
+    let s = layout_fixture()
+    let room = Room { id: 7, enabled: ["Grok"], target: "Grok" }
+    assert model_identity(s, room, "Grok", "").contains("CLI unavailable")
+    assert set_agent_auth_route(mut room, "Grok", "api")
+    let detail = model_identity(s, room, "Grok", "")
+    assert detail.contains("grok-4.7") && detail.contains("Direct xAI API")
+    assert !detail.contains("CLI") && !detail.contains("verified")
+    assert model_identity(s, room, "Grok", "grok-custom").contains("grok-custom")
+    assert model_scope(s, room, "Grok").contains("API charges apply")
+    assert model_scope(s, room, "Claude").contains("CLI unavailable")
+    assert set_agent_auth_route(mut room, "Grok", "default")
+    assert model_scope(s, room, "Grok").contains("CLI unavailable")
 }

@@ -55,7 +55,7 @@ priv fn child_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         } else {
             caption(pa, mut v, "owner", "Assign to", 12.0, pa.muted)
             for name in room.enabled {
-                if s.available.contains(name) {
+                if agent_auth_available(s, room, name) {
                     let selected = editor.owner == name
                     button(pa, mut v, "owner-$name", if selected { "●   $name" } else { "○   $name" }, if selected { pa.selected } else { pa.control }, pa.text, .Child(.Owner(parent, name.clone())))
                     v.describe_label(name)

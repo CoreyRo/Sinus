@@ -1,0 +1,81 @@
+namespace pulse
+
+test "Codex auth route distinguishes local subscription and API sign-ins without copying status text" {
+    let login = "Logged in using ChatGPT"
+    let api = "API key configured - example-redacted\r\nAuthentication is checked when you send a request."
+    assert codex_status_issue("login", false, .Code { code: 0 }, login).is_empty()
+    assert codex_status_issue("api", false, .Code { code: 0 }, api).is_empty()
+    assert codex_status_issue("api", false, .Code { code: 0 }, "Logged in using an API key - example-redacted").is_empty()
+    let issue = codex_status_issue("login", false, .Code { code: 0 }, api)
+    assert !issue.is_empty() && !issue.contains("redacted")
+    assert !codex_status_issue("api", false, .Code { code: 0 }, login).is_empty()
+    for invalid in ["", "Logged in using Amazon Bedrock API key", "Logged in using access token", "Not logged in", "warning\nLogged in using ChatGPT", "API key configured - \nAuthentication is checked when you send a request."] {
+        assert codex_status_route(invalid).is_empty()
+    }
+    assert !codex_status_issue("login", false, .Code { code: 1 }, login).is_empty()
+}
+
+test "Codex auth route handles exec-only API key overrides and unknown authentication" {
+    assert codex_status_issue("api", true, .Code { code: 0 }, "Logged in using ChatGPT").is_empty()
+    assert codex_status_issue("api", true, .Code { code: 1 }, "Not logged in").is_empty()
+    assert !codex_status_issue("api", false, .Code { code: 1 }, "Not logged in").is_empty()
+    assert !codex_status_issue("api", true, .Code { code: 0 }, "Logged in using workload identity").is_empty()
+    assert !codex_status_issue("api", true, .Code { code: 1 }, "could not open store").is_empty()
+    provide { std.sys.Host } {
+        let cmd = std.sys.command(if pulse_windows() { "C:/fixture/codex.exe" } else { "/fixture/codex" })
+        cmd.env = .Some(["CODEX_API_KEY=synthetic-fixture"])
+        let issue = codex_auth_issue(cmd, "login")
+        assert issue.contains("CODEX_API_KEY") && !issue.contains("synthetic-fixture")
+        assert agent_auth_env_nonblank(cmd, "CODEX_API_KEY")
+        for entry in ["CODEX_API_KEY=", "CODEX_API_KEY=   ", "OTHER_KEY=sample"] {
+            cmd.env = .Some([entry.clone()])
+            assert !agent_auth_env_nonblank(cmd, "CODEX_API_KEY")
+        }
+        cmd.env = .Some(["CODEX_API_KEY=first", "CODEX_API_KEY=second"])
+        assert !agent_auth_env_nonblank(cmd, "CODEX_API_KEY")
+    }
+}
+
+test "Codex auth route probes omit instructions and real turns retain argument boundaries" {
+    let cmd = std.sys.command("fixture")
+    cmd.cwd = "/fixture space"
+    cmd.args = ["exec", "resume", "--", "session-id", "synthetic prompt"]
+    cmd.env = .Some(["CODEX_HOME=/fixture"])
+    let probe = codex_status_command(cmd)
+    assert probe.args == ["login", "status"] && probe.program == cmd.program
+    assert probe.cwd == cmd.cwd && probe.env == cmd.env && probe.timeout_ns == 5_000_000_000
+    codex_pin_provider(mut cmd)
+    assert cmd.args == ["-c", "model_provider=\"openai\"", "exec", "resume", "--", "session-id", "synthetic prompt"]
+}
+
+test "Codex auth route uses a local status process and withholds unrelated output" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-codex-status")?
+        defer temp.close_quiet()
+        let script = temp.join("login")?
+        std.sys.Fs.write_atomic(script, "if (process.argv.length !== 3 || process.argv[2] !== 'status') process.exit(2); console.error('Logged in using ChatGPT');")?
+        let cmd = std.sys.command(node)
+        cmd.cwd = temp.path().clone()
+        cmd.env = .Some(isolated_child_env())
+        cmd.args = ["exec", "--", "private synthetic prompt"]
+        assert codex_auth_issue(cmd, "login").is_empty()
+        assert !codex_auth_issue(cmd, "api").is_empty()
+        std.sys.Fs.write_atomic(script, "console.error('private synthetic status'); process.exit(1)")?
+        assert codex_auth_issue(cmd, "api") == CODEX_AUTH_UNKNOWN
+    }
+}
+
+test "Codex auth route rejects workload identity before probing even alongside an API key" {
+    provide { std.sys.Host } {
+        let exe = if pulse_windows() { "C:/missing/fixture.exe" } else { "/missing/fixture" }
+        let cmd = std.sys.command(exe)
+        for variable in ["OPENAI_FEDERATION_RULE_ID", "OPENAI_IDENTITY_TOKEN", "OPENAI_IDENTITY_TOKEN_FILE"] {
+            cmd.env = .Some(["CODEX_API_KEY=synthetic", "${variable}=synthetic-override"])
+            for route in ["login", "api"] {
+                let issue = codex_auth_issue(cmd, route)
+                assert issue.contains("workload identity") && !issue.contains("synthetic")
+            }
+        }
+    }
+}
