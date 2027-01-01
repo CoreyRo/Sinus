@@ -33,23 +33,43 @@ const env = { HOME:dir, USERPROFILE:dir, TEMP:dir, TMP:dir, SINUS_HARNESS_POLICY
   PRIVATE_SENTINEL:'must not reach the provider' };
 if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
 const input = 'Fixture prompt: $() | "π"';
-function invoke(success) {
+function invoke(success, expected = input) {
   fs.writeFileSync(policyPath, JSON.stringify(policy));
   const res = spawnSync(runner,['run',graphPath,'--input',input],{cwd:dir,env,encoding:'utf8',timeout:15000});
   assert.ifError(res.error);
   const reply = JSON.parse(res.stdout);
   assert.equal(res.status,success ? 0 : 1,JSON.stringify(reply));
   assert.equal(reply.ok,success);
-  assert.equal(reply.output,success ? input : '');
+  assert.equal(reply.output,success ? expected : '');
   assert.ok(!res.stdout.includes('synthetic-api-fixture') && !res.stdout.includes('private diagnostic'));
 }
 try {
+  const codex = [
+    ['initialize', {id:1,result:{userAgent:'fixture'}}],
+    ['initialized', null],
+    ['account/read', {id:2,result:{account:{type:'chatgpt'}}}],
+    ['thread/start', {id:3,result:{isolatedDynamicTools:true,modelProvider:'openai',model:'fixture',instructionSources:[],
+      thread:{id:'t',ephemeral:true,turns:[],environments:[],status:{type:'idle'}}}}],
+    ['turn/start', {id:4,result:{turn:{id:'u',status:'inProgress'}}}]
+  ];
+  const frame = obj => 'puts(' + JSON.stringify(JSON.stringify(obj)) + '); fflush(stdout);';
+  const codexScript = codex.map(([method,reply]) =>
+    'if(!fgets(line,sizeof(line),stdin) || !strstr(line,' + JSON.stringify(method) + ')) return 12;' +
+    (method !== 'turn/start' ? 'if(strstr(line,"Fixture prompt")) return 14;' : 'if(!strstr(line,"Fixture prompt")) return 15;') +
+    (reply ? frame(reply) : '')).join('\n');
   fs.writeFileSync(source, `#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 int main(int n,char **a) {
   int api=getenv("ANTHROPIC_API_KEY")!=NULL;
   if (getenv("PRIVATE_SENTINEL")) return 5;
+  if (n==4 && !strcmp(a[1],"app-server") && !strcmp(a[2],"--listen") && !strcmp(a[3],"stdio://")) {
+    char line[8192];
+    ${codexScript}
+    ${frame({method:'item/completed',params:{threadId:'t',turnId:'u',item:{type:'agentMessage',phase:'final_answer',text:'Codex fixture'}}})}
+    ${frame({method:'turn/completed',params:{threadId:'t',turn:{id:'u',status:'completed',error:null}}})}
+    return 0;
+  }
   if (n==4 && !strcmp(a[1],"auth") && !strcmp(a[2],"status") && !strcmp(a[3],"--json")) {
     printf("{\\"loggedIn\\":true,\\"apiProvider\\":\\"firstParty\\",\\"authMethod\\":\\"%s\\",\\"subscriptionType\\":\\"pro\\"}",api?"api_key":"claude.ai");
     return 0;
@@ -115,9 +135,19 @@ int main(int n,char **a) {
   env.XAI_API_KEY = 'synthetic-grok-key';
   invoke(false);
   delete env.XAI_API_KEY;
+  for (const key of ['GROK_XAI_API_BASE_URL','GROK_MODELS_BASE_URL']) {
+    env[key] = 'https://fixture.invalid';
+    invoke(false);
+    delete env[key];
+  }
   fs.writeFileSync(path.join(dir,'fixture-extension'),'');
   invoke(false);
-  console.log('9 isolated native provider cases passed');
+  binding.provider = 'Codex';
+  binding.route = 'login';
+  invoke(true,'Codex fixture');
+  env.OPENAI_API_KEY = 'synthetic-openai-key';
+  invoke(false);
+  console.log('13 isolated native provider cases passed');
 } finally {
   fs.rmSync(dir,{recursive:true,force:true});
 }
