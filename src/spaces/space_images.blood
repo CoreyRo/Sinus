@@ -14,12 +14,13 @@ pub struct SpaceImageState {
     first: Option<(u64, u64)> = .None
     pressed: Option<(u64, u64)> = .None
     dragging: Option<ReviewRegion> = .None
+    focus_point: Option<ImagePoint> = .None
 }
 
 @derive(Copy)
 priv enum ImagePointer { Down, Move, Up, Cancel }
 @derive(Copy)
-priv enum SpaceImageAction { Reload, Pointer(u64, u64, ImagePointer, u64, u64) }
+priv enum SpaceImageAction { Reload, OpenAttached, Pointer(u64, u64, ImagePointer, u64, u64) }
 
 priv fn space_image_fit(width: u32, height: u32, available: ui.Size) -> ui.Size {
     if width == 0 || height == 0 { return ui.Size { w: 0.0, h: 0.0 } }
@@ -112,6 +113,29 @@ priv fn image_drag(ax: u64, ay: u64, x: u64, y: u64) -> Option<ReviewRegion> {
 
 priv fn space_image_update(mut s: State, move action: SpaceImageAction) needs { std.sys.Fs } {
     match move action {
+        .OpenAttached => {
+            if s.current >= s.history.rooms.len() || s.history.rooms[s.current].id != s.review_image.room { return }
+            let path = s.review_image.path.clone()
+            let root = s.review_image.root.clone()
+            let digest = std.enc.hex_str(std.hash.blake3(s.review_image.approved.view_of()))
+            for item in s.history.spaces.items {
+                if !item.project.is_empty() && project_path(item.project) != root { continue }
+                if item.kind == "Image" && image_point_path(item.body) == image_point_path(path) {
+                    image_point_open(mut s, item.id, 0, path, digest)
+                    return
+                }
+                if item.kind == "Slides" {
+                    let slides = space_slides(item.body)
+                    for page in 0..slides.len() {
+                        if image_point_path(slides[page].image) == image_point_path(path) {
+                            image_point_open(mut s, item.id, page, path, digest)
+                            return
+                        }
+                    }
+                }
+            }
+            s.warning = "The attached image is no longer in Space."
+        }
         .Reload => { s.space_image.item = 0 }
         .Pointer(item, page, phase, x, y) => {
             if s.space.selected != item || s.space_image.item != item || s.space_image.page != page || s.space_doc.page != page || s.space_doc.editing { return }

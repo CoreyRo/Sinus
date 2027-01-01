@@ -705,6 +705,13 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .Space(action) => { space_update(mut s, move action); return }
         .SpaceDoc(action) => { space_doc_update(mut s, move action, mut cmds); return }
         .SpaceImage(action) => { space_image_update(mut s, move action); return }
+        .OpenImagePoint(point) => { open_image_point(mut s, move point); return }
+        .RemoveImagePoint(index) => {
+            if s.current < s.history.rooms.len() && index < s.history.rooms[s.current].image_points.len() {
+                s.history.rooms[s.current].image_points.remove(index)
+            }
+            return
+        }
         .Review(action) => { review_update(mut s, move action); return }
         .IntelTick => return
         .Intel(action, argument) => { intel_event(mut s, action, argument); return }
