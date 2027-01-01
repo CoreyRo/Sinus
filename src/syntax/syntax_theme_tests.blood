@@ -184,7 +184,6 @@ test "Blood Find spans cross tokens with case folding and UTF8 offsets" {
 }
 
 test "Find decoration follows the active tool across themes" {
-    let pa = palette(blood_theme(), false)
     let ed = Studio { tool: "Find", find: "AbC" }
     assert syntax_find_needle(ed) == "abc"
     ed.tool = "Files"
