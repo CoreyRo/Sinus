@@ -23,8 +23,10 @@ test "settings dialog centers and isolates controls with compact navigation" {
     let s = layout_fixture()
     s.panel = "Preferences"
     let dialog = ui.key("workspace").child("settings").child("center").child("dialog")
+    s.menu = "View"
     for width in [420.0f32, 960.0, 1600.0] {
         let scene = layout_scene(s, width)
+        assert scene.rect_of(ui.key("workspace").child("menu-position").child("dropdown")).is_none()
         let .Some(card) = scene.rect_of(dialog) else { assert false; return }
         assert card.w <= 1072.0 && card.x >= 11.0 && card.y >= 15.0
         assert card.x * 2.0 + card.w == width && card.y * 2.0 + card.h == 800.0

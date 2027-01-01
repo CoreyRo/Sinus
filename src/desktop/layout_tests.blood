@@ -54,7 +54,7 @@ test "layout dropdowns open beneath their menu across chat IDE and panels" {
     let workspace = ui.key("workspace")
     let nav = workspace.child("screen").child("navigation")
     let popup = workspace.child("menu-position").child("dropdown")
-    for (name, ide, panel) in [("File", false, ""), ("Edit", true, ""), ("View", false, "Preferences"), ("Help", true, "Window")] {
+    for (name, ide, panel) in [("File", false, ""), ("Edit", true, ""), ("View", false, "Help"), ("Help", true, "Window")] {
         let state = layout_fixture()
         state.studio.open = ide
         state.panel = panel.clone()
