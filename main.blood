@@ -175,16 +175,23 @@ pub struct Turn { auth_route: str = "default", tree_base: str = "", pins: RoomCo
 
 pub fn request(room: Room, agent: str) -> Turn {
     let id = ""
+    let c = choice(room, agent)
     let route = agent_auth_route(room, agent)
-    for item in room.log {
-        if !item.failed && !item.demo && item.author == agent && item.auth_route == route && !item.session.is_empty() { id = item.session.clone() }
+    for offset in 0..room.log.len() {
+        let item = room.log[room.log.len() - offset - 1]
+        if item.failed || item.demo || item.author != agent || item.auth_route != route { continue }
+        if agent == "Pi" || agent == "OpenCode" {
+            // Only the latest reply can contain all intervening turns.
+            id = if same_model_provider(item.requested_model, c.model) { item.session.clone() } else { "" }
+            break
+        }
+        if !item.session.is_empty() { id = item.session.clone(); break }
     }
     let prompt = image_point_prompt(room.log[room.log.len() - 1])
     if agent == "Ollama" { return local_skill_turn(room, prompt) }
     if id.is_empty() || agent == "Devin" || !agents().contains(agent) { prompt = replay_prompt(room, agent, prompt) }
     let guidance = thread_skill_prompt(room, agent)
     if !guidance.is_empty() { prompt = "$guidance\n\n$prompt" }
-    let c = choice(room, agent)
     let turn = Turn { agent: agent.clone(), auth_route: route.clone(), workspace: room.workspace.trim(), tree: room.tree.clone(), tree_base: room.tree_base.clone(),
         prompt: move prompt, session: move id, model: c.model.clone(), effort: c.effort.clone(), configured: true }
     if agent == "Grok" && route == "api" { return grok_api_request(room, turn) }
