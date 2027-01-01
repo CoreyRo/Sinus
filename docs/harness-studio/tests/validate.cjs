@@ -1,0 +1,145 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const directory = path.resolve(__dirname, '..');
+const load = name => JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
+const schema = load('harness.schema.json');
+const ports = load('ports.json').types;
+let Ajv2020;
+try {
+  Ajv2020 = require('ajv/dist/2020');
+} catch {
+  console.error('Validation requires local Ajv 8. Install it on the module search path or set NODE_PATH to its node_modules directory.');
+  process.exit(2);
+}
+const checkShape = new Ajv2020({ allErrors: true }).compile(schema);
+
+function index(items, label) {
+  const byId = new Map();
+  for (const item of items) {
+    if (byId.has(item.id)) throw new Error(`Duplicate ${label} ID: ${item.id}`);
+    byId.set(item.id, item);
+  }
+  return byId;
+}
+
+function validate(document) {
+  if (!checkShape(document)) {
+    throw new Error(checkShape.errors.map(e => `${e.instancePath || '/'} ${e.message}`).join('\n'));
+  }
+  const nodes = index(document.nodes, 'node');
+  index(document.edges, 'edge');
+  const models = index(document.modelRequirements || [], 'model requirement');
+  const credentials = index(document.credentialRefs || [], 'credential reference');
+  for (const model of models.values()) {
+    if (model.credentialRef && !credentials.has(model.credentialRef)) throw new Error('Unresolved credential reference: ' + model.credentialRef);
+  }
+  for (const id of Object.keys(document.layout || {})) {
+    if (!nodes.has(id)) throw new Error('Unknown layout node: ' + id);
+  }
+
+  const incoming = new Map();
+  const outgoing = new Map();
+  for (const node of nodes.values()) {
+    incoming.set(node.id, new Map());
+    outgoing.set(node.id, []);
+    if (node.type === 'model' && !models.get(node.requirement)?.capabilities.includes('text-generation')) {
+      throw new Error('Model node requires a declared text-generation requirement: ' + node.id);
+    }
+    if (node.type === 'tool' && !document.permissions?.allow?.includes(node.capability)) {
+      throw new Error('Tool capability must be requested explicitly: ' + node.id);
+    }
+  }
+  for (const {id, from, to} of document.edges) {
+    const source = nodes.get(from.node);
+    const target = nodes.get(to.node);
+    if (!source || !target) throw new Error('Unknown edge endpoint: ' + id);
+    const outputs = ports[source.type].outputs;
+    const inputs = ports[target.type].inputs;
+    if (!Object.hasOwn(outputs, from.port) || !Object.hasOwn(inputs, to.port)) throw new Error('Unknown or reversed port: ' + id);
+    if (outputs[from.port] !== inputs[to.port]) throw new Error('Port type mismatch: ' + id);
+    if (incoming.get(to.node).has(to.port)) throw new Error('Multiple sources for one input: ' + id);
+    incoming.get(to.node).set(to.port, from);
+    outgoing.get(from.node).push(to.node);
+  }
+  for (const kind of ['input', 'output']) {
+    if (document.nodes.filter(node => node.type === kind).length !== 1) throw new Error('Expected exactly one ' + kind + ' node');
+  }
+  for (const node of nodes.values()) {
+    const bindings = incoming.get(node.id);
+    for (const port of Object.keys(ports[node.type].inputs)) {
+      if (!bindings.has(port)) throw new Error(`Unbound input: ${node.id}.${port}`);
+    }
+    if (node.type === 'tool' && bindings.get('text').node !== bindings.get('approved').node) {
+      throw new Error('Tool text and approval must come from the same review: ' + node.id);
+    }
+    if (node.type !== 'output' && !outgoing.get(node.id).length) throw new Error('Disconnected output path: ' + node.id);
+  }
+
+  // A finite DAG with one source, one sink and no other unbound inputs or terminal nodes
+  // has a path from the input through every node to the output.
+  const pending = new Map([...incoming].map(([id, bindings]) => [id, bindings.size]));
+  const ready = [...nodes.keys()].filter(id => pending.get(id) === 0);
+  let visited = 0;
+  while (ready.length) {
+    const id = ready.pop();
+    visited++;
+    for (const next of outgoing.get(id)) {
+      const remaining = pending.get(next) - 1;
+      pending.set(next, remaining);
+      if (!remaining) ready.push(next);
+    }
+  }
+  if (visited !== nodes.size) throw new Error('Cycle in harness graph');
+}
+
+function selfTest() {
+  const starter = load('examples/starter.harness.json');
+  const advanced = load('examples/advanced.harness.json');
+  validate(starter);
+  validate(advanced);
+  const variants = [
+    [s => { s.version = '1.0'; }, /constant/],
+    [s => { s.nodes[0].command = 'unexpected'; }, /additional properties/],
+    [s => { s.nodes[2].id = s.nodes[0].id; }, /Duplicate node/],
+    [s => { s.edges[1].id = s.edges[0].id; }, /Duplicate edge/],
+    [s => { s.edges[0].from.node = 'missing'; }, /Unknown edge endpoint/],
+    [s => { s.edges[0].from.port = 'constructor'; }, /Unknown or reversed port/],
+    [s => { s.edges[0].to.port = 'missing'; }, /Unknown or reversed port/],
+    [s => { s.edges[4].from.port = 'text'; }, /Port type mismatch/],
+    [s => { s.edges[3].from.node = 'draft'; }, /same review/],
+    [s => { s.edges.push({...s.edges[0], id:'duplicate-input'}); }, /Multiple sources/],
+    [s => { s.edges.pop(); }, /Disconnected output path|Unbound input/],
+    [s => { s.edges.push({id:'loop-out',from:{node:'cycle',port:'text'},to:{node:'cycle',port:'text'}}); s.nodes.push({id:'cycle',type:'prompt',template:'Review'}); }, /Cycle/],
+    [s => { s.nodes[2].requirement = 'missing'; }, /text-generation requirement/],
+    [s => { s.credentialRefs = []; }, /Unresolved credential/],
+    [s => { s.credentialRefs[0].value = 'sample'; }, /additional properties/],
+    [s => { delete s.permissions; }, /requested explicitly/],
+    [s => { s.permissions.default = 'allow'; }, /constant/],
+    [s => { s.limits.maxSteps = 0; }, /must be >= 1/],
+    [s => { s.layout.missing = {x:0, y:0}; }, /Unknown layout node/]
+  ];
+  for (const [change, expected] of variants) {
+    const sample = structuredClone(advanced);
+    change(sample);
+    assert.throws(() => validate(sample), expected);
+  }
+  assert.deepEqual(Object.keys(ports).sort(),
+    schema.properties.nodes.items.oneOf.map(ref => schema.$defs[ref.$ref.slice(8)].properties.type.const).sort());
+  console.log(`Validated both examples, the port catalog, and ${variants.length} negative fixtures.`);
+}
+
+try {
+  if (!process.argv[2]) selfTest();
+  else {
+    for (const filename of process.argv.slice(2)) {
+      validate(JSON.parse(fs.readFileSync(filename, 'utf8')));
+      console.log('Valid harness design: ' + filename);
+    }
+  }
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
