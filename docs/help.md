@@ -150,6 +150,10 @@ Open the model control beside the composer for Codex, Claude, Grok, Pi or OpenCo
 
 Codex reads its local cache. Claude offers aliases. Use **Models** to refresh Grok, Pi or OpenCode from the installed CLI. For a local server, configure the provider in Pi or OpenCode first. **Unfiltered** groups configured model IDs by words in their names. Account permissions still apply. If a refresh fails, Sinus keeps the last known list. Retry **Refresh** or reopen the tab. A successful refresh replaces that agent’s list and preserves saved thread choices. Verify a saved ID and its supported effort levels in the CLI.
 
+### Build and simulate a portable harness
+
+Open **View → Harness Studio** and import `docs/harness-studio/examples/starter.harness.json`. Follow the connections from input to prompt to model to output. Try a short test input, inspect the simulation result and export a new copy. The standalone `sinus-harness` CLI also validates, simulates and exports these files. Use the advanced example to try an approval decision with local fixture responses. [Harness Studio walkthrough](harness-studio/guide.md#run-the-examples-offline)
+
 ### Chat with a local model
 
 Install Ollama and system `curl`. Start Ollama on `127.0.0.1:11434`, then open **View → Models → Installed**. Select **New chat** beside a model to start a conversation with only Ollama. It uses the local chat API. Model searches and downloads use the network.

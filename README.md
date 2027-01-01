@@ -276,7 +276,7 @@ On Windows, use an absolute executable path such as `C:\\Tools\\reviewer.exe` in
 
 </details>
 
-**Design a portable workflow.** The [Harness Studio guide](docs/harness-studio/guide.md) shows how to edit a proposed `.harness.json` graph in any text editor, validate it locally and trace a request by hand. Running the graph requires a compatible runtime. Sinus currently uses `harnesses.json` to register custom CLIs.
+**Build a portable agent workflow.** Open **View → Harness Studio** to edit a `.harness.json` graph. The standalone `sinus-harness` CLI validates, simulates and exports graphs offline. Try the approval example to see the same request stop before a tool call and complete once approved. [Harness Studio guide](docs/harness-studio/guide.md#run-the-examples-offline)
 
 ## Pick a model
 

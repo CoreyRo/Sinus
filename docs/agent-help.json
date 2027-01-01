@@ -44,16 +44,16 @@
     },
     {
       "id": "harness-studio",
-      "title": "Review a portable .harness.json workflow in the Harness Studio design preview",
-      "tags": ["harness", "custom harness", "portable", "JSON Schema", "0.1", "permissions", "approval", "validation", "graph"],
+      "title": "Edit a portable .harness.json workflow and run an offline simulation",
+      "tags": ["harness", "custom harness", "Harness Studio", "portable", "JSON Schema", "0.1", "permissions", "approval", "fixture", "validation", "graph"],
       "steps": [
-        "Open docs/harness-studio/guide.md in a Sinus source checkout. This is a design preview. Sinus has no shipped graph editor, importer or workflow runtime. Keep portable files separate from the executable registrations in harnesses.json.",
-        "Copy docs/harness-studio/examples/starter.harness.json beside the example. Edit the prompt template. Follow the input, prompt, model and output nodes through edges. Match their named ports to docs/harness-studio/ports.json.",
-        "Inspect examples/advanced.harness.json in the same directory. Review the approval before the workspace.propose_edit tool. Inspect modelRequirements, credentialRefs, permissions and limits. Share aliases only. A compatible runtime would need to bind local credentials, collect approval and enforce limits.",
-        "With Node.js 18+ and Ajv 8 installed as described in the guide, run node docs/harness-studio/tests/validate.cjs path/to/my.harness.json from the repository root."
+        "Open View → Harness Studio. Import docs/harness-studio/examples/starter.harness.json, edit the prompt and simulate a short input. Follow input → prompt → model → output.",
+        "From the example directory, run sinus-harness validate advanced.harness.json and inspect the approval and tool wiring. Use the standalone executable’s absolute path if it is outside PATH.",
+        "Run sinus-harness simulate advanced.harness.json --input note --fixture review.fixture.json. Review the fixed proposal before adding --approve review. Use --cancel-before proposal to exercise cancellation.",
+        "Export a new copy with sinus-harness export INPUT OUTPUT and validate the exported file. docs/harness-studio/guide.md includes the commands, fixture file and independent schema checker."
       ],
       "verify": [
-        "Check the document against docs/harness-studio/harness.schema.json and the graph checks. A successful validation leaves the workflow unexecuted."
+        "For the advanced example, check that the unapproved run stops and the approved run returns Proposal prepared for review. The fixture supplies both model and tool responses."
       ],
       "errors": [
         "Unexpected format: use format sinus.harness and version 0.1, both strings. Check duplicate IDs, missing endpoints and incompatible port types. A profile expecting an array needs the custom-harness instructions instead."

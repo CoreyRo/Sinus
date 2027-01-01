@@ -1,8 +1,6 @@
 # Harness Studio guide
 
-**Design preview · format 0.1**. This guide describes a proposed way to share an agent workflow as a `.harness.json` file. You can edit the [starter](examples/starter.harness.json) in any text editor, validate it locally and follow the data from input to output. You need a compatible runtime to execute it. Sinus does not currently ship a visual Harness Studio editor or graph runner.
-
-If you want to **run your own agent in Sinus today**, [register a local CLI](../harnesses.md#configure-a-harness).
+Harness Studio edits portable `.harness.json` workflows. Open **View → Harness Studio** in a build that includes the editor, or use the standalone `sinus-harness` executable to validate, simulate and export a graph. A simulation takes local input and optional fixture responses. [Register a local CLI](../harnesses.md#configure-a-harness) to send live agent requests from Sinus.
 
 | Goal | File | How to use it |
 | --- | --- | --- |
@@ -10,7 +8,7 @@ If you want to **run your own agent in Sinus today**, [register a local CLI](../
 | Share how a workflow should behave | A project file such as `review.harness.json` | Edit and [validate the graph](#validate-a-graph), then review the proposed execution plan. |
 | Check the document structure | [`harness.schema.json`](harness.schema.json) | Give this file to a JSON Schema validator as the schema. Give it the graph as the instance. |
 
-The registration file contains a JSON **array** of machine-specific commands. Each proposed graph is a JSON **object**. Keep them in separate files. Putting a graph in `harnesses.json` prevents Sinus from loading the registrations in that file.
+The registration file contains a JSON **array** of machine-specific commands. Each portable graph is a JSON **object**. Putting a graph in `harnesses.json` prevents Sinus from loading the registrations in that file.
 
 [First graph](#make-your-first-graph) · [Validation](#validate-a-graph) · [Visual editing](#map-the-canvas-to-json) · [Model roles](#bind-model-roles) · [Tools and approvals](#review-a-tool-workflow) · [Logs](#diagnose-a-run) · [Sharing](#share-and-upgrade-a-graph) · [Troubleshooting](#troubleshooting)
 
@@ -28,7 +26,38 @@ A custom CLI harness takes a prompt, prints its reply and exits. Test that contr
 
 Each send starts a new process in the project folder with recent conversation context. The CLI controls its permissions and model selection. A read-only request in your prompt cannot enforce a read-only filesystem. Review the [adapter behavior](../harnesses.md#check-built-in-adapter-behavior-offline) before granting a tool access to a project.
 
-A team could register a trusted wrapper that already implements the proposed graph contract. That wrapper would need to load the reviewed graph, enforce its permissions, obtain any required approvals and print a final reply. Sinus cannot supply interactive approvals for a manual CLI. If the wrapper cannot get a required decision, it should stop before the action.
+A custom CLI registered in Sinus starts as a separate executable. The standalone simulator prints a structured JSON report for automation. For live integration, the host that implements a provider or tool adapter owns its sign-in, resource access and approval decisions.
+
+## Run the examples offline
+
+Run these commands from `docs/harness-studio/examples` using a `sinus-harness` executable on PATH. You can also use its absolute path. The Windows executable is `sinus-harness.exe`.
+
+```sh
+sinus-harness validate starter.harness.json
+sinus-harness simulate starter.harness.json --input "The build took 12 minutes."
+sinus-harness validate advanced.harness.json
+```
+
+The [advanced graph](examples/advanced.harness.json) routes a proposed edit through the approval node `review`. Its [fixture](examples/review.fixture.json) supplies a fixed response from the model node `draft` and a fixed response from the tool node `proposal`. Use node IDs as fixture keys. The graph requests the `workspace.propose_edit` capability. In simulation its tool resolves to the fixture response.
+
+```sh
+sinus-harness simulate advanced.harness.json --input "Clarify the folder error" --fixture review.fixture.json
+```
+
+This first run should stop at the approval decision. Review the fixture’s proposed message. To approve this scenario for the next run:
+
+```sh
+sinus-harness simulate advanced.harness.json --input "Clarify the folder error" --fixture review.fixture.json --approve review
+```
+
+The approved run should reach the output node and return `Proposal prepared for review.` To simulate a cancellation before the tool, add `--cancel-before proposal`. Use `--input-file FILE` in place of `--input TEXT` to preserve a multiline input. Local simulation needs no provider credentials and leaves the project files intact.
+
+Export a validated copy to a **new** path, then validate that copy:
+
+```sh
+sinus-harness export advanced.harness.json reviewed-copy.harness.json
+sinus-harness validate reviewed-copy.harness.json
+```
 
 ## Make your first graph
 
@@ -97,7 +126,7 @@ Run `node docs/harness-studio/tests/check-shape.cjs docs/harness-studio/examples
 
 ## Map the canvas to JSON
 
-In the proposed visual editor, each box represents a node, each socket represents a named input or output port, and each wire represents an edge. You can sketch the same design on paper and implement it directly in the file.
+In Harness Studio, each box represents a node, each socket represents a named input or output port, and each wire represents an edge. The same IDs and endpoints appear in exported JSON.
 
 ```text
 note.text ──▶ brief.text
@@ -206,17 +235,13 @@ Agree on these rules before using a runtime. The file declares the numbers. It c
 | Simulate a timeout or an exhausted run budget. | Stop scheduling work and record the last completed node. |
 | Interrupt a run immediately after a write. | Check the destination before retrying. Avoid duplicating a completed change. |
 
-The preview uses a directed acyclic graph. Do not draw a retry edge back to an earlier node. If a host supports retry, cap attempts and elapsed time, and retry only a safe operation. Give repeated attempts at one external change the same operation ID so the receiver can recognize duplicates.
+Version 0.1 uses a directed acyclic graph. To retry a failed simulation, fix the input or graph and start another run. A host that implements retries for external actions needs its own limits and duplicate-operation handling.
 
 ## Diagnose a run
 
-Ask the runtime for the graph ID and revision, a run ID, the node ID, start and finish times, outcome, and any usage it actually measured. Distinguish time spent waiting for approval from time spent in a model call. A minimal diagnostic record might read:
+Run `sinus-harness validate` on the file first, then simulate a small input and inspect the JSON result. For an approval-gated workflow, start without `--approve`, then rerun with the exact approval node ID after reviewing the proposed text. A single graph can contain several approval nodes. Supply a separate `--approve` for each decision.
 
-```text
-run=trial-17  node=review  outcome=blocked  reason=approval-declined  tool_calls=0
-```
-
-This is an illustrative log entry. The preview does not specify a log format. Keep raw prompts, private tool results, access tokens and complete file paths out of shared logs. Compare the last successful node with the first failed one and reproduce that transition with a small fixture.
+To exercise cancellation, pass `--cancel-before NODE` with the ID of a reachable node. Check the trace to see how far the simulation progressed. Treat result text as project data and inspect it before sharing a trace.
 
 For a live Sinus CLI problem, use [the local agent guide and event log](../diagnostics.md). Those records describe Sinus activity. A separate runtime must provide evidence of individual graph steps.
 
@@ -236,9 +261,9 @@ For an agent handoff, start with `./sinus --agent-help command-center` and `./si
 
 **Versioning.** The file's `version` selects the format contract. Use a Git commit or release tag for revisions to your own workflow. Keep a known-good copy before migration. If an importer does not understand the file version, stop and obtain the matching schema or a documented converter. Changing the version string alone can leave old port names or permission defaults in place.
 
-### What the preview cannot do
+### Format and execution scope
 
-Version 0.1 has six node types and a single text entry and exit. It has no loop, conditional branch, arbitrary script, live credential, provider binding or execution log field. A model declaring `structured-output` or `tool-use` does not add extra port types. Layout coordinates describe box positions only. No importer, scheduler or Command Center integration launches these graphs in Sinus.
+Version 0.1 has six node types and a single text entry and exit. Model capability declarations describe role requirements. The built-in simulator produces deterministic offline responses. A production host must supply its own model and tool implementations. Scheduling, Command Center reporting, secrets and provider bindings remain host responsibilities.
 
 ## Troubleshooting
 
