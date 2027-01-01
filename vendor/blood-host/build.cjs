@@ -81,7 +81,8 @@ function prepare(base) {
   const declaredPackages = [...originalLock.matchAll(/name: "([^"]+)"[^}]*?hash: "blake3:([a-f0-9]+)"/g)];
   if (declaredPackages.length !== lock.packages.length || declaredPackages.some((record, i) => record[1] !== lock.packages[i].name || record[2] !== lock.packages[i].blake3)) throw Error('Overlay package set differs from package.lock');
   const packages = packageDirectory();
-  const members = ['.', 'vendor/serum'];
+  const local = ['vendor/serum', 'vendor/harness', 'tools/harness-cli'];
+  const members = ['.', ...local];
   for (const item of lock.packages) {
     const upstream = process.env.SINUS_BLOOD_SOURCE;
     const src = upstream ? path.resolve(upstream, 'pkg', ...item.name.split('.')) : path.join(packages, item.blake3);
@@ -115,7 +116,9 @@ function prepare(base) {
   }
   stageApplication(root, checkout);
   for (const file of ['LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md']) fs.copyFileSync(path.join(root, file), path.join(checkout, file));
-  fs.cpSync(path.join(root, 'vendor/serum'), path.join(deps, 'serum'), { recursive: true });
+  for (const member of local) {
+    fs.cpSync(path.join(root, member), path.join(checkout, member), { recursive: true });
+  }
   for (const dir of ['assets', 'docs', 'examples', 'fonts', 'licenses']) fs.cpSync(path.join(root, dir), path.join(checkout, dir), { recursive: true });
   // Local workspace members declare their own FFI. Blood permits callback
   // grants only on external dependencies. Every promoted source was verified.
@@ -182,7 +185,7 @@ function main() {
         if (index < 0) args.push('-o', output); else args[index + 1] = output;
       }
       execFileSync(blood, compilerArgs(action, args), options);
-      if (action === 'build' && process.platform === 'linux') {
+      if (action === 'build' && process.platform === 'linux' && !args.includes('harness_cli.main')) {
         const helper = path.join(__dirname, 'atspi/build.sh');
         execFileSync('bash', [helper, path.join(options.cwd, 'vendor/ui'), path.join(path.dirname(output), 'lib')], options);
       }

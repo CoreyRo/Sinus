@@ -1,0 +1,244 @@
+namespace harness
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessFixture {
+    pub node: str
+    pub output: str
+}
+
+// Never include prompts, model replies, credentials or tool arguments in a trace.
+@derive(std.Json)
+pub struct HarnessStep {
+    pub node: str
+    pub kind: str
+    pub status: str
+}
+
+@derive(std.Json)
+pub struct HarnessRun {
+    pub ok: bool = false
+    pub output: str = ""
+    pub error: str = ""
+    pub steps: Vec<HarnessStep> = []
+    pub tokens: u64 = 0
+}
+
+// A host supplies named callbacks. A graph cannot create a binding or issue
+// a command. The host retains its own credentials and may always decline.
+pub struct HarnessCall {
+    pub node: str
+    pub text: str
+    pub message: str = ""
+    pub role: Option<HarnessModelRequirement> = .None
+    pub capability: str = ""
+    pub tool_node: str = ""
+    pub remaining_tokens: u64
+    pub remaining_ms: u64
+}
+
+pub struct HarnessReply { pub ok: bool = false, pub output: str = "" }
+
+pub struct HarnessAdapters {
+    pub roles: Vec<str>
+    pub grants: Vec<str>
+    pub model: fn(HarnessCall) -> HarnessReply
+    pub approve: fn(HarnessCall) -> bool
+    pub tool: fn(HarnessCall) -> HarnessReply
+    pub now_ms: fn() -> u64
+    pub cancelled: fn() -> bool
+}
+
+priv struct Execution {
+    adapters: Option<HarnessAdapters> = .None
+    approvals: Vec<str> = []
+    fixtures: Vec<HarnessFixture> = []
+    cancel_before: str = ""
+}
+
+priv fn runtime_has_node(graph: HarnessGraph, id: str, kind: str) -> bool {
+    for n in graph.nodes { if n.id == id && (kind.is_empty() || n.kind == kind) { return true } }
+    false
+}
+
+priv fn validate_bindings(graph: HarnessGraph, driver: Execution) -> str {
+    if !driver.cancel_before.is_empty() && !runtime_has_node(graph, driver.cancel_before, "") { return "unknown cancellation node" }
+    let seen = Set.new<str>()
+    for id in driver.approvals {
+        if seen.contains(id) || !runtime_has_node(graph, id, "approval") { return "invalid approval binding" }
+        seen.insert(id.clone())
+    }
+    if driver.adapters is .Some(host) {
+        for n in graph.nodes {
+            if n.kind == "model" && !host.roles.contains(n.requirement) { return "unbound role: ${n.id}" }
+            if n.kind == "tool" && !host.grants.contains(n.capability) { return "tool denied: ${n.id}" }
+        }
+    }
+    ""
+}
+
+priv fn check_fixtures(graph: HarnessGraph, kind: str, fixtures: Vec<HarnessFixture>) -> bool {
+    if fixtures.len() > graph.nodes.len() { return false }
+    let ids = Set.new<str>()
+    for f in fixtures {
+        if !runtime_has_node(graph, f.node, kind) || ids.contains(f.node) || f.output.len() > 1048576 { return false }
+        ids.insert(f.node.clone())
+    }
+    for n in graph.nodes { if n.kind == kind && !ids.contains(n.id) { return false } }
+    true
+}
+
+pub fn simulate_fixture(graph: HarnessGraph, input: str, approvals: Vec<str>, models: Vec<HarnessFixture>, tools: Vec<HarnessFixture>, cancel_before: str = "") -> HarnessRun {
+    let order: Vec<u64> = []
+    let error = plan_harness(graph, mut order)
+    if !error.is_empty() { return HarnessRun { error: move error } }
+    if !check_fixtures(graph, "model", models) || !check_fixtures(graph, "tool", tools) {
+        return HarnessRun { error: "invalid fixture bindings" }
+    }
+    let driver = Execution { approvals: approvals.clone(), fixtures: models.clone(), cancel_before: cancel_before.clone() }
+    for fixture in tools { driver.fixtures.push(fixture.clone()) }
+    run_graph(graph, input, driver, order)
+}
+
+pub fn simulate(graph: HarnessGraph, input: str, approvals: Vec<str>, cancel_before: str = "") -> HarnessRun {
+    let order: Vec<u64> = []
+    let error = plan_harness(graph, mut order)
+    if !error.is_empty() { return HarnessRun { error: move error } }
+    run_graph(graph, input, Execution { approvals: approvals.clone(), cancel_before: cancel_before.clone() }, order)
+}
+
+pub fn execute(graph: HarnessGraph, input: str, adapters: HarnessAdapters) -> HarnessRun {
+    let order: Vec<u64> = []
+    let error = plan_harness(graph, mut order)
+    if !error.is_empty() { return HarnessRun { error: move error } }
+    run_graph(graph, input, Execution { adapters: .Some(adapters.clone()) }, order)
+}
+
+priv fn runtime_stop(mut run: HarnessRun, n: HarnessNode, reason: str, status: str = "error") {
+    run.error = "$reason: ${n.id}"
+    run.steps.push(HarnessStep { node: n.id.clone(), kind: n.kind.clone(), status: status.clone() })
+}
+
+// Every v0.1 text input has a single producer. The graph has one sink and no
+// text merge, so each value can be consumed and released at its only reader.
+priv fn runtime_prior(graph: HarnessGraph, node: str, mut values: Map<str, str>) -> Option<str> {
+    for e in graph.edges {
+        if e.to.node == node && e.to.port != "approved" { return values.remove(e.from.node) }
+    }
+    .None
+}
+
+priv fn runtime_reply(driver: Execution, n: HarnessNode, move call: HarnessCall) -> HarnessReply {
+    if driver.adapters is .Some(host) {
+        if n.kind == "approval" { let decide = host.approve; return HarnessReply { ok: decide(call) } }
+        if n.kind == "model" { let invoke = host.model; let reply = invoke(call); return reply.clone() }
+        if n.kind == "tool" { let invoke = host.tool; let reply = invoke(call); return reply.clone() }
+        return HarnessReply {}
+    }
+    if n.kind == "approval" { return HarnessReply { ok: driver.approvals.contains(n.id) } }
+    for f in driver.fixtures {
+        if f.node == n.id { return HarnessReply { ok: true, output: f.output.clone() } }
+    }
+    if n.kind == "model" { return HarnessReply { ok: true, output: "[simulation] ${call.text}" } }
+    if n.kind == "tool" { return HarnessReply { ok: true, output: "[simulation: ${n.capability}] ${call.text}" } }
+    HarnessReply {}
+}
+
+priv fn runtime_elapsed(driver: Execution, start: u64, completed: u64) -> u64 {
+    if driver.adapters is .Some(host) {
+        let clock = host.now_ms
+        let now = clock()
+        if now < start { return std.u64.MAX }
+        return now - start
+    }
+    completed * 1000
+}
+
+priv fn runtime_step(graph: HarnessGraph, driver: Execution, n: HarnessNode, mut text: str, elapsed: u64, mut run: HarnessRun) {
+    if n.kind == "input" || n.kind == "output" { return }
+    if n.kind == "prompt" { text = "${n.template}\n$text"; return }
+    if n.kind != "model" && n.kind != "approval" && n.kind != "tool" { runtime_stop(mut run, n, "unknown node"); return }
+    let requirement: Option<HarnessModelRequirement> = .None
+    if n.kind == "model" {
+        for role in graph.model_requirements { if role.id == n.requirement { requirement = .Some(role.clone()); break } }
+        if requirement.is_none() { runtime_stop(mut run, n, "unbound role"); return }
+        // A deterministic upper estimate of one token per UTF-8 byte bounds
+        // prompt and completion together without a provider-specific tokenizer.
+        if text.len() > graph.limits.max_tokens - run.tokens { runtime_stop(mut run, n, "token limit exceeded"); return }
+        run.tokens += text.len()
+    }
+    let call = HarnessCall { node: n.id.clone(), text: text.clone(), message: n.message.clone(),
+        role: move requirement, capability: n.capability.clone(), remaining_tokens: graph.limits.max_tokens - run.tokens,
+        remaining_ms: graph.limits.timeout_seconds * 1000 - elapsed }
+    if n.kind == "approval" {
+        // The message is untrusted graph text. Bind the host decision to the
+        // actual protected operation, even if the message describes another.
+        for edge in graph.edges {
+            if edge.from.node == n.id && edge.from.port == "approved" {
+                for tool in graph.nodes {
+                    if tool.id == edge.to.node {
+                        call.capability = tool.capability.clone()
+                        call.tool_node = tool.id.clone()
+                    }
+                }
+            }
+        }
+    }
+    let reply = runtime_reply(driver, n, move call)
+    if n.kind == "approval" {
+        if !reply.ok { runtime_stop(mut run, n, "approval denied", "denied") }
+        return
+    }
+    if !reply.ok { runtime_stop(mut run, n, "adapter failed"); return }
+    if n.kind == "model" {
+        if reply.output.len() > graph.limits.max_tokens - run.tokens { runtime_stop(mut run, n, "token limit exceeded"); return }
+        run.tokens += reply.output.len()
+    }
+    text = reply.output.clone()
+}
+
+priv fn run_graph(graph: HarnessGraph, input: str, driver: Execution, order: Vec<u64>) -> HarnessRun {
+    let error = validate_bindings(graph, driver)
+    if !error.is_empty() { return HarnessRun { error: move error } }
+    if input.len() > 1048576 { return HarnessRun { error: "input too large" } }
+    let run = HarnessRun {}
+    let values = Map.new<str, str>()
+    let start = if driver.adapters is .Some(host) { let clock = host.now_ms; clock() } else { 0u64 }
+    for index in order {
+        let n = graph.nodes[index]
+        let elapsed = runtime_elapsed(driver, start, run.steps.len())
+        let stopped = if driver.adapters is .Some(host) { let poll = host.cancelled; poll() } else { false }
+        if n.id == driver.cancel_before || stopped {
+            runtime_stop(mut run, n, "cancelled")
+        } else if run.steps.len() >= graph.limits.max_steps {
+            runtime_stop(mut run, n, "step limit exceeded")
+        } else if elapsed >= graph.limits.timeout_seconds * 1000 {
+            runtime_stop(mut run, n, "timeout")
+        }
+        if !run.error.is_empty() { return move run }
+        let value = ""
+        if n.kind == "input" { value = input.clone() }
+        else {
+            let .Some(prior) = runtime_prior(graph, n.id, mut values) else {
+                runtime_stop(mut run, n, "missing input")
+                return move run
+            }
+            value = move prior
+        }
+        runtime_step(graph, driver, n, mut value, elapsed, mut run)
+        if !run.error.is_empty() { return move run }
+        if value.len() > 1048576 { runtime_stop(mut run, n, "output too large"); return move run }
+        if driver.adapters is .Some(host) {
+            let poll = host.cancelled
+            if poll() { runtime_stop(mut run, n, "cancelled"); return move run }
+            if runtime_elapsed(driver, start, 0) >= graph.limits.timeout_seconds * 1000 {
+                runtime_stop(mut run, n, "timeout")
+                return move run
+            }
+        }
+        run.steps.push(HarnessStep { node: n.id.clone(), kind: n.kind.clone(), status: "ok" })
+        if n.kind == "output" { run.output = move value; run.ok = true }
+        else { values.insert(n.id.clone(), move value) }
+    }
+    move run
+}
