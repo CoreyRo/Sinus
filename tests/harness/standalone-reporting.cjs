@@ -7,12 +7,13 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { spawnSync } = require('node:child_process');
+const { spawn, spawnSync } = require('node:child_process');
 
 const [runnerPath, sinusPath] = process.argv.slice(2);
 assert.ok(runnerPath && sinusPath, 'Pass sinus-harness and Sinus executable paths');
 const runner = fs.realpathSync(runnerPath);
 const sinus = fs.realpathSync(sinusPath);
+async function main() {
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'sinus-report-test-'));
 try {
   const token = '11111111-1111-4111-8111-111111111111';
@@ -115,7 +116,90 @@ try {
   fs.writeFileSync(profile, JSON.stringify({ ...target, sha256: 'wrong' }));
   assert.equal(invoke(runner, ['--report-to', profile, ...command]).status, 2);
   assert.equal(snapshot().center.revision, revision);
+  await verifyLeases(root, env, target, invoke, snapshot);
   console.log('Standalone runner and Sinus CLI verified scoped reporting, privacy, denied grants and graph pinning.');
 } finally {
   fs.rmSync(root, { recursive: true, force: true });
 }
+}
+
+async function verifyLeases(root, env, target, invoke, snapshot) {
+  const { setTimeout: delay } = require('node:timers/promises');
+  const { once } = require('node:events');
+  const graph = path.join(root, 'lease-graph.json');
+  const raw = fs.readFileSync(path.join(__dirname, '../../docs/harness-studio/examples/starter.harness.json'));
+  const sha256 = createHash('sha256').update(raw).digest('hex');
+  const profile = path.join(root, 'lease-profile.json');
+  const script = path.join(root, 'deterministic-model.cjs');
+  fs.writeFileSync(graph, raw);
+  fs.writeFileSync(profile, JSON.stringify({ ...target, sha256, lease: true }));
+  fs.writeFileSync(script, [
+    "const fs = require('node:fs');",
+    "const done = process.argv[2];",
+    "fs.readFileSync(0); fs.writeFileSync(done + '.ready','ready');",
+    "const end = Date.now() + 25000;",
+    "const timer = setInterval(() => {",
+    "  if (fs.existsSync(done) || Date.now() > end) { clearInterval(timer); process.stdout.write('synthetic complete'); }",
+    "}, 30);",
+  ].join('\n'));
+  const read = () => {
+    const result = invoke(sinus, ['--command-center', 'widget.read', JSON.stringify({ widget: 'reports' })]);
+    assert.equal(result.status, 0, result.stderr + result.stdout);
+    return JSON.parse(result.stdout).data.cards;
+  };
+  async function waitUntil(check) {
+    const end = Date.now() + 15000;
+    while (Date.now() < end) { if (check()) return; await delay(50); }
+    assert.fail('Timed out waiting for the synthetic live run');
+  }
+  const children = [];
+  async function launch(name) {
+    const done = path.join(root, name);
+    const policy = path.join(root, name + '.json');
+    fs.writeFileSync(policy, JSON.stringify({ graph: JSON.parse(raw).id, sha256, models: [{
+      role: 'writer', executable: process.execPath, cwd: root, args: [script, done],
+      capabilities: ['text-generation'], context: 8192,
+    }] }));
+    const child = spawn(runner, ['--report-to', profile, 'run', graph, '--input', 'PRIVATE_LEASE_FIXTURE'], {
+      cwd: root, env: { ...env, SINUS_HARNESS_POLICY: policy, SINUS_CENTER_TOKEN: '22222222-2222-4222-8222-222222222222,' + env.SINUS_CENTER_TOKEN }, windowsHide: true, stdio: 'ignore',
+    });
+    const exit = once(child,'exit');
+    children.push({ child, exit, done });
+    await waitUntil(() => fs.existsSync(done + '.ready'));
+    return children.at(-1);
+  }
+  try {
+    const first = await launch('finish-first');
+    const id = read().find(card => card.lane === 'in_flight').id;
+    const second = await launch('finish-second');
+    // Keep both model processes alive across the native five-second dashboard refresh interval.
+    await delay(5500);
+    const active = read().filter(card => card.lane === 'in_flight');
+    assert.equal(active.length, 2);
+    const secondId = active.find(card => card.id !== id).id;
+    const before = snapshot().center.revision;
+    first.child.kill('SIGKILL');
+    await first.exit;
+    const audit = invoke(sinus, ['--command-center','history.query',JSON.stringify({ widget: 'reports', operation: 'report_stale' })]);
+    assert.equal(audit.status, 0, audit.stderr + audit.stdout);
+    assert.equal(JSON.parse(audit.stdout).data.length, 1);
+    const checked = read();
+    assert.equal(checked.find(card => card.id === id).lane, 'needs_attention');
+    assert.match(checked.find(card => card.id === id).content, /^Stale/);
+    assert.equal(checked.find(card => card.id === secondId).lane, 'in_flight');
+    assert.equal(snapshot().center.revision, before + 1);
+    fs.writeFileSync(second.done,'go');
+    const [status] = await second.exit;
+    assert.equal(status, 0);
+    assert.equal(read().find(card => card.id === secondId).lane, 'done');
+    assert.ok(!JSON.stringify(snapshot()).includes('PRIVATE_LEASE_FIXTURE'));
+  } finally {
+    for (const { child, exit, done } of children) {
+      fs.writeFileSync(done,'go');
+      if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+      await exit;
+    }
+  }
+}
+
+main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -62,7 +62,7 @@ priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.C
     let run = if call.name == "harness.run" {
         let id = standalone_start(target)
         let result = harness_live_run(graph, args.input, raw)
-        standalone_finish(target,id,result)
+        standalone_finish(target,move id,result)
         move result
     } else {
         if !call.name.starts_with("node.") { return mcp.Tool.Result.error("Unknown graph tool.") }

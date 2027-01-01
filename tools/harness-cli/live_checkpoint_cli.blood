@@ -52,6 +52,6 @@ priv fn harness_session_command(graph: harness.HarnessGraph, raw: str, args: Vec
     }
     let id = standalone_start(target)
     let run = harness_live_continue(graph,state.input,raw,state)
-    standalone_finish(target,id,run)
+    standalone_finish(target,move id,run)
     CliReply { status: if run.ok { 0 } else { 1 }, json: std.json.encode(run) }
 }

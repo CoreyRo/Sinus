@@ -1,0 +1,56 @@
+namespace pulse
+
+priv fn lease_fixture(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path,.CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    let marker = harness.report_lease_marker(path,std.sys.Fs.stat_fd(file)?)
+    std.sys.Fs.write_all(file,marker)?
+    move marker
+}
+
+test "closed panel reconciles only the released lease in its granted project and retains human edits" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("dashboard-lease")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("center")?
+        let project = temp.join("project")?
+        std.sys.Fs.create_dir_mode(project,448)?
+        let c = Center { id: "ops", widgets: [CenterWidget { id: "queue", kind: "kanban",
+            lanes: ["in_flight","needs_attention","done"], cards: [
+                CenterCard { id: "run-lease-granted", title: "Standalone harness", lane: "in_flight", content: "Running · 0 traced steps" },
+                CenterCard { id: "run-lease-missing", title: "Standalone harness", lane: "in_flight", content: "Running · 0 traced steps" },
+                CenterCard { id: "run-lease-replaced", title: "Standalone harness", lane: "in_flight", content: "Running · 0 traced steps" },
+                CenterCard { id: "run-lease-edited", title: "Owner changed this card", lane: "in_flight", content: "Running · 0 traced steps" }
+            ] }] }
+        let created = center_store_create(base,project,c,"user")
+        assert created.ok
+        let token = "11111111-1111-4111-8111-111111111111"
+        let granted = center_store_transaction(base,project,"ops",created.revision,CenterStoreRequest {
+            kind: "grant", actor: "user", widget_id: "queue", enable: true, credential: token.clone() })
+        assert granted.ok
+        let state = State { path: "", history: History {} }
+        state.center.base = base.clone()
+        state.center.project = project.clone()
+        state.center.workspaces = [std.json.decode<Center>(granted.data)?]
+        let digest = center_grant_digest(token)
+        let path = harness.report_lease_path(base,project,"ops","queue","run-lease-granted",digest)
+        let wrong = harness.report_lease_path(base,"","ops","queue","run-lease-missing",digest)
+        assert wrong != harness.report_lease_path(base,project,"ops","queue","run-lease-missing",digest)
+        std.sys.Fs.create_dir_mode(std.path.join(base,"report-leases"),448)?
+        let _ = lease_fixture(wrong)?
+        let old_grant = harness.report_lease_path(base,project,"ops","queue","run-lease-missing",center_grant_digest("former token"))
+        let _ = lease_fixture(old_grant)?
+        let marker = lease_fixture(path)?
+        let replaced = harness.report_lease_path(base,project,"ops","queue","run-lease-replaced",digest)
+        std.sys.Fs.write_atomic(replaced,marker)?
+        let edited = harness.report_lease_path(base,project,"ops","queue","run-lease-edited",digest)
+        let _ = lease_fixture(edited)?
+        assert harness.report_lease_released(edited)
+        assert !state.center.open && center_monitor_sync(mut state)
+        let saved = std.json.decode<Center>(center_store_get(base,project,"ops").data)?
+        assert saved.widgets[0].cards[0].lane == "needs_attention" && saved.widgets[0].cards[0].content.starts_with("Stale")
+        assert saved.widgets[0].cards[1].lane == "in_flight" && saved.widgets[0].cards[2].lane == "in_flight"
+        assert saved.widgets[0].cards[3].title == "Owner changed this card" && saved.widgets[0].cards[3].lane == "in_flight"
+        assert !center_monitor_sync(mut state)
+    }
+}

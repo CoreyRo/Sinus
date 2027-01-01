@@ -218,7 +218,7 @@ pub fn main() -> u8 {
                 let id = standalone_start(target)
                 let stream = args[0] == "run" && args.len() == 5 && args[4] == "--progress-stdio"
                 let run = harness_live_run(graph, input, raw, stream)
-                standalone_finish(target,id,run)
+                standalone_finish(target,move id,run)
                 if args[0] == "agent-run" {
                     if !run.ok { std.sys.Stdio.eprintln(run.error); return 1 }
                     if (try std.sys.Stdio.write_out(run.output)).is_err() { return 1 }

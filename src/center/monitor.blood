@@ -312,11 +312,16 @@ priv fn center_accept_observation(mut c: Center, request: CenterStoreRequest) ->
 }
 
 priv fn center_monitor_sync(mut s: State) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let changed = false
+    if !s.center.base.is_empty() {
+        for c in mut s.center.workspaces {
+            if center_reconcile_leases(mut c,s.center.base,s.center.project) { changed = true }
+        }
+    }
     let (bound, usage) = center_monitor_sources(s)
-    if !bound { return false }
+    if !bound { return changed }
     if s.center.base.is_empty() { return center_monitor_update(mut s) }
     let data = center_observe(s, s.center.project, usage)
-    let changed = false
     for i in 0..s.center.workspaces.len() {
         let space = s.center.workspaces[i].clone()
         for attempt in 0..2 {

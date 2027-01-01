@@ -27,10 +27,7 @@ priv struct CenterDocument {
 priv const CENTER_STORE_LIMIT: u64 = 16777216
 
 pub fn center_store_root() -> str needs { std.sys.Env } {
-    let home = std.sys.Env.var_non_empty(if pulse_windows() { "USERPROFILE" } else { "HOME" }) ?? ""
-    let profile = pulse_data(home)
-    if !std.path.OsPath.from_str(profile).is_absolute() { return "" }
-    std.path.join(profile, "command-centers")
+    harness.report_store_root()
 }
 
 priv fn center_store_scope(base: str, project: str) -> str needs { std.sys.Fs } {
@@ -237,7 +234,16 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
         return CenterStoreResult { error: "Dashboard awaiting owner review.", revision: current }
     }
     let before = doc.center.clone()
-    if request.kind == "delete" && request.actor == "user" {
+    let released: Vec<ReleasedReport> = []
+    if request.kind == "report_stale" && request.actor == "monitor" {
+        released = center_released_reports(doc.center,base,project)
+        if released.is_empty() { return center_store_ok(doc.center) }
+        for entry in released {
+            doc.center.widgets[entry.widget].cards[entry.card].lane = "needs_attention"
+            doc.center.widgets[entry.widget].cards[entry.card].content = "Stale · runner lease ended without a final report"
+        }
+        if !doc.center.proposals.is_empty() { doc.center.proposals[0].base = current }
+    } else if request.kind == "delete" && request.actor == "user" {
         doc.deleted = true
         doc.parent_layout = ""
         doc.center = center_new(id, before.title)
@@ -253,13 +259,15 @@ pub fn center_store_transaction(base: str, project: str, id: str, expected: u64,
     doc.center.revision = current + 1
     if doc.center.id != id || !center_valid(doc.center) { return CenterStoreResult { error: "Invalid dashboard.", revision: current } }
     let observed_widgets: Vec<str> = []
-    if request.kind == "observe" {
+    if request.kind == "observe" || request.kind == "report_stale" {
         for i in 0..doc.center.widgets.len() {
             if std.json.encode(before.widgets[i]) != std.json.encode(doc.center.widgets[i]) { observed_widgets.push(doc.center.widgets[i].id.clone()) }
         }
     }
     doc.history.push(move before)
-    center_store_commit(path, mut doc, request, fingerprint, observed_widgets)
+    let result = center_store_commit(path, mut doc, request, fingerprint, observed_widgets)
+    if result.ok { for lease in released { let _ = try std.sys.Fs.remove(lease.path) } }
+    move result
 }
 
 pub fn center_store_create(base: str, project: str, center: Center, actor: str, parent_layout: str = "") -> CenterStoreResult needs { std.sys.Fs, std.sys.Clock } {

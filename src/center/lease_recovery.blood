@@ -1,0 +1,30 @@
+namespace pulse
+
+priv struct ReleasedReport { widget: u64, card: u64, path: str }
+
+priv fn center_released_reports(c: Center, base: str, project: str) -> Vec<ReleasedReport> needs { std.sys.Fs } {
+    let released: Vec<ReleasedReport> = []
+    for grant in c.grants {
+        let .Some(index) = center_widget_index(c,grant.widget_id) else { continue }
+        let w = c.widgets[index]
+        if w.id != grant.widget_id || w.kind != "kanban" || !w.source.is_empty() || !w.lanes.contains("needs_attention") { continue }
+        for i in 0..w.cards.len() {
+            let card = w.cards[i]
+            if card.lane != "in_flight" || card.title != "Standalone harness" || !card.id.starts_with("run-lease-") ||
+                card.content != "Running · 0 traced steps" { continue }
+            let path = harness.report_lease_path(base,project,c.id,w.id,card.id,grant.digest)
+            if !harness.report_lease_released(path) { continue }
+            released.push(ReleasedReport { widget: index, card: i, path: move path })
+        }
+    }
+    move released
+}
+
+priv fn center_reconcile_leases(mut c: Center, base: str, project: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if c.grants.is_empty() { return false }
+    if center_released_reports(c,base,project).is_empty() { return false }
+    let committed = center_store_transaction(base,project,c.id,c.revision,CenterStoreRequest { kind: "report_stale", actor: "monitor" })
+    let result = if committed.ok { committed.clone() } else { center_store_get(base,project,c.id) }
+    if result.ok && (try std.json.decode<Center>(result.data)) is .Ok(latest) { c = latest.clone(); return true }
+    false
+}
