@@ -103,16 +103,12 @@ priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel
     let start=std.sys.Clock.now()
     if !(binding.kind == "vector.search" || binding.kind == "rag.retrieve") || call.text.trim().is_empty() ||
         call.text.len()>512 || call.remaining_tokens==0 || call.remaining_ms==0 || live_cancelled(cancel) { return denied }
-    let source_key=policy_index_source_key(reads,binding.index_root,binding.root,binding.path) ?? return denied
-    let owner=policy_index_owner(reads,binding.index_root,binding.root,binding.path) ?? return denied
-    let raw=retrieval_file(binding.root,binding.path,reads) ?? return denied
-    if raw.contains("\0") { return denied }
-    let chunks=retrieval_passages(binding.path,raw)
-    if chunks.len()>256 { return denied }
+    let index_grant=policy_index_binding(reads,binding) ?? return denied
+    let owner=index_grant.index
+    let corpus=retrieval_corpus(binding,index_grant.source_key,reads) ?? return denied
+    let chunks=move corpus.chunks
     if chunks.is_empty() { return retrieval_results(binding.kind,call.text,[],call.remaining_tokens) }
-    let config:Vec<str> = ["sinus-vector-index-v1",source_key,binding.path.clone(),binding.embedding.clone(),
-        binding.embedding_program.clone(),std.json.encode(binding.embedding_args),binding.embedding_cwd.clone(),retrieval_digest(raw)]
-    let generation=retrieval_digest(std.json.encode(config))
+    let generation=move corpus.generation
     let data:Option<RetrievalVectors> = .None
     for i in 0..4 {
         let slot=scopedfs.grant_index(owner,generation,i) ?? return denied
@@ -121,7 +117,9 @@ priv fn retrieval_index_call(binding:ToolBinding,call:harness.HarnessCall,cancel
     if data.is_none() {
         let texts:Vec<str> = []
         for item in chunks { texts.push("${item.heading}\n${item.text}") }
-        let embedded=retrieval_embeddings(binding,texts,call.remaining_ms,cancel) ?? return denied
+        let spent=(std.sys.Clock.now()-start)/1000000
+        if spent>=call.remaining_ms { return denied }
+        let embedded=retrieval_embeddings(binding,texts,call.remaining_ms-spent,cancel) ?? return denied
         let payload=std.json.encode(RetrievalRecord { generation:generation.clone(),checksum:retrieval_digest(std.json.encode(embedded)),data:embedded.clone() })
         if payload.len()>1048576 || live_cancelled(cancel) { return denied }
         for i in 0..4 {

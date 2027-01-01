@@ -1,10 +1,93 @@
 namespace harness_cli
 
+priv fn corpus_test_dispatch(tool:harness.HarnessTool, call:harness.HarnessCall, grants:Vec<str>, bindings:Vec<ToolBinding>) -> harness.HarnessReply
+    needs { std.sys.Fs,std.os.Libc,std.sys.Stdio,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks,scopedfs.Bootstrap,scopedfs.ReadOps,scopedfs.IndexAdmin,scopedfs.IndexOps } {
+    let session=policy_reads_prepare(BuiltinGrant {},bindings)
+    defer policy_reads_close(move session)
+    catalog_host_call(tool,call,grants,bindings,"",session.reads)
+}
+
+test "Studio selected document corpus reindexes exact files and fails closed on invalid inputs" {
+    provide { HarnessHost, std.os.Libc, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps } {
+        let temp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root=temp.join("corpus")?
+        let store=temp.join("index")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.create_dir_mode(store,448)?
+        let second=std.path.join(root,"two.txt")
+        std.sys.Fs.write_atomic(std.path.join(root,"one.md"),"# Notes\norchard trees")?
+        std.sys.Fs.write_atomic(second,"orchard cherries")?
+        std.sys.Fs.write_atomic(std.path.join(root,"private.md"),"orchard secret")?
+        let tool=harness.HarnessTool {id:"search",kind:"rag.retrieve",binding:"docs",description:"Search selected documents"}
+        let b=ToolBinding {id:"docs",kind:"rag.retrieve",node:"lookup",capability:"tool.search",root:root.clone(),index_root:store.clone(),documents:["one.md","two.txt"]}
+        let call=harness.HarnessCall {node:"lookup",capability:"tool.search",text:"orchard",remaining_ms:10000,remaining_tokens:4096}
+        let first=corpus_test_dispatch(tool,call,["tool.search"],[b.clone()])
+        assert first.ok && first.output.contains("one.md") && first.output.contains("two.txt") && !first.output.contains("secret")
+        assert corpus_test_dispatch(tool,call,["tool.search"],[b.clone()]).output==first.output
+        assert std.sys.Fs.list(store)?.len()==1
+        std.sys.Fs.write_atomic(second,"orchard plums")?
+        let changed=corpus_test_dispatch(tool,call,["tool.search"],[b.clone()])
+        assert changed.ok && changed.output.contains("plums") && !changed.output.contains("cherries")
+        assert std.sys.Fs.list(store)?.len()==2
+        let removed=corpus_test_dispatch(tool,call,["tool.search"],[ToolBinding {documents:["two.txt"],..b.clone()}])
+        assert removed.ok && !removed.output.contains("one.md") && removed.output.contains("two.txt")
+        assert std.sys.Fs.list(store)?.len()==3
+        assert !corpus_test_dispatch(tool,call,[],[b.clone()]).ok
+        let invalid:Vec<Vec<str>>=[["one.md","gone.md"],["one.md","../private.md"],["one.md","one.md"],[".hidden/one.md"],["one.bin"]]
+        for names in invalid {
+            assert !corpus_test_dispatch(tool,call,["tool.search"],[ToolBinding {documents:names.clone(),..b.clone()}]).ok
+        }
+        assert !corpus_test_dispatch(tool,call,["tool.search"],[ToolBinding {path:"one.md",..b.clone()}]).ok
+        std.sys.Fs.write_atomic(second,"orchard\0binary")?
+        assert !corpus_test_dispatch(tool,call,["tool.search"],[b.clone()]).ok
+        std.sys.Fs.write_atomic(second,"x".repeat(65537))?
+        assert !corpus_test_dispatch(tool,call,["tool.search"],[b.clone()]).ok
+        std.sys.Fs.write_atomic(second,"orchard\n\n".repeat(256))?
+        assert !corpus_test_dispatch(tool,call,["tool.search"],[b.clone()]).ok
+        let names:Vec<str> = []
+        for i in 0..17 { names.push("file-$i.txt") }
+        assert !corpus_selection_valid(ToolBinding {documents:names.clone(),..b.clone()})
+        names.clear()
+        for i in 0..5 {
+            let name="large-$i.txt"
+            std.sys.Fs.write_atomic(std.path.join(root,name)," ".repeat(65536))?
+            names.push(move name)
+        }
+        assert !corpus_test_dispatch(tool,call,["tool.search"],[ToolBinding {documents:move names,..b.clone()}]).ok
+        assert std.sys.Fs.list(store)?.len()==3
+    }
+}
+
 priv fn retrieval_test_call(b: ToolBinding, call: harness.HarnessCall) -> harness.HarnessReply
     needs { std.sys.Fs,std.sys.Env,std.sys.Clock,std.sys.Process,std.tasks.Tasks,scopedfs.Bootstrap,scopedfs.ReadOps,scopedfs.IndexAdmin,scopedfs.IndexOps } {
     let session = policy_reads_prepare(BuiltinGrant {}, [b.clone()])
     defer policy_reads_close(move session)
     retrieval_index_call(b,call,"",session.reads)
+}
+
+test "Studio selected document corpus isolates bindings sharing a source and index directory" {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin } {
+        let temp=std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root=temp.join("docs")?
+        let store=temp.join("index")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.create_dir_mode(store,448)?
+        std.sys.Fs.write_atomic(std.path.join(root,"a.md"),"alpha")?
+        std.sys.Fs.write_atomic(std.path.join(root,"b.md"),"beta")?
+        let a=ToolBinding {id:"a",kind:"rag.retrieve",node:"first",capability:"tool.a",root:root.clone(),index_root:store.clone(),documents:["a.md"]}
+        let b=ToolBinding {id:"b",node:"second",capability:"tool.b",documents:["b.md"],..a.clone()}
+        let session=policy_reads_prepare(BuiltinGrant {},[a.clone(),b.clone()])
+        defer policy_reads_close(move session)
+        let selected=policy_binding_reads(session.reads,a)
+        assert policy_read_bytes(selected,root,"a.md",65536)==.Some(b"alpha")
+        assert policy_read_bytes(selected,root,"b.md",65536).is_none()
+        assert policy_index_binding(selected,a).is_some() && policy_index_binding(selected,b).is_none()
+        let union=ToolBinding {documents:["a.md","b.md"],..a.clone()}
+        let unavailable=policy_binding_reads(session.reads,union)
+        assert unavailable.indexes.is_empty() && unavailable.files.is_empty()
+    }
 }
 
 test "Studio vector index persists embeddings and replaces removed passages on reindex" {

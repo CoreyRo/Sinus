@@ -252,8 +252,8 @@ On the host, put the capability in `grants`. Add exactly one matching entry in `
 | Tool kind | Host configuration and input |
 | --- | --- |
 | `markdown.lookup` | Pin `root` and a relative Markdown `path`. The input is a text query within the approved file. |
-| `vector.search` | Pin one Markdown file. Rank passages by similarity of local term counts. No embedding provider is required. |
-| `rag.retrieve` | Pin one Markdown file. Return the query and ranked passages with source locations. A subsequent model step can use that context. |
+| `vector.search` | Rank passages in an approved Markdown file or an indexed selection of documents. Local term vectors work offline. |
+| `rag.retrieve` | Return the query and ranked passages with source locations from an approved file or indexed selection. A subsequent model step can use that context. |
 | `sqlite.query` | Bind a checkpointed SQLite file under `root`. Input is a key for `harness_lookup(key TEXT PRIMARY KEY, value TEXT NOT NULL)`. The fixed read-only lookup requires one text result. The caller cannot submit SQL. |
 | `custom.call` | Pin the absolute `program`, fixed `args` and absolute `cwd`. Review the executable. It reads text on stdin and returns UTF-8 on stdout. |
 | `mcp.call` | Pin a local stdio server with `program`, `args`, `cwd` and the exact tool `operation`. The host sends the input as the string field `input`. This calls another server from the graph. |
@@ -261,6 +261,8 @@ On the host, put the capability in `grants`. Add exactly one matching entry in `
 ### Cache embeddings for retrieval
 
 For `vector.search` and `rag.retrieve`, set `index_root` to an existing private absolute directory outside the source tree. Restrict access to the owner. The approved Markdown file can contain up to 64 KiB and 256 passages. Choose `embedding` as `local-tf-v1` (default) or `local-char-v1`. The first query creates a generation. Later queries reuse the stored vectors while the source and profile match. Treat vectors and digests as sensitive and remove obsolete generations yourself.
+
+To index several documents together, set `index_root` and `documents` in the trusted host binding and omit `path`. The portable graph refers to the binding by ID. For example, `"documents": ["guide/setup.md", "notes.txt"]` grants access to those two UTF-8 files under `root`. Use explicit relative names with visible path components. Select up to 16 Markdown or plain-text files, with at most 64 KiB per file, 256 KiB combined and 256 passages. Each result names its source file. The next query reindexes when a selected document, the selection, or its order changes. If a selected file disappears or exceeds a limit, the query fails. Remove its name from the binding to search the remaining files.
 
 To use a trusted local embedding program, specify `process-v1:profile-1`, an absolute `embedding_program`, fixed `embedding_args` and an absolute `embedding_cwd`. The program reads `{"texts":["one","two"]}` and writes, for example, `{"vectors":[[1,0],[0,1]]}`. Return one finite nonzero vector per text with a consistent dimension from 1 to 256. Change the profile ID when changing the model or preprocessing.
 

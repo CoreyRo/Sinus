@@ -10,6 +10,8 @@ pub struct ToolBinding {
     pub capability: str
     pub root: str = ""
     pub path: str = ""
+    @std.Json(omit_empty)
+    pub documents: Vec<str> = []
     pub program: str = ""
     pub args: Vec<str> = []
     pub cwd: str = ""
@@ -52,6 +54,10 @@ priv fn catalog_embedding_config(binding: ToolBinding) -> bool {
 
 priv fn catalog_binding_valid(binding: ToolBinding) -> bool {
     if !catalog_embedding_config(binding) { return false }
+    if !binding.documents.is_empty() {
+        return corpus_selection_valid(binding) && catalog_local_path(binding.root) &&
+            binding.program.is_empty() && binding.args.is_empty() && binding.cwd.is_empty() && binding.operation.is_empty()
+    }
     if binding.kind == "mcp.call" || binding.kind == "custom.call" {
         if !binding.root.is_empty() || !binding.path.is_empty() || !catalog_process_config(binding.program,binding.cwd,binding.args) { return false }
         if binding.kind == "custom.call" { return binding.operation.is_empty() }

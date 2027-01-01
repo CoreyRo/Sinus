@@ -1,7 +1,7 @@
 namespace harness_cli
 
 priv struct PolicyFile { root: str, path: str, limit: u64, file: scopedfs.ExactRead }
-priv struct PolicyIndex { store: str, root: str, path: str, index: scopedfs.IndexOwner, source_key: str }
+priv struct PolicyIndex { store: str, root: str, path: str, documents: Vec<str>, index: scopedfs.IndexOwner, source_key: str }
 priv struct PolicyReads { test_workspace: str = "", files: Vec<PolicyFile> = [], indexes: Vec<PolicyIndex> = [] }
 
 priv struct PolicyRoot { path: str, owner: scopedfs.OwnerRoot }
@@ -33,14 +33,15 @@ priv fn policy_reads_prepare(tools: BuiltinGrant, bindings: Vec<ToolBinding>) ->
         if !catalog_binding_valid(binding) { continue }
         let limit: u64 = match binding.kind { "sqlite.query" => 1048576, "rag.retrieve" | "vector.search" | "markdown.lookup" => 65536, _ => 0 }
         if limit == 0 { continue }
-        policy_grant_file(mut session,binding.root,binding.path,limit)
+        if binding.documents.is_empty() { policy_grant_file(mut session,binding.root,binding.path,limit) }
+        else { for name in binding.documents { policy_grant_file(mut session,binding.root,name,limit) } }
         if binding.index_root.is_empty() { continue }
         let .Some(corpus) = policy_root(mut session,binding.root) else { continue }
         let .Some(store) = policy_root(mut session,binding.index_root) else { continue }
         let .Some(index) = scopedfs.open_index(store) else { continue }
         if !scopedfs.index_separate(index,corpus) { continue }
         let .Ok(canonical) = try std.sys.Fs.resolve(binding.root) else { continue }
-        session.reads.indexes.push(PolicyIndex { root: binding.root.clone(), path: binding.path.clone(), store: binding.index_root.clone(), index: move index, source_key: retrieval_directory_key(canonical) })
+        session.reads.indexes.push(PolicyIndex { root: binding.root.clone(), path: binding.path.clone(), documents: binding.documents.clone(), store: binding.index_root.clone(), index: move index, source_key: retrieval_directory_key(canonical) })
     }
     move session
 }
@@ -70,9 +71,10 @@ priv fn policy_read_bytes(reads: PolicyReads, root: str, path: str, limit: u64) 
     .None
 }
 
-priv fn policy_index_owner(reads: PolicyReads, store: str, root: str, path: str) -> Option<scopedfs.IndexOwner> {
+priv fn policy_index_binding(reads: PolicyReads, binding: ToolBinding) -> Option<PolicyIndex> {
     for entry in reads.indexes {
-        if entry.store == store && entry.root == root && entry.path == path { return .Some(entry.index.clone()) }
+        if entry.store == binding.index_root && entry.root == binding.root && entry.path == binding.path &&
+            entry.documents == binding.documents { return .Some(entry.clone()) }
     }
     .None
 }
@@ -88,22 +90,16 @@ priv fn policy_bootstrap_text(path: str) -> Option<str> needs { scopedfs.Bootstr
     (try std.text.from_utf8(bytes)).ok()
 }
 
-priv fn policy_index_source_key(reads: PolicyReads, store:str, root:str, path:str) -> Option<str> {
-    for entry in reads.indexes {
-        if entry.store == store && entry.root == root && entry.path == path { return .Some(entry.source_key.clone()) }
-    }
-    .None
-}
-
 // A selected tool receives only its own read and index grant.
 priv fn policy_binding_reads(all: PolicyReads, binding: ToolBinding) -> PolicyReads {
     let subset = PolicyReads {}
     let limit: u64 = if binding.kind == "sqlite.query" { 1048576 } else { 65536 }
-    for file in all.files {
-        if file.root == binding.root && file.path == binding.path && file.limit == limit { subset.files.push(file.clone()) }
+    if !binding.index_root.is_empty() {
+        let entry=policy_index_binding(all,binding) ?? return subset
+        subset.indexes.push(move entry)
     }
-    for entry in all.indexes {
-        if entry.root == binding.root && entry.path == binding.path && entry.store == binding.index_root { subset.indexes.push(entry.clone()) }
+    for file in all.files {
+        if file.root == binding.root && (file.path == binding.path || binding.documents.contains(file.path)) && file.limit == limit { subset.files.push(file.clone()) }
     }
     move subset
 }
