@@ -1,0 +1,18 @@
+namespace harness_cli
+
+test "provider role bindings reject every unsupported named route and ambiguous legacy choice" {
+    let m = LiveModel { role: "writer", executable: "/not-used", cwd: "/not-used", model: "fixture", context: 4096, capabilities: ["text-generation"] }
+    assert !provider_binding_valid(m)
+    for entry in harness.provider_capabilities() {
+        m.provider = entry.name.clone()
+        let binary = if std.os.target() is .Windows { "C:/fixture/claude.exe" } else { "/fixture/claude" }
+        for route in ["default","login","api","local","login-unverified","api-unverified","unknown"] {
+            m.args = if entry.name == "Claude" || (entry.name == "Codex" && route == "login") || (entry.name == "Grok" && route == "login-unverified") { [binary.clone()] } else { [] }
+            m.route = route.clone()
+            assert provider_binding_valid(m) == entry.graph_routes.contains(route)
+        }
+    }
+    m.provider = "Ollama"; m.route = "local"; m.args = []
+    m.capabilities.push("tool-use")
+    assert !provider_binding_valid(m)
+}
