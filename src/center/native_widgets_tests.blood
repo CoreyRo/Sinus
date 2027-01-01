@@ -1,0 +1,108 @@
+namespace pulse
+
+priv fn native_center_fixture() -> State {
+    let s = layout_fixture()
+    s.center.open = true
+    s.center.workspaces = [Center { id: "studio", widgets: [
+        CenterWidget { id: "section", kind: "accordion" },
+        CenterWidget { id: "notes", kind: "control", source: "text", parent: "section" },
+        CenterWidget { id: "enabled", kind: "control", source: "toggle" },
+        CenterWidget { id: "actions", kind: "control", source: "tasks" }
+    ] }]
+    s
+}
+
+test "center native form rejects hidden and stale writes and isolates drafts by widget" {
+    let s = native_center_fixture()
+    let note = CenterNativeTarget { center: "studio", widget: "notes" }
+    let fold = CenterNativeTarget { center: "studio", widget: "section" }
+    let toggle = CenterNativeTarget { center: "studio", widget: "enabled" }
+    let _ = center_native_update(mut s, .Draft(note.clone(), "Release candidate"))
+    let _ = center_native_update(mut s, .Fold(fold.clone()))
+    assert !center_native_visible(s, s.center.workspaces[0].widgets[1])
+    let _ = center_native_update(mut s, .Save(note.clone()))
+    assert s.center.workspaces[0].revision == 0
+    let _ = center_native_update(mut s, .Fold(fold.clone()))
+    let _ = center_native_update(mut s, .Save(note.clone()))
+    assert s.center.workspaces[0].widgets[1].content == "Release candidate"
+    let _ = center_native_update(mut s, .Choose(toggle.clone(), "true"))
+    assert s.center.workspaces[0].revision == 1 && s.center.workspaces[0].widgets[2].content.is_empty()
+    toggle.revision = 1
+    let _ = center_native_update(mut s, .Choose(toggle.clone(), "true"))
+    assert s.center.workspaces[0].revision == 2 && s.center.workspaces[0].widgets[2].content == "true"
+}
+
+test "center native task actions require a current reviewed request on the selected control" {
+    let s = native_center_fixture()
+    let t = CenterNativeTarget { center: "studio", widget: "actions" }
+    let id = s.history.rooms[s.current].id
+    s.history.children.push(ChildTask { parent: id, room: 700, owner: "Codex", scope: "Review", criteria: "Report", workspace: s.history.rooms[s.current].workspace.clone(), tree: "", adapter: "", effort: "", model: "", parent_turn: 1, run_id: 9, status: "Running" })
+    assert center_native_update(mut s, .Confirm(t.clone(), 0)).is_none()
+    assert center_native_update(mut s, .Request(t.clone(), "stop", 700, 9)).is_none()
+    let ticket = s.center.native.ticket
+    let _ = center_native_update(mut s, .Cancel(t.clone(), ticket))
+    assert center_native_update(mut s, .Confirm(t.clone(), ticket)).is_none()
+    let _ = center_native_update(mut s, .Request(t.clone(), "stop", 700, 9))
+    assert center_native_update(mut s, .Confirm(t.clone(), ticket)).is_none()
+    s.history.children[0].run_id = 10
+    assert center_native_update(mut s, .Confirm(t.clone(), s.center.native.ticket)).is_none()
+    let _ = center_native_update(mut s, .Request(t.clone(), "stop", 700, 10))
+    let next = center_native_update(mut s, .Confirm(t.clone(), s.center.native.ticket))
+    assert next is .Some(.StopChild(700,10))
+    assert s.child_editor.cancel_room == 700 && s.child_editor.cancel_run == 10
+    assert center_native_update(mut s, .Confirm(t.clone(), s.center.native.ticket)).is_none()
+}
+
+test "center native HTML renders inert local content and rejects active or malformed tags" {
+    let .Some(blocks) = center_html_blocks("<section><h2>Status</h2><ul><li>Build &amp; test</li></ul></section>") else { assert false; return }
+    assert blocks.len() == 2 && blocks[0].kind == "heading" && blocks[1].text == "Build & test"
+    assert center_html_blocks("<script>alert(1)</script>").is_none()
+    assert center_html_blocks("<p onclick='launch'>Go</p>").is_none()
+    assert center_html_blocks("<ul><li>one</ul>").is_none()
+}
+
+test "center native scenes expose select and form controls and render accessible tables" {
+    let s = native_center_fixture()
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "format", kind: "control", source: "select", lanes: ["days", "hours"] })
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "results", kind: "table", cards: [CenterCard { id: "test", title: "Build", lane: "ready", content: "Passed" }] })
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "guide", kind: "html", content: "<h2>Review</h2><p>Check the evidence</p>" })
+    let scene = ui.Scene.open<Event>(512, 340.0, 720.0)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, { s, mut v =>
+        let pa = palette(active_theme(s.history.appearance), false)
+        v.col("workspace", ui.Box.fill()) { mut v =>
+            for widget in s.center.workspaces[0].widgets {
+                v.col(widget.id, ui.Box.col(2.0)) { mut v => center_native_widget(pa, s, widget, mut v) }
+            }
+        }
+    })
+    let root = ui.key("workspace")
+    assert scene.control(root.child("notes").child("value")).is_some()
+    assert scene.control(root.child("actions").child("assign")).is_some()
+    assert scene.control(root.child("format").child("hours")).is_some()
+    assert scene.rect_of(root.child("results").child("test").child("row").child("detail")).is_some()
+    assert scene.rect_of(root.child("guide").child("block-1")).is_some()
+}
+
+test "center native assignment preserves reviewed scope and requires separate approval evidence" {
+    let s = native_center_fixture()
+    let t = CenterNativeTarget { center: "studio", widget: "actions" }
+    let id = s.history.rooms[s.current].id
+    s.history.rooms[s.current].enabled = ["Codex"]
+    s.available = ["Codex"]
+    let _ = center_native_update(mut s, .Request(t.clone(), "assign", id, 0))
+    let ticket = s.center.native.ticket
+    assert center_native_update(mut s, .Confirm(t.clone(), ticket)).is_none()
+    let _ = center_native_update(mut s, .Input(t.clone(), ticket, "scope", "Implement the new chart"))
+    let _ = center_native_update(mut s, .Input(t.clone(), ticket, "criteria", "Layout passes"))
+    assert center_native_update(mut s, .Confirm(t.clone(), ticket)) is .Some(.Child(.Assign(_,_,_)))
+    assert s.child_editor.owner == "Codex" && s.child_editor.scope == "Implement the new chart"
+    s.history.children.push(ChildTask { parent: id, room: 55, owner: "Codex", scope: "Chart", criteria: "Check layout", workspace: s.history.rooms[s.current].workspace.clone(), tree: "", adapter: "", effort: "", model: "", parent_turn: 1, run_id: 3, status: "Completed", report_entry: 1 })
+    let _ = center_native_update(mut s, .Request(t.clone(), "approve", 55, 3))
+    let approval = s.center.native.ticket
+    assert center_native_update(mut s, .Confirm(t.clone(), approval)).is_none()
+    let _ = center_native_update(mut s, .Input(t.clone(), approval, "check", "Passed"))
+    let _ = center_native_update(mut s, .Input(t.clone(), approval, "evidence", "Reviewed chart run"))
+    assert center_native_update(mut s, .Confirm(t.clone(), approval)) is .Some(.Child(.Decide(55,3,true)))
+    assert s.child_editor.review_note == "Reviewed chart run"
+}

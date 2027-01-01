@@ -1,0 +1,69 @@
+namespace pulse
+
+@derive(std.Json)
+priv struct CenterCustomBlock { kind: str = "text", text: str = "" }
+
+priv fn center_block(pa: Palette, mut v: ui.View<Event>, key: str, kind: str, value: str) {
+    if value.is_empty() { return }
+    if kind == "code" {
+        let code = v.style(ui.Style { bg: .Some(ink(pa.rail)), color: .Some(ink(pa.title)), font: ui.Font.sized(13.0, 18), pad: ui.Insets.xy(6.0, 3.0) })
+        v.text_box(key, value, .Fill, .Hug, code)
+    } else {
+        caption(pa, mut v, key, if kind == "item" { "•  $value" } else { value.clone() },
+            if kind == "heading" { 17.0 } else { 14.0 }, if kind == "heading" { pa.title } else { pa.text })
+    }
+}
+
+// Render a bounded, inert HTML fragment using native text controls. Tags with
+// attributes, scripting, links, unknown elements and malformed nesting fail closed.
+priv fn center_html_blocks(html: str) -> Option<Vec<CenterCustomBlock>> {
+    let result: Vec<CenterCustomBlock> = []
+    let tags: Vec<str> = []
+    let i: u64 = 0
+    while i < html.len() {
+        if result.len() >= 128 || tags.len() > 16 { return .None }
+        if html.byte(i) == '<' {
+            let .Ok(end) = try html.find_from(">", i+1) else { return .None }
+            let token = std.text.ascii_lower_str(html[i+1..end].trim())
+            if token == "br" || token == "br/" || token == "br /" { i = end+1; continue }
+            if token.starts_with("/") {
+                if tags.is_empty() || tags[tags.len()-1] != token[1..token.len()] { return .None }
+                let _ = tags.pop() ?? ""
+            } else {
+                if !["div","section","p","h1","h2","h3","ul","ol","li","code","pre","strong","em","span"].contains(token) { return .None }
+                tags.push(token.clone())
+            }
+            i = end+1
+        } else {
+            let end = html.find_from("<", i) ?? html.len()
+            let value = html[i..end].trim()
+            if !value.is_empty() {
+                let style = if tags.contains("code") || tags.contains("pre") { "code" }
+                    else if tags.contains("h1") || tags.contains("h2") || tags.contains("h3") { "heading" }
+                    else if tags.contains("li") { "item" } else { "text" }
+                result.push(CenterCustomBlock { kind: style, text: value.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&amp;", "&") })
+            }
+            i = end
+        }
+    }
+    if tags.is_empty() { .Some(move result) } else { .None }
+}
+
+priv fn center_custom_widget(pa: Palette, widget: CenterWidget, mut v: ui.View<Event>) {
+    if widget.content.is_empty() { return }
+    let blocks: Vec<CenterCustomBlock> = []
+    if widget.kind == "html" {
+        let .Some(parsed) = center_html_blocks(widget.content) else {
+            caption(pa, mut v, "format", "Unsupported HTML. Use text, headings, paragraphs, lists or code without attributes.", 13.0, pa.muted)
+            return
+        }
+        blocks = move parsed
+    } else {
+        let .Ok(parsed) = try std.json.decode<Vec<CenterCustomBlock>>(widget.content) else {
+            caption(pa, mut v, "content", widget.content, 14.0, pa.text)
+            return
+        }
+        blocks = move parsed
+    }
+    for i in 0..std.num.min(blocks.len(), 128) { center_block(pa, mut v, "block-$i", blocks[i].kind, blocks[i].text) }
+}
