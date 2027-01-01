@@ -6,6 +6,7 @@ Harness Studio edits portable `.harness.json` workflows. Start with an [offline 
 | --- | --- | --- |
 | Add a trusted CLI to **Agents** | `harnesses.json` in the [Sinus profile](../../README.md#data-locations) | Register the executable and its arguments, restart Sinus and select the agent. |
 | Share how a workflow should behave | A project file such as `review.harness.json` | Edit and [validate the graph](#validate-a-graph), then review the proposed execution plan. |
+| Reuse a step with different settings | [Release note](examples/custom-node.harness.json) | [Register a custom node type](#register-a-custom-node-type) and set the channel for each instance. |
 | Create a tool that travels with the graph | [Release heading](examples/template.harness.json) | [Format text and call one tool directly over MCP](#build-a-portable-text-tool). |
 | Use a graph with a real local file or adapter | A graph and a private JSON policy on the host | Review the graph and [pin the policy to its digest](#try-a-local-markdown-lookup) before running it. |
 | Give an agent a standalone workflow | A new [bundle directory](#export-a-standalone-bundle) | Check the executable and graph. Configure local grants on the receiving host. |
@@ -178,6 +179,45 @@ In a model binding, set `executable` to the installed Sinus desktop binary's abs
 
 Graph calls start fresh. Check the billing route and model availability with your provider. Keep API keys out of the policy, graph and argument list.
 
+## Register a custom node type
+
+The [release note graph](examples/custom-node.harness.json) puts a heading above the incoming text. Its `release-note` type defines the format once. Each node using it chooses a channel. This step runs locally in simulation and live execution without calling a model or tool.
+
+Search desktop **Help** for `custom node` or run `sinus --agent-help harness-custom-node` for the agent checklist. From `docs/harness-studio/examples`, try the example offline.
+
+```sh
+sinus-harness validate custom-node.harness.json
+sinus-harness simulate custom-node.harness.json --input Ready
+```
+
+Read the two lines in `output`.
+
+```text
+Release stable
+Ready
+```
+
+Open **View → Harness Studio** and import the example under **Files**. Select `format`, choose **Edit values**, change `channel` to `beta` and choose **Save changes**. Simulate again with `Ready`. Only the first line changes to `Release beta`. Export to a new file and reopen it to check the saved value.
+
+### Define and reuse a type
+
+1. In a separate 0.2 or 0.3 draft, open **Inspector → Custom node → Register type**. Enter `release-note` for **Type ID**, `Release note` for **Display name** and `Release {channel}` for **Template**.
+2. Choose **Add field**, set **Field name** to `channel` and choose **Text**. Select **Continue**, enter `stable` for the first instance and choose **Add node**.
+3. Wire the source's `text` output to the new node's `text` input. Wire its `text` output to the destination. Replace any previous wire into the destination so it has one input.
+4. To reuse the same definition, choose **Custom node → Release note** and supply another channel. Choose **Add node**, connect it to the workflow and validate. Each instance keeps its own values.
+
+In JSON, the graph's `nodeTypes` array holds the definitions. The example's `format` node selects one with `"type": "custom.release-note"` and supplies `"config": { "channel": "stable" }`. Keep the declaration when copying a node to another graph. Use unique type IDs within the graph and unique field names within each type. A graph can register up to 32 types with up to 16 fields each. Give each type a display name of 1–128 characters and a template of 1–8,192 characters.
+
+| Studio control | Field type | Example JSON value |
+| --- | --- | --- |
+| Text | `string` | `"stable"` (up to 1,024 Unicode characters) |
+| Integer | `integer` | `42` (−1,000,000 through 1,000,000) |
+| Boolean | `boolean` | `true` or `false` |
+
+Supply exactly the declared fields in each `config`, even when the template uses only some of them. Each pair of braces must enclose a declared field name. The runner inserts each value literally, adds a newline and appends the incoming text. For example, setting `channel` to `{next}` produces the heading `Release {next}`. The combined output must fit in 1 MiB.
+
+Over MCP, call `harness.run` with `{"input":"Ready"}` to execute the reviewed graph. The server exposes the custom step as part of that workflow. For a formatter that places incoming text inside a sentence and supports direct MCP calls, use a [portable text tool](#build-a-portable-text-tool).
+
 ## Build a portable text tool
 
 The [release heading example](examples/template.harness.json) turns `release` into `Release notes for RELEASE`. The formatter travels with the graph. Run it with a reviewed local policy on any compatible host. It needs no model account, process adapter or network connection.
@@ -328,7 +368,7 @@ Read `flow.steps` in dependency order. `draft` allows one retry. `review` repeat
 sinus-harness validate orchestration.harness.json
 ```
 
-To run all six published graphs offline, start in the source root with Node.js 18 or later. Supply the absolute path to the built runner. The [example check](tests/run-examples.cjs) exports and reopens each version, reads a temporary release note, runs the text template and simulates the catalog. A local Node.js process plays both roles in the orchestration graph. It returns `check again` on the reviewer's first turn and `accepted` on the second. The check verifies both responses in sequence and the final joined output.
+To run all seven published graphs offline, start in the source root with Node.js 18 or later. Supply the absolute path to the built runner. The [example check](tests/run-examples.cjs) exports and reopens each version, reads a temporary release note, checks the custom node and text template and simulates the catalog. A local Node.js process plays both roles in the orchestration graph. It returns `check again` on the reviewer's first turn and `accepted` on the second. The check verifies both responses in sequence and the final joined output.
 
 ```sh
 node docs/harness-studio/tests/run-examples.cjs /absolute/path/to/sinus-harness
@@ -491,6 +531,7 @@ Choose IDs of up to 64 characters, starting with a lowercase ASCII letter. The r
 | --- | --- | --- |
 | Name a workflow | Change `title` | Keep the stable graph `id` when only the display name changes. |
 | Add a step | Add a member to `nodes` with a unique ID and a supported type. | Supply every field that type requires. |
+| Register a custom node | Define the type in `nodeTypes`, then use `custom.<id>` and `config` on each instance. | Check field names, JSON types and both `text` ports. |
 | Draw a wire | Add an entry to `edges` with a source and a destination. | Check port direction, type and incoming connection count. |
 | Move a box | Update its `layout` position under its node ID. | Review the diff. Moving a box should leave the edges intact. |
 | Rename a node ID | Change every edge endpoint and layout key that refers to it. | Search the whole document for the old ID. |
@@ -618,7 +659,7 @@ For an agent handoff, start with `./sinus --agent-help command-center` and `./si
 
 ### Format and execution scope
 
-Version 0.1 supports the basic model, approval and built-in tool workflows. Version 0.2 supports [portable text templates](#build-a-portable-text-tool) and tools with named host bindings. Version 0.3 adds roles and bounded orchestration plans. The CLI can execute a reviewed graph through local adapters. Simulation uses deterministic fixtures. Operators control provider access, local policy, deployment, scheduling and reporting.
+Version 0.1 supports the basic model, approval and built-in tool workflows. Version 0.2 supports [custom node types](#register-a-custom-node-type), [portable text templates](#build-a-portable-text-tool) and tools with named host bindings. Version 0.3 adds roles and bounded orchestration plans. The CLI can execute a reviewed graph through local adapters. Simulation uses deterministic fixtures. Operators control provider access, local policy, deployment, scheduling and reporting.
 
 ## Troubleshooting
 
