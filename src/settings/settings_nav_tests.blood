@@ -27,6 +27,7 @@ test "settings navigation exposes the search field and filters clickable destina
     let nav = ui.key("settings-nav")
     for query in ["", "theme", "missing category"] {
         s.settings_query = query.clone()
+        scene.invalidate()
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
             settings_nav(palette(blood_theme(), false), state, mut v)
         })
