@@ -34,6 +34,13 @@ priv fn harness_capability(s: str) -> bool {
 }
 
 pub fn validate_graph(graph: HarnessGraph) -> str {
+    let order: Vec<u64> = []
+    plan_harness(graph, mut order)
+}
+
+// Validate direct editor/host values as strictly as a parsed document. The
+// runner uses this same checked dependency order before invoking an adapter.
+priv fn plan_harness(graph: HarnessGraph, mut order: Vec<u64>) -> str {
     if graph.format != "sinus.harness" || graph.version != "0.1" {
         return "Expected sinus.harness version 0.1."
     }
@@ -42,7 +49,7 @@ pub fn validate_graph(graph: HarnessGraph) -> str {
         return "Graph exceeds the v0.1 collection bounds."
     }
     let shape = harness_shape(graph)
-    if shape.is_empty() { harness_graph_error(graph) } else { shape }
+    if shape.is_empty() { harness_graph_error(graph, mut order) } else { shape }
 }
 
 priv fn harness_shape(g: HarnessGraph) -> str {

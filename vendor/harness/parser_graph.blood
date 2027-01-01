@@ -13,7 +13,7 @@ priv fn harness_output_port(kind: str, port: str) -> str {
     ""
 }
 
-priv fn harness_graph_error(g: HarnessGraph) -> str {
+priv fn harness_graph_error(g: HarnessGraph, mut order: Vec<u64>) -> str {
     let indices = Map.new<str, u64>()
     let inputs: u64 = 0
     let outputs: u64 = 0
@@ -53,9 +53,8 @@ priv fn harness_graph_error(g: HarnessGraph) -> str {
         }
         if pending[i] == 0 { ready.push(i) }
     }
-    let count: u64 = 0
     while (try ready.pop()) is .Ok(index) {
-        count += 1
+        order.push(index)
         for e in g.edges {
             if e.from.node != g.nodes[index].id { continue }
             let .Some(next) = indices.get_cloned(e.to.node) else { return "Unknown edge destination." }
@@ -63,5 +62,5 @@ priv fn harness_graph_error(g: HarnessGraph) -> str {
             if pending[next] == 0 { ready.push(next) }
         }
     }
-    if count != g.nodes.len() { "Cycle in harness graph." } else { "" }
+    if order.len() != g.nodes.len() { "Cycle in harness graph." } else { "" }
 }

@@ -89,51 +89,34 @@ priv fn check_fixtures(graph: HarnessGraph, kind: str, fixtures: Vec<HarnessFixt
 }
 
 pub fn simulate_fixture(graph: HarnessGraph, input: str, approvals: Vec<str>, models: Vec<HarnessFixture>, tools: Vec<HarnessFixture>, cancel_before: str = "") -> HarnessRun {
-    let error = validate_graph(graph)
+    let order: Vec<u64> = []
+    let error = plan_harness(graph, mut order)
     if !error.is_empty() { return HarnessRun { error: move error } }
     if !check_fixtures(graph, "model", models) || !check_fixtures(graph, "tool", tools) {
         return HarnessRun { error: "invalid fixture bindings" }
     }
     let driver = Execution { approvals: approvals.clone(), fixtures: models.clone(), cancel_before: cancel_before.clone() }
     for fixture in tools { driver.fixtures.push(fixture.clone()) }
-    run_graph(graph, input, driver)
+    run_graph(graph, input, driver, order)
 }
 
 pub fn simulate(graph: HarnessGraph, input: str, approvals: Vec<str>, cancel_before: str = "") -> HarnessRun {
-    let error = validate_graph(graph)
+    let order: Vec<u64> = []
+    let error = plan_harness(graph, mut order)
     if !error.is_empty() { return HarnessRun { error: move error } }
-    run_graph(graph, input, Execution { approvals: approvals.clone(), cancel_before: cancel_before.clone() })
+    run_graph(graph, input, Execution { approvals: approvals.clone(), cancel_before: cancel_before.clone() }, order)
 }
 
 pub fn execute(graph: HarnessGraph, input: str, adapters: HarnessAdapters) -> HarnessRun {
-    let error = validate_graph(graph)
+    let order: Vec<u64> = []
+    let error = plan_harness(graph, mut order)
     if !error.is_empty() { return HarnessRun { error: move error } }
-    run_graph(graph, input, Execution { adapters: .Some(adapters.clone()) })
+    run_graph(graph, input, Execution { adapters: .Some(adapters.clone()) }, order)
 }
 
 priv fn runtime_stop(mut run: HarnessRun, n: HarnessNode, reason: str, status: str = "error") {
     run.error = "$reason: ${n.id}"
     run.steps.push(HarnessStep { node: n.id.clone(), kind: n.kind.clone(), status: status.clone() })
-}
-
-// Determine dependencies from edges, never from editor layout or array order.
-// Both wires to a tool have the same source, as checked by validate_graph.
-priv fn runtime_order(graph: HarnessGraph) -> Vec<u64> {
-    let done = Set.new<str>()
-    let order: Vec<u64> = []
-    while order.len() < graph.nodes.len() {
-        let before = order.len()
-        for i in 0..graph.nodes.len() {
-            let n = graph.nodes[i]
-            if done.contains(n.id) { continue }
-            let ready = for edge in graph.edges {
-                if edge.to.node == n.id && !done.contains(edge.from.node) { break false }
-            } else { true }
-            if ready { order.push(i); done.insert(n.id.clone()) }
-        }
-        if order.len() == before { break }
-    }
-    move order
 }
 
 // Every v0.1 text input has a single producer. The graph has one sink and no
@@ -214,12 +197,10 @@ priv fn runtime_step(graph: HarnessGraph, driver: Execution, n: HarnessNode, mut
     text = reply.output.clone()
 }
 
-priv fn run_graph(graph: HarnessGraph, input: str, driver: Execution) -> HarnessRun {
+priv fn run_graph(graph: HarnessGraph, input: str, driver: Execution, order: Vec<u64>) -> HarnessRun {
     let error = validate_bindings(graph, driver)
     if !error.is_empty() { return HarnessRun { error: move error } }
     if input.len() > 1048576 { return HarnessRun { error: "input too large" } }
-    let order = runtime_order(graph)
-    if order.len() != graph.nodes.len() { return HarnessRun { error: "unresolved dependencies" } }
     let run = HarnessRun {}
     let values = Map.new<str, str>()
     let start = if driver.adapters is .Some(host) { let clock = host.now_ms; clock() } else { 0u64 }
