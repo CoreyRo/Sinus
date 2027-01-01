@@ -19,6 +19,7 @@ priv fn center_block(pa: Palette, mut v: ui.View<Event>, key: str, kind: str, va
 priv fn center_html_blocks(html: str) -> Option<Vec<CenterCustomBlock>> {
     let result: Vec<CenterCustomBlock> = []
     let tags: Vec<str> = []
+    let allowed: Vec<str> = ["div", "section", "p", "h1", "h2", "h3", "ul", "ol", "li", "code", "pre", "strong", "em", "span"]
     let i: u64 = 0
     while i < html.len() {
         if result.len() >= 128 || tags.len() > 16 { return .None }
@@ -30,7 +31,7 @@ priv fn center_html_blocks(html: str) -> Option<Vec<CenterCustomBlock>> {
                 if tags.is_empty() || tags[tags.len()-1] != token[1..token.len()] { return .None }
                 let _ = tags.pop() ?? ""
             } else {
-                if !["div","section","p","h1","h2","h3","ul","ol","li","code","pre","strong","em","span"].contains(token) { return .None }
+                if !allowed.contains(token) { return .None }
                 tags.push(token.clone())
             }
             i = end+1
