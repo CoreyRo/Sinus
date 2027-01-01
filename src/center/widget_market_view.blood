@@ -116,12 +116,33 @@ priv fn widget_market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 let info = if w.kind == "html" { "Display and run HTML, CSS and JavaScript in the widget sandbox." }
                     else { "Display declared fields in this widget only." }
                 caption(pa, mut v, "permissions", "Permissions · $info No agent access is requested.", 14.0, pa.warning)
-                if w.kind == "custom" { caption(pa, mut v, "definition", std.json.encode(w.visualization), 14.0, pa.text) }
-                caption(pa, mut v, "data", w.content, 14.0, pa.text)
+                if w.kind == "custom" {
+                    let fields: Vec<str> = []
+                    for f in w.visualization.fields {
+                        let optional = if f.required { "" } else { ", optional" }
+                        fields.push("${f.name} (${f.kind}$optional)")
+                    }
+                    if !fields.is_empty() {
+                        caption(pa, mut v, "definition", "Fields · ${std.text.join(fields, ", ")}", 14.0, pa.text)
+                    }
+                    let preview = w.clone()
+                    if center_widget_index(c, w.id) is .Some(i) {
+                        preview.content = c.widgets[i].content.clone()
+                        preview.available = c.widgets[i].available
+                    }
+                    v.col("preview", ui.Box { gap: 4.0 }) { mut v =>
+                        caption(pa, mut v, "title", "Widget preview", 15.0, pa.title)
+                        center_render_visualization(pa, preview, mut v)
+                    }
+                } else if (try std.json.decode<WidgetSandboxDocument>(w.content)) is .Ok(doc) {
+                    caption(pa, mut v, "data", "Sandbox files · HTML ${doc.html.len()} bytes · CSS ${doc.css.len()} bytes · JavaScript ${doc.js.len()} bytes", 14.0, pa.text)
+                }
             }
             v.row("decision", ui.Box.row(8.0)) { mut v =>
-                button(pa, mut v, "back", "Cancel", pa.control, pa.text, .Market(.Widgets(.Cancel)))
-                button(pa, mut v, "confirm", label, pa.accent, pa.on_accent, .Market(.Widgets(.Confirm(widget_market_review_key(m)))))
+                let secondary = button_style(pa, mut v, pa.control, pa.text)
+                let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+                v.button_box("back", "Cancel", .Hug, .Fixed { pt: 32.0 }, secondary, .Market(.Widgets(.Cancel)))
+                v.button_box("confirm", label, .Hug, .Fixed { pt: 32.0 }, primary, .Market(.Widgets(.Confirm(widget_market_review_key(m)))))
             }
         } else {
             caption(pa, mut v, "catalog", "Bundled widgets", 16.0, pa.title)
