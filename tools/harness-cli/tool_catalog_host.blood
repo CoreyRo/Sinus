@@ -1,0 +1,98 @@
+namespace harness_cli
+
+/// Trusted host policy. Portable graphs can name a binding but cannot populate these fields.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct ToolBinding {
+    pub id: str
+    pub kind: str
+    pub node: str
+    pub capability: str
+    pub root: str = ""
+    pub path: str = ""
+    pub program: str = ""
+    pub args: Vec<str> = []
+    pub cwd: str = ""
+    pub operation: str = ""
+    pub index_root: str = ""
+    pub embedding: str = ""
+    pub embedding_program: str = ""
+    pub embedding_args: Vec<str> = []
+    pub embedding_cwd: str = ""
+}
+
+priv fn catalog_local_path(path: str) -> bool { builtin_absolute(path) }
+
+priv fn catalog_relative_input(path: str) -> bool {
+    if path.is_empty() || path.len() > 1024 { return false }
+    for component in path.split("/") { if !builtin_component(component) { return false } }
+    true
+}
+
+priv fn catalog_process_config(program: str, cwd: str, args: Vec<str>) -> bool {
+    if !catalog_local_path(program) || !catalog_local_path(cwd) || args.len() > 64 { return false }
+    for arg in args { if arg.len() > 4096 || arg.contains("\u{0}") { return false } }
+    true
+}
+
+priv fn catalog_embedding_config(binding: ToolBinding) -> bool {
+    let external = !binding.embedding_program.is_empty() || !binding.embedding_cwd.is_empty() || !binding.embedding_args.is_empty()
+    if binding.index_root.is_empty() { return binding.embedding.is_empty() && !external }
+    if binding.kind != "vector.search" && binding.kind != "rag.retrieve" { return false }
+    if !catalog_local_path(binding.index_root) || binding.index_root == binding.root { return false }
+    if binding.embedding.is_empty() || binding.embedding == "local-tf-v1" || binding.embedding == "local-char-v1" { return !external }
+    let prefix = "process-v1:"
+    if !binding.embedding.starts_with(prefix) || binding.embedding.len() <= prefix.len() || binding.embedding.len() > prefix.len()+64 { return false }
+    for i in prefix.len()..binding.embedding.len() {
+        let c = binding.embedding.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != 45 && c != 95 { return false }
+    }
+    catalog_process_config(binding.embedding_program,binding.embedding_cwd,binding.embedding_args)
+}
+
+priv fn catalog_binding_valid(binding: ToolBinding) -> bool {
+    if !catalog_embedding_config(binding) { return false }
+    if binding.kind == "mcp.call" || binding.kind == "custom.call" {
+        if !binding.root.is_empty() || !binding.path.is_empty() || !catalog_process_config(binding.program,binding.cwd,binding.args) { return false }
+        if binding.kind == "custom.call" { return binding.operation.is_empty() }
+        if binding.operation.is_empty() || binding.operation.len() > 128 { return false }
+        for i in 0..binding.operation.len() {
+            let c = binding.operation.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != 46 && c != 45 && c != 95 { return false }
+        }
+        return true
+    }
+    binding.program.is_empty() && binding.args.is_empty() && binding.cwd.is_empty() && binding.operation.is_empty() &&
+        catalog_local_path(binding.root) && catalog_relative_input(binding.path)
+}
+
+priv fn catalog_binding(tool: harness.HarnessTool, node: str, grants: Vec<str>, bindings: Vec<ToolBinding>) -> Option<ToolBinding> {
+    let cap = "tool.${tool.id}"
+    if node.is_empty() || bindings.len() > 1024 || !grants.contains(cap) || !harness.harness_catalog_error([tool.clone()]).is_empty() { return .None }
+    let selected: Option<ToolBinding> = .None
+    for binding in bindings {
+        if binding.node == node && binding.capability == cap {
+            if selected.is_some() || binding.id != tool.binding || binding.kind != tool.kind || !catalog_binding_valid(binding) { return .None }
+            selected = .Some(binding.clone())
+        }
+    }
+    move selected
+}
+
+priv fn catalog_host_granted(tool: harness.HarnessTool, node: str, grants: Vec<str>, bindings: Vec<ToolBinding>) -> bool {
+    catalog_binding(tool,node,grants,bindings).is_some()
+}
+
+priv fn catalog_host_call(tool: harness.HarnessTool, call: harness.HarnessCall, grants: Vec<str>, bindings: Vec<ToolBinding>, cancel_file: str = "")
+    -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks } {
+    if call.capability != "tool.${tool.id}" || call.remaining_ms == 0 || call.remaining_tokens == 0 || call.text.len() > 1048576 { return harness.HarnessReply {} }
+    let .Some(binding) = catalog_binding(tool,call.node,grants,bindings) else { return harness.HarnessReply {} }
+    if !binding.index_root.is_empty() { return retrieval_index_call(binding,call,cancel_file) }
+    match binding.kind {
+        "markdown.lookup" | "vector.search" | "rag.retrieve" => retrieval_catalog_call(binding.kind,binding.root,binding.path,call)
+        "sqlite.query" => sqlite_catalog_call(binding.root,binding.path,call)
+        "mcp.call" => mcp_catalog_call(binding.program,binding.args,binding.cwd,binding.operation,call,cancel_file)
+        "custom.call" => custom_catalog_call(binding.program,binding.args,binding.cwd,call,cancel_file)
+        _ => harness.HarnessReply {}
+    }
+}

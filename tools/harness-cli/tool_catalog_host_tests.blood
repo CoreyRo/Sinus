@@ -1,0 +1,77 @@
+namespace harness_cli
+
+test "local tool catalog requires an exact independent grant and unique binding for each node" {
+    let tool = harness.HarnessTool { id: "docs", kind: "markdown.lookup", binding: "release-notes", description: "Read notes" }
+    let root = if std.path.host_flavor() == .Windows { "C:/approved" } else { "/approved" }
+    let binding = ToolBinding { id: "release-notes", kind: "markdown.lookup", node: "search", capability: "tool.docs", root: root.clone(), path: "notes.md" }
+    assert catalog_host_granted(tool,"search",["tool.docs"],[binding.clone()])
+    assert !catalog_host_granted(tool,"search",[],[binding.clone()])
+    assert !catalog_host_granted(tool,"another",["tool.docs"],[binding.clone()])
+    assert !catalog_host_granted(tool,"search",["tool.docs"],[])
+    assert !catalog_host_granted(tool,"search",["tool.*"],[binding.clone()])
+    assert !catalog_host_granted(tool,"search",["tool.docs"],[binding.clone(), binding.clone()])
+    assert !catalog_host_granted(tool,"search",["tool.docs"],[ToolBinding { id: "other", ..binding.clone() }])
+    assert !catalog_host_granted(tool,"search",["tool.docs"],[ToolBinding { kind: "vector.search", ..binding.clone() }])
+    assert !catalog_host_granted(tool,"search",["tool.docs"],[ToolBinding { program: "extra", ..binding.clone() }])
+    for path in ["", "../notes.md", "dir/../notes.md", "/tmp/a.md", "C:/notes.md", "dir//a.md"] {
+        assert !catalog_host_granted(tool,"search",["tool.docs"],[ToolBinding { path: path.clone(), ..binding.clone() }])
+    }
+}
+
+test "local tool catalog binds MCP and custom runners to distinct host policy shapes" {
+    let dir = if std.path.host_flavor() == .Windows { "C:/approved" } else { "/approved" }
+    let tool = harness.HarnessTool { id: "helper", kind: "mcp.call", binding: "reader", description: "Read metadata" }
+    let binding = ToolBinding { id: "reader", kind: "mcp.call", node: "act", capability: "tool.helper",
+        program: "$dir/fixture", cwd: dir.clone(), args: ["--stdio"], operation: "lookup.info" }
+    assert catalog_host_granted(tool,"act",["tool.helper"],[binding.clone()])
+    for op in ["", "look up", "a/b", "x*"] {
+        assert !catalog_host_granted(tool,"act",["tool.helper"],[ToolBinding { operation: op.clone(), ..binding.clone() }])
+    }
+    assert !catalog_host_granted(tool,"act",["tool.helper"],[ToolBinding { program: "on-path", ..binding.clone() }])
+    assert !catalog_host_granted(tool,"act",["tool.helper"],[ToolBinding { root: dir.clone(), ..binding.clone() }])
+    let custom = harness.HarnessTool { kind: "custom.call", ..tool }
+    let compatible = ToolBinding { kind: "custom.call", operation: "", ..binding }
+    assert catalog_host_granted(custom,"act",["tool.helper"],[compatible.clone()])
+    assert !catalog_host_granted(custom,"act",["tool.helper"],[ToolBinding { operation: "lookup.info", ..compatible }])
+}
+
+test "local tool catalog dispatch uses approved Markdown data and refuses a swapped capability or node" {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.with_prefix("catalog-lookup")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.path().clone()
+        std.sys.Fs.write_atomic(std.path.join(root,"notes.md"),"# Release notes\nCopper test fixture.")?
+        let tool = harness.HarnessTool { id: "docs", kind: "markdown.lookup", binding: "notes", description: "Look up notes" }
+        let bindings: Vec<ToolBinding> = [ToolBinding { id: "notes", kind: "markdown.lookup", node: "find", capability: "tool.docs", root, path: "notes.md" }]
+        let call = harness.HarnessCall { node: "find", text: "copper", capability: "tool.docs", remaining_ms: 1000, remaining_tokens: 256 }
+        let grants: Vec<str> = ["tool.docs"]
+        let allowed = catalog_host_call(tool,call,grants,bindings)
+        assert allowed.ok && allowed.output.contains("Copper test fixture.")
+        assert !catalog_host_call(tool,call,[],bindings).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_ms: 0, ..call.clone() },grants,bindings).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { remaining_tokens: 0, ..call.clone() },grants,bindings).ok
+        assert !catalog_host_call(tool,harness.HarnessCall { node: "other", ..call.clone() },grants,bindings).ok
+        let denied = catalog_host_call(tool,harness.HarnessCall { capability: "tool.other", ..call },grants,bindings)
+        assert !denied.ok && denied.output.is_empty()
+    }
+}
+
+test "local tool catalog confines persistent retrieval and embedding processes to an explicit index binding" {
+    let dir = if std.path.host_flavor() == .Windows { "C:/approved" } else { "/approved" }
+    let tool = harness.HarnessTool { id: "search", kind: "vector.search", binding: "corpus", description: "Search notes" }
+    let binding = ToolBinding { id: "corpus",kind: "vector.search",node: "lookup",capability: "tool.search",root: "$dir/docs",path: "one.md" }
+    let grants: Vec<str> = ["tool.search"]
+    let indexed = ToolBinding { index_root: "$dir/index", ..binding.clone() }
+    for profile in ["", "local-tf-v1", "local-char-v1"] {
+        assert catalog_host_granted(tool,"lookup",grants,[ToolBinding { embedding: profile.clone(), ..indexed.clone() }])
+    }
+    assert !catalog_host_granted(tool,"lookup",grants,[ToolBinding { embedding: "local-char-v1", ..binding.clone() }])
+    assert !catalog_host_granted(tool,"lookup",grants,[ToolBinding { index_root: binding.root.clone(), ..binding.clone() }])
+    assert !catalog_host_granted(tool,"lookup",grants,[ToolBinding { embedding: "process-v1:model", ..indexed.clone() }])
+    let external = ToolBinding { embedding: "process-v1:model",embedding_program: "$dir/bin/embedding",embedding_cwd: dir.clone(), ..indexed.clone() }
+    assert catalog_host_granted(tool,"lookup",grants,[external.clone()])
+    assert !catalog_host_granted(tool,"lookup",grants,[ToolBinding { embedding: "process-v1:../model", ..external.clone() }])
+    assert !catalog_host_granted(tool,"lookup",grants,[ToolBinding { embedding: "local-tf-v1", ..external.clone() }])
+    let read = harness.HarnessTool { kind: "markdown.lookup", ..tool }
+    assert !catalog_host_granted(read,"lookup",grants,[ToolBinding { kind: "markdown.lookup", ..indexed }])
+}
