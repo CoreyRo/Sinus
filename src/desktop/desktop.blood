@@ -316,8 +316,12 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 16.0, border_w: 1.0, border: .Some(ink(pa.line)) })
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
-                            button(pa, mut v, "remove-image", if s.review_image.area.is_some() { "Selection attached for Codex · Remove" } else { "Whole PNG attached for Codex · Remove" }, pa.surface, pa.text, .RemoveImage)
+                            v.row("attachment", ui.Box { gap: 6.0 }) { mut v =>
+                                button(pa, mut v, "open-image", if s.review_image.area.is_some() { "Open PNG selection" } else { "Open attached PNG" }, pa.surface, pa.text, .SpaceImage(.OpenAttached))
+                                button(pa, mut v, "remove-image", "Remove", pa.surface, pa.text, .RemoveImage)
+                            }
                         }
+                        if !room.image_points.is_empty() { image_point_links(pa, room.image_points, true, mut v) }
                         voice_notice(pa, s, room.id, mut v)
                         let blocked = composer_block(s, room)
                         field(pa, mut v, "draft-${room.id}", "Ask ${room.target}…", room.draft, false, blocked)

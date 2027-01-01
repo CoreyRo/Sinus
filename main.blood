@@ -167,7 +167,7 @@ pub fn request(room: Room, agent: str) -> Turn {
     for item in room.log {
         if !item.failed && !item.demo && item.author == agent && !item.session.is_empty() { id = item.session.clone() }
     }
-    let prompt = room.log[room.log.len() - 1].text.clone()
+    let prompt = image_point_prompt(room.log[room.log.len() - 1])
     if agent == "Ollama" { return local_skill_turn(room, prompt) }
     if id.is_empty() || agent == "Devin" || !agents().contains(agent) { prompt = replay_prompt(room, agent, prompt) }
     let guidance = thread_skill_prompt(room, agent)
@@ -491,7 +491,7 @@ priv fn submit(mut s: State, jobs: std.sync.Channel<Job>, prefix_context: str = 
         s.warning = "Use Subagents to run or retry this assignment."
         return
     }
-    if s.pending.contains(id) || s.history.rooms[i].draft.trim().is_empty() { return }
+    if s.pending.contains(id) || (s.history.rooms[i].draft.trim().is_empty() && s.history.rooms[i].image_points.is_empty()) { return }
     let draft = composer_intent(s.history.rooms[i])
     if !draft.issue.is_empty() { s.warning = draft.issue.clone(); return }
     let text = draft.text.clone()

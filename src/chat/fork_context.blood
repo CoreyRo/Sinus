@@ -13,11 +13,12 @@ priv fn replay_prompt(room: Room, agent: str, prompt: str) -> str {
         if item.demo || item.failed || item.text.is_empty() || !visible(item, agent) { continue }
         let overhead = item.author.len() + 3
         if used + overhead >= 20000 { break }
-        let end = item.text.floor_char_boundary(std.num.min(item.text.len(), 20000 - used - overhead))
+        let content = image_point_prompt(item)
+        let end = content.floor_char_boundary(std.num.min(content.len(), 20000 - used - overhead))
         if end == 0 { break }
-        lines.push("${item.author}: ${item.text[0..end]}\n")
+        lines.push("${item.author}: ${content[0..end]}\n")
         used += overhead + end
-        if end < item.text.len() { break }
+        if end < content.len() { break }
     }
     if lines.is_empty() { return prompt.clone() }
     let result = header.clone()

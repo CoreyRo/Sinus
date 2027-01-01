@@ -7,6 +7,9 @@ priv struct DraftIntent {
 
 priv fn composer_intent(room: Room) -> DraftIntent {
     let text = room.draft.trim()
+    if text.is_empty() && !room.image_points.is_empty() {
+        return DraftIntent { text: "Review these image comments.", target: room.target.clone() }
+    }
     if text.is_empty() { return DraftIntent { issue: "Type a message to enable Send." } }
     let target = room.target.clone()
     if text.starts_with("@") {

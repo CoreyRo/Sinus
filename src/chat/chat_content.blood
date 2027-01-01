@@ -144,6 +144,7 @@ priv fn pulse_transcript(pa: Palette, room: Room, compact: bool, mut v: ui.View<
                         caption(pa, mut v, "source", source, 12.0, if item.failed { pa.warning } else { pa.muted })
                     }
                     chat_body(pa, mut v, item.text)
+                    if mine && !item.image_points.is_empty() { image_point_links(pa, item.image_points, false, mut v) }
                     let report = reply_usage(item)
                     if !report.is_empty() { caption(pa, mut v, "usage", report, 12.0, pa.muted) }
                 }
