@@ -17,6 +17,8 @@ Use `data.operations` and `data.widget_types` from the top-level help for discov
 
 The default scope is **Global**. For a project dashboard, add `--project <absolute-project-path>` to each short command, or include `project` in each JSON/MCP request. Select the same scope in the desktop dock. Inspect the chosen dashboard before choosing a widget. Record its stable ID, the widget ID or alias, the available lanes or metric units, and the current revision.
 
+Treat the project, dashboard and stable widget ID as one address. A project path must resolve to an existing local folder. Use the canonical folder on the machine running Sinus. A short command takes `--project`, while `--command-center` and MCP take `project` inside the argument object. An omitted or empty project selects Global, even when the shell is inside a repository. Explicitly choose `dashboard` on every operation except `workspace.list` when working outside Development. Scope the revision, grant and retry record to the same address.
+
 The Development template includes the `in_flight` Kanban board, `needs_attention` card, `usage_meter` meter and `burndown` series. To flag a board item, move it to the `needs_attention` lane **on the board**. The separate card widget can hold a summary.
 
 ```sh
@@ -29,7 +31,7 @@ The Development template includes the `in_flight` Kanban board, `needs_attention
 
 The [creation request](../examples/command-center/propose-release.json) defines a release board, a meter and an automatically populated Harness runs board. The [update request](../examples/command-center/update-release.json) puts one check in review and records seven passing checks. Both files are CLI or MCP argument objects. Run these steps from a source checkout with a fresh dashboard ID.
 
-1. **Agent** — Use `workspace.list` in the intended scope. Choose an unused `dashboard` equal to `layout.id`, a unique `request_id` and `expected_revision` of zero. For a project, include its absolute path in each request. Submit the example once.
+1. **Agent** — Use `workspace.list` in the intended scope. Choose an unused `dashboard` equal to `layout.id`, a unique `request_id` and `expected_revision` of zero. For a project, include its absolute path in each request. Submit the example once. The shell commands in this walkthrough use Global. For the scoped equivalent, see [Record and verify a project reading](#record-and-verify-a-project-reading).
 
    ```sh
    ./sinus --command-center workspace.propose_create --stdin < examples/command-center/propose-release.json
@@ -37,7 +39,7 @@ The [creation request](../examples/command-center/propose-release.json) defines 
 
 2. **Owner** — Open the dashboard switcher in that scope and select **release-watch · pending review**. In **Permissions**, choose **Preview layout**. Check the board lanes, meter range and read-only Harness runs binding. Choose **Apply layout** to create it or **Decline** to dismiss it. The agent can inspect the dashboard after approval. If declined, send a revised proposal with a fresh request ID.
 3. **Owner** — Under **Permissions**, grant write access separately to `checks` and `passed`. Supply both tokens privately to this agent’s process as a single comma-separated `SINUS_CENTER_TOKEN` value. Keep credentials out of JSON, prompts, fixtures and logs.
-4. **Agent** — Run `./sinus dashboard inspect release-watch` after both grants. Copy the current revision into `expected_revision` in a working copy of the update. Use an ID unique to the observation. The PowerShell example below fills in the revision for the first sample update.
+4. **Agent** — Run `./sinus dashboard inspect release-watch` after both grants. Copy the current revision into `expected_revision` in a working copy of the update. Use an ID unique to the observation. The PowerShell example below fills in the revision for the first sample update. Set `$sinus` to the full executable path first.
 
    ```powershell
    $state = & $sinus dashboard inspect release-watch | ConvertFrom-Json
@@ -47,14 +49,14 @@ The [creation request](../examples/command-center/propose-release.json) defines 
    $batch | ConvertTo-Json -Depth 10 | & $sinus --command-center batch.apply --stdin
    ```
 
-5. **Agent** — Inspect again. Expect one `check-42` card in `review` and a meter value of 7. A missing grant rejects the whole batch. On an uncertain response, resend the identical request with its original ID and revision. A repeat of a committed request returns the recorded result. A live run may advance the revision between inspection and submission. Reconcile the new state before building a different request.
+5. **Agent** — Inspect again. Expect one `check-42` card in `review` and a meter value of 7. A missing grant rejects the whole batch. On an uncertain response, resend the identical request with its original ID and revision. A retained receipt can confirm an earlier write even after its snapshot expires. A live run may advance the revision between inspection and submission. Reconcile the new state before building a different request. Each dashboard retains up to 128 receipts. For an older observation, check the current board and audit history before deciding whether to send it again.
 6. **Owner** — Execute a harness in Studio. Inspect `runs` to check the run status and traced step count. The [offline integration test](../src/center/autonomous_tests.blood) runs a local fixture through the Studio graph and checks the persisted dashboard with the same operations.
 
 Use `workspace.propose_layout` to replace an existing layout. Start from `workspace.inspect` and keep the dashboard ID and current revision. For one widget, use `widget.propose` with `dashboard`, `widget`, a complete `definition` containing the same stable ID, `expected_revision` and `request_id`. The owner previews the replacement and grants fresh write access after approval. A stale proposal requires a new review.
 
 ## Send an update
 
-The JSON CLI accepts `--command-center <operation> --stdin`. A response contains `ok`, `error`, `revision` and `data`. Check `ok` before consuming `data`. A write carries the dashboard revision the agent inspected and a stable `request_id` for this logical update. Keep the same ID when resolving whether a request already succeeded.
+The JSON CLI accepts `--command-center <operation> --stdin`. Send one UTF-8 JSON object up to 262,144 bytes. The command prints an envelope with `ok`, `error`, `revision` and `data`. Exit code 0 indicates success. Exit code 1 carries a failure with `ok: false` and `data: null` when the process could write its response. Read `error` before using any revision. A machine write needs the observed `expected_revision` and a stable `request_id` up to 256 UTF-8 bytes. Keep both for an exact retry. If a retry reports `data.snapshot_expired`, the receipt confirms the write. Inspect the current widget to see its latest state.
 
 For example, the [review-ready batch](../examples/command-center/review-ready.json) puts a decision in Needs Attention and closes a verified task on the same board. The [usage reading](../examples/command-center/record-usage.json) sets the meter to a measured 72. Replace the sample values, request ID and `expected_revision` with the actual observation and the revision returned by `workspace.inspect`. Save the edited example as `request.json`.
 
@@ -79,13 +81,39 @@ Get-Content -Raw ./request.json | & $sinus --command-center batch.apply --stdin
 
 For the usage example, substitute `metric.record`. Re-read the affected widgets and confirm their resulting values. [Batch request JSON Schema](command-center-batch.schema.json)
 
+## Record and verify a project reading
+
+This PowerShell 7 example uses the built-in Development dashboard in one existing project folder. Run it from the project root with an absolute executable path in `$sinus`. The owner selects **Project** for that folder and supplies the `usage_meter` grant privately to this process. Substitute a measured value for 72. For a dry rehearsal, use a disposable project.
+
+```powershell
+$project = (Get-Location).ProviderPath
+$widgets = & $sinus widget describe usage_meter --dashboard development --project $project | ConvertFrom-Json
+if (!$widgets.ok) { throw $widgets.error }
+if ($widgets.data.write_mode -ne 'grant') { throw 'This widget requires an owner proposal.' }
+$sample = @{
+    project = $project
+    dashboard = 'development'
+    widget = 'usage_meter'
+    expected_revision = $widgets.revision
+    request_id = [guid]::NewGuid().ToString()
+    value = 72
+} | ConvertTo-Json -Compress
+$result = $sample | & $sinus --command-center metric.record --stdin | ConvertFrom-Json
+if (!$result.ok) { throw $result.error }
+$read = & $sinus widget query usage_meter --dashboard development --project $project | ConvertFrom-Json
+if (!$read.ok) { throw $read.error }
+if ($read.revision -lt $result.revision -or $read.data -ne 72) { throw 'Inspect the dashboard and reconcile the reading.' }
+```
+
+Keep `$sample` for a retry until the outcome is known. Starting the script again generates a new logical observation. The [offline CLI test](../src/center/agent_guide_tests.blood) uses the [usage request](../examples/command-center/record-usage.json) in two projects with identical dashboard and widget IDs. It checks that a grant from one project cannot write to the other.
+
 ## Connect an MCP client
 
 Configure a local **stdio** server in your MCP client. Set its command to the absolute path of `Sinus.exe` on Windows or `sinus` on Linux, with the single argument `--command-center-mcp`. Run it as the OS user who owns the dashboard. The client exchanges one JSON-RPC message per line over the child process’s standard input and output.
 
 After MCP initialization, issue `tools/list` for operation names and input schemas. Issue `resources/list`, then `resources/read` for `sinus://command-center/guide`. Use the exact arguments advertised by this installed build.
 
-For example, a client can read the board with the following single-line request. The tool result carries the same JSON response as the CLI inside its text content.
+For example, a client can read the board with the following single-line request. Read `result.structuredContent` for the CLI envelope, or decode the JSON in the text block when the client only exposes text. Check `result.isError` and the envelope’s `ok`. A JSON-RPC transport or initialization failure can occur before a dashboard response exists.
 
 ```json
 {"jsonrpc":"2.0","id":41,"method":"tools/call","params":{"name":"widget.read","arguments":{"dashboard":"development","widget":"in_flight"}}}
@@ -172,12 +200,20 @@ Pair this instruction with the board, burndown and usage widget IDs. Specify whe
 
 | Situation | What to do |
 | --- | --- |
-| The target or alias cannot be resolved | List the dashboards, inspect the selected dashboard and obtain its current widget IDs. Ask the owner to choose if several are plausible. |
-| The update refers to an earlier revision | Read the dashboard again. Check whether another participant already applied the intended change. Rebuild the request against the new revision only if it still makes sense. |
+| `Invalid Command Center scope.` or `Invalid dashboard request.` | Check that the project exists and its path is absolute, then repeat `dashboard list --project <path>`. Verify the dashboard ID and request ID length. Removing the project selects Global and can affect a different board. |
+| `Dashboard awaiting owner review.` | Confirm the submitted dashboard ID and scope with the owner. Wait for their decision. The proposal stays hidden in agent listings during review. |
+| `revision_and_request_id_required` | Include both fields in the JSON body. Copy the revision from the target dashboard in this scope. |
+| `new_dashboard_requires_revision_zero_and_request_id` or `layout_id_mismatch` | Set `expected_revision` to 0 for creation, supply a new ID for this request and match `dashboard` to `layout.id`. |
+| `invalid_limit` | Use a page size from 1 through 256. |
+| `widget_not_found` | Inspect the same dashboard in the intended scope, then use `widget.list` to resolve the stable ID. |
+| `invalid_arguments` or `invalid_batch_change` | Read the operation schema. Check duplicate fields, operation-specific change keys, and any per-change revision against the batch revision. |
+| `invalid_batch_size` | Send 1 to 64 changes. Preserve all changes that must commit together in one batch. |
+| `Dashboard not found.` | Run `workspace.list` with the same project path, check the ID and ask the owner whether a creation proposal was declined or is pending in another scope. |
+| `Dashboard revision changed. Refresh and retry.` | Inspect the same scope again. If the observation still applies, rebuild it with the current revision and a new request ID. |
 | A widget rejects the operation | Read its description and use an operation and value type advertised for that widget. Live-source and computed widgets expose their underlying observations as read-only. |
-| Permission is denied | Check the dashboard scope, the stable widget ID and the widget grant inherited by the process. After revocation or rotation, request the current grant from the workspace owner. |
-| The request ID is unavailable | Read the target and history. Use a fresh ID for a different logical change. For a retry of the original change, keep the original ID and payload. |
-| A call times out | Read the widget or its history before repeating a write. A sample append can create a second observation. |
+| `Permission denied for this widget or operation.` | Confirm the project, dashboard and stable widget ID. Read `widget.describe` and check the tool’s inherited grant. A rejected batch leaves all changes unapplied. After rotation, ask the owner for the current grant. |
+| `Request ID unavailable.` | Consult `history.query` and inspect the target. A different payload, revision or credential can invalidate reuse. Choose a fresh ID for a new logical update. |
+| A call times out | Re-read the widget and audit events. Retry the identical request while its receipt is retained. When the outcome is uncertain, reconcile the observation before attempting another append. |
 | The local process or tool is unavailable | Verify the installed executable path and use its local help. Report the intended update as pending until its result can be read back. |
 
 ## Sandboxed dashboard widgets

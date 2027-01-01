@@ -810,6 +810,7 @@
       "tags": ["agent", "dashboard", "widget", "kanban", "burndown", "metric", "MCP", "standing instructions"],
       "steps": [
         "Run Sinus.exe --command-center help for operation discovery or Sinus.exe dashboard list to find dashboards. On Linux use sinus with the same arguments.",
+        "Repeat --project <absolute-existing-folder> on each short command or put project in each JSON or MCP argument object. Omitting it selects Global. Use dashboard inspect development and widget describe usage_meter in the intended scope before requesting a grant.",
         "Use workspace.propose_create with a matching dashboard and layout.id, expected_revision 0 and a fresh request_id. Wait for the owner to preview and apply the pending dashboard in Permissions. Use workspace.propose_layout for a replacement or widget.propose for one complete widget definition.",
         "Inspect the approved dashboard and call widget.describe for write_mode. For batch.apply give the local tool a comma-separated SINUS_CENTER_TOKEN containing one grant per targeted widget. Send expected_revision, request_id and changes. Reuse the exact request on a timeout.",
         "For an MCP client, launch the installed executable with --command-center-mcp over stdio. Use tools/list for argument schemas and resources/read with sinus://command-center/guide.",
@@ -817,7 +818,11 @@
         "Use Context → Thread instructions to specify assignments, lanes and measurements. See docs/command-center.md and examples/command-center/propose-release.json plus update-release.json for a complete setup."
       ],
       "verify": ["Read the target after a successful update. Check the revised value, card lane or sample before reporting completion."],
-      "errors": ["If a revision changed, inspect the current state and rebuild only the changes still needed. After a timeout read the target before appending another sample."]
+      "errors": [
+        "Invalid Command Center scope. Check the absolute project folder. Dashboard awaiting owner review. Wait for the owner to approve before inspecting or writing.",
+        "Permission denied for this widget or operation. Match the project, dashboard, widget ID and grant. Inspect the write mode for live or computed widgets.",
+        "Dashboard revision changed. Re-read the target before rebuilding a still-needed change with a fresh request ID. Request ID unavailable. Check history and use a new ID for a different update. On timeout retry the original payload with the same ID and revision."
+      ]
     },
     {
       "id": "diagnostics",
