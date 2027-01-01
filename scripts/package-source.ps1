@@ -30,6 +30,9 @@ foreach ($item in git -C $SourceRoot ls-tree -r $commit) {
     $path = $Matches[2]
     if ($path -cin @('sinus-webview', 'sinus-harness')) { throw "Unexpected helper executable in source revision: $path" }
     foreach ($part in $path.Split('/')) {
+        if ($part -match '^(checkpoints\.bin|state-[0-9]+\.json|claim-[0-9]+|memory\.txt)$') {
+            throw "Unexpected private session data in source revision: $path"
+        }
         if ($part -in $localNames -or $part -match '^(\.env(\..*)?|\.credentials.*|editor-drafts\.json.*|credentials(\..*)?|secrets?(\..*)?)$') {
             throw "Unexpected local data in source revision: $path"
         }
@@ -43,6 +46,7 @@ foreach ($path in @(
     'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'package.blood', 'package.lock', 'main.blood',
     'Build-Linux.sh', 'Build-Windows.ps1', 'install.ps1', 'install.sh', 'scripts/package-windows.ps1',
     'scripts/package-linux.sh', 'scripts/package-inno.ps1', 'scripts/package-deb.sh',
+    'scripts/stage-desktop.cjs', 'scripts/desktop-files.txt', 'scripts/add-scoped-source.ps1',
     'scripts/build-webview.cjs', 'scripts/tests/webview-package.cjs', 'vendor/sinus-webview/package.blood',
     'vendor/sinus-webview/src/main.blood', 'vendor/sinus-webview/src/tokens.blood', 'vendor/sinus-webview/src/tags.blood',
     'vendor/sinus-webview/src/attr.blood', 'vendor/sinus-webview/src/panel.blood', 'vendor/sinus-webview/src/panel_tests.blood',
@@ -61,6 +65,9 @@ foreach ($path in @(
     if (!$files.Contains($path)) { throw "Missing tracked source file: $path" }
 }
 
+foreach ($path in Get-Content -LiteralPath "$SourceRoot/scripts/desktop-files.txt") {
+    if (!$files.Contains($path)) { throw "Missing tracked desktop file: $path" }
+}
 $harnessFiles = Get-Content -LiteralPath "$PSScriptRoot/harness-source.txt"
 foreach ($path in $harnessFiles) {
     if (!$files.Contains($path)) { throw "Missing tracked harness source file: $path" }
@@ -87,6 +94,7 @@ try {
         }
         if ($files.Count) { throw "Git omitted tracked files: $($files -join ', ')" }
     } finally { $archive.Dispose() }
+    & "$PSScriptRoot/add-scoped-source.ps1" -Archive $temp -Prefix $prefix -SourceRoot $SourceRoot
     Move-Item -LiteralPath $temp -Destination (Join-Path $output.FullName "Sinus-$Version-source.zip") -Force
 } finally {
     if (Test-Path -LiteralPath $temp) { Remove-Item -LiteralPath $temp }
