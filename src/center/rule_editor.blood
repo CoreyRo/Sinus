@@ -75,24 +75,25 @@ priv fn center_rules_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         for rule in c.rules {
             let status = if rule.enabled { "" } else { " · Disabled" }
             if designer_writable(s) {
-                center_button(pa,mut v,"rule-${rule.id}","${rule.id}$status",false,.Rule(.Begin(c.id.clone(),c.revision,rule.id.clone())))
+                center_button(pa,s,mut v,"rule-${rule.id}","${rule.id}$status",false,.Rule(.Begin(c.id.clone(),c.revision,rule.id.clone())))
             } else { caption(pa,mut v,"rule-${rule.id}","${rule.id}$status",13.0,pa.text) }
             caption(pa,mut v,"condition-${rule.id}",rule.formula,12.0,pa.muted)
         }
-        if designer_writable(s) { center_button(pa,mut v,"add-rule","Add alert rule",false,.Rule(.Begin(c.id.clone(),c.revision,""))) }
+        if designer_writable(s) { center_button(pa,s,mut v,"add-rule","Add alert rule",false,.Rule(.Begin(c.id.clone(),c.revision,""))) }
         return
     }
+    let basis = center_scope(s)
     let field = ui.FieldSpec { h: .Fixed { pt: 32.0 }, style: button_style(pa,mut v,pa.control,pa.title) }
     if d.original.is_empty() {
-        v.field("rule-id","Rule ID",d.rule.id,field,{ move text => Event.Center(.Rule(.Id(move text))) })
+        v.field("rule-id","Rule ID",d.rule.id,field,{ move text => Event.CenterAt(basis.clone(),.Rule(.Id(move text))) })
     } else { caption(pa,mut v,"rule-id",d.original,14.0,pa.title) }
-    v.field("condition","Condition, e.g. used >= 80",d.rule.formula,field,{ move text => Event.Center(.Rule(.Condition(move text))) })
-    v.field("message","Alert message",d.rule.message,field,{ move text => Event.Center(.Rule(.Message(move text))) })
-    center_button(pa,mut v,"enabled",if d.rule.enabled { "Enabled" } else { "Disabled" },d.rule.enabled,.Rule(.Toggle))
+    v.field("condition","Condition, e.g. used >= 80",d.rule.formula,field,{ move text => Event.CenterAt(basis.clone(),.Rule(.Condition(move text))) })
+    v.field("message","Alert message",d.rule.message,field,{ move text => Event.CenterAt(basis.clone(),.Rule(.Message(move text))) })
+    center_button(pa,s,mut v,"enabled",if d.rule.enabled { "Enabled" } else { "Disabled" },d.rule.enabled,.Rule(.Toggle))
     if !d.error.is_empty() { caption(pa,mut v,"error",d.error,12.0,pa.warning) }
     v.row("rule-actions",ui.Box.row(4.0)) { mut v =>
-        center_button(pa,mut v,"save-rule","Save",false,.Rule(.Save))
-        if !d.original.is_empty() { center_button(pa,mut v,"delete-rule","Delete",false,.Rule(.Delete)) }
-        center_button(pa,mut v,"cancel-rule","Cancel",false,.Rule(.Cancel))
+        center_button(pa,s,mut v,"save-rule","Save",false,.Rule(.Save))
+        if !d.original.is_empty() { center_button(pa,s,mut v,"delete-rule","Delete",false,.Rule(.Delete)) }
+        center_button(pa,s,mut v,"cancel-rule","Cancel",false,.Rule(.Cancel))
     }
 }

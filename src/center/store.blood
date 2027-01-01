@@ -125,7 +125,7 @@ pub fn center_store_history(base: str, project: str, id: str) -> CenterStoreResu
     CenterStoreResult { ok: true, revision: read.revision, data: "[]" }
 }
 
-pub fn center_store_revision(base: str, project: str, id: str, revision: u64) -> CenterStoreResult needs { std.sys.Fs } {
+priv fn center_store_revision(base: str, project: str, id: str, revision: u64) -> CenterStoreResult needs { std.sys.Fs } {
     let scope = center_store_scope(base, project)
     if !scope.is_empty() && center_document_load(center_store_path(scope, id)) is .Some(doc) && doc.center.id == id {
         if doc.center.revision == revision { return center_store_ok(doc.center) }
