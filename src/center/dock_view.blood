@@ -28,6 +28,7 @@ priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, tile_width: f
             if s.center.editing && designer_writable(s) { center_button(pa,s,mut v,"edit","Edit",false,.Widget(widget.id.clone())) }
         }
         match widget.kind {
+            "code_review" => center_code_tile(pa,s,widget,mut v)
             "kanban" => center_kanban(pa,s,widget,mut v)
             "line" | "bar" | "meter" | "progress" | "burndown" => center_chart(pa,s,widget,std.num.max(8.0,tile_width - 2.0 * CENTER_TILE_INSET),mut v)
             _ => center_native_widget(pa,s,widget,mut v)
@@ -230,7 +231,8 @@ priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
             action_icon(pa,mut v,"hide","\u{e711}","Hide Command Center",false,.CenterAt(center_scope(s),.Toggle))
         }
         if !wide { center_tools(pa,s,width,mut v) }
-        if s.center.page.is_empty() { center_dashboard(pa,s,mut v) }
+        if s.center.page == "code-review" { center_code_panel(pa,s,mut v) }
+        else if s.center.page.is_empty() { center_dashboard(pa,s,mut v) }
         else {
             v.stack("open-panel",ui.Box.fill()) { mut v =>
                 center_dashboard(pa,s,mut v)

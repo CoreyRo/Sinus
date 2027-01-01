@@ -10,10 +10,11 @@ priv struct CenterDock {
     board: CenterBoardDraft = CenterBoardDraft {}, rule_editor: CenterRuleEditor = CenterRuleEditor {}
     designer: DesignState = DesignState {}, permissions: CenterPermissionState = CenterPermissionState {}
     native: CenterNativeState = CenterNativeState {}, templates: CenterTemplateState = CenterTemplateState {}
+    code_review: CenterCodeReview = CenterCodeReview {}
     refreshed: u64 = 0
 }
 
-priv enum CenterAction { Tick, Rule(CenterRuleAction), Content(str), Lanes(str), Toggle, Expand, Page(str), Scope(bool), Switch(u64), Create(str), Add(str), Edit, Widget(str), Title(str), Binding(str), Formula(str), Commit, Remove, Refresh, Resize(ui.DragEvent), Width(bool) }
+priv enum CenterAction { Code(CenterCodeAction), Tick, Rule(CenterRuleAction), Content(str), Lanes(str), Toggle, Expand, Page(str), Scope(bool), Switch(u64), Create(str), Add(str), Edit, Widget(str), Title(str), Binding(str), Formula(str), Commit, Remove, Refresh, Resize(ui.DragEvent), Width(bool) }
 
 priv fn center_visible_width(s: State, viewport: f32) -> f32 {
     if s.center.expanded || viewport < 800.0 { return viewport }
@@ -139,6 +140,7 @@ priv fn center_update(mut s: State, action: CenterAction) needs { std.sys.Fs, st
             if drag.kind == .End { center_remember(mut s) }
             return
         }
+        .Code(code) => { center_code_update(mut s,code); return }
         .Scope(project) => { center_set_scope(mut s, project); center_remember(mut s); return }
         .Refresh => { center_reload(mut s); return }
         .Switch(i) => { center_select(mut s, i); center_remember(mut s); return }

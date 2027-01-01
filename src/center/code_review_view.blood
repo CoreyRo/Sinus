@@ -1,0 +1,51 @@
+namespace pulse
+
+priv fn center_code_tile(pa: Palette, s: State, widget: CenterWidget, mut v: ui.View<Event>) {
+    if s.center.project.is_empty() {
+        caption(pa,mut v,"scope","Select Project to review file edits.",13.0,pa.muted)
+        return
+    }
+    if !widget.content.is_empty() {
+        center_button(pa,s,mut v,"preview","Review proposed edit",false,.Code(.Preview(widget.id.clone())))
+        center_button(pa,s,mut v,"dismiss","Reject proposal",false,.Code(.Dismiss(widget.id.clone())))
+    } else {
+        caption(pa,mut v,"empty","No proposed edit.",13.0,pa.muted)
+    }
+    let review = s.center.code_review
+    if review.applied && review.project == s.center.project && review.dashboard == center_current_id(s) && review.widget == widget.id {
+        center_button(pa,s,mut v,"undo","Undo edit to ${review.relative}",false,.Code(.Undo(review.ticket)))
+    }
+}
+
+priv fn center_code_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
+    let review = s.center.code_review
+    v.scroll("review-scroll",ui.Box.fill()) { mut v =>
+        v.col("review-content",ui.Box { w: .Fill, gap: 8.0, pad: ui.Insets.all(CENTER_TILE_INSET) }) { mut v =>
+            caption(pa,mut v,"file",review.relative,16.0,pa.title)
+            caption(pa,mut v,"project",review.project,12.0,pa.muted)
+            let changes = semantic_review(FileEdit { original: review.before.clone(), content: review.after.clone() })
+            caption(pa,mut v,"line","Changes from line ${changes.first+1}",13.0,pa.text)
+            let total = changes.before.len() + changes.after.len()
+            let start = std.num.min(total,review.page * 24)
+            for n in start..std.num.min(total,start+24) {
+                if n < changes.before.len() { caption(pa,mut v,"before-$n","− ${changes.before[n]}",13.0,pa.warning) }
+                else { caption(pa,mut v,"after-$n","+ ${changes.after[n-changes.before.len()]}",13.0,pa.green) }
+            }
+            if total > 24 {
+                v.row("pages",ui.Box.row(6.0)) { mut v =>
+                    if start > 0 { center_button(pa,s,mut v,"previous","Previous",false,.Code(.Page(review.ticket,review.page-1))) }
+                    caption(pa,mut v,"position","Page ${review.page+1} of ${(total+23)/24}",12.0,pa.muted)
+                    if start+24 < total { center_button(pa,s,mut v,"next","Next",false,.Code(.Page(review.ticket,review.page+1))) }
+                }
+            }
+            if review.before.contains("\r") || review.after.contains("\r") {
+                caption(pa,mut v,"endings","Original CRLF pairs: ${review.before.split("\r\n").len()-1} · Proposed: ${review.after.split("\r\n").len()-1}",12.0,pa.muted)
+            }
+            v.row("decision",ui.Box.row(6.0)) { mut v =>
+                center_button(pa,s,mut v,"confirm","Apply edit",false,.Code(.Confirm(review.ticket)))
+                center_button(pa,s,mut v,"reject","Reject",false,.Code(.Reject(review.ticket)))
+                center_button(pa,s,mut v,"back","Back",false,.Page(""))
+            }
+        }
+    }
+}
