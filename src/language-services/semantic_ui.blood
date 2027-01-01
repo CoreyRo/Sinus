@@ -158,8 +158,8 @@ priv fn semantic_review_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let review = r.review
     let size = std.num.max(review.before.len(), review.after.len())
     v.row("pages", ui.Box.row(6.0)) { mut v =>
-        if review.page > 0 { button(pa, mut v, "back", "Previous lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page-1))) }
-        if (review.page+1)*20 < size { button(pa, mut v, "forward", "Next lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page+1))) }
+        if review.page > 0 { button(pa, mut v, "back", "Previous lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page-1)), .Hug) }
+        if (review.page+1)*20 < size { button(pa, mut v, "forward", "Next lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page+1)), .Hug) }
     }
     v.scroll("workspace-${r.file}-${review.page}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
         if size == 0 { caption(pa, mut v, "eol", "Line endings changed.", 14.0, pa.text) }

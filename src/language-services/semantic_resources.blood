@@ -130,8 +130,8 @@ priv fn resource_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     caption(pa, mut v, "heading", s.refactor.title, 21.0, pa.title)
     caption(pa, mut v, "warning", "Approval changes the files on disk immediately.", 14.0, pa.warning)
     v.row("actions", ui.Box.row(6.0)) { mut v =>
-        button(pa, mut v, "approve", "Approve file operations", pa.selected, pa.title, .Refactor(.ApproveResources))
-        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources))
+        button(pa, mut v, "approve", "Approve file operations", pa.selected, pa.title, .Refactor(.ApproveResources), .Hug)
+        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources), .Hug)
     }
     v.scroll("operations", ui.Box { h: if s.refactor.plan.is_empty() { .Fill } else { .Fixed { pt: 100.0 } }, gap: 6.0 }) { mut v =>
         for i in 0..s.refactor.resources.len() {

@@ -286,8 +286,8 @@ priv fn refactor_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     if !r.message.is_empty() { caption(pa, mut v, "result", r.message, 14.0, pa.accent) }
     if r.changes.is_empty() { return }
     v.row("pages", ui.Box.row(6.0)) { mut v =>
-        if r.page > 0 { button(pa, mut v, "prev", "Previous", pa.control, pa.text, .Refactor(.Page(r.page-1))) }
-        if (r.page+1)*20 < r.changes.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .Refactor(.Page(r.page+1))) }
+        if r.page > 0 { button(pa, mut v, "prev", "Previous", pa.control, pa.text, .Refactor(.Page(r.page-1)), .Hug) }
+        if (r.page+1)*20 < r.changes.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .Refactor(.Page(r.page+1)), .Hug) }
     }
     v.scroll("review-${r.page}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
         for i in r.page*20..std.num.min((r.page+1)*20, r.changes.len()) {
