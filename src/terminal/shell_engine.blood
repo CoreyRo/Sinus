@@ -20,7 +20,11 @@ priv struct ShellUpdate {
 }
 
 priv fn artery_program() -> str needs { std.sys.Fs, std.sys.Env } {
-    if !pulse_windows() { return "" }
+    if !pulse_windows() {
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        let path = std.sys.Env.var_non_empty("PATH") ?? ""
+        return artery_linux_program(home, path)
+    }
     let candidates: Vec<str> = []
     if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(base) {
         candidates.push(std.path.join(base, "Programs/Aorta/aorta.exe"))
@@ -30,6 +34,20 @@ priv fn artery_program() -> str needs { std.sys.Fs, std.sys.Env } {
     if std.sys.which("aorta.exe", .BinaryOnly) is .Some(path) { candidates.push(move path) }
     for path in candidates {
         if std.path.OsPath.from_str(path).is_absolute() && debug_executable(path) { return path.clone() }
+    }
+    ""
+}
+
+// Ignore relative PATH entries so changing project cannot select its executable.
+priv fn artery_linux_program(home: str, path: str) -> str needs { std.sys.Fs } {
+    if home.starts_with("/") {
+        let installed = std.path.join(home, ".local/bin/aorta")
+        if debug_executable(installed) { return installed }
+    }
+    for dir in path.split(":") {
+        if !dir.starts_with("/") { continue }
+        let candidate = std.path.join(dir, "aorta")
+        if debug_executable(candidate) { return candidate }
     }
     ""
 }
@@ -54,7 +72,7 @@ priv fn shell_program(windows: str, preference: str) -> str needs { std.sys.Fs, 
 
 priv fn shell_arguments(program: str) -> Vec<str> {
     match std.text.ascii_lower_str(std.path.file_name_in(.Windows, program) ?? "") {
-        "aorta.exe" => ["chat"]
+        "aorta.exe" | "aorta" => ["chat"]
         "bash.exe" | "bash" => ["--noprofile", "--norc", "-i"]
         "cmd.exe" => ["/d", "/q"]
         "pwsh.exe" | "powershell.exe" | "pwsh" => ["-NoLogo", "-NoProfile"]

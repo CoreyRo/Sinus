@@ -22,7 +22,7 @@ priv fn settings(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
         caption(pa, mut v, "how", "Choose up to seven agents per thread. Sign in through each CLI.", 14.0, pa.muted)
         if !s.custom_warning.is_empty() { caption(pa, mut v, "invalid-harnesses", s.custom_warning, 13.0, pa.warning) }
         let names = agents()
-        if pulse_windows() { names.push("Aorta") }
+        names.push("Aorta")
         for name in room.enabled { if !names.contains(name) { names.push(name.clone()) } }
         for tool in s.custom { if !names.contains(tool.name) { names.push(tool.name.clone()) } }
         for name in names {
