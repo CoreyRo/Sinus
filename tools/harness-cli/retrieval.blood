@@ -2,26 +2,12 @@ namespace harness_cli
 
 // The binding, including its file name, is selected by the host. Query text is
 // used only to rank passages and is never interpreted as a path or command.
-priv fn retrieval_file(root: str, path: str) -> Option<str> needs { std.sys.Fs } {
-    if root.is_empty() || !std.path.is_abs_in(std.path.host_flavor(), root) ||
-        path.len() > 256 || !std.text.ascii_lower_str(path).ends_with(".md") { return .None }
-    let dir = std.sys.Fs.resolve(root) ?? return .None
-    let parts = path.split("/")
-    let file = dir.clone()
-    for i in 0..parts.len() {
-        let part = parts[i]
-        if part.is_empty() || part == "." || part == ".." || part.starts_with(".") || part.ends_with(".") || part.ends_with(" ") { return .None }
-        for c in part.chars() {
-            if c < 32 || c == 127 || c == '\\' || c == ':' { return .None }
-        }
-        file = std.path.join(file, part)
-        let info = std.sys.Fs.lstat(file) ?? return .None
-        if i+1 < parts.len() && info.kind != .Dir { return .None }
-        if i+1 == parts.len() && info.kind != .File { return .None }
-    }
-    read_utf8(file, 131072)
+priv fn retrieval_file(root: str, path: str) -> Option<str> needs { std.sys.Fs, std.os.Libc } {
+    if path.len() > 256 || !std.text.ascii_lower_str(path).ends_with(".md") { return .None }
+    for part in path.split("/") { if part.starts_with(".") { return .None } }
+    let grant = BuiltinGrant { workspace:root.clone(), files:[path.clone()] }
+    builtin_read(grant,path)
 }
-
 priv struct RetrievalTerms {
     counts: Map<str, u64> = Map.new()
     norm2: u64 = 0
@@ -71,7 +57,7 @@ priv fn retrieval_prefix(text: str, budget: u64) -> str {
 }
 
 priv fn retrieval_search(kind: str, path: str, raw: str, query: str, budget: u64) -> harness.HarnessReply {
-    if query.trim().is_empty() || query.len() > 512 || raw.len() > 131072 || raw.contains("\0") ||
+    if query.trim().is_empty() || query.len() > 512 || raw.len() > 65536 || raw.contains("\0") ||
         !(kind == "markdown.lookup" || kind == "vector.search" || kind == "rag.retrieve") { return harness.HarnessReply {} }
     let needle = std.text.ascii_lower_str(query.trim())
     let terms = retrieval_terms(needle)
@@ -127,7 +113,7 @@ priv fn retrieval_search(kind: str, path: str, raw: str, query: str, budget: u64
     harness.HarnessReply { ok:true, output:move encode }
 }
 
-priv fn retrieval_catalog_call(kind:str, root:str, path:str, call:harness.HarnessCall) -> harness.HarnessReply needs { std.sys.Fs } {
+priv fn retrieval_catalog_call(kind:str, root:str, path:str, call:harness.HarnessCall) -> harness.HarnessReply needs { std.sys.Fs, std.os.Libc } {
     if call.remaining_ms == 0 || call.remaining_tokens == 0 { return harness.HarnessReply {} }
     let .Some(text) = retrieval_file(root,path) else { return harness.HarnessReply {} }
     retrieval_search(kind,path,text,call.text,call.remaining_tokens)
