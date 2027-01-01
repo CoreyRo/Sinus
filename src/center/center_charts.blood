@@ -59,8 +59,7 @@ priv fn center_plot_history(mut ctx: ui.canvas.Ctx, widget: CenterWidget, pa: Pa
     }
 }
 
-priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, mut v: ui.View<Event>) {
-    let width = std.num.clamp(v.width() - 28.0, 80.0, 200.0)
+priv fn center_chart(pa: Palette, s: State, widget: CenterWidget, width: f32, mut v: ui.View<Event>) {
     if widget.kind == "meter" || widget.kind == "progress" {
         if s.center.selected >= s.center.workspaces.len() { return }
         let metric = center_metric(s.center.workspaces[s.center.selected], widget.id)

@@ -140,7 +140,7 @@ priv fn design_tile(pa: Palette, s: State, c: Center, w: CenterWidget, width: f3
                     for task in w.cards {
                         caption(pa, mut v, "task-${task.id}", "${task.lane} · ${task.title}", 12.0, pa.text)
                     }
-                } else { center_widget(pa, s, w, mut v) }
+                } else { center_widget(pa, s, w, width, mut v) }
                 if w.kind == "panel" || w.kind == "accordion" {
                     v.col("children", ui.Box { pad: ui.Insets.xy(6.0, 2.0) }) { mut v =>
                         design_layer(pa, s, c, w.id, std.num.max(100.0, width - 16.0), preview, mut v)

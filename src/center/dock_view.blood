@@ -5,7 +5,7 @@ priv fn center_button(pa: Palette, s: State, mut v: ui.View<Event>, id: str, tit
     v.button_box(id,title,.Hug,.Fixed { pt: 29.0 },style,.CenterAt(center_scope(s),move action))
 }
 
-priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, mut v: ui.View<Event>) {
+priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, tile_width: f32, mut v: ui.View<Event>) {
     let style = v.style(ui.Style { bg: .Some(ink(pa.surface)), border: .Some(ink(pa.line)), border_w: 1.0 })
     v.col("card-${widget.id}", ui.Box { style, w: .Fill, gap: 6.0, pad: ui.Insets.all(8.0) }) { mut v =>
         v.row("heading",ui.Box { w: .Fill, align: .Center }) { mut v =>
@@ -14,7 +14,7 @@ priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, mut v: ui.Vie
         }
         match widget.kind {
             "kanban" => center_kanban(pa,s,widget,mut v)
-            "line" | "bar" | "meter" | "progress" | "burndown" => center_chart(pa,s,widget,mut v)
+            "line" | "bar" | "meter" | "progress" | "burndown" => center_chart(pa,s,widget,std.num.max(8.0,tile_width - 18.0),mut v)
             _ => center_native_widget(pa,s,widget,mut v)
         }
     }
