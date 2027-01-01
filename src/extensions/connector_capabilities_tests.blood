@@ -1,0 +1,21 @@
+namespace pulse
+
+test "MCP capability inspector reads protocol extensions without showing server instructions" {
+    let frame = r#"{"jsonrpc":"2.0","id":3,"result":{"instructions":"private","capabilities":{"tools":{},"resources":{},"prompts":false,"extensions":{"io.modelcontextprotocol/tasks":{},"io.modelcontextprotocol/events":{},"io.modelcontextprotocol/skills":{"directoryRead":true}}}}}"#
+    let .Some(report) = connector_capabilities(frame) else { assert false; return }
+    assert report.tools && report.resources && !report.prompts
+    assert report.skills && report.directory_read && report.events && report.tasks
+    assert !std.json.encode(report).contains("private")
+}
+
+test "MCP capability inspector rejects invalid input and honors resources prerequisite" {
+    let legacy = r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":{"extensions":{"io.modelcontextprotocol/skills":{},"io.modelcontextprotocol/tasks":false}}}}"#
+    let .Some(report) = connector_capabilities(legacy) else { assert false; return }
+    assert !report.skills && !report.directory_read && !report.tasks && !report.events
+    let large = legacy.clone()
+    while large.len() <= 65536 { large.push("                                                                ") }
+    assert connector_capabilities(large).is_none()
+    for invalid in ["[]", "{}", r#"{"jsonrpc":"2.0","result":{"capabilities":{}}}"#, r#"{"jsonrpc":"2.0","id":null,"result":{"capabilities":{}}}"#, r#"{"jsonrpc":"2.0","id":1,"result":{"capabilities":[]}}"#, r#"{"jsonrpc":"2.0","id":1,"error":{},"result":{"capabilities":{}}}"#] {
+        assert connector_capabilities(invalid).is_none()
+    }
+}
