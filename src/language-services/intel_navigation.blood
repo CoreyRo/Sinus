@@ -42,12 +42,12 @@ priv fn intel_collect_locations(items: std.json.Cursor, file: str, depth: u64, m
     }
 }
 
-priv fn intel_locations(raw: str, file: str) -> Vec<IntelLocation> {
+priv fn intel_locations(raw: str, file: str, limit: u64 = 256) -> Vec<IntelLocation> {
     let reply = std.json.Cursor.new(raw)
     let .Ok(result) = try reply.field("result") else { return [] }
     if intel_location(result, file) is .Some(location) { return [move location] }
     let locations: Vec<IntelLocation> = []
-    let remaining: u64 = 256
+    let remaining = limit
     intel_collect_locations(result, file, 0, mut remaining, mut locations)
     locations
 }

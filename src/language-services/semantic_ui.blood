@@ -102,6 +102,8 @@ priv fn semantic_accept(mut s: State) needs { std.sys.Fs } {
 
 priv fn refactor_dispatch(mut s: State, move action: RefactorAction) needs { std.sys.Fs } {
     match action {
+        .WorkspaceMatches => workspace_spelling(mut s, false)
+        .WorkspacePreview => workspace_spelling(mut s, true)
         .Semantic => {
             if s.refactor.pending { return }
             rename_clear(mut s.refactor)
@@ -139,15 +141,19 @@ priv fn semantic_review_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let r = s.refactor
     if r.resources.is_empty() { caption(pa, mut v, "heading", r.title, 23.0, pa.title) }
     caption(pa, mut v, "count", "Review changes in ${r.plan.len()} files before applying.", 14.0, pa.muted)
+    let style = button_style(pa, mut v, pa.control, pa.text)
     if r.resources.is_empty() { v.row("actions", ui.Box.row(6.0)) { mut v =>
-        button(pa, mut v, "apply", "Apply workspace edit", pa.selected, pa.title, .Refactor(.Accept))
-        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Panel(""))
+        let primary = button_style(pa, mut v, pa.selected, pa.title)
+        v.button_box("apply", "Apply workspace edit", .Hug, .Fixed { pt: 32.0 }, primary, .Refactor(.Accept))
+        v.button_box("cancel", "Cancel", .Hug, .Fixed { pt: 32.0 }, style, .Panel(""))
     } }
     let change = r.plan[r.file]
     v.row("files", ui.Box.row(6.0)) { mut v =>
-        if r.file > 0 { button(pa, mut v, "prev", "Previous file", pa.control, pa.text, .Refactor(.ReviewFile(r.file-1))) }
-        if r.file+1 < r.plan.len() { button(pa, mut v, "next", "Next file", pa.control, pa.text, .Refactor(.ReviewFile(r.file+1))) }
-        caption(pa, mut v, "path", "${r.file+1}/${r.plan.len()}  ${change.file}", 14.0, pa.title)
+        if r.file > 0 { v.button_box("prev", "Previous file", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.ReviewFile(r.file-1))) }
+        if r.file+1 < r.plan.len() { v.button_box("next", "Next file", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.ReviewFile(r.file+1))) }
+        let path = context_relative(r.plan_root, change.file)
+        caption(pa, mut v, "path", "${r.file+1}/${r.plan.len()}  $path", 14.0, pa.title)
+        hover_help(mut v, change.file, false)
     }
     let review = r.review
     let size = std.num.max(review.before.len(), review.after.len())

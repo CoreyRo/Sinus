@@ -34,8 +34,8 @@ priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Sessio
     mcp.Session.new(move config, move catalog)?
 }
 
-priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.Call) -> mcp.Tool.Result
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.Call, target: Option<StandaloneReportTarget> = .None) -> mcp.Tool.Result
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
     if call.name == "graph.propose" {
         let .Ok(args) = try std.json.decode<GraphProposalInput>(call.arguments_raw) else {
             return mcp.Tool.Result.error("Expected a single string field named candidate.")
@@ -60,7 +60,10 @@ priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.C
         return mcp.Tool.Result.error("Expected a single string field named input.")
     }
     let run = if call.name == "harness.run" {
-        harness_live_run(graph, args.input, raw)
+        let id = standalone_start(target)
+        let result = harness_live_run(graph, args.input, raw)
+        standalone_finish(target,id,result)
+        move result
     } else {
         if !call.name.starts_with("node.") { return mcp.Tool.Result.error("Unknown graph tool.") }
         let id = call.name[5..call.name.len()]
@@ -73,10 +76,10 @@ priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.C
     result
 }
 
-priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, move event: mcp.Event)
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
+priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, move event: mcp.Event, target: Option<StandaloneReportTarget> = .None)
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { mcp.Error } {
     match move event {
-        .CallTool(call) => { let _ = session.reply_tool(call.id, harness_mcp_call(graph, raw, call)?) }
+        .CallTool(call) => { let _ = session.reply_tool(call.id, harness_mcp_call(graph, raw, call, target)?) }
         .ReadResource(request) => {
             if request.uri == GRAPH_RESOURCE {
                 let _ = session.reply_resource_contents(request.id, [
@@ -88,14 +91,14 @@ priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph,
     }
 }
 
-priv fn harness_live_serve(graph: harness.HarnessGraph, raw: str) -> u8
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
+priv fn harness_live_serve(graph: harness.HarnessGraph, raw: str, target: Option<StandaloneReportTarget> = .None) -> u8
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, std.os.Libc } {
     try {
         let session = harness_mcp_session(graph, raw)?
         let runner = mcp.stdio.Runner.new()
         loop {
             let .Some(event) = runner.next(mut session)? else { break }
-            harness_mcp_event(mut session, graph, raw, move event)?
+            harness_mcp_event(mut session, graph, raw, move event, target)?
             if !runner.flush(mut session)? { break }
         }
         0

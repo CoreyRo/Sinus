@@ -136,6 +136,8 @@ In **Extension marketplace → Widgets**, select a bundled widget or paste a loc
 
 ### Follow Studio and agent work
 
+For exported harnesses on the same machine, configure a scoped Kanban grant and pass a private reporting profile to the runner. [Report a standalone run](standalone-reporting.md)
+
 For a board, set `source` to `tasks` for all activity or `attention-tasks` for items requiring input. For dedicated queues use `harness-runs`, `harness-blocked`, `harness-failures` or `harness-approvals`. Each Studio report includes a run ID, status and step count. Running work appears in `in_flight`, successful work in `done` and blocked, interrupted, failed or denied work in `needs_attention`. Inspect the affected run and resolve the missing binding, permission or check in Studio before retrying. The dashboard shows the decision and excludes private prompts and replies.
 
 Bind measurements to `in-flight`, `needs-attention`, `completed`, `burndown`, `provider-usage`, `provider-cost`, `codex-quota` or `claude-quota`. Burndown measures remaining work. Provider usage requires reported token counts. An unavailable quota or usage reading means evidence is missing. Preserve that state until a report arrives. Use the same project scope for the run, inspection and subscription.

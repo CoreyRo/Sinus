@@ -1,0 +1,20 @@
+namespace harness
+
+// A report reveals only a fixed outcome. Graph text, tool arguments and errors stay local.
+pub fn report_phase(run: HarnessRun) -> str {
+    if run.ok { return "completed" }
+    for step in run.steps {
+        if step.kind == "approval" && step.status == "denied" { return "approval" }
+        if step.status == "blocked" { return "blocked" }
+    }
+    if run.error == "missing or invalid host policy" || run.error == "unbound orchestration role" ||
+        run.error.starts_with("unbound role: ") || run.error.starts_with("tool denied: ") { return "blocked" }
+    "failed"
+}
+
+pub fn report_label(phase: str) -> str {
+    match phase {
+        "running" => "Running", "completed" => "Completed", "blocked" => "Blocked",
+        "approval" => "Approval denied", "interrupted" => "Interrupted", _ => "Failed"
+    }
+}

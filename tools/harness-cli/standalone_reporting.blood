@@ -1,0 +1,85 @@
+namespace harness_cli
+
+// Only the launcher's explicit --report-to profile can select this destination.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StandaloneReportTarget {
+    sha256: str, program: str, project: str, dashboard: str, widget: str
+}
+
+priv fn report_target(path: str, raw: str) -> Option<StandaloneReportTarget> needs { std.sys.Fs } {
+    if !catalog_local_path(path) { return .None }
+    let .Some(json) = read_utf8(path, 16384) else { return .None }
+    let .Ok(target) = try std.json.decode<StandaloneReportTarget>(json) else { return .None }
+    if target.sha256 != std.enc.hex_32(std.crypto.sha256(raw)) || !catalog_local_path(target.program) ||
+        (!target.project.is_empty() && !catalog_local_path(target.project)) ||
+        target.dashboard.trim().is_empty() || target.dashboard.len() > 64 || target.widget.trim().is_empty() || target.widget.len() > 64 { return .None }
+    .Some(move target)
+}
+
+priv fn report_environment() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for name in ["SINUS_CENTER_TOKEN", "USERPROFILE", "LOCALAPPDATA", "HOME", "XDG_DATA_HOME"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    move env
+}
+
+priv fn report_call(target: StandaloneReportTarget, operation: str, body: str, env: Vec<str>) -> Option<str>
+    needs { std.sys.Env, std.sys.Process } {
+    let cwd = std.path.parent_in(std.path.host_flavor(), target.program) ?? ""
+    let .Some(command) = live_command(target.program, ["--command-center", operation.clone(), body.clone()], cwd, 2000, env) else { return .None }
+    let .Ok(reply) = try std.sys.Process.run_status(command) else { return .None }
+    if reply.timed_out || reply.status != (std.sys.Exit.Code { code: 0 }) || reply.stdout.len() > 1048576 { return .None }
+    .Some(move reply.stdout)
+}
+
+priv fn standalone_publish(target: StandaloneReportTarget, id: str, status: str, steps: u64) -> bool
+    needs { std.sys.Env, std.sys.Process } {
+    let env = report_environment()
+    let context = "\"project\":${std.json.encode(target.project)},\"dashboard\":${std.json.encode(target.dashboard)}"
+    let read = "{${context},\"widget\":${std.json.encode(target.widget)}}"
+    let lane = match status { "Running" => "in_flight", "Completed" => "done", _ => "needs_attention" }
+    let content = "$status · $steps traced steps"
+    for attempt in 0..2 {
+        let .Some(info) = report_call(target,"widget.read",read,env) else { return false }
+        let root = std.json.Cursor.new(info)
+        let .Ok(revision) = try root.field("revision") else { return false }
+        let .Ok(rev) = try revision.as_u64() else { return false }
+        let .Ok(widget) = try root.field("data") else { return false }
+        if (widget.str_or("id","") ?? "") != target.widget || (widget.str_or("kind","") ?? "") != "kanban" ||
+            !(widget.str_or("source","") ?? "invalid").is_empty() { return false }
+        // Replay after a lost reply is safe. The same card and phase request ID
+        // also survive an unrelated revision change between the read and write.
+        if (try widget.field("cards")) is .Ok(rows) {
+            let cards = rows
+            loop {
+                let .Some(card) = cards.next_elem() ?? .None else { break }
+                if (card.str_or("id","") ?? "") == id && (card.str_or("content","") ?? "") == content &&
+                    (card.str_or("lane","") ?? "") == lane { return true }
+            }
+        }
+        let change = "{\"op\":\"upsert_card\",\"widget_id\":${std.json.encode(target.widget)},\"id\":${std.json.encode(id)},\"title\":\"Standalone harness\",\"lane\":${std.json.encode(lane)},\"content\":${std.json.encode(content)}}"
+        let body = "{${context},\"expected_revision\":$rev,\"request_id\":${std.json.encode("$id-$status")},\"changes\":[$change]}"
+        if report_call(target,"batch.apply",body,env) is .Some(result) &&
+            (std.json.Cursor.new(result).bool_or("ok",false) ?? false) { return true }
+    }
+    false
+}
+
+priv fn standalone_start(target: Option<StandaloneReportTarget>) -> str
+    needs { std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let .Some(destination) = target else { return "" }
+    let .Ok(uuid) = try std.Uuid.v4() else { std.sys.Stdio.eprintln("Dashboard report ID unavailable."); return "" }
+    let id = "run-${uuid.text()}"
+    if !standalone_publish(destination,id,"Running",0) { std.sys.Stdio.eprintln("Dashboard start report was not acknowledged.") }
+    id
+}
+
+priv fn standalone_finish(target: Option<StandaloneReportTarget>, id: str, run: harness.HarnessRun)
+    needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let status = harness.report_label(harness.report_phase(run))
+    if !id.is_empty() && target is .Some(destination) && !standalone_publish(destination,id,status,run.steps.len()) {
+        std.sys.Stdio.eprintln("Dashboard outcome report was not acknowledged.")
+    }
+}
