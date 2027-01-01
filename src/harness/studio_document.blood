@@ -36,7 +36,7 @@ pub struct StudioGraph {
 priv enum StudioGraphAction {
     Add(str), Select(str), Remove, Edit(str, str), Drag(str, ui.DragEvent, i64, i64), Pan(ui.DragEvent), Body(str, ui.FieldChange),
     Source(str, str), Target(str, str), Disconnect(str, str), Cancel,
-    Tool(StudioToolAction), Bundle, Execute, Open, Export, Reset, Check, Simulate, Page(str), Center, Focus(str), Approve(str), Allow(str)
+    Flow(StudioFlowAction), Tool(StudioToolAction), Bundle, Execute, Open, Export, Reset, Check, Simulate, Page(str), Center, Focus(str), Approve(str), Allow(str)
 }
 
 priv fn studio_graph_open(mut hs: StudioGraph) {
@@ -84,6 +84,7 @@ priv fn studio_graph_json(g: harness.HarnessGraph) -> str {
     if !g.schema.is_empty() { items.push("\"$$schema\":${std.json.encode(g.schema)}") }
     if !g.description.is_empty() { items.push("\"description\":${std.json.encode(g.description)}") }
     if !g.credential_refs.is_empty() { items.push("\"credentialRefs\":${std.json.encode(g.credential_refs)}") }
+    if g.flow is .Some(plan) { items.push("\"flow\":${harness.flow_json(plan)}") }
     if !g.tools.is_empty() { items.push("\"tools\":${std.json.encode(g.tools)}") }
     let models: Vec<str> = []
     for m in g.model_requirements {

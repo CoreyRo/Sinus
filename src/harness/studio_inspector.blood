@@ -24,7 +24,7 @@ priv fn studio_graph_files(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) 
     studio_rule(pa, mut v, "rule")
     caption(pa, mut v, "title-label", "Workflow title", 14.0, pa.title)
     studio_field(pa, mut v, "title", "Workflow title", hs.graph.title)
-    caption(pa, mut v, "format", "${hs.graph.id}  ·  sinus.harness 0.1", 13.0, pa.muted)
+    caption(pa, mut v, "format", "${hs.graph.id}  ·  sinus.harness ${hs.graph.version}", 13.0, pa.muted)
     caption(pa, mut v, "safety", "Files contain the graph and its layout. Test input, run results and approval decisions stay in this window.", 13.0, pa.muted)
     studio_button(pa, mut v, "new", if hs.confirm == "reset" { "Discard and reset" } else { "Reset to starter" }, .Reset)
     studio_button(pa, mut v, "back", "Inspect nodes", .Page("Inspect"))
@@ -91,6 +91,9 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
             studio_button(pa, mut v, "add-tool", "Tool", .Add("tool"))
         }
     }
+    if hs.graph.flow.is_none() {
+        studio_button(pa, mut v, "orchestrate", "Add orchestration", .Add("orchestrate"))
+    }
     studio_heading(pa, mut v, "heading", "Inspector")
     for node in hs.graph.nodes {
         if node.id != hs.selected { continue }
@@ -111,6 +114,9 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
                     }
                 }
                 "approval" => studio_body(pa, hs, node, mut v)
+                "orchestrate" => {
+                    if hs.graph.flow is .Some(plan) { studio_flow_inspector(pa, plan, mut v) }
+                }
                 "tool" => studio_tool_inspector(pa, hs, node, mut v)
                 _ => ()
             }

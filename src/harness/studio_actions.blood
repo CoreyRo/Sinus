@@ -32,6 +32,10 @@ priv fn studio_create(mut hs: StudioGraph, kind: str) {
     match kind {
         "prompt" => node.template = "Write a concise response."
         "approval" => node.message = "Approve this proposed action?"
+        "orchestrate" => {
+            if hs.graph.flow.is_some() { hs.error = "This graph already has an orchestration plan."; return }
+            studio_flow_create(mut hs.graph)
+        }
         "model" => {
             for role in hs.graph.model_requirements {
                 if role.capabilities.contains("text-generation") { node.requirement = role.id.clone(); break }
@@ -71,6 +75,10 @@ priv fn studio_delete(mut hs: StudioGraph) {
                 let p = studio_position(hs.graph, j)
                 hs.graph.layout.insert(hs.graph.nodes[j].id.clone(), move p)
             }
+        }
+        if node.kind == "orchestrate" {
+            hs.graph.flow = .None
+            hs.graph.version = if hs.graph.tools.is_empty() { "0.1" } else { "0.2" }
         }
         let deleted = hs.selected.clone()
         let _ = hs.graph.layout.remove(deleted)
@@ -129,6 +137,7 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
     hs.error = ""
     match move action {
         .Bundle | .Execute => hs.error = "This action requires the desktop worker."
+        .Flow(edit) => studio_flow_update(mut hs, move edit)
         .Tool(edit) => studio_tool_update(mut hs, move edit)
         .Open => {
             if hs.live.busy { hs.error = "Wait for the running operation before importing."; return }
