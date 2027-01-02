@@ -1,0 +1,50 @@
+namespace pulse
+
+test "semantic rename review aligns source panes, gutters and wrapped code at desktop and compact widths" {
+    let root = "C:/Examples/weather-station"
+    let edit = FileEdit {original:"struct Reading {\n    double temperature;\n};\nStatus classify(const Reading& reading, Seconds now);",
+        content:"struct SensorReading {\n    double temperature;\n};\nStatus classify(const SensorReading& reading, Seconds now);"}
+    let s = layout_fixture()
+    s.panel = "Refactor"
+    s.refactor = RefactorState {plan_root:root.clone(),title:"Preview symbol rename",review:semantic_review(edit),
+        plan:[WorkspaceChange {file:"$root/readings.hpp",edit:edit.clone()},WorkspaceChange {file:"$root/station.cpp",edit:edit.clone()}]}
+    for width in [1360.0f32,480.0f32] {
+        let scene = layout_scene(s,width)
+        let review = ui.key("workspace").child("screen").child("panel").child("semantic-review-0-0")
+        let before = review.child("diff").child("before")
+        let after = review.child("diff").child("after")
+        let assert .Some(old) = scene.rect_of(before)
+        let assert .Some(new) = scene.rect_of(after)
+        let assert .Some(section) = scene.rect_of(review.child("decision-divider"))
+        assert old.x == section.x && new.x+new.w == section.x+section.w
+        assert new.w == old.w
+        if width > 850.0 { assert old.y == new.y && new.x-old.x-old.w == 8.0 }
+        else { assert new.x == old.x && new.y >= old.y+old.h }
+        let row = after.child("line-3")
+        let assert .Some(gutter) = scene.rect_of(row.child("number"))
+        let assert .Some(code) = scene.rect_of(row.child("code"))
+        assert code.x >= gutter.x+gutter.w+7.0
+        let assert .Some(first) = scene.rect_of(after.child("line-0").child("code"))
+        assert code.x == first.x
+        if width < 850.0 { assert code.h > first.h }
+        assert inside_frame(scene,review.child("files").child("next"),width)
+        assert scene.control(review.child("actions").child("apply")).is_some()
+    }
+}
+
+test "semantic review middle file keeps navigation inside a narrow viewport with large type" {
+    let s = layout_fixture()
+    s.panel = "Refactor"
+    s.history.preferences.ui_size = 22
+    let edit = FileEdit {original:"int v;",content:"int value;"}
+    let file = WorkspaceChange {file:"C:/Examples/project/main.cpp",edit:edit.clone()}
+    s.refactor = RefactorState {plan_root:"C:/Examples/project",title:"Preview symbol rename",
+        plan:[file.clone(),file.clone(),file.clone()],file:1,review:semantic_review(edit)}
+    let scene = layout_scene(s,352.0)
+    let review = ui.key("workspace").child("screen").child("panel").child("semantic-review-1-0")
+    let assert .Some(position) = scene.rect_of(review.child("position"))
+    let nav = review.child("files")
+    let assert .Some(previous) = scene.rect_of(nav.child("prev"))
+    assert position.y+position.h <= previous.y
+    assert inside_frame(scene,nav.child("prev"),352.0) && inside_frame(scene,nav.child("next"),352.0)
+}

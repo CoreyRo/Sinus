@@ -76,11 +76,12 @@ test "installed clangd previews a two file outline action and undoes only review
         let opened: Vec<CompatDocument> = [CompatDocument { file: header.clone(), version: 2, text: draft.clone() }]
         semantic_workspace(mut s, edits, opened, "Move function body out of line")
         assert s.refactor.plan.len() == 2
-        let panel = ui.key("workspace").child("screen").child("panel")
+        let root_panel = ui.key("workspace").child("screen").child("panel")
         for page in 0..2 {
             refactor_dispatch(mut s, .ReviewFile(page))
             let scene = layout_scene(s, 1200.0)
-            assert inside_frame(scene, panel.child("files").child("path"), 1200.0)
+            let panel = root_panel.child("semantic-review-$page-0")
+            assert inside_frame(scene, panel.child("path"), 1200.0)
             assert scene.control(panel.child("actions").child("apply")).is_some()
             assert scene.control(panel.child("files").child(if page == 0 { "next" } else { "prev" })).is_some()
         }

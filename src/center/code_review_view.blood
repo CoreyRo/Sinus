@@ -18,7 +18,7 @@ priv fn center_code_tile(pa: Palette, s: State, widget: CenterWidget, mut v: ui.
 }
 
 priv fn center_code_lines(pa: Palette, mut v: ui.View<Event>, lines: Vec<str>, first: u64,
-    start: u64, end: u64, added: bool, wide: bool) {
+    start: u64, end: u64, added: bool, wide: bool, peer: Vec<str> = []) {
     let key = if added { "after" } else { "before" }
     let color = if added { pa.green } else { pa.warning }
     let bg = v.style(ui.Style { bg: .Some(ink(mix(pa.bg,pa.title,0.035))),radius: 3.0 })
@@ -27,11 +27,14 @@ priv fn center_code_lines(pa: Palette, mut v: ui.View<Event>, lines: Vec<str>, f
         if lines.is_empty() {
             caption(pa,mut v,"empty",if added { "No added lines" } else { "No removed lines" },12.0,pa.muted)
         }
+        let number_font = ui.Font.sized(12.0 * pa.ui_scale,18)
+        let gutter_width = v.measure_text("− ${first+end}",number_font)
         for n in start..end {
             v.row("line-$n",ui.Box { w: .Fill,gap: 8.0 }) { mut v =>
-                let gutter = v.style(ui.Style { font: ui.Font.sized(12.0 * pa.ui_scale,18),color: .Some(ink(color)) })
-                let sign = if added { "+" } else { "−" }
-                v.text_box("number","$sign ${first+n+1}",.Hug,.Hug,gutter)
+                let unchanged = n < peer.len() && lines[n] == peer[n]
+                let gutter = v.style(ui.Style { font: number_font,color: .Some(ink(if unchanged { pa.muted } else { color })) })
+                let sign = if unchanged { " " } else if added { "+" } else { "−" }
+                v.text_box("number","$sign ${first+n+1}",.Fixed { pt: gutter_width },.Hug,gutter)
                 let code = v.style(ui.Style { font: ui.Font.sized(14.0 * pa.ui_scale,18),color: .Some(ink(pa.title)) })
                 v.text_box("code",lines[n],.Fill,.Hug,code)
             }

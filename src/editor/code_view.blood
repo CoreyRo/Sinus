@@ -178,7 +178,8 @@ priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, firs
                         v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(color)), caret_ink: .Some(ink(caret)),
                             font: ui.Font.sized(size, 18), pad: ui.Insets.xy(4.0, pad) })
                     } else { clear_style }
-                    v.text_field("code", "Line ${i+1}", line, ui.FieldSpec { style, h: line_height, soft_wrap: p.soft_wrap, wrap_whitespace: p.show_whitespace }, { move change => split_edit_event(side, .Change(i, move change, parent)) })
+                    v.text_field("code", "", line, ui.FieldSpec { style, h: line_height, soft_wrap: p.soft_wrap, wrap_whitespace: p.show_whitespace }, { move change => split_edit_event(side, .Change(i, move change, parent)) })
+                    v.describe_label("Line ${i+1}")
                     if native && line.marked_line.is_empty() {
                         source_field_inks(line.value, painted, mut v)
                     }

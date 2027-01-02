@@ -101,3 +101,29 @@ test "editor soft wrap double-click selects the word under the pointer on a late
     let selected = s.studio.tabs[s.studio.active].lines[0].selection
     assert selected.anchor == start && selected.caret == start + 4
 }
+
+test "editor soft wrap keeps blank source lines empty and announces their line number" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.history.preferences.sidebar = false
+    s.studio.tabs[1] = source_buffer("sample.cpp", "int a;\n\nint b;")
+    let scope = editor_group_scope(false).child("source-area")
+    let id = source_field_id(scope, s.studio.tabs[1], 1)
+    for wrap in [true, false] {
+        s.history.preferences.soft_wrap = wrap
+        s.studio.tabs[1].caret = if wrap { 0 } else { 1 }
+        let scene = layout_scene(s, 480.0)
+        let assert .Some(node) = scene.slab.v.decl.find(id)
+        assert scene.slab.v.decl.text_len[node.to_u64()] == 0
+        let labelled = false
+        for mark in scene.slab.v.decl.marks {
+            if mark.node != node || mark.extra != ui.engine.MARK_LABEL { continue }
+            let start = mark.value_at.to_u64()
+            let end = start + mark.value_len.to_u64()
+            let bytes = scene.slab.v.decl.bytes.view_of()
+            assert (std.text.from_utf8_slice(bytes[start..end]) ?? "") == "Line 2"
+            labelled = true
+        }
+        assert labelled
+    }
+}

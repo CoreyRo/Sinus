@@ -51,6 +51,10 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32, active: bool = 
     v.decorative()
 }
 
+priv fn studio_button_width(mut v: ui.View<Event>, font: ui.Font, title: str, icon_only: bool = false, small: bool = false) -> f32 {
+    if icon_only { 36.0 } else { v.measure_text(title, font) + (if small { 44.0 } else { 48.0 }) }
+}
+
 priv fn studio_command(pa: Palette, mut v: ui.View<Event>, key: str, title: str, move event: Event, active: bool = false, icon_only: bool = false) {
     let primary = key == "simulate" || key == "execute" || key == "export" || key == "bundle" ||
         key == "save" || key == "next" || key == "create-custom" || key == "apply-proposal"
@@ -62,7 +66,7 @@ priv fn studio_command(pa: Palette, mut v: ui.View<Event>, key: str, title: str,
     let small = key == "cut" || key == "delete"
     let font = ui.Font.sized(14.0, pa.face)
     let label = v.style(ui.Style { font, text_trim: .Cap, color: .Some(ink(fg)) })
-    let width = if icon_only { 36.0 } else { v.measure_text(title, font) + (if small { 44.0 } else { 48.0 }) }
+    let width = studio_button_width(mut v, font, title, icon_only, small)
     v.row(key, ui.Box { style, w: .Fixed { pt: width }, h: .Fixed { pt: if small { 34.0 } else { 36.0 } },
         align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
         studio_mark(mut v, key, fg, active)
