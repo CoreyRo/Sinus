@@ -98,7 +98,9 @@ def smoke(binary, display, root, case, agent, route, probe, extra, expected, blo
             if fork:
                 # Threads, thread actions, Fork. The persisted child is the
                 # readiness signal for subsequent input in its empty composer.
-                for x, y in [(62, 183), (1047, 293), (550, 340)]:
+                # Fork now follows Rename on the left. A native scene test
+                # verifies this hit at the 1100x740 fixture size.
+                for x, y in [(62, 183), (1047, 293), (132, 340)]:
                     xdo("mousemove", "--window", window, x, y, "click", "1")
                     time.sleep(0.15)
                 wait_until(lambda: len(json.loads(profile.read_text())["rooms"]) == 2, "saved fork")

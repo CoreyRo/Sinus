@@ -115,7 +115,12 @@ jobs:
             app_pid=$!
             trap "kill $app_pid 2>/dev/null || true" EXIT
             notice=$(timeout 60 xdotool search --sync --onlyvisible --name "License agreement" | head -1)
-            xdotool mousemove --window "$notice" 560 635 click 1
+            # Aim inside Continue from the right and bottom edges. The native
+            # agreement test checks this hit against the real button layout.
+            geometry=$(xdotool getwindowgeometry --shell "$notice")
+            width=$(grep "^WIDTH=" <<< "$geometry" | cut -d= -f2)
+            height=$(grep "^HEIGHT=" <<< "$geometry" | cut -d= -f2)
+            xdotool mousemove --window "$notice" "$((width - 24 - 40))" "$((height - 24 - 16))" click 1
             timeout 60 xdotool search --sync --onlyvisible --name "^Sinus$"
             test "$(cat "$XDG_DATA_HOME/pulse/agreement.txt")" = sinus-agpl-3.0-v1
             kill -0 "$app_pid"

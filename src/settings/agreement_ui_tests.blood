@@ -23,6 +23,10 @@ test "license and profile actions hug their labels and remain separate native ta
                 let assert .Some(control) = scene.control(id)
                 assert box.h == 32.0 && box.w > 40.0 && box.w < 160.0 && box.x > right
                 assert box.y + box.h <= h && scene.pick(.Control, box.x + box.w / 2.0, box.y + box.h / 2.0) == .Some(control)
+                if key == "accept" && width == 760.0 {
+                    // Also exercise the click used by the Linux portable installation check.
+                    assert scene.pick(.Control, 696.0, 640.0) == .Some(control)
+                }
                 right = box.x + box.w
             }
             assert right == width - 24.0
