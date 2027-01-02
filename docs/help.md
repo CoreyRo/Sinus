@@ -213,6 +213,8 @@ Open **View → Usage**. Choose **Refresh limits** for a manual check through th
 
 Thread totals cover live replies with reported counts. Cached input and reasoning output are already included. A failed turn may still incur charges. Claude reports cumulative session totals, so use the latest report for each session, even after a model change. Missing reports and ambiguous replays can leave totals unknown. Treat USD costs as estimates.
 
+When a provider omits a response ID, Sinus records a local attempt ID with new per-reply usage. Copies of that reply count once, including after a restart. A fresh retry counts separately even if the numbers match. Older replies without either ID remain separate because Sinus cannot verify that they are copies. Check your provider’s billing history to confirm charges.
+
 **Token totals and account limits are separate.** After switching accounts, refresh Codex or wait for a new Claude report. A reset time marks the end of a reported window. Check the signed-in provider to confirm the new allowance or a missing window.
 
 | Agent | Where to check when Sinus has no current account window |

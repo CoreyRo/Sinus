@@ -257,6 +257,98 @@ test "provider accounting hides invalid quota percentages and unverified reset w
     assert quota_status(window,100)=="Weekly · 0% used"
 }
 
+test "local usage attempts survive redelivery nested forks and history restart without merging retries" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("usage-origins.json")
+        s.history.rooms[0].workspace = "project"
+        let first = Entry { author: "Codex", target: "", demo: false, text: "Same answer",
+            usage_attempt_id: "00000000-0000-4000-8000-000000000001",
+            usage: TokenUsage { reported: true, input: 12, output: 3, cost_usd: "0.25" } }
+        let retry = first.clone()
+        retry.usage_attempt_id = "00000000-0000-4000-8000-000000000002"
+        let id = s.history.rooms[0].id
+        accept(mut s, ResultMessage { id, entry: first.clone() })
+        accept(mut s, ResultMessage { id, entry: first.clone() })
+        assert thread_usage(s.history.rooms[0], "Codex").starts_with("1 of 1 replies · 12 in · 3 out")
+        fork_thread(mut s, 0)
+        accept(mut s, ResultMessage { id: s.history.rooms[1].id, entry: first.clone() })
+        accept(mut s, ResultMessage { id: s.history.rooms[1].id, entry: retry.clone() })
+        fork_thread(mut s, 1)
+        save(mut s)
+        let fresh = load("usage-origins.json")
+        let child = fresh.history.rooms[1]
+        assert child.log[0].usage_attempt_id == first.usage_attempt_id
+        assert thread_usage(child, "Codex", center_inherited_entries(fresh.history, child)).starts_with("1 of 1 replies · 12 in · 3 out")
+        let nested = fresh.history.rooms[2].id
+        accept(mut fresh, ResultMessage { id: nested, entry: retry.clone() })
+        let copy = fresh.history.rooms[2].clone()
+        assert thread_usage(copy, "Codex", center_inherited_entries(fresh.history, copy)) == "No live replies in this thread"
+        copy.log.push(Entry { author: "You", target: "Codex", demo: false, text: "Follow up" })
+        let prompt = request(copy, "Codex").prompt
+        assert prompt.contains("Same answer") && !prompt.contains(first.usage_attempt_id) && !prompt.contains(retry.usage_attempt_id)
+        for scope in ["", "project"] {
+            let data = center_observe(fresh, scope, true)
+            assert data.usage_valid && data.tokens.input == 24 && data.tokens.output == 6
+            assert data.cost_valid && data.cost_usd == 0.5 && data.costs_reported == 2
+            assert !std.json.encode(data.tokens).contains(first.usage_attempt_id)
+        }
+        let changed = retry.clone()
+        changed.usage.input = 13
+        accept(mut fresh, ResultMessage { id: nested, entry: move changed })
+        assert thread_usage(fresh.history.rooms[2], "Codex", 4) == "Token totals unavailable"
+        let conflict = center_observe(fresh, "", true)
+        assert !conflict.usage_valid && !conflict.cost_valid
+    }
+}
+
+test "local usage attempts keep inherited redeliveries excluded when the parent goes away" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let state = load("fork-usage.json")
+        let first = Entry { author: "Codex", target: "", demo: false, text: "Answer",
+            usage_attempt_id: "00000000-0000-4000-8000-000000000001",
+            usage: TokenUsage { reported: true, input: 6, output: 4 } }
+        state.history.rooms[0].log.push(first.clone())
+        fork_thread(mut state, 0)
+        state.history.rooms[1].log.push(first.clone())
+        assert center_observe(state, "", true).tokens.input == 6
+        state.history.rooms[0].log.clear()
+        save(mut state)
+        let again = load("fork-usage.json")
+        let data = center_observe(again, "", true)
+        assert data.usage_valid && !data.tokens.reported
+        let child = again.history.rooms[1]
+        assert thread_usage(child, "Codex", center_inherited_entries(again.history, child)) == "No live replies in this thread"
+    }
+}
+
+test "local usage attempts distinguish legacy rows malformed origins and provider receipts" {
+    let legacy = std.json.decode<Entry>(r#"{"author":"Grok","target":"","demo":false,"text":"Answer","usage":{"reported":true,"input":5,"output":2}}"#)?
+    assert legacy.usage_attempt_id.is_empty() && !std.json.encode(legacy).contains("usage_attempt_id")
+    let room = Room { id: 1 }
+    for id in ["", " ", "00000000-0000-4000-0000-000000000001", "00000000-0000-7000-8000-000000000001"] {
+        let item = legacy.clone()
+        item.usage_attempt_id = id.clone()
+        room.log.push(item.clone())
+        room.log.push(move item)
+    }
+    assert thread_usage(room, "Grok") == "8 of 8 replies · 40 in · 16 out"
+    let local = legacy.clone()
+    local.usage_attempt_id = "00000000-0000-4000-8000-000000000001"
+    let named = local.clone()
+    named.usage_response_id = local.usage_attempt_id.clone()
+    room.log = [local.clone(), local.clone(), named.clone()]
+    named.usage_attempt_id = "00000000-0000-4000-8000-000000000002"
+    room.log.push(named.clone())
+    assert thread_usage(room, "Grok") == "2 of 2 replies · 10 in · 4 out"
+    let child = Room { id: 2, parent_id: 1, log: [local.clone(), named.clone()] }
+    assert center_inherited_entries(History { rooms: [room.clone()] }, child) == 1
+    let second = local.clone()
+    second.author = "Codex"
+    room.log.push(move second)
+    let totals = center_observe(State { path: "", history: History { rooms: [move room] } }, "", true)
+    assert totals.usage_valid && totals.tokens.input == 15 && totals.tokens.output == 6
+}
+
 test "integrated usage receipts survive fork interruption restart replay and a separately billed retry" {
     provide { std.sys.MemFs, std.sys.Random.Fixed } {
         let s = load("usage.json")
