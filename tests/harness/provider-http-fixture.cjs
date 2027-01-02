@@ -41,7 +41,7 @@ function transport() {
     assert.deepEqual(payload, {model:'fixture', input, reasoning:{effort:'low'}, store:false});
   } else {
     assert.deepEqual(JSON.parse(stdin), {
-      model:'fixture', stream:false, messages:[{role:'user',content:input}]
+      model:'fixture:local', stream:false, messages:[{role:'user',content:input}]
     });
   }
   // A failed assertion above must fail the parent test even for denial cases.
@@ -105,6 +105,7 @@ function exercise(companion, runner) {
   }
   for (const provider of ['Grok','Ollama']) {
     binding.provider = provider;
+    binding.model = provider === 'Grok' ? 'fixture' : 'fixture:local';
     binding.route = provider === 'Grok' ? 'api' : 'local';
     binding.effort = provider === 'Grok' ? 'low' : '';
     for (const mode of ['success','denied','wrong-role','partial','invalid-json','exit']) invoke(mode);
