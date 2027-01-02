@@ -23,6 +23,28 @@ test "agent stream parses only visible provider events" {
     assert p.text == "Hello world"
 }
 
+test "agent stream Codex command progress distinguishes explicit failures from ordinary completion" {
+    let p = AgentPreview { partial: "Visible answer" }
+    for line in [
+        r#"{"type":"item.completed","item":{"type":"command_execution","status":"failed","aggregated_output":"private output"}}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution","exit_code":2}}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution","status":"completed","exit_code":-1}}"#
+    ] {
+        p.dirty = false
+        agent_preview_event("Codex", line, mut p)?
+        assert p.dirty && p.text == "Tool failed." && p.partial == "Visible answer"
+    }
+    for line in [
+        r#"{"type":"item.completed","item":{"type":"command_execution","status":"completed","exit_code":0}}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution"}}"#,
+        r#"{"type":"item.completed","item":{"type":"command_execution","status":"unknown","exit_code":null}}"#
+    ] {
+        p.dirty = false
+        agent_preview_event("Codex", line, mut p)?
+        assert p.dirty && p.text == "Tool finished." && p.partial == "Visible answer"
+    }
+}
+
 test "agent stream frames fragmented UTF-8 and final unterminated events" {
     let p = AgentPreview {}
     let bytes = std.bytes.Bytes.new()
