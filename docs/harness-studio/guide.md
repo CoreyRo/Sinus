@@ -320,7 +320,7 @@ Keep the policy under the operator's control. A writable workspace, imported gra
 
 ## Export a standalone bundle
 
-![Studio Files panel showing the saved bundle destination and the graph registration controls](export.png)
+![Harness Studio Files panel with the release notes workflow, a destination for the runnable bundle and the Register current graph button](export.png)
 
 Use **Files → Export** or `sinus-harness export GRAPH NEW_FILE` to share an editable JSON file. Use **Files → Export bundle** in Studio or the `bundle` command when the recipient needs a native executable that an MCP client can start. From the examples directory, choose a new destination:
 

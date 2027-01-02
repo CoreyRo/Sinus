@@ -18,9 +18,25 @@
   <a href="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml"><img alt="Blood scan on main" src="https://github.com/CoreyRo/Sinus/actions/workflows/blood-scan.yml/badge.svg?branch=main"></a>
 </p>
 
-[Get Sinus](#install-sinus) · [Try the demo](#start) · [Connect a CLI](#install-agents) · [Run a local model](#pick-a-model) · [Explore Serum](#serum-ide) · [Build from source](#build-and-verify)
+[Get Sinus](#install-sinus) · [Build a dashboard](#build-an-operations-dashboard-in-command-center) · [Build a harness](#build-an-agent-harness-in-harness-studio) · [Try the demo](#start) · [Connect a CLI](#install-agents) · [Run a local model](#pick-a-model) · [Explore Serum](#serum-ide) · [Build from source](#build-and-verify)
 
 > **Sinus v0.2.0** · [Release downloads](https://github.com/CoreyRo/Sinus/releases) · [Build on Windows](#build-on-windows) · [Build on Linux](#build-on-linux)
+
+## Build an operations dashboard in Command Center
+
+Open **View → Command Center** and choose **Add widget** to add a board, meter or chart. Under **Permissions**, [grant an agent write access](docs/help.md#maintain-a-command-center-dashboard) to the widget it should update.
+
+On **Field release operations**, move cards from **In progress** to **Needs attention** or **Done**. The meter shows 18 of 24 checks reported and the burndown chart shows six left.
+
+![Command Center in the Blood theme with six release cards, a progress meter, a burndown chart and the next handoff](docs/command-center-operations.png)
+
+## Build an agent harness in Harness Studio
+
+In **View → Harness Studio**, connect an approval step to a Markdown search. Have one model draft release notes and another edit them. [Simulate the workflow offline](docs/harness-studio/guide.md#run-the-examples-offline), then choose **Files → Export bundle** to [share a standalone runner](docs/harness-studio/guide.md#export-a-standalone-bundle).
+
+![Harness Studio in the Blood theme with eight connected nodes from search topic through approval, lookup, drafting and review to release notes](docs/harness-studio/builder.png)
+
+## Compare agents in one conversation
 
 ![A new Sinus thread on Windows with the TrailNotes project open and Codex selected in the message box](docs/new-thread-windows.png)
 
@@ -278,7 +294,7 @@ On Windows, use an absolute executable path such as `C:\\Tools\\reviewer.exe` in
 
 **Build a portable agent workflow.** In **View → Harness Studio**, connect a prompt, a model and an approval step. Try the [offline walkthrough](docs/harness-studio/guide.md#run-the-examples-offline), then use `sinus-harness` to [run a Markdown lookup with local permission](docs/harness-studio/guide.md#run-a-live-graph) or [share a standalone MCP server](docs/harness-studio/guide.md#export-a-standalone-bundle).
 
-![Harness Studio showing an input connected through approval to a Markdown lookup tool and output, with the tool binding open in the inspector](docs/harness-studio/inspector.png)
+![Harness Studio inspector showing a Markdown lookup tool with both its text and approval connections from the same approval step](docs/harness-studio/inspector.png)
 
 ## Pick a model
 
@@ -302,10 +318,14 @@ The marketplace screenshots use demo extensions and widgets. Browse the availabl
 
 ![Extension marketplace Browse tab showing a responsive grid of demo extensions](docs/marketplace-browse.png)
 
-<p>
-  <a href="docs/marketplace-installed.png"><img src="docs/marketplace-installed.png" width="49%" alt="Installed tab showing extension management actions"></a>
-  <a href="docs/marketplace-widget-review.png"><img src="docs/marketplace-widget-review.png" width="49%" alt="Widget review showing package details, display-only permissions, preview and install controls"></a>
-</p>
+<details>
+<summary>Manage installed extensions and review a widget before installing it</summary>
+
+![Installed tab with actions to preview, activate, roll back, update or uninstall an extension](docs/marketplace-installed.png)
+
+![Build health widget review showing display-only permissions, a coverage preview and the install button](docs/marketplace-widget-review.png)
+
+</details>
 
 Under **Extensions → Fonts**, choose an available static face. Switch back to Montserrat before removing a private download from the cache. **Edit → Preferences** controls editor size, indentation, visible whitespace and ligatures. [Appearance guide](docs/help.md#extensions-and-appearance)
 
@@ -324,7 +344,7 @@ Run these commands from the folder containing the executable. They work without 
 
 Use the [Command Center agent guide](docs/command-center.md) to discover dashboards, update cards and metrics, and give a thread standing instructions.
 
-![Command Center with the Development board, global templates, layout import and workspace history options](docs/command-center-templates.png)
+![Command Center with the Field release operations board, global templates, layout import and workspace history options](docs/command-center-templates.png)
 
 ### Ask a coding agent to inspect a project
 
