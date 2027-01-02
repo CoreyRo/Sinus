@@ -47,6 +47,7 @@ if (phase === 'first') {
 fs.appendFileSync(agent + '.calls',phase + '\n');
 const denied = phase === 'error';
 console.log(frame.replaceAll('child-id',denied ? 'wrong-id' : fs.readFileSync(file,'utf8')).replaceAll('Answer',denied ? 'Denied' : 'Answer'));
+if (agent === 'Codex') console.log(JSON.stringify({type:'turn.completed', usage:{input_tokens:12, output_tokens:3}}));
 if (denied) process.exitCode = 7;"#)?
         let jobs = std.sync.Channel.unbounded<Job>()
         let controls = std.sync.Channel.unbounded<StopRun>()
@@ -62,6 +63,7 @@ if (denied) process.exitCode = 7;"#)?
                 let _ = try std.sys.Stdio.write_out("Worker fixture $name\n")
                 let room = Room { id: 7, workspace: temp.path().clone(), choices: [Choice { agent: name.clone(), model: "fixture/model" }] }
                 let original = ""
+                let attempts = Set.new<str>()
                 let run: u64 = 0
                 for phase in ["first", "error", "resume"] {
                     run += 1
@@ -71,6 +73,12 @@ if (denied) process.exitCode = 7;"#)?
                     assert turn.session == original
                     let assert .Some(entry) = worker_fixture_reply(turn, run, jobs, controls, replies)
                     assert entry.failed == (phase == "error")
+                    if name == "Codex" {
+                        assert entry.usage.reported && entry.usage.input == 12 && entry.usage.output == 3
+                        assert entry.usage_response_id.is_empty() && !entry.usage_attempt_id.is_empty()
+                        assert !attempts.contains(entry.usage_attempt_id)
+                        attempts.insert(entry.usage_attempt_id.clone())
+                    }
                     if phase == "first" {
                         original = entry.session.clone()
                         assert original.is_empty() == (name == "Devin")

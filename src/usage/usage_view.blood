@@ -31,17 +31,38 @@ priv fn usage_same_cost(a: str, b: str) -> bool {
     left == right && left >= 0.0 && std.f64.is_finite(left)
 }
 
-// Identical counters alone cannot identify a replay. Distinct provider receipts are billable separately.
+// A local attempt identifies copies of one reply, never an upstream charge.
+// Claude reports cumulative sessions. Unidentified legacy rows stay independent.
+priv fn usage_receipt_key(entry: Entry) -> str {
+    if entry.author == "Grok" && usage_id_valid(entry.usage_response_id) {
+        return "provider:Grok:${entry.usage_response_id}"
+    }
+    if entry.author == "Claude" || entry.usage_attempt_id.len() != 36 { return "" }
+    let .Ok(id) = try std.Uuid.parse(entry.usage_attempt_id) else { return "" }
+    if id.version() != 4 || id.lo >> 62 != 2 || id.text() != entry.usage_attempt_id { return "" }
+    "local:${entry.author}:${entry.usage_attempt_id}"
+}
+
 priv fn usage_receipt(mut seen: Map<str, TokenUsage>, entry: Entry) -> UsageReceipt {
-    if entry.author != "Grok" || !usage_id_valid(entry.usage_response_id) { return .New }
+    let key = usage_receipt_key(entry)
+    if key.is_empty() { return .New }
     let usage = entry.usage
-    if seen.lookup(entry.usage_response_id) is .Some(previous) {
+    if seen.lookup(key) is .Some(previous) {
         if previous.input == usage.input && previous.output == usage.output && previous.cached == usage.cached &&
             previous.reasoning == usage.reasoning && usage_same_cost(previous.cost_usd, usage.cost_usd) { return .Duplicate }
         return .Conflict
     }
-    seen.insert(entry.usage_response_id.clone(), usage.clone())
+    seen.insert(move key, usage.clone())
     .New
+}
+
+priv fn usage_prefix_receipts(room: Room, prefix: u64) -> Map<str, TokenUsage> {
+    let seen = Map.new<str, TokenUsage>()
+    for i in 0..prefix {
+        let item = room.log[i]
+        if !item.demo && item.usage.reported { let _ = usage_receipt(mut seen, item) }
+    }
+    move seen
 }
 
 priv fn thread_usage(room: Room, agent: str, inherited: u64 = 0) -> str {
@@ -49,17 +70,11 @@ priv fn thread_usage(room: Room, agent: str, inherited: u64 = 0) -> str {
     let reports: u64 = 0
     let replies: u64 = 0
     let sessions = Set.new<str>()
-    let receipts = Map.new<str, TokenUsage>()
     let anonymous = TokenUsage {}
     let cost: f64 = 0.0
     let known_cost = true
     let prefix = std.num.min(inherited, room.log.len())
-    if agent == "Grok" {
-        for i in 0..prefix {
-            let item = room.log[i]
-            if !item.demo && item.usage.reported { let _ = usage_receipt(mut receipts, item) }
-        }
-    }
+    let receipts = usage_prefix_receipts(room, prefix)
     for offset in 0..room.log.len() - prefix {
         let item = room.log[room.log.len() - 1 - offset]
         if item.author != agent || item.demo { continue }

@@ -10,6 +10,8 @@ pub struct Entry {
     auth_route: str = "default"
     @std.Json(omit_empty)
     usage_response_id: str = ""
+    @std.Json(omit_empty)
+    usage_attempt_id: str = ""
     cancelled_run: u64 = 0
     usage: TokenUsage = TokenUsage {}, requested_model: str = "", author: str, target: str, audience: Vec<str> = [], session: str = "", demo: bool, text: str, failed: bool = false
 }
@@ -470,7 +472,17 @@ priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.
         if job.id != 0 && !await_assignment(stops, job.id, job.run_id) { continue }
         let start = std.sys.Clock.now()
         let limits = AccountQuota {}
-        let entry = if job.id == 0 { discover(job.turn) } else { respond(job.turn, mut limits, job.id, job.run_id, stops, replies, prepare) }
+        let entry = if job.id == 0 { discover(job.turn) } else {
+            // One origin per permitted invocation, before dispatch. Redelivery
+            // copies the completed entry. An unavailable UUID stays untracked.
+            let attempt = std.Uuid.v4() ?? std.Uuid.nil()
+            let reply = respond(job.turn, mut limits, job.id, job.run_id, stops, replies, prepare)
+            if reply.usage.reported && !reply.demo && reply.author != "Claude" &&
+                reply.usage_response_id.is_empty() && attempt != std.Uuid.nil() {
+                reply.usage_attempt_id = attempt.text()
+            }
+            move reply
+        }
         entry.auth_route = job.turn.auth_route.clone()
         let elapsed_ms = (std.sys.Clock.now() - start) / 1000000
         if job.id != 0 && !job.turn.tree.is_empty() && !job.turn.workspace.is_empty() {

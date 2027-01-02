@@ -53,6 +53,8 @@ priv fn center_inherited_entries(history: History, room: Room) -> u64 {
         let a = room.log[i]
         let b = parent.log[i]
         if a.author != b.author || a.text != b.text || a.target != b.target || a.demo != b.demo { return i }
+        // Older forks lack an explicit prefix. Equal text can also be a fresh retry.
+        if usage_receipt_key(a) != usage_receipt_key(b) { return i }
     }
     n
 }
@@ -90,6 +92,9 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
         }
     }
     let room_sessions = Set.new<str>()
+    // Inherited entries are already accounted for elsewhere. Keep this map
+    // local so a fork visited first cannot suppress its parent's own report.
+    let local = usage_prefix_receipts(room, if usage { inherited } else { 0 })
     let anonymous = TokenUsage {}
     for offset in 0..room.log.len()-inherited {
         let i = room.log.len()-1-offset
@@ -102,6 +107,13 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
             center_observe_card(mut data, "reply-${room.id}-$i", lane, "${item.author} · ${room.title}", status)
         }
         if !usage || !item.usage.reported { continue }
+        if inherited > 0 {
+            match usage_receipt(mut local, item) {
+                .Duplicate => continue
+                .Conflict => { data.usage_valid = false; data.cost_valid = false; continue }
+                .New => {}
+            }
+        }
         match usage_receipt(mut receipts, item) {
             .Duplicate => continue
             .Conflict => { data.usage_valid = false; data.cost_valid = false; continue }
