@@ -86,7 +86,9 @@ jobs:
           test "$(dpkg-deb -f "${deb[0]}" Package)" = sinus
       - name: Smoke-test the portable installer
         run: |
-          (cd dist && sha256sum Sinus-linux-x86_64.tar.gz > SHA256SUMS.txt)
+          cp install.sh dist/install.sh
+          (cd dist && sha256sum Sinus-linux-x86_64.tar.gz install.sh sinus_0.3.0_amd64.deb > SHA256SUMS.txt)
+          bash scripts/tests/linux-setup.sh Sinus dist
           export HOME="$(mktemp -d "$RUNNER_TEMP/sinus-home.XXXXXXXX")" XDG_RUNTIME_DIR="$RUNNER_TEMP/sinus-runtime"
           export XDG_DATA_HOME="$HOME/.local/share"
           mkdir -p "$HOME"

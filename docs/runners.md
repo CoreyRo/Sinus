@@ -114,7 +114,13 @@ The CLI scans in a temporary environment and the script records only the outcome
 
 ## Verify a public Windows installer
 
-The v0.2.0 installer is unsigned. The following procedure applies to future signed installers.
+The published v0.2.0 installer and the planned v0.3.0 Windows setup are unsigned. Windows may display a SmartScreen warning. Record the candidate setup digest in the approval record independently of the download. With explicit unsigned approval, run the following command against the exact file proposed for distribution. It checks the digest, unsigned status, setup identity and embedded version. The digest establishes file integrity. Publisher identity and publication approval require independent evidence.
+
+~~~powershell
+./scripts/verify-public-installer.ps1 -Installer ./dist/Sinus-Setup-windows-x86_64.exe -AllowUnsigned -ExpectedVersion 0.3.0 -ApprovedInstallerSha256 $approvedInstaller
+~~~
+
+For a signed installer, use the default verification mode below.
 
 Keep signing credentials off ordinary CI runners. On the authorized signing host, sign the final setup executable and regenerate its entry in `SHA256SUMS.txt`. Repeat the archive checks and collect approval for the final signed bytes and signing certificate. Use SHA-256 of the certificate itself, separate from the installer SHA-256. Obtain both approved values from the release record independently of the download.
 

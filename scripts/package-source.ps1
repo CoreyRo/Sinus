@@ -4,7 +4,7 @@ param(
     [string] $SourceRoot = (Split-Path -Parent $PSScriptRoot),
     [string] $Dist = (Join-Path $SourceRoot 'dist'),
     [ValidatePattern('^\d+\.\d+\.\d+$')]
-    [string] $Version = '0.2.0'
+    [string] $Version = '0.3.0'
 )
 
 $ErrorActionPreference = 'Stop'

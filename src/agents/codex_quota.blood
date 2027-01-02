@@ -130,7 +130,7 @@ priv fn codex_quota_exchange(mut child: std.sys.IoChild) -> AccountQuota needs {
     let pending = std.bytes.Bytes.new()
     let received: u64 = 0
     let deadline = std.sys.Clock.now() + 8000000000
-    child.write_all("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"sinus\",\"title\":\"Sinus\",\"version\":\"0.2.0\"}}}\n")?
+    child.write_all("{\"method\":\"initialize\",\"id\":1,\"params\":{\"clientInfo\":{\"name\":\"sinus\",\"title\":\"Sinus\",\"version\":\"0.3.0\"}}}\n")?
     let init = codex_quota_response(mut child, mut pending, mut received, 1, deadline)?
     let .Ok(result) = try std.json.Cursor.new(init).field("result") else { fail rpc_invalid() }
     if (result.kind() ?? .Null) != .Object { fail rpc_invalid() }
