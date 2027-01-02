@@ -44,24 +44,25 @@ priv fn studio_agent_helper(exe: str) -> Option<str> needs { std.sys.Fs } {
     if !harness_executable(helper, pulse_windows()) { return .None }
     let .Ok(info) = try std.sys.Fs.lstat(helper) else { return .None }
     if info.kind != .File { return .None }
+    // Match binary discovery for the already resolved sibling on POSIX.
+    if !pulse_windows() && info.mode != 0 && (info.mode & 73) == 0 { return .None }
     .Some(move helper)
 }
 
-priv fn studio_agent_attach(mut s: State, record: StudioAgentRecord, dir: str) -> bool needs { std.sys.Fs } {
-    if !harness_name(record.name) || record.digest.len() != 64 { return false }
+priv fn studio_agent_adapter(s: State, record: StudioAgentRecord, dir: str) -> Option<Harness> needs { std.sys.Fs } {
+    if !harness_name(record.name) || record.digest.len() != 64 { return .None }
     for i in 0..record.digest.len() {
         let c = record.digest.byte(i)
-        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return false }
+        if !(c >= 48 && c <= 57 || c >= 97 && c <= 102) { return .None }
     }
-    for h in s.custom { if harness_equal(h.name, record.name) { return false } }
+    for h in s.custom { if harness_equal(h.name, record.name) { return .None } }
     let file = std.path.join(dir, "${record.digest}.harness.json")
-    let .Some(raw) = studio_agent_text(file, 2097152) else { return false }
-    if std.enc.hex_32(std.crypto.sha256(raw)) != record.digest || !harness.harness_parse(raw).ok { return false }
-    let .Some(helper) = studio_agent_helper(s.studio_executable) else { return false }
+    let .Some(raw) = studio_agent_text(file, 2097152) else { return .None }
+    if std.enc.hex_32(std.crypto.sha256(raw)) != record.digest || !harness.harness_parse(raw).ok { return .None }
+    let .Some(helper) = studio_agent_helper(s.studio_executable) else { return .None }
     let adapter = Harness { name: record.name.clone(), executable: helper, args: ["agent-run", file, "--sha256", record.digest.clone(), "--input-stdin"] }
-    if !studio_agent_pipe(adapter) || !harness_command_fits(adapter.executable, adapter.args, pulse_windows()) { return false }
-    s.custom.push(move adapter)
-    true
+    if !studio_agent_pipe(adapter) || !harness_command_fits(adapter.executable, adapter.args, pulse_windows()) { return .None }
+    .Some(move adapter)
 }
 
 priv fn studio_load_agents(mut s: State) needs { std.sys.Fs } {
@@ -72,7 +73,8 @@ priv fn studio_load_agents(mut s: State) needs { std.sys.Fs } {
         if entry.kind != .File || !entry.name.starts_with("agent-") || !entry.name.ends_with(".json") { continue }
         let .Some(raw) = studio_agent_text(std.path.join(dir, entry.name), 1024) else { continue }
         let .Ok(record) = try std.json.decode<StudioAgentRecord>(raw) else { continue }
-        if entry.name == studio_agent_name_key(record.name) { let _ = studio_agent_attach(mut s, record, dir) }
+        if entry.name != studio_agent_name_key(record.name) { continue }
+        if studio_agent_adapter(s, record, dir) is .Some(adapter) { s.custom.push(move adapter) }
     }
 }
 
@@ -94,8 +96,11 @@ priv fn studio_register_agent(mut s: State) needs { std.sys.Fs } {
     if folder.kind != .Dir { return }
     let graph_path = std.path.join(dir, "$digest.harness.json")
     if !studio_agent_create(graph_path, raw) && studio_agent_text(graph_path, 2097152) != .Some(raw.clone()) { return }
+    let .Some(adapter) = studio_agent_adapter(s, record, dir) else { return }
     if !studio_agent_create(std.path.join(dir, studio_agent_name_key(name)), std.json.encode(record)) { return }
-    if !studio_agent_attach(mut s, record, dir) { return }
+    // Startup discovers saved adapters later. New registrations must be usable in this session.
+    s.custom.push(move adapter)
+    s.available.push(name.clone())
     s.harness.note = "Registered $name. Select it in Agents to use the saved graph."
     s.harness.error = ""
 }

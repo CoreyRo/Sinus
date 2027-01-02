@@ -8,19 +8,33 @@ test "Studio registered agents persist pinned snapshots and reject duplicate nam
         s.gallery.folder = temp.path().clone()
         s.gallery.bundled = temp.path().clone()
         let bin = temp.join(if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })?
-        std.sys.Fs.write_atomic(bin,"test binary marker")?
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(bin), .CreateNew, 448)?
+        std.sys.Fs.close(move fd)?
         studio_graph_open(mut s.harness)
         s.harness.registration.name = "Local Reviewer"
         // Even a plausible helper in the artwork fallback must never be used.
         for unavailable in ["", "Sinus.exe", "local/Sinus"] {
             s.studio_executable = unavailable.clone()
             studio_register_agent(mut s)
-            assert !s.harness.error.is_empty() && s.custom.is_empty()
+            assert !s.harness.error.is_empty() && s.custom.is_empty() && !s.available.contains("Local Reviewer")
         }
         s.studio_executable = temp.join(if pulse_windows() { "Sinus.exe" } else { "Sinus" })?
         studio_register_agent(mut s)
         assert s.harness.error.is_empty()
         let saved = s.custom[s.custom.len()-1].clone()
+        // Exercise the first real chat submission without restarting or launching the marker.
+        assert s.available.contains(saved.name)
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        s.history.rooms[0].workspace = temp.path().clone()
+        s.history.rooms[0].enabled.push(saved.name.clone())
+        s.history.rooms[0].target = saved.name.clone()
+        s.history.rooms[0].draft = "Review these notes"
+        submit_context(mut s, jobs)
+        let assert .Ok(job) = jobs.try_recv()
+        let assert .Some(adapter) = job.turn.custom
+        assert job.turn.agent == saved.name && adapter.executable == saved.executable && adapter.args == saved.args
+        assert custom_stdin(job.turn) == "Review these notes" && jobs.try_recv().is_err()
         assert saved.name == "Local Reviewer" && saved.args[0] == "agent-run" && saved.args[2] == "--sha256"
         let raw = std.sys.Fs.read_text(saved.args[1])?
         assert harness.harness_parse(raw).ok && saved.args[3] == std.enc.hex_32(std.crypto.sha256(raw))
@@ -35,12 +49,13 @@ test "Studio registered agents persist pinned snapshots and reject duplicate nam
         let count = s.custom.len()
         s.harness.registration.name = "local reviewer"
         studio_register_agent(mut s)
-        assert !s.harness.error.is_empty() && s.custom.len() == count
+        assert !s.harness.error.is_empty() && s.custom.len() == count && !s.available.contains("local reviewer")
         s.custom.clear()
+        s.available.clear()
         let exe = s.studio_executable.clone()
         s.studio_executable = ""
         studio_load_agents(mut s)
-        assert s.custom.is_empty()
+        assert s.custom.is_empty() && !s.available.contains(saved.name)
         s.studio_executable = move exe
         studio_load_agents(mut s)
         assert s.custom.len() == 1 && s.custom[0].name == "Local Reviewer"
