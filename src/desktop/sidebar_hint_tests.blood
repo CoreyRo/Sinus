@@ -46,7 +46,7 @@ test "rail and tooltip audit hides a cancelled child hint without another pointe
         let window = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
         let card = ui.key("audit").child("child-${first.id}")
-        let confirm = card.child("confirm-${first.run_id}")
+        let confirm = card.child("stop-actions").child("confirm-${first.run_id}")
         let .Some(rect) = scene.rect_of(confirm) else { assert false; return }
         scene.input_with(mut s, .Move { x: rect.x + 8.0, y: rect.y + 8.0 }, audit_child_view, audit_hover)
         assert s.tip.owner == confirm && s.tip.text.contains("Confirm stop run")
@@ -80,7 +80,7 @@ test "stationary hover reacquires a replaced child action at the last native poi
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, audit_child_view)
         let card = ui.key("audit").child("child-${job.id}")
         let stop = card.child("stop-${job.run_id}")
-        let confirm = card.child("confirm-${job.run_id}")
+        let confirm = card.child("stop-actions").child("confirm-${job.run_id}")
         let assert .Some(rect) = scene.rect_of(stop)
         scene.input_with(mut s, .Move { x: rect.x + 8.0, y: rect.y + 8.0 }, audit_child_view, audit_hover)
         assert s.tip.owner == stop
