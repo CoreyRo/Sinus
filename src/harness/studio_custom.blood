@@ -1,0 +1,170 @@
+namespace pulse
+
+// Register the declaration and its first instance together. Cancelling either
+// step leaves the portable graph, its version and the current selection intact.
+priv struct StudioCustomDraft {
+    stage: str = ""
+    editing: str = ""
+    registering: bool = false
+    decl: harness.HarnessNodeType = harness.HarnessNodeType { id: "", label: "", template: "", fields: [] }
+    template: ui.TextField = ui.TextField {}
+    values: Vec<str> = []
+    picker: Option<u64> = .None
+    removing: str = ""
+    issue: str = ""
+}
+
+priv enum StudioCustomAction {
+    Browse, Register, Use(str), Edit(str), Id(str), Label(str), Template(ui.FieldChange),
+    AddField, Name(u64, str), Choose(u64), Kind(u64, str), Drop(u64),
+    Continue, Back, Value(u64, str), Save, Cancel, Forget(str)
+}
+
+priv fn studio_custom_values(mut draft: StudioCustomDraft, node: harness.HarnessNode) {
+    draft.stage = "values"
+    draft.values.clear()
+    draft.picker = .None
+    for field in draft.decl.fields {
+        if node.config.get_view(field.name) is .Some(value) {
+            draft.values.push(value.as_str() ?? value.encode())
+        } else {
+            draft.values.push(match field.kind { "integer" => "0", "boolean" => "false", _ => "" })
+        }
+    }
+}
+
+priv fn studio_custom_save(mut hs: StudioGraph) {
+    let draft = hs.custom
+    if draft.stage != "values" || draft.values.len() != draft.decl.fields.len() { return }
+    let kind = "custom.${draft.decl.id}"
+    let node = harness.HarnessNode { id: studio_unique(hs.graph, "custom"), kind, label: draft.decl.label.clone() }
+    for i in 0..draft.decl.fields.len() {
+        let field = draft.decl.fields[i]
+        let text = draft.values[i]
+        let value: std.json.Value = match field.kind {
+            "boolean" => .Bool { value: text == "true" }
+            "integer" => {
+                let parsed: Option<i64> = try std.text.parse_i64(text)
+                let .Some(n) = parsed else {
+                    hs.custom.issue = "Enter a whole number for ${field.name}."
+                    return
+                }
+                std.json.Value.from_i64(n)
+            }
+            _ => .Str { value: text.clone() }
+        }
+        let _ = node.config.insert(field.name.clone(), move value)
+    }
+    let error = harness.node_config_error(draft.decl, node)
+    if !error.is_empty() { hs.custom.issue = move error; return }
+    if !draft.editing.is_empty() {
+        for item in mut hs.graph.nodes {
+            if item.id != draft.editing || item.id != hs.selected || item.kind != node.kind { continue }
+            item.config = move node.config
+            hs.custom = StudioCustomDraft {}
+            studio_changed(mut hs)
+            return
+        }
+        return
+    }
+    if hs.graph.nodes.len() >= 128 { hs.custom.issue = "A graph can hold 128 nodes."; return }
+    if draft.registering {
+        if hs.graph.node_types.any(|d| d.id == draft.decl.id) || hs.graph.node_types.len() >= 32 {
+            hs.custom.issue = "Choose a unique type ID. A graph can hold 32 types."
+            return
+        }
+        hs.graph.node_types.push(draft.decl.clone())
+        if hs.graph.version == "0.1" { hs.graph.version = "0.2" }
+    }
+    studio_append_node(mut hs, move node)
+    hs.note = "Connect the new custom node."
+}
+
+priv fn studio_custom_update(mut hs: StudioGraph, move action: StudioCustomAction) {
+    hs.custom.issue = ""
+    match move action {
+        .Browse => hs.custom = StudioCustomDraft { stage: "browse" }
+        .Cancel => hs.custom = StudioCustomDraft {}
+        .Forget(id) => {
+            if hs.custom.stage != "browse" || !hs.graph.node_types.any(|decl| decl.id == id) { return }
+            if hs.graph.nodes.any(|n| n.kind == "custom.$id") {
+                hs.custom.issue = "Remove every instance before deleting this type."
+                return
+            }
+            if hs.custom.removing != id { hs.custom.removing = move id; return }
+            hs.graph.node_types.retain(|decl| decl.id != id)
+            hs.custom.removing = ""
+            studio_changed(mut hs)
+        }
+        .Register => hs.custom = StudioCustomDraft { stage: "register", registering: true }
+        .Use(id) => {
+            for decl in hs.graph.node_types {
+                if decl.id != id { continue }
+                hs.custom = StudioCustomDraft { decl: decl.clone() }
+                studio_custom_values(mut hs.custom, harness.HarnessNode { id: "", kind: "" })
+                break
+            }
+        }
+        .Edit(id) => {
+            for node in hs.graph.nodes {
+                if node.id != id || node.id != hs.selected { continue }
+                for decl in hs.graph.node_types {
+                    if node.kind != "custom.${decl.id}" { continue }
+                    hs.custom = StudioCustomDraft { editing: node.id.clone(), decl: decl.clone() }
+                    studio_custom_values(mut hs.custom, node)
+                    return
+                }
+            }
+        }
+        .Save => studio_custom_save(mut hs)
+        .Value(index, text) => if hs.custom.stage == "values" && index < hs.custom.values.len() {
+            hs.custom.values[index] = move text
+        }
+        .Back => {
+            if hs.custom.registering && hs.custom.stage == "values" { hs.custom.stage = "register" }
+            else { hs.custom = StudioCustomDraft { stage: "browse" } }
+        }
+        other => {
+            if hs.custom.stage != "register" { return }
+            let count = hs.custom.decl.fields.len()
+            match move other {
+                .Id(id) => hs.custom.decl.id = move id
+                .Label(text) => hs.custom.decl.label = move text
+                .Template(change) => { let _ = hs.custom.template.apply_change(change) }
+                .AddField => if count < 16 {
+                    hs.custom.values.clear()
+                    hs.custom.decl.fields.push(harness.HarnessNodeField { name: "", kind: "string" })
+                    hs.custom.picker = .None
+                }
+                .Name(i, text) => if i < count { hs.custom.decl.fields[i].name = move text }
+                .Choose(i) => if i < count { hs.custom.picker = if hs.custom.picker == .Some(i) { .None } else { .Some(i) } }
+                .Kind(i, kind) => if i < count {
+                    if hs.custom.decl.fields[i].kind != kind { hs.custom.values.clear() }
+                    hs.custom.decl.fields[i].kind = move kind
+                    hs.custom.picker = .None
+                }
+                .Drop(i) => if i < count {
+                    hs.custom.values.clear()
+                    let _ = (try hs.custom.decl.fields.remove(i)).ok()
+                    hs.custom.picker = .None
+                }
+                .Continue => {
+                    hs.custom.decl.template = hs.custom.template.value.clone()
+                    if hs.graph.node_types.any(|item| item.id == hs.custom.decl.id) {
+                        hs.custom.issue = "This type ID is already registered."
+                        return
+                    }
+                    let error = harness.node_type_error(hs.custom.decl)
+                    if !error.is_empty() { hs.custom.issue = move error; return }
+                    if hs.custom.values.len() == hs.custom.decl.fields.len() {
+                        hs.custom.stage = "values"
+                        hs.custom.picker = .None
+                        return
+                    }
+                    studio_custom_values(mut hs.custom, harness.HarnessNode { id: "", kind: "" })
+                }
+                _ => ()
+            }
+        }
+    }
+}

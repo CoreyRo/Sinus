@@ -1,0 +1,141 @@
+namespace pulse
+
+test "Harness Studio custom nodes stage declarations and preserve typed values on reopen" {
+    let hs = StudioGraph {}
+    studio_graph_open(mut hs)
+    let before = studio_graph_json(hs.graph)
+    studio_custom_update(mut hs, .Register)
+    studio_custom_update(mut hs, .Id("notes"))
+    studio_custom_update(mut hs, .Label("Release note"))
+    hs.custom.template = ui.TextField { value: "Release {channel} {count}" }
+    studio_custom_update(mut hs, .Continue)
+    assert !hs.custom.issue.is_empty() && hs.custom.stage == "register"
+    for (i, name, kind) in [(0u64, "channel", "string"), (1, "count", "integer"), (2, "public", "boolean")] {
+        studio_custom_update(mut hs, .AddField)
+        studio_custom_update(mut hs, .Name(i, name.clone()))
+        studio_custom_update(mut hs, .Kind(i, kind.clone()))
+    }
+    studio_custom_update(mut hs, .Continue)
+    assert hs.custom.stage == "values" && hs.graph.node_types.is_empty()
+    studio_custom_update(mut hs, .Value(0, "stable"))
+    studio_custom_update(mut hs, .Back)
+    studio_custom_update(mut hs, .Continue)
+    assert hs.custom.values[0] == "stable"
+    studio_custom_update(mut hs, .Value(1, "1.5"))
+    studio_custom_update(mut hs, .Save)
+    assert !hs.custom.issue.is_empty() && studio_graph_json(hs.graph) == before && !hs.dirty
+    studio_custom_update(mut hs, .Value(1, "-42"))
+    studio_custom_update(mut hs, .Value(2, "true"))
+    studio_custom_update(mut hs, .Save)
+    assert hs.dirty && hs.graph.version == "0.2" && hs.graph.node_types.len() == 1
+    let id = hs.selected.clone()
+    let assert .Some(node) = hs.graph.nodes.find_index(|n| n.id == id)
+    assert hs.graph.nodes[node].kind == "custom.notes" && hs.graph.layout.contains(id)
+    let assert .Some(number) = hs.graph.nodes[node].config.get_view("count")
+    let assert .Some(flag) = hs.graph.nodes[node].config.get_view("public")
+    assert number.is_number() && number.encode() == "-42" && flag.as_bool() == .Some(true)
+    studio_custom_update(mut hs, .Use("notes"))
+    studio_custom_update(mut hs, .Value(0, "beta"))
+    studio_custom_update(mut hs, .Save)
+    assert hs.graph.node_types.len() == 1 && hs.selected != id
+    studio_select(mut hs, id)
+    studio_custom_update(mut hs, .Edit(id.clone()))
+    assert hs.custom.values == ["stable", "-42", "true"]
+    studio_custom_update(mut hs, .Value(0, "test"))
+    studio_custom_update(mut hs, .Cancel)
+    studio_custom_update(mut hs, .Edit(id.clone()))
+    assert hs.custom.values[0] == "stable"
+    studio_custom_update(mut hs, .Value(0, "rc"))
+    studio_custom_update(mut hs, .Save)
+    studio_custom_update(mut hs, .Edit(id.clone()))
+    assert hs.custom.values[0] == "rc"
+    studio_custom_update(mut hs, .Register)
+    hs.custom.decl = hs.graph.node_types[0].clone()
+    hs.custom.template = ui.TextField { value: "different" }
+    studio_custom_update(mut hs, .Continue)
+    assert !hs.custom.issue.is_empty() && hs.graph.node_types[0].template == "Release {channel} {count}"
+    studio_custom_update(mut hs, .Browse)
+    studio_custom_update(mut hs, .Forget("notes"))
+    assert !hs.custom.issue.is_empty() && hs.graph.node_types.len() == 1
+    studio_delete(mut hs)
+    studio_select(mut hs, "custom-2")
+    studio_delete(mut hs)
+    studio_custom_update(mut hs, .Browse)
+    studio_custom_update(mut hs, .Forget("notes"))
+    assert hs.graph.node_types.len() == 1
+    studio_custom_update(mut hs, .Forget("notes"))
+    assert hs.graph.node_types.is_empty()
+}
+
+test "Harness Studio custom nodes export, reopen, simulate and update a wired instance" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-studio-custom")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let path = temp.join("Custom.harness.json")?
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        studio_custom_update(mut hs, .Register)
+        studio_custom_update(mut hs, .Id("release-note"))
+        studio_custom_update(mut hs, .Label("Release note"))
+        hs.custom.template = ui.TextField { value: "Release {channel}" }
+        studio_custom_update(mut hs, .AddField)
+        studio_custom_update(mut hs, .Name(0, "channel"))
+        studio_custom_update(mut hs, .Continue)
+        studio_custom_update(mut hs, .Value(0, "stable"))
+        studio_custom_update(mut hs, .Save)
+        let id = hs.selected.clone()
+        roundtrip_wire(mut hs, "draft", "text", id, "text")
+        roundtrip_wire(mut hs, id, "text", "summary", "text")
+        studio_graph_update(mut hs, .Edit("path", path.clone()))
+        studio_graph_update(mut hs, .Export)
+        assert hs.error.is_empty() && !hs.dirty
+        let restored = StudioGraph {}
+        studio_graph_update(mut restored, .Edit("path", path.clone()))
+        studio_graph_update(mut restored, .Open)
+        assert restored.error.is_empty() && restored.graph.node_types.len() == 1
+        studio_graph_update(mut restored, .Select(id.clone()))
+        studio_graph_update(mut restored, .Custom(.Edit(id.clone())))
+        assert restored.custom.values == ["stable"]
+        studio_graph_update(mut restored, .Custom(.Value(0, "preview")))
+        studio_graph_update(mut restored, .Custom(.Save))
+        studio_graph_update(mut restored, .Simulate)
+        assert restored.error.is_empty() && restored.output.contains("Release preview\n")
+    }
+}
+
+test "Harness Studio custom nodes register, configure and revisit through desktop and compact controls" {
+    for width in [480.0f32, 1600.0] {
+        let s = layout_fixture()
+        s.panel = "Harness Studio"
+        studio_graph_open(mut s.harness)
+        s.harness.page = "Inspect"
+        let scene = layout_scene(s, width)
+        let inspector = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+        let root = inspector.child("custom-editor")
+        tool_test_click(mut scene, mut s, inspector, inspector.child("custom"))
+        tool_test_click(mut scene, mut s, inspector, root.child("register"))
+        tool_test_click(mut scene, mut s, inspector, root.child("add-field"))
+        let shell = ui.FakeShell {}
+        for (field, text) in [("id", "release-note"), ("label", "Release note"), ("template", "Release {channel}"), ("name", "channel")] {
+            let target = if field == "name" { root.child("field-0").child("name") } else { root.child(field) }
+            tool_test_click(mut scene, mut s, inspector, target)
+            assert scene.focused() == target
+            scene.input_with(mut s, .Commit { text: text.clone() }, draw, studio_test_event)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        }
+        tool_test_click(mut scene, mut s, inspector, root.child("controls").child("next"))
+        assert s.harness.custom.stage == "values"
+        tool_test_click(mut scene, mut s, inspector, root.child("value-0"))
+        scene.input_with(mut s, .Commit { text: "stable" }, draw, studio_test_event)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+        tool_test_click(mut scene, mut s, inspector, root.child("controls").child("create-custom"))
+        let id = s.harness.selected.clone()
+        assert s.harness.graph.node_types.len() == 1 && s.harness.graph.nodes.len() == 5
+        tool_test_click(mut scene, mut s, inspector, inspector.child("selected-$id").child("edit"))
+        assert s.harness.custom.values == ["stable"]
+        tool_test_click(mut scene, mut s, inspector, root.child("controls").child("cancel"))
+        tool_test_click(mut scene, mut s, inspector, inspector.child("custom"))
+        tool_test_click(mut scene, mut s, inspector, root.child("use-release-note"))
+        assert s.harness.custom.values == [""] && s.harness.custom.editing.is_empty()
+    }
+}

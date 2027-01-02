@@ -1,0 +1,151 @@
+namespace pulse
+
+priv fn studio_custom_field(pa: Palette, mut v: ui.View<Event>, key: str, label: str, hint: str, value: str, index: u64 = 0) {
+    caption(pa, mut v, "$key-label", label, 13.0, pa.text)
+    let style = studio_input_style(pa, mut v)
+    v.field(key, hint, value, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, { move text =>
+        let action: StudioCustomAction = match key {
+            "id" => .Id(move text)
+            "label" => .Label(move text)
+            "name" => .Name(index, move text)
+            _ => .Value(index, move text)
+        }
+        Event.StudioGraph(.Custom(move action))
+    })
+    v.describe_label(label)
+}
+
+priv fn studio_custom_kind_name(kind: str) -> str {
+    match kind { "integer" => "Integer", "boolean" => "Boolean", _ => "Text" }
+}
+
+priv fn studio_custom_register(pa: Palette, draft: StudioCustomDraft, mut v: ui.View<Event>) {
+    studio_heading(pa, mut v, "heading", "Register type")
+    caption(pa, mut v, "scope", "This graph stores the type. Each node has its own field values.", 13.0, pa.muted)
+    studio_custom_field(pa, mut v, "id", "Type ID", "e.g. release-note", draft.decl.id)
+    studio_custom_field(pa, mut v, "label", "Display name", "e.g. Release note", draft.decl.label)
+    caption(pa, mut v, "template-label", "Template", 13.0, pa.text)
+    let style = studio_input_style(pa, mut v)
+    v.text_field("template", "Release {channel}", draft.template.clone(),
+        ui.FieldSpec { style, h: .Fixed { pt: 74.0 }, soft_wrap: true, follow_caret: true },
+        { move change => Event.StudioGraph(.Custom(.Template(move change))) })
+    v.describe_label("Template")
+    caption(pa, mut v, "hint", "Use {channel} for a field named channel. The node appends incoming text on a new line.", 13.0, pa.muted)
+    studio_rule(pa, mut v, "fields-rule")
+    studio_heading(pa, mut v, "fields", "Fields")
+    for i in 0..draft.decl.fields.len() {
+        let field = draft.decl.fields[i]
+        let style = panel(pa, mut v, mix(pa.surface, pa.title, 0.065), 8.0)
+        v.col("field-$i", ui.Box { style, w: .Fill, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
+            studio_custom_field(pa, mut v, "name", "Field name", "e.g. channel", field.name, i)
+            v.row("controls", ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+                studio_button(pa, mut v, "choose", studio_custom_kind_name(field.kind), .Custom(.Choose(i)), draft.picker == .Some(i))
+                v.spacer("gap", .Fill, .Fixed { pt: 1.0 })
+                studio_button(pa, mut v, "delete", "Remove field", .Custom(.Drop(i)), false, true)
+            }
+            if draft.picker == .Some(i) {
+                for kind in ["string", "integer", "boolean"] {
+                    settings_option(pa, mut v, kind, studio_custom_kind_name(kind), kind == field.kind,
+                        .StudioGraph(.Custom(.Kind(i, kind.clone()))))
+                }
+            }
+        }
+    }
+    if draft.decl.fields.len() < 16 { studio_button(pa, mut v, "add-field", "Add field", .Custom(.AddField)) }
+}
+
+priv fn studio_custom_config(pa: Palette, draft: StudioCustomDraft, mut v: ui.View<Event>) {
+    studio_heading(pa, mut v, "heading", if draft.editing.is_empty() { "Configure node" } else { "Edit values" })
+    caption(pa, mut v, "type", draft.decl.label, 15.0, pa.title)
+    caption(pa, mut v, "identifier", "custom.${draft.decl.id}", 13.0, pa.muted)
+    let style = panel(pa, mut v, mix(pa.surface, pa.title, 0.065), 8.0)
+    v.col("pattern", ui.Box { w: .Fill, style, gap: 6.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        caption(pa, mut v, "title", "Template", 13.0, pa.muted)
+        caption(pa, mut v, "text", draft.decl.template, 14.0, pa.title)
+    }
+    if draft.decl.fields.is_empty() {
+        caption(pa, mut v, "fixed", "This type has no configurable fields.", 13.0, pa.muted)
+    }
+    for i in 0..draft.decl.fields.len() {
+        let field = draft.decl.fields[i]
+        let value = draft.values[i]
+        if field.kind == "boolean" {
+            settings_checkbox(pa, mut v, "value-$i", field.name, value == "true",
+                .StudioGraph(.Custom(.Value(i, if value == "true" { "false" } else { "true" }))))
+        } else {
+            let title = "${field.name}  ·  ${studio_custom_kind_name(field.kind)}"
+            studio_custom_field(pa, mut v, "value-$i", title, field.name, value, i)
+            if field.kind == "integer" { caption(pa, mut v, "limit-$i", "−1,000,000 to 1,000,000", 13.0, pa.muted) }
+        }
+    }
+}
+
+priv fn studio_custom_editor(pa: Palette, hs: StudioGraph, mut v: ui.View<Event>) {
+    let draft = hs.custom
+    v.col("custom-editor", ui.Box { w: .Fill, gap: 9.0 }) { mut v =>
+        if draft.stage == "browse" {
+            studio_heading(pa, mut v, "heading", "Custom nodes")
+            if !draft.issue.is_empty() { caption(pa, mut v, "issue", draft.issue, 14.0, pa.warning) }
+            if hs.graph.node_types.is_empty() {
+                caption(pa, mut v, "empty", "Register a reusable text template with configurable fields in this graph.", 14.0, pa.text)
+            } else {
+                caption(pa, mut v, "select", "Choose a type to add a node.", 14.0, pa.text)
+            }
+            for decl in hs.graph.node_types {
+                let style = v.style(ui.Style { bg: .Some(ink(pa.control)), radius: 7.0,
+                    hover_bg: .Some(ink(pa.hover)), pressed_bg: .Some(ink(mix(pa.control, pa.title, 0.15))),
+                    border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)) })
+                v.row("use-${decl.id}", ui.Box { style, w: .Fill, align: .Center, gap: 10.0, pad: ui.Insets.all(12.0) }) { mut v =>
+                    studio_symbol(mut v, "custom.${decl.id}", pa.violet)
+                    v.col("details", ui.Box { w: .Fill, gap: 5.0 }) { mut v =>
+                        caption(pa, mut v, "name", decl.label, 15.0, pa.title)
+                        caption(pa, mut v, "id", "custom.${decl.id}", 13.0, pa.muted)
+                    }
+                    studio_mark(mut v, "next", pa.title)
+                }
+                v.on_click(.StudioGraph(.Custom(.Use(decl.id.clone()))))
+                v.describe_label(decl.label)
+                v.describe_click_label("Configure ${decl.label}")
+                if !hs.graph.nodes.any(|node| node.kind == "custom.${decl.id}") {
+                    v.row("unused-${decl.id}", ui.Box.row(8.0)) { mut v =>
+                        studio_button(pa, mut v, "delete", if draft.removing == decl.id { "Confirm removal" } else { "Remove unused type" },
+                            .Custom(.Forget(decl.id.clone())))
+                    }
+                }
+            }
+            if hs.graph.node_types.len() < 32 { studio_button(pa, mut v, "register", "Register type", .Custom(.Register)) }
+            studio_button(pa, mut v, "cancel", "Cancel", .Custom(.Cancel))
+            return
+        }
+        if draft.stage == "register" { studio_custom_register(pa, draft, mut v) }
+        else { studio_custom_config(pa, draft, mut v) }
+        if !draft.issue.is_empty() { caption(pa, mut v, "issue", draft.issue, 14.0, pa.warning) }
+        studio_rule(pa, mut v, "action-rule")
+        v.row("controls", ui.Box.row(8.0)) { mut v =>
+            if draft.stage == "register" { studio_button(pa, mut v, "next", "Continue", .Custom(.Continue)) }
+            else {
+                if draft.editing.is_empty() { studio_button(pa, mut v, "create-custom", "Add node", .Custom(.Save)) }
+                else { studio_button(pa, mut v, "save", "Save changes", .Custom(.Save)) }
+            }
+            studio_button(pa, mut v, "cancel", "Cancel", .Custom(.Cancel))
+        }
+        if draft.stage == "values" && draft.editing.is_empty() {
+            studio_button(pa, mut v, "definition-back", if draft.registering { "Back to definition" } else { "Choose another type" }, .Custom(.Back))
+        }
+    }
+}
+
+priv fn studio_custom_summary(pa: Palette, graph: harness.HarnessGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    for decl in graph.node_types {
+        if node.kind != "custom.${decl.id}" { continue }
+        studio_heading(pa, mut v, "custom-heading", "Node values")
+        caption(pa, mut v, "custom-type", "${decl.label}  ·  ${node.kind}", 13.0, pa.muted)
+        for field in decl.fields {
+            let .Some(value) = node.config.get_view(field.name) else { continue }
+            let text = value.as_str() ?? value.encode()
+            caption(pa, mut v, "value-${field.name}", "${field.name}  ·  $text", 14.0, pa.title)
+        }
+        if !decl.fields.is_empty() { studio_button(pa, mut v, "edit", "Edit values", .Custom(.Edit(node.id.clone()))) }
+        return
+    }
+}
