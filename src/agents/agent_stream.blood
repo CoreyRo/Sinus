@@ -25,7 +25,12 @@ priv fn agent_preview_event(agent: str, line: str, mut preview: AgentPreview) fa
         if item_type == "agent_message" { value = item.str_or("text", "")? }
         else if item_type == "command_execution" || item_type == "mcp_tool_call" || item_type == "file_change" || item_type == "web_search" {
             tool = true
-            value = if kind == "item.completed" { "Tool finished." } else { "Using a tool…" }
+            if kind != "item.completed" { value = "Using a tool…" }
+            else {
+                let failed = item.str_or("status", "")? == "failed" ||
+                    (item_type == "command_execution" && item.i64_or("exit_code", 0)? != 0)
+                value = if failed { "Tool failed." } else { "Tool finished." }
+            }
         }
     } else if agent == "Claude" && kind == "assistant" {
         let message = event.field("message")?

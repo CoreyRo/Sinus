@@ -96,6 +96,23 @@ test "agent process approval control is informational and unrecognized requests 
     assert p.text == "CLI requested tool approval." && p.partial == "Partial answer"
 }
 
+test "agent process Claude approval cannot supply or invalidate a terminal result" {
+    provide { std.sys.MemFs } {
+        let turn = Turn { agent: "Claude", workspace: "", session: "prior", prompt: "" }
+        let quota = AccountQuota {}
+        let message = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Partial answer"}]}}"#
+        let request = r#"{"type":"control_request","request_id":"private-id","request":{"subtype":"can_use_tool","tool_name":"private-tool","input":{"token":"private-input"}}}"#
+        let out = AgentOutput { stdout: "$message\n$request", partial: "Partial answer", status: .Code { code: 0 } }
+        let missing = adapter_result(turn, "fresh", out, mut quota)
+        assert missing.failed && missing.session == "prior" && missing.text.contains("Partial answer")
+        assert !missing.text.contains("private")
+
+        out.stdout = "$message\n${adapter_fixture("Claude")}\n$request"
+        let completed = adapter_result(turn, "fresh", out, mut quota)
+        assert !completed.failed && completed.session == "child-id" && completed.text == "Answer"
+    }
+}
+
 test "agent process queued stop prevents invocation and an explicit retry runs exactly once" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let assert .Some(node) = std.sys.which("node", .BinaryOnly)
