@@ -79,6 +79,13 @@ priv fn center_secondary_tools(pa: Palette, s: State, mut v: ui.View<Event>) {
 }
 
 priv fn center_tools(pa: Palette, s: State, width: f32, mut v: ui.View<Event>) {
+    if s.center.workspaces.is_empty() {
+        v.row("scope",ui.Box { w: .Fill,align: .Center,gap: 4.0 }) { mut v =>
+            center_scope_tools(pa,s,mut v)
+            center_secondary_tools(pa,s,mut v)
+        }
+        return
+    }
     let pickers = center_picker_width(pa,mut v,"Workspaces") + center_picker_width(pa,mut v,"Add widget") + 4.0
     let combined = width >= pickers + 156.0 * pa.ui_scale + 2.0 * CENTER_GUTTER + 16.0
     if combined {

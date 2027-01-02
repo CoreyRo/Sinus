@@ -1,0 +1,91 @@
+namespace pulse
+
+// Only the test supplies the worker hook. Keep the generated CLI arguments intact
+// and use the absolute Node path in Tools so no provider name is ever resolved.
+priv fn worker_fixture_route(mut cmd: std.sys.Command, turn: Turn) {
+    let args = ["provider.cjs", turn.agent.clone(), adapter_fixture(turn.agent)].to_vec()
+    for arg in cmd.args { args.push(arg.clone()) }
+    cmd.args = move args
+    cmd.program = turn.tools.node.clone()
+    cmd.timeout_ns = 8000000000
+}
+
+priv fn worker_fixture_reply(turn: Turn, run: u64, jobs: std.sync.Channel<Job>, controls: std.sync.Channel<StopRun>,
+    replies: std.sync.Channel<ResultMessage>) -> Option<Entry> {
+    if jobs.try_send(Job { id: 7, run_id: run, turn: turn.clone() }).is_err() { return .None }
+    let .Ok(started) = replies.recv_timeout(5000000000) else { return .None }
+    if !started.started || started.id != 7 || started.run_id != run || started.worker_id != 1 || started.entry.author != turn.agent { return .None }
+    if controls.try_send(StopRun { id: 7, run, permit: true }).is_err() { return .None }
+    loop {
+        let .Ok(reply) = replies.recv_timeout(10000000000) else { return .None }
+        if reply.id != 7 || reply.run_id != run || reply.entry.author != turn.agent { return .None }
+        if !reply.progress { return .Some(reply.entry.clone()) }
+    }
+}
+
+test "agent worker runs all eight offline CLI protocols and resumes after failed turns" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-cli-worker")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        std.sys.Fs.write_atomic(temp.join("provider.cjs")?, r#"const fs = require('node:fs');
+const [agent, frame, ...args] = process.argv.slice(2);
+const prompt = args.find(arg => arg.includes('literal &'));
+if (!prompt || Object.keys(process.env).some(k => !/^systemroot$/i.test(k))) process.exit(2);
+if (agent === 'Copilot' && !args.includes('--model=fixture/model')) process.exit(6);
+const phase = prompt.split('literal & ').at(-1);
+const file = agent + '.session';
+const index = args.findIndex(arg => ['--session-id', '--resume', '--session', 'resume'].includes(arg));
+const session = index < 0 ? '' : args[index + (agent === 'Codex' ? 2 : 1)];
+if (phase === 'first') {
+    const allocated = ['Claude','Grok','Copilot','Pi'].includes(agent);
+    if (allocated ? !session : !!session) process.exit(3);
+    fs.writeFileSync(file, allocated ? session : 'child-id', {flag:'wx'});
+} else if (agent === 'Devin') {
+    if (session || !prompt.includes('Answer')) process.exit(4);
+} else if (!session || fs.readFileSync(file,'utf8') !== session) process.exit(5);
+fs.appendFileSync(agent + '.calls',phase + '\n');
+const denied = phase === 'error';
+console.log(frame.replaceAll('child-id',denied ? 'wrong-id' : fs.readFileSync(file,'utf8')).replaceAll('Answer',denied ? 'Denied' : 'Answer'));
+if (denied) process.exitCode = 7;"#)?
+        let jobs = std.sync.Channel.unbounded<Job>()
+        let controls = std.sync.Channel.unbounded<StopRun>()
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        let model = std.sync.Channel.unbounded<u64>()
+        defer std.sync.Channel.release(move jobs)
+        defer std.sync.Channel.release(move controls)
+        defer std.sync.Channel.release(move replies)
+        defer std.sync.Channel.release(move model)
+        scope {
+            let task = fork { provide { std.sys.Env.Snapshot } { worker([], jobs, replies, 1, controls, model, .Some(worker_fixture_route)) } }
+            for name in agents() {
+                let _ = try std.sys.Stdio.write_out("Worker fixture $name\n")
+                let room = Room { id: 7, workspace: temp.path().clone(), choices: [Choice { agent: name.clone(), model: "fixture/model" }] }
+                let original = ""
+                let run: u64 = 0
+                for phase in ["first", "error", "resume"] {
+                    run += 1
+                    room.log.push(Entry { author: "You", target: name.clone(), demo: false, text: "literal & $phase" })
+                    let turn = request(room, name)
+                    turn.tools.node = node.clone()
+                    assert turn.session == original
+                    let assert .Some(entry) = worker_fixture_reply(turn, run, jobs, controls, replies)
+                    assert entry.failed == (phase == "error")
+                    if phase == "first" {
+                        original = entry.session.clone()
+                        assert original.is_empty() == (name == "Devin")
+                    }
+                    assert entry.session == original
+                    if !entry.failed { assert entry.text == "Answer" }
+                    room.log.push(move entry)
+                }
+            }
+            jobs.close()
+            controls.close()
+            std.tasks.Task.join_ok(move task)
+        }
+        for name in agents() {
+            assert std.sys.Fs.read_text(temp.join("$name.calls")?)? == "first\nerror\nresume\n"
+        }
+    }
+}

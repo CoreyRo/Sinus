@@ -1,0 +1,63 @@
+namespace pulse
+
+test "every desktop provider route restores only its authorized conversation after switching and restart" {
+    provide { std.sys.MemFs } {
+        for provider in harness.provider_capabilities() {
+            let name = provider.name
+            let other = if name == "Claude" { "Codex" } else { "Claude" }
+            for route in provider.desktop {
+                let room = Room { id: 1, workspace: "/fixture", choices: [Choice { agent: name.clone(), model: "fixture/model" }],
+                    log: [
+                        Entry { author: "You", target: name.clone(), demo: false, text: "superseded wording" },
+                        Entry { author: other.clone(), target: "", demo: false, text: "foreign answer", session: "foreign-session" },
+                        Entry { author: "You", target: other.clone(), demo: false, text: "private question" },
+                        Entry { author: name.clone(), target: "", demo: false, failed: true, text: "failed answer", session: "failed-session" },
+                        Entry { author: "You", target: name.clone(), demo: false, text: "current question" }
+                    ] }
+                if route.route != "local" && route.route != "default" { assert set_agent_auth_route(mut room,name,route.route) }
+                let s = State { path: "/route-replay.json", history: History { rooms: [room.clone()] } }
+                save(mut s)
+                assert s.warning.is_empty()
+                s.history.rooms[0].log[0].text = "corrected wording"
+                save(mut s)
+                let restored = load(s.path)
+                assert restored.warning.is_empty()
+                room = restored.history.rooms[0].clone()
+                let fresh = request(room,name)
+                assert fresh.session.is_empty()
+                let transcript = if name == "Ollama" { std.json.encode(fresh.messages) } else { fresh.prompt.clone() }
+                assert transcript.contains("corrected wording") && transcript.contains("current question")
+                for forbidden in ["superseded wording","private question","foreign answer","failed answer"] {
+                    assert !transcript.contains(forbidden)
+                }
+                let native = route.continuation == "cli-session"
+                let saved = "session-${name}-${route.route}"
+                room.log.push(Entry { author: name.clone(), target: "", demo: false, text: "visible answer",
+                    requested_model: "fixture/model", auth_route: route.route.clone(), session: if native { saved.clone() } else { "" } })
+                room.log.push(Entry { author: "You", target: other.clone(), demo: false, text: "other follow-up" })
+                let away = request(room,other)
+                assert away.session != saved
+                if provider.routes.len() > 1 {
+                    if route.route == "default" {
+                        assert set_agent_auth_route(mut room,name,provider.routes[1])
+                    } else {
+                        assert set_agent_auth_route(mut room,name,"default")
+                    }
+                    assert request(room,name).session.is_empty()
+                    assert set_agent_auth_route(mut room,name,route.route)
+                }
+                room.log.push(Entry { author: "You", target: name.clone(), demo: false, text: "return question" })
+                s.history.rooms[0] = room.clone()
+                save(mut s)
+                let reopened = load(s.path)
+                let back = request(reopened.history.rooms[0],name)
+                if native { assert back.session == saved && back.prompt == "return question" }
+                else {
+                    assert back.session.is_empty()
+                    let replay = if name == "Ollama" { std.json.encode(back.messages) } else { back.prompt.clone() }
+                    assert replay.contains("visible answer") && replay.contains("return question") && !replay.contains("other follow-up")
+                }
+            }
+        }
+    }
+}

@@ -89,7 +89,8 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
             center_observe_card(mut data, "pending-${room.id}-$i", "in_flight", "${room.waiting[i]} · ${room.title}", "Awaiting agent result")
         }
     }
-    let anon = false
+    let room_sessions = Set.new<str>()
+    let anonymous = TokenUsage {}
     for offset in 0..room.log.len()-inherited {
         let i = room.log.len()-1-offset
         let item = room.log[i]
@@ -107,21 +108,29 @@ priv fn center_observe_room(mut data: CenterObserved, history: History, room: Ro
             .New => {}
         }
         if item.author == "Claude" {
-            // A resumed Claude session reports cumulative totals. For named
-            // sessions shared by rooms retain the largest observed snapshot.
-            let key = if item.session.is_empty() { "room-${room.id}" } else { "session-${item.session}" }
+            // Match the thread view: anonymous snapshots may overlap a named
+            // session, and only the latest report for each room session counts.
             if item.session.is_empty() {
-                if anon { continue }
-                anon = true
+                if !anonymous.reported { anonymous = item.usage.clone() }
+                continue
             }
+            let key = item.session.clone()
+            if room_sessions.contains(key) { continue }
+            room_sessions.insert(key.clone())
             let checked = TokenUsage {}
-            if !add_usage(mut checked, item.usage) { data.usage_valid = false; continue }
+            if !add_usage(mut checked, item.usage) { data.usage_valid = false; data.cost_valid = false; continue }
             if sessions.lookup(key) is .Some(previous) {
-                if previous.input + previous.output >= checked.input + checked.output { continue }
+                // There is no ordering between rooms. A larger counter can be
+                // older after a reset, so only merge fields that agree.
+                if previous.input != checked.input || previous.output != checked.output ||
+                    previous.cached != checked.cached || previous.reasoning != checked.reasoning { data.usage_valid = false }
+                if !usage_same_cost(previous.cost_usd, item.usage.cost_usd) { data.cost_valid = false }
+                continue
             }
             let _ = sessions.insert(key, item.usage.clone())
         } else { center_observe_report(mut data, item.usage) }
     }
+    if anonymous.reported && room_sessions.is_empty() { center_observe_report(mut data, anonymous) }
 }
 
 priv fn center_observe(s: State, scope: str, usage: bool) -> CenterObserved {

@@ -266,7 +266,7 @@ pub fn codex_event(line: str, mut reply: Entry) fails { std.json.Bad } {
     }
 }
 
-priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>) -> Entry needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: std.sync.Channel<StopRun>, replies: std.sync.Channel<ResultMessage>, prepare: Option<fn(mut std.sys.Command, Turn) -> ()> = .None) -> Entry needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     if turn.agent == "Ollama" && turn.custom.is_none() { return ollama_chat(turn) }
     let reply = Entry { author: turn.agent.clone(), session: turn.session.clone(), target: "", text: "", demo: turn.workspace.is_empty() }
     if reply.demo {
@@ -328,6 +328,10 @@ priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: 
         local.image = move path
     }
     let cmd = command(local, session)
+    if prepare is .Some(route) {
+        cmd.env = .Some(isolated_child_env())
+        route(mut cmd, local)
+    }
     if turn.custom.is_some() && !harness_command_fits(cmd.program, cmd.args, pulse_windows()) {
         reply.failed = true
         reply.text = "The expanded custom command is too large. Shorten the prompt, remove attached context or start a conversation with less history."
@@ -366,7 +370,7 @@ priv fn respond(turn: Turn, mut limits: AccountQuota, id: u64, run: u64, stops: 
     adapter_result(turn, move session, out, mut limits, sidecar, notice)
 }
 
-priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<ResultMessage>, worker_id: u64, stops: std.sync.Channel<StopRun>, model_stops: std.sync.Channel<u64>) needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock } {
+priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.sync.Channel<ResultMessage>, worker_id: u64, stops: std.sync.Channel<StopRun>, model_stops: std.sync.Channel<u64>, prepare: Option<fn(mut std.sys.Command, Turn) -> ()> = .None) needs { std.sys.Process, std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock } {
     loop {
         let .Ok(job) = try jobs.recv() else { return }
         if job.conflict_check {
@@ -466,7 +470,7 @@ priv fn worker(environment: Vec<str>, jobs: std.sync.Channel<Job>, replies: std.
         if job.id != 0 && !await_assignment(stops, job.id, job.run_id) { continue }
         let start = std.sys.Clock.now()
         let limits = AccountQuota {}
-        let entry = if job.id == 0 { discover(job.turn) } else { respond(job.turn, mut limits, job.id, job.run_id, stops, replies) }
+        let entry = if job.id == 0 { discover(job.turn) } else { respond(job.turn, mut limits, job.id, job.run_id, stops, replies, prepare) }
         entry.auth_route = job.turn.auth_route.clone()
         let elapsed_ms = (std.sys.Clock.now() - start) / 1000000
         if job.id != 0 && !job.turn.tree.is_empty() && !job.turn.workspace.is_empty() {

@@ -134,6 +134,27 @@ test "command center dock keeps a wide toolbar on one line and wraps a narrow do
     assert scope.x + scope.w <= frame.x + frame.w && add.x + add.w <= frame.x + frame.w && refresh.x + refresh.w <= frame.x + frame.w
 }
 
+test "empty command center dock keeps refresh beside scope with no hidden toolbar space" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.center.open = true
+    s.center.width = 300.0
+    for width in [1200.0f32,480.0] {
+        let scene = layout_scene(s,width)
+        let screen = ui.key("workspace").child("screen")
+        let dock = if width < 800.0 { screen.child("center-dock") } else { screen.child("root").child("center-dock") }
+        let row = dock.child("scope")
+        let assert .Some(scope) = scene.rect_of(row.child("scope-track"))
+        let assert .Some(refresh) = scene.rect_of(row.child("refresh"))
+        assert scene.control(row.child("refresh")).is_some()
+        assert refresh.x == scope.x + scope.w + 4.0 && refresh.y < scope.y + scope.h && scope.y < refresh.y + refresh.h
+        assert scene.rect_of(dock.child("access")).is_none() && scene.rect_of(dock.child("workspace-actions")).is_none()
+        let assert .Some(toolbar) = scene.rect_of(row)
+        let assert .Some(content) = scene.rect_of(dock.child("content"))
+        assert content.y == toolbar.y + toolbar.h + 8.0
+    }
+}
+
 test "command center dock offers one action for first workspace and pending review" {
     let s = layout_fixture()
     s.studio.open = false

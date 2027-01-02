@@ -44,7 +44,7 @@ priv fn model_chips(pa: Palette, s: State, room: Room, width: f32, mut v: ui.Vie
         else if direct_grok_selected(s, room, room.target) { GROK_API_DEFAULT_MODEL.clone() }
         else { "CLI default" }
     let effort = effort_label(c.effort)
-    let show_effort = active && width >= 245.0
+    let show_effort = active && !levels(room.target).is_empty() && width >= 245.0
     let effort_width = std.num.min(111.0, v.measure_text(effort, ui.Font.sized(14.0, pa.face)) + 48.0)
     let space = if show_effort { width - effort_width - 8.0 } else { width }
     let identity = if active { model_identity(s, room, room.target, c.model) } else { "Choose model" }
@@ -98,6 +98,7 @@ priv fn model_scope(s: State, room: Room, agent: str) -> str {
     if !s.available.contains(agent) { return "$agent CLI unavailable · Install it and restart for live turns." }
     if agent == "Codex" { return "Local Codex cache · Enter an exact ID for other models." }
     if agent == "Claude" { return "Claude Code aliases · The CLI resolves the model." }
+    if agent == "Copilot" { return "Enter a model ID from /model in Copilot CLI." }
     if s.scanning.contains(agent) { return "Reading the $agent model list…" }
     let known = for item in s.models { if item.agent == agent { break true } } else { false }
     if s.stale_catalogs.contains(agent) {
@@ -135,7 +136,7 @@ priv fn catalog_matches(s: State, room: Room, agent: str, special: bool, query: 
     let lower = std.text.ascii_lower_str(query)
     let matches: Vec<Choice> = []
     let shown: Vec<str> = []
-    for source in ["Codex", "Claude", "Grok", "Pi", "OpenCode"] {
+    for source in ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Copilot"] {
         if special { if source != "Pi" && source != "OpenCode" { continue } }
         else if source != agent { continue }
         let options: Vec<str> = []
@@ -166,7 +167,7 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
     let special = s.picker == "Unfiltered"
     let agent = if special { if room.target == "OpenCode" { "OpenCode" } else { "Pi" } } else { s.picker.clone() }
     let query = s.search.trim()
-    let providers = ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Unfiltered"]
+    let providers = ["Codex", "Claude", "Grok", "Pi", "OpenCode", "Copilot", "Unfiltered"]
     let catalogs = s.picker == "Catalogs"
     let options: Vec<Choice> = if effort || catalogs { [] } else { catalog_matches(s, room, agent, special, query) }
     let custom = !special && model_id_allowed(query) && !(for option in options { if option.model == query { break true } } else { false })

@@ -18,13 +18,26 @@ priv fn reply_usage(item: Entry) -> str {
 
 priv enum UsageReceipt { New, Duplicate, Conflict }
 
+// Older history may contain whitespace or oversized response IDs. They
+// cannot safely identify retries, so count each measured reply separately.
+priv fn usage_id_valid(id: str) -> bool {
+    !id.is_empty() && id.len() <= 256 && id.trim() == id
+}
+
+priv fn usage_same_cost(a: str, b: str) -> bool {
+    if a == b { return true }
+    let .Ok(left) = try std.json.decode<f64>(a) else { return false }
+    let .Ok(right) = try std.json.decode<f64>(b) else { return false }
+    left == right && left >= 0.0 && std.f64.is_finite(left)
+}
+
 // Identical counters alone cannot identify a replay. Distinct provider receipts are billable separately.
 priv fn usage_receipt(mut seen: Map<str, TokenUsage>, entry: Entry) -> UsageReceipt {
-    if entry.author != "Grok" || entry.usage_response_id.is_empty() { return .New }
+    if entry.author != "Grok" || !usage_id_valid(entry.usage_response_id) { return .New }
     let usage = entry.usage
     if seen.lookup(entry.usage_response_id) is .Some(previous) {
         if previous.input == usage.input && previous.output == usage.output && previous.cached == usage.cached &&
-            previous.reasoning == usage.reasoning && previous.cost_usd == usage.cost_usd { return .Duplicate }
+            previous.reasoning == usage.reasoning && usage_same_cost(previous.cost_usd, usage.cost_usd) { return .Duplicate }
         return .Conflict
     }
     seen.insert(entry.usage_response_id.clone(), usage.clone())

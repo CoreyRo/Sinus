@@ -122,7 +122,7 @@ priv fn grok_api_response(turn: Turn, raw: str) -> Entry {
     let json = std.json.Cursor.new(body)
     let id = json.str_or("id", "") ?? ""
     Entry { author: "Grok", target: "", demo: false, requested_model: turn.model.clone(), text: std.text.join(parts, "\n"),
-        usage_response_id: if id.len() <= 256 { id.clone() } else { "" },
+        usage_response_id: if usage_id_valid(id) { id.clone() } else { "" },
         usage: grok_api_usage(json) ?? TokenUsage {} }
 }
 

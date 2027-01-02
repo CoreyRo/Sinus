@@ -1,5 +1,95 @@
 namespace pulse
 
+test "integrated usage receipts exclude unidentified snapshots mixed with named session reports" {
+    let report = Entry { author: "Claude", target: "", text: "Reply", demo: false, session: "named",
+        usage: TokenUsage { reported: true, input: 100, cost_usd: "0.5" } }
+    let other = report.clone()
+    other.session = ""
+    let s = State { path: "", history: History { rooms: [Room { id: 1, log: [report.clone(), other.clone()] }] } }
+    assert thread_usage(s.history.rooms[0], "Claude").contains("Unidentified session reports excluded")
+    let data = center_observe(s, "", true)
+    assert data.usage_valid && data.tokens.input == 100 && data.cost_valid && data.cost_usd == 0.5
+    s.history.rooms[0].log = [other.clone(), report.clone()]
+    let reversed = center_observe(s, "", true)
+    assert reversed.tokens.input == 100 && reversed.cost_usd == 0.5
+    s.history.rooms[0].log = [other.clone()]
+    assert center_observe(s, "", true).tokens.input == 100
+}
+
+test "integrated usage receipts mark incomparable resumed session metrics unavailable in either room order" {
+    let a = Entry { author: "Claude", target: "", text: "Reply", demo: false, session: "shared",
+        usage: TokenUsage { reported: true, input: 8, output: 2, cached: 1, cost_usd: "0.25" } }
+    let b = a.clone()
+    b.usage = TokenUsage { reported: true, input: 6, output: 4, cached: 2, cost_usd: "0.5" }
+    let s = State { path: "", history: History { rooms: [] } }
+    for reverse in [true, false] {
+        let first = Room { id: 1, log: [a.clone()] }
+        let second = Room { id: 2, log: [b.clone()] }
+        s.history.rooms = if reverse { [second.clone(), first.clone()] } else { [first.clone(), second.clone()] }
+        let ambiguous = center_observe(s, "", true)
+        assert !ambiguous.usage_valid && !ambiguous.cost_valid
+    }
+    s.history.rooms[1].log[0].usage = a.usage.clone()
+    s.history.rooms[1].log[0].usage.cost_usd = "0.250"
+    let equal = center_observe(s, "", true)
+    assert equal.usage_valid && equal.cost_valid && equal.tokens.input == 8 && equal.cost_usd == 0.25
+    s.history.rooms[1].log[0].usage.cost_usd = "0.75"
+    let mismatch = center_observe(s, "", true)
+    assert mismatch.usage_valid && !mismatch.cost_valid
+    s.history.rooms[1].log[0].usage.cost_usd = ""
+    assert !center_observe(s, "", true).cost_valid
+    s.history.rooms[1].log[0].usage = TokenUsage { reported: true, cost_usd: "0.25" }
+    let reset = center_observe(s, "", true)
+    assert !reset.usage_valid && reset.cost_valid && reset.cost_usd == 0.25
+}
+
+test "integrated usage receipts distinguish untracked reports from replay after saving and reopening" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let state = load("legacy-usage.json")
+        let body = r#"{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}],"usage":{"input_tokens":8,"output_tokens":2,"total_tokens":10}}"#
+        let turn = grok_fixture_turn()
+        for field in ["", r#""id":null,"#, r#""id":"   ","#, r#""id":"one","#, r#""id":"one","#, r#""id":"two","#] {
+            let raw = body.replace("{\"status\"", "{$field\"status\"")
+            let reply = grok_api_response(turn, "$raw\n200")
+            assert !reply.failed && reply.usage.reported
+            if !field.contains("one") && !field.contains("two") { assert reply.usage_response_id.is_empty() }
+            state.history.rooms[0].log.push(move reply)
+        }
+        save(mut state)
+        let fresh = load("legacy-usage.json")
+        let room = fresh.history.rooms[0]
+        assert room.log[0].usage_response_id.is_empty() && room.log[3].usage_response_id == "one"
+        assert room.log[5].usage_response_id == "two"
+        assert thread_usage(room, "Grok") == "5 of 5 replies · 40 in · 10 out"
+        let data = center_observe(fresh, "", true)
+        assert data.usage_valid && data.tokens.input == 40 && data.tokens.output == 10
+    }
+}
+
+test "integrated usage receipts keep the newest resumed session snapshot after a counter reset" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("session-reset.json")
+        let item = Entry { author: "Claude", target: "", text: "Paid turn", demo: false, session: "shared",
+            usage: TokenUsage { reported: true, input: 100, output: 30, cost_usd: "1.50" } }
+        s.history.rooms[0].log.push(item.clone())
+        item.session = "other"
+        item.usage = TokenUsage { reported: true, input: 12, output: 3, cost_usd: "0.25" }
+        s.history.rooms[0].log.push(item.clone())
+        save(mut s)
+        let resumed = load("session-reset.json")
+        item.session = "shared"
+        item.usage = TokenUsage { reported: true, cost_usd: "0" }
+        resumed.history.rooms[0].log.push(item.clone())
+        resumed.history.rooms[0].log.push(item.clone())
+        save(mut resumed)
+        let after = load("session-reset.json")
+        assert thread_usage(after.history.rooms[0], "Claude") == "2 session reports · 12 in · 3 out · est. USD 0.25"
+        let observed = center_observe(after, "", true)
+        assert observed.usage_valid && observed.tokens.input == 12 && observed.tokens.output == 3
+        assert observed.cost_valid && observed.cost_usd == 0.25
+    }
+}
+
 priv fn usage_test_view(s: State, mut v: ui.View<Event>) {
     usage_view(palette(blood_theme(), false), s, mut v)
 }
