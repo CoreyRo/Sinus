@@ -1,0 +1,31 @@
+namespace harness
+
+priv fn node_registry_sample() -> str {
+    r#"{"format":"sinus.harness","version":"0.2","id":"sample","title":"Node registry","limits":{"maxSteps":4,"maxTokens":40,"timeoutSeconds":10},"nodeTypes":[{"id":"heading","label":"Heading","template":"{who} {n} {on} {who}","fields":[{"name":"who","type":"string"},{"name":"n","type":"integer"},{"name":"on","type":"boolean"}]}],"nodes":[{"id":"a","type":"input"},{"id":"b","type":"custom.heading","config":{"who":"{n}","n":7e0,"on":true}},{"id":"c","type":"output"}],"edges":[{"id":"ab","from":{"node":"a","port":"text"},"to":{"node":"b","port":"text"}},{"id":"bc","from":{"node":"b","port":"text"},"to":{"node":"c","port":"text"}}]}"#
+}
+
+test "custom node registry renders typed configuration once without adapter calls" {
+    let parsed = harness_parse(node_registry_sample())
+    assert parsed.ok
+    let run = simulate(parsed.graph, "input {who}", [])
+    assert run.ok && run.output == "{n} 7 true {n}\ninput {who}"
+    assert run.steps.len() == 3 && run.steps[1].kind == "custom.heading" && run.tokens == 0
+}
+
+test "custom node registry rejects undeclared fields unresolved placeholders and wrong types" {
+    let raw = node_registry_sample()
+    for bad in [raw.replace("custom.heading","custom.missing"),raw.replace("7e0","1.1"),raw.replace("7e0","1000001"),
+        raw.replace("\"on\":true","\"on\":1"),raw.replace("\"on\":true","\"unused\":true"),
+        raw.replace("\"on\":true","\"on\":true,\"on\":false"),raw.replace("{on}","{other}"),
+        raw.replace("{on}","{on"),raw.replace("\"0.2\"","\"0.1\""),raw.replace("\"type\":\"input\"","\"type\":\"input\",\"config\":{}")] {
+        assert !harness_parse(bad).ok
+    }
+}
+
+test "custom node registry treats fieldless definitions as requiring an explicit empty config" {
+    let raw = node_registry_sample().replace("{who} {n} {on} {who}","literal")
+        .replace(r#"[{"name":"who","type":"string"},{"name":"n","type":"integer"},{"name":"on","type":"boolean"}]"#,"[]")
+        .replace(r#"{"who":"{n}","n":7e0,"on":true}"#,"{}")
+    assert harness_parse(raw).ok
+    assert !harness_parse(raw.replace(",\"config\":{}","")).ok
+}

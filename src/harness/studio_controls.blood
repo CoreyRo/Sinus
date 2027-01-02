@@ -21,7 +21,8 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
                 (2.0,2.0,4.5,4.5),(11.5,11.5,14.0,14.0)]
             "export" | "bundle" => [(8.0,1.5,8.0,10.0),(4.0,6.0,8.0,10.0),(8.0,10.0,12.0,6.0),
                 (1.5,10.0,1.5,14.0),(1.5,14.0,14.5,14.0),(14.5,14.0,14.5,10.0)]
-            "done" => [(2.0,8.0,14.0,8.0),(2.0,8.0,7.0,3.0),(2.0,8.0,7.0,13.0)]
+            "done" | "definition-back" => [(2.0,8.0,14.0,8.0),(2.0,8.0,7.0,3.0),(2.0,8.0,7.0,13.0)]
+            "next" => [(2.0,8.0,14.0,8.0),(14.0,8.0,9.0,3.0),(14.0,8.0,9.0,13.0)]
             "edit" | "inspect" | "back" => [(1.5,3.5,14.5,3.5),(1.5,8.0,14.5,8.0),(1.5,12.5,14.5,12.5),
                 (5.0,1.0,5.0,6.0),(11.0,5.5,11.0,10.5),(6.0,10.0,6.0,15.0)]
             "canvas" => [(4.5,4.0,11.5,7.0),(4.5,12.0,11.5,9.0)]
@@ -45,7 +46,8 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
 }
 
 priv fn studio_command(pa: Palette, mut v: ui.View<Event>, key: str, title: str, move event: Event, active: bool = false, icon_only: bool = false) {
-    let primary = key == "simulate" || key == "execute" || key == "export" || key == "bundle" || key == "save"
+    let primary = key == "simulate" || key == "execute" || key == "export" || key == "bundle" ||
+        key == "save" || key == "next" || key == "create-custom"
     let fg = if primary { pa.on_accent } else { pa.title }
     let bg = if primary { pa.accent } else if active { mix(pa.control, pa.title, 0.12) } else { mix(pa.control, pa.title, 0.055) }
     let style = v.style(ui.Style { bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.09))),

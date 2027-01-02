@@ -81,6 +81,10 @@ priv fn studio_node_identity(pa: Palette, mut v: ui.View<Event>, kind: str, id: 
 }
 
 priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v: ui.View<Event>) {
+    if !hs.custom.stage.is_empty() {
+        studio_custom_editor(pa, hs, mut v)
+        return
+    }
     if compact {
         studio_heading(pa, mut v, "add", "Add a node")
         v.row("types", ui.Box.row(8.0)) { mut v =>
@@ -95,6 +99,7 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
     if hs.graph.flow.is_none() {
         studio_button(pa, mut v, "orchestrate", "Add orchestration", .Add("orchestrate"))
     }
+    studio_button(pa, mut v, "custom", "Custom node", .Custom(.Browse))
     studio_heading(pa, mut v, "heading", "Inspector")
     for node in hs.graph.nodes {
         if node.id != hs.selected { continue }
@@ -119,9 +124,10 @@ priv fn studio_node_inspector(pa: Palette, hs: StudioGraph, compact: bool, mut v
                     if hs.graph.flow is .Some(plan) { studio_flow_inspector(pa, plan, hs.flow_focus, mut v) }
                 }
                 "tool" => studio_tool_inspector(pa, hs, node, mut v)
+                _ if node.kind.starts_with("custom.") => studio_custom_summary(pa, hs.graph, node, mut v)
                 _ => ()
             }
-            if node.kind == "tool" {
+            if node.kind == "tool" || (node.kind.starts_with("custom.") && hs.graph.edges.any(|edge| edge.to.node == node.id)) {
                 studio_rule(pa, mut v, "connection-rule")
                 studio_heading(pa, mut v, "connections", "Node connections")
             }

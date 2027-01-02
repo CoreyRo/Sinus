@@ -108,6 +108,22 @@
       ]
     },
     {
+      "id": "harness-custom-node",
+      "title": "Register a custom node type and verify its output",
+      "tags": ["Harness Studio", "custom node", "nodeTypes", "custom.release-note", "config", "0.2", "0.3", "Register type"],
+      "steps": [
+        "From docs/harness-studio/examples, read custom-node.harness.json. Match format's type custom.release-note to the release-note definition in nodeTypes. Its channel field has JSON type string and the instance sets channel to stable.",
+        "Run sinus-harness validate custom-node.harness.json and sinus-harness simulate custom-node.harness.json --input Ready. Read output as two lines. The formatter inserts channel literally, then appends a newline and the incoming text.",
+        "To reuse a type within the graph, give the new node a unique ID and its own config. Wire the text ports. Use Inspector → Custom node → Register type to define another type in Studio. Keep each tool or model step's permissions under separate review."
+      ],
+      "verify": [
+        "Expect Release stable on the first line and Ready on the second. In a copy, change only format's channel to beta and check for Release beta with the same second line. Validate the exported copy."
+      ],
+      "errors": [
+        "Check the graph version, type ID and exact config keys. Use JSON integers and booleans for those fields. Every placeholder must name a declared field. Input arrives automatically after the prefix."
+      ]
+    },
+    {
       "id": "harness-template",
       "title": "Run a portable text template or call it directly over MCP",
       "tags": ["harness", "text.template", "template.harness.json", "tool.title", "node.headline", "transform", "upper"],

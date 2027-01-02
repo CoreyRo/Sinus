@@ -15,6 +15,7 @@ pub struct StudioGraph {
     body_id: str = ""
     body: ui.TextField = ui.TextField {}
     tools_editor: StudioToolEditor = StudioToolEditor {}
+    custom: StudioCustomDraft = StudioCustomDraft {}
     source: str = ""
     pin: str = ""
     path: str = ""
@@ -36,6 +37,7 @@ pub struct StudioGraph {
 }
 
 priv enum StudioGraphAction {
+    Custom(StudioCustomAction),
     Add(str), Select(str), Remove, Edit(str, str), Drag(str, ui.DragEvent, i64, i64), Pan(ui.DragEvent), Body(str, ui.FieldChange),
     Source(str, str), Target(str, str), Disconnect(str, str), Cancel,
     RegisterAgent, ReviewProposal, ApplyProposal, DiscardProposal, ProposalView(bool), ProposalPage(bool),
@@ -88,6 +90,7 @@ priv fn studio_graph_json(g: harness.HarnessGraph) -> str {
     if !g.description.is_empty() { items.push("\"description\":${std.json.encode(g.description)}") }
     if !g.credential_refs.is_empty() { items.push("\"credentialRefs\":${std.json.encode(g.credential_refs)}") }
     if g.flow is .Some(plan) { items.push("\"flow\":${harness.flow_json(plan)}") }
+    if !g.node_types.is_empty() { items.push("\"nodeTypes\":${std.json.encode(g.node_types)}") }
     if !g.tools.is_empty() { items.push("\"tools\":${std.json.encode(g.tools)}") }
     let models: Vec<str> = []
     for m in g.model_requirements {
@@ -98,6 +101,7 @@ priv fn studio_graph_json(g: harness.HarnessGraph) -> str {
     let nodes: Vec<str> = []
     for node in g.nodes {
         let properties: Vec<str> = ["\"id\":${std.json.encode(node.id)}", "\"type\":${std.json.encode(node.kind)}"]
+        if node.kind.starts_with("custom.") { properties.push("\"config\":${std.json.encode(node.config)}") }
         if !node.label.is_empty() { properties.push("\"label\":${std.json.encode(node.label)}") }
         if !node.template.is_empty() { properties.push("\"template\":${std.json.encode(node.template)}") }
         if !node.message.is_empty() { properties.push("\"message\":${std.json.encode(node.message)}") }

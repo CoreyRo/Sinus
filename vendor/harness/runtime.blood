@@ -163,7 +163,17 @@ priv fn runtime_elapsed(driver: Execution, start: u64, completed: u64) -> u64 {
 // Only model, approval and tool nodes yield an external request.
 pub fn execute_request(graph: HarnessGraph, n: HarnessNode, mut text: str, elapsed: u64, mut run: HarnessRun) -> Option<HarnessCall> {
     if n.kind == "input" || n.kind == "output" { return .None }
-    if n.kind == "prompt" { text = "${n.template}\n$text"; return .None }
+    if n.kind == "prompt" || n.kind.starts_with("custom.") {
+        let prefix = n.template.clone()
+        if n.kind != "prompt" {
+            let .Some(decl) = registered_node_type(graph,n.kind) else { runtime_stop(mut run,n,"unknown custom node"); return .None }
+            let .Some(rendered) = render_node_template(decl,n,true) else { runtime_stop(mut run,n,"invalid custom node configuration"); return .None }
+            if rendered.len() + text.len() + 1 > 1048576 { runtime_stop(mut run,n,"custom node output exceeds 1 MiB"); return .None }
+            prefix = move rendered
+        }
+        text = "$prefix\n$text"
+        return .None
+    }
     if n.kind != "model" && n.kind != "orchestrate" && n.kind != "approval" && n.kind != "tool" { runtime_stop(mut run, n, "unknown node"); return .None }
     let requirement: Option<HarnessModelRequirement> = .None
     if n.kind == "model" {

@@ -12,6 +12,7 @@ priv fn studio_changed(mut hs: StudioGraph) {
 }
 
 priv fn studio_select(mut hs: StudioGraph, id: str) {
+    hs.custom = StudioCustomDraft {}
     if hs.selected != id { hs.body_id = ""; hs.body = ui.TextField {}; hs.tools_editor = StudioToolEditor {} }
     hs.selected = id.clone()
     hs.page = "Inspect"
@@ -27,8 +28,7 @@ priv fn studio_unique(g: harness.HarnessGraph, prefix: str) -> str {
 
 priv fn studio_create(mut hs: StudioGraph, kind: str) {
     if hs.graph.nodes.len() >= 128 { hs.error = "A graph can hold 128 nodes."; return }
-    let id = studio_unique(hs.graph, kind)
-    let node = harness.HarnessNode { id: id.clone(), kind: kind.clone() }
+    let node = harness.HarnessNode { id: studio_unique(hs.graph, kind), kind: kind.clone() }
     match kind {
         "prompt" => node.template = "Write a concise response."
         "approval" => node.message = "Approve this proposed action?"
@@ -54,6 +54,12 @@ priv fn studio_create(mut hs: StudioGraph, kind: str) {
         }
         _ => { hs.error = "Each graph already has an input and output."; return }
     }
+    studio_append_node(mut hs, move node)
+    hs.note = "Connect the new $kind node."
+}
+
+priv fn studio_append_node(mut hs: StudioGraph, move node: harness.HarnessNode) {
+    let id = node.id.clone()
     let n = hs.graph.nodes.len()
     hs.graph.nodes.push(move node)
     let point = studio_position(hs.graph, n)
@@ -61,7 +67,6 @@ priv fn studio_create(mut hs: StudioGraph, kind: str) {
         x: std.num.clamp(point.x - hs.pan_x, -32768, 32768), y: std.num.clamp(point.y - hs.pan_y, -32768, 32768) })
     studio_select(mut hs, id)
     studio_changed(mut hs)
-    hs.note = "Connect the new $kind node."
 }
 
 priv fn studio_delete(mut hs: StudioGraph) {
@@ -78,7 +83,7 @@ priv fn studio_delete(mut hs: StudioGraph) {
         }
         if node.kind == "orchestrate" {
             hs.graph.flow = .None
-            hs.graph.version = if hs.graph.tools.is_empty() { "0.1" } else { "0.2" }
+            hs.graph.version = if hs.graph.tools.is_empty() && hs.graph.node_types.is_empty() { "0.1" } else { "0.2" }
         }
         let deleted = hs.selected.clone()
         let _ = hs.graph.layout.remove(deleted)
@@ -145,6 +150,7 @@ priv fn studio_graph_update(mut hs: StudioGraph, move action: StudioGraphAction)
         .Bundle | .Execute => hs.error = "This action requires the desktop worker."
         .Flow(edit) => studio_flow_update(mut hs, move edit)
         .Tool(edit) => studio_tool_update(mut hs, move edit)
+        .Custom(edit) => studio_custom_update(mut hs, move edit)
         .Open => {
             if hs.live.busy { hs.error = "Wait for the running operation before importing."; return }
             studio_file(mut hs, true); return }
