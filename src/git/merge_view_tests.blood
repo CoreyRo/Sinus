@@ -32,6 +32,10 @@ test "merge editor lays out numbered source panes and gates acceptance at compac
         let .Some(l) = scene.rect_of(left) else { assert false; return }
         let .Some(r) = scene.rect_of(right) else { assert false; return }
         assert l.x + l.w <= r.x && l.y == r.y
+        assert l.w < 155.0 && r.w < 155.0
+        let assert .Some(choice) = scene.rect_of(root.child("choose").child("incoming"))
+        let assert .Some(cancel) = scene.rect_of(root.child("finish").child("cancel"))
+        assert choice.w < 145.0 && cancel.w < 100.0
         assert scene.rect_of(pair.child("incoming").child("number")).is_some()
         assert scene.rect_of(pair.child("current").child("number")).is_none()
         assert inside_frame(scene, result, width)
@@ -41,5 +45,58 @@ test "merge editor lays out numbered source panes and gates acceptance at compac
         scene.invalidate()
         let _ = scene.step_with(resolved, mut window, ui.OutlineText {}, draw_merge_ui_fixture)
         assert scene.control(accept).is_some() && inside_frame(scene, accept, width)
+        let assert .Some(finish) = scene.rect_of(accept)
+        assert finish.w < 145.0
     }
+}
+
+test "merge source previews wrap both columns at token and UTF8 character boundaries" {
+    let code = "let reading = \"timestampαβγδεζηθικλμνξοπρστυφχψω-long-reading\";"
+    let s = layout_fixture()
+    s.merge.path = "main.blood"
+    s.merge.draft = "<<<<<<< main\n$code\n=======\n$code\n>>>>>>> sampling"
+    let pair = ui.key("merge-editor").child("source-0").child("pair-0")
+    for width in [271.0f32, 1440.0] {
+        let scene = ui.Scene.open<Event>(2048, width, 760.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw_merge_ui_fixture)
+        for side in ["incoming", "current"] {
+            let cell = pair.child(side)
+            let assert .Some(box) = scene.rect_of(cell)
+            let area = cell.child("code")
+            assert scene.rect_of(area.child("line-1")).is_some() == (width == 271.0)
+            let last: u64 = 0
+            for n in 0..code.len() {
+                let band = area.child("line-$n")
+                if scene.rect_of(band).is_none() { break }
+                for byte in 0..code.len() {
+                    if scene.rect_of(band.child("token-$byte")) is .Some(token) {
+                        assert token.x >= box.x && token.x + token.w <= box.x + box.w + 1.0
+                        last = byte
+                    }
+                }
+            }
+            assert last == code.len()-1
+        }
+    }
+}
+
+priv fn merge_field_test_update(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .Merge(action) { provide { std.sys.MemFs } { merge_action(mut s, move action) } }
+    move cmds
+}
+
+test "merge result edits at the far end of a narrow field preserve the line and its neighbors" {
+    let s = layout_fixture()
+    s.studio.open = true
+    let line = "let readings = sample_window(observations, 15, stable_sampling_rate, recent_window, retained_reading)"
+    s.merge = MergeState { path: "main.blood", root: s.studio.root.clone(), draft: "$line\r\nunchanged" }
+    let scene = ui.Scene.open<Event>(2048, 271.0, 700.0)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw_merge_ui_fixture)
+    let field = ui.key("merge-editor").child("result").child("lines-0").child("row-0").child("text")
+    scene.input_with(mut s, .Focus { id: field }, draw_merge_ui_fixture, merge_field_test_update)
+    scene.input_with(mut s, .Key { key: .End }, draw_merge_ui_fixture, merge_field_test_update)
+    scene.input_with(mut s, .Commit { text: " // tail" }, draw_merge_ui_fixture, merge_field_test_update)
+    assert s.merge.draft == "$line // tail\r\nunchanged"
 }

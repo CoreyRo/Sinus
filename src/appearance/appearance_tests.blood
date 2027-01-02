@@ -1,5 +1,36 @@
 namespace pulse
 
+test "appearance actions keep font paging and theme pack navigation sized to labels" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.skills_open = true
+    s.lib.browse = true
+    s.gallery.source = "Google Fonts"
+    for i in 0..43 { s.gallery.google.push("Fixture $i") }
+    let chat = ui.key("workspace").child("screen").child("root").child("chat")
+    for width in [480.0f32, 1600.0] {
+        for kind in ["Fonts", "Themes"] {
+            s.lib.kind = kind.clone()
+            s.lib.page = 1
+            s.gallery.page = 2
+            s.gallery.themes = [graphite_theme()]
+            s.gallery.pack = .Some(graphite_theme())
+            let scene = layout_scene(s, width)
+            let pages = chat.child("pages")
+            let assert .Some(first) = scene.rect_of(pages.child("prev"))
+            let assert .Some(last) = scene.rect_of(pages.child("next"))
+            assert first.x + first.w < last.x && first.y == last.y && first.w > last.w
+            let action = if kind == "Themes" { chat.child("back") } else { chat.child("sources").child("reset") }
+            for id in [action, pages.child("prev"), pages.child("next")] {
+                let assert .Some(box) = scene.rect_of(id)
+                let assert .Some(hit) = scene.control(id)
+                assert box.x >= 0.0 && box.x + box.w <= width && box.w > 44.0 && box.w < 180.0
+                assert box.h == 32.0 && scene.pick(.Control, box.x + box.w / 2.0, box.y + box.h / 2.0) == .Some(hit)
+            }
+        }
+    }
+}
+
 test "the default pair survives legacy loads and saved appearance restores" {
     provide { std.sys.MemFs } {
         std.sys.Fs.write_atomic("old.json", "{\"rooms\":[{\"id\":1}]}")?

@@ -58,10 +58,10 @@ priv fn debug_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                         if busy {
                             caption(pa, mut v, "busy", "Running project command…", 14.0, pa.accent)
                         } else {
-                            if native { button(pa, mut v, "debug-build", "Build with symbols", pa.control, pa.text, .Project("debug-build")) }
+                            if native { button(pa, mut v, "debug-build", "Build with symbols", pa.control, pa.text, .Project("debug-build"), .Hug) }
                             if !native || !ed.debug_exe.is_empty() {
                                 let label = if integrated { "Launch console debugger" } else { "Launch debugger" }
-                                button(pa, mut v, "launch-debug", label, pa.selected, pa.accent, .LaunchDebug)
+                                button(pa, mut v, "launch-debug", label, pa.selected, pa.accent, .LaunchDebug, .Hug)
                             }
                         }
                     }

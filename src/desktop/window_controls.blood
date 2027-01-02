@@ -56,8 +56,11 @@ priv fn window_stepper(pa: Palette, mut v: ui.View<Event>, axis: str, title: str
     // Keep the four steps together even when the label needs a separate line.
     let compact = v.width() < 460.0 * pa.ui_scale
     if compact { caption(pa, mut v, "$axis-label", "$title  ·  $value", 14.0, pa.text) }
-    v.row(axis, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
-        if !compact { caption(pa, mut v, "label", "$title  ·  $value", 14.0, pa.text) }
+    v.row(axis, ui.Box { w: .Hug, align: .Center, gap: 6.0 }) { mut v =>
+        if !compact {
+            let style = v.style(ui.Style { font: ui.Font.sized(14.0 * pa.ui_scale, pa.face), color: .Some(ink(pa.text)) })
+            v.text_box("label", "$title  ·  $value", .Fixed { pt: 110.0 * pa.ui_scale }, .Hug, style)
+        }
         let style = button_style(pa, mut v, pa.control, pa.text)
         for (label, next) in [("−100", value - 100), ("−10", value - 10), ("+10", value + 10), ("+100", value + 100)] {
             let event = if axis == "width" { Event.WindowSize(next, other) } else { Event.WindowSize(other, next) }
@@ -67,25 +70,52 @@ priv fn window_stepper(pa: Palette, mut v: ui.View<Event>, axis: str, title: str
     }
 }
 
-priv fn window_dimensions(pa: Palette, prefs: Preferences, mut v: ui.View<Event>) {
+priv fn window_dimensions(pa: Palette, prefs: Preferences, wide: bool, mut v: ui.View<Event>) {
     let w = prefs.width
     let h = prefs.height
     caption(pa, mut v, "custom", "Custom size in points", 15.0, pa.title)
-    window_stepper(pa, mut v, "width", "Width", w, h)
-    window_stepper(pa, mut v, "height", "Height", h, w)
+    if wide {
+        v.row("axes", ui.Box.row(32.0)) { mut v =>
+            window_stepper(pa, mut v, "width", "Width", w, h)
+            window_stepper(pa, mut v, "height", "Height", h, w)
+        }
+    } else {
+        window_stepper(pa, mut v, "width", "Width", w, h)
+        window_stepper(pa, mut v, "height", "Height", h, w)
+    }
 }
 
 priv fn window_preset(pa: Palette, s: State, mut v: ui.View<Event>, name: str, w: u64, h: u64) {
     let selected = s.history.preferences.width == w && s.history.preferences.height == h
-    let style = button_style(pa, mut v, if selected { pa.selected } else { pa.control }, if selected { pa.accent } else { pa.text })
-    let label = if selected { "✓  $name" } else { name.clone() }
-    v.button_box(name, "$label    $w × $h", .Fill, .Fixed { pt: 38.0 }, style, .WindowSize(w, h))
+    settings_option(pa, mut v, name, name, selected, .WindowSize(w, h), "$w × $h")
     hover_help(mut v, "Resize the window and use this size the next time Sinus opens.", false)
+}
+
+priv fn window_options(pa: Palette, s: State, card: ui.StyleId, mut v: ui.View<Event>) {
+    let prefs = s.history.preferences
+    v.col("display", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        caption(pa, mut v, "heading", "Display", 18.0, pa.title)
+        button(pa, mut v, "fullscreen", if s.fullscreen { "Exit fullscreen    F11" } else { "Enter fullscreen    F11" }, pa.control, pa.title, .Fullscreen, .Hug)
+        button(pa, mut v, "always-on-top", if prefs.always_on_top { "Always on top · On" } else { "Always on top · Off" }, if prefs.always_on_top { pa.selected } else { pa.control }, if prefs.always_on_top { pa.accent } else { pa.title }, .AlwaysOnTop, .Hug)
+        let hint = if pulse_windows() { "Press Alt+Space for the Windows menu to move, minimize, maximize or restore Sinus." } else { "Use your desktop’s window menu to move, minimize, maximize or restore Sinus." }
+        caption(pa, mut v, "system-menu", hint, 13.0, pa.muted)
+    }
+    v.col("workspace", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
+        caption(pa, mut v, "heading", "Workspace layout", 18.0, pa.title)
+        button(pa, mut v, "sidebar", if prefs.sidebar { "Hide Sinus sidebar" } else { "Show Sinus sidebar" }, pa.control, pa.title, .Sidebar, .Hug)
+        if s.studio.open {
+            button(pa, mut v, "plasma-chat", if s.studio.chat { "Hide Serum chat" } else { "Show Serum chat" }, pa.control, pa.title, .Preference(.Chat), .Hug)
+            if s.studio.chat && !prefs.chat_popout {
+                caption(pa, mut v, "chat-width", "If chat is hidden, widen the window or hide the project sidebar.", 13.0, pa.muted)
+            }
+        }
+    }
 }
 
 priv fn window_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let card = panel(pa, mut v, pa.surface, 12.0)
     let prefs = s.history.preferences
+    let wide = v.width() >= 880.0 * pa.ui_scale
     v.scroll("window-controls", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets.all(16.0) }) { mut v =>
         v.row("heading", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
             caption(pa, mut v, "title", "Window", 27.0, pa.title)
@@ -95,7 +125,7 @@ priv fn window_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         v.col("dimensions", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
             caption(pa, mut v, "heading", "Window size", 18.0, pa.title)
             caption(pa, mut v, "saved", "Saved size · ${prefs.width} × ${prefs.height} points", 13.0, pa.muted)
-            if v.width() >= 800.0 {
+            if v.width() >= 800.0 * pa.ui_scale {
                 v.row("presets", ui.Box.row(6.0)) { mut v =>
                     window_preset(pa, s, mut v, "Compact", 960, 640)
                     window_preset(pa, s, mut v, "Standard", 1100, 740)
@@ -106,31 +136,19 @@ priv fn window_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 window_preset(pa, s, mut v, "Standard", 1100, 740)
                 window_preset(pa, s, mut v, "Wide", 1440, 900)
             }
-            window_dimensions(pa, prefs, mut v)
+            window_dimensions(pa, prefs, wide, mut v)
             if s.shell.main_width > 0.0 && s.shell.main_height > 0.0 {
                 let (w, h) = current_window_size(s.shell.main_width, s.shell.main_height)
                 if w != prefs.width || h != prefs.height {
-                    button(pa, mut v, "remember", "Save current size  ·  $w × $h", pa.control, pa.text, .WindowSize(w, h))
+                    button(pa, mut v, "remember", "Save current size  ·  $w × $h", pa.control, pa.text, .WindowSize(w, h), .Hug)
                 }
             }
             caption(pa, mut v, "limits", "Width 960–2560 · Height 640–1600. Changes apply now and on startup.", 13.0, pa.muted)
         }
-        v.col("display", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
-            caption(pa, mut v, "heading", "Display", 18.0, pa.title)
-            button(pa, mut v, "fullscreen", if s.fullscreen { "Exit fullscreen    F11" } else { "Enter fullscreen    F11" }, pa.control, pa.title, .Fullscreen)
-            button(pa, mut v, "always-on-top", if prefs.always_on_top { "Always on top · On" } else { "Always on top · Off" }, if prefs.always_on_top { pa.selected } else { pa.control }, if prefs.always_on_top { pa.accent } else { pa.title }, .AlwaysOnTop)
-            let hint = if pulse_windows() { "Press Alt+Space for the Windows menu to move, minimize, maximize or restore Sinus." } else { "Use your desktop’s window menu to move, minimize, maximize or restore Sinus." }
-            caption(pa, mut v, "system-menu", hint, 13.0, pa.muted)
-        }
-        v.col("workspace", ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(14.0) }) { mut v =>
-            caption(pa, mut v, "heading", "Workspace layout", 18.0, pa.title)
-            button(pa, mut v, "sidebar", if prefs.sidebar { "Hide Sinus sidebar" } else { "Show Sinus sidebar" }, pa.control, pa.title, .Sidebar)
-            if s.studio.open {
-                button(pa, mut v, "plasma-chat", if s.studio.chat { "Hide Serum chat" } else { "Show Serum chat" }, pa.control, pa.title, .Preference(.Chat))
-                if s.studio.chat && !prefs.chat_popout {
-                    caption(pa, mut v, "chat-width", "If chat is hidden, widen the window or hide the project sidebar.", 13.0, pa.muted)
-                }
+        if wide {
+            v.grid("options", ui.Box { gap: 14.0 }, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]) { mut v =>
+                window_options(pa, s, card, mut v)
             }
-        }
+        } else { window_options(pa, s, card, mut v) }
     }
 }

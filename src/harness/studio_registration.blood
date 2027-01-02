@@ -6,6 +6,7 @@ priv struct StudioRegistration {
     reviewed: str = ""
     original: str = ""
     candidate: str = ""
+    preview: str = ""
     offset: u64 = 0
     show_before: bool = false
 }
@@ -111,7 +112,9 @@ priv fn studio_review_proposal(mut hs: StudioGraph) needs { std.sys.Fs } {
         return
     }
     hs.registration.reviewed = std.enc.hex_32(std.crypto.sha256(current))
-    hs.registration.original = current.clone()
+    // Format once on review. Applying always parses the exact bytes supplied by the owner.
+    hs.registration.original = studio_proposal_preview(current)
+    hs.registration.preview = studio_proposal_preview(proposal.candidate)
     hs.registration.candidate = proposal.candidate.clone()
     hs.error = ""
     hs.note = "Review the current and proposed graphs before replacing the draft."
@@ -127,15 +130,36 @@ priv fn studio_apply_proposal(mut hs: StudioGraph) {
     hs = StudioGraph { graph: parsed.graph.clone(), selected: parsed.graph.nodes[0].id.clone(), dirty: true, page: "Files", note: "Proposal applied to the draft. Export to a new file to save it." }
 }
 
+priv fn studio_proposal_preview(raw: str) -> str {
+    let .Ok(preview) = try std.json.format_pretty(raw) else { return raw.clone() }
+    move preview
+}
+
+// Page from nominal offsets. Rounding each edge independently keeps adjacent UTF-8 slices
+// contiguous and makes Previous the exact inverse of Next, even across four-byte characters.
+priv const STUDIO_PROPOSAL_BYTES: u64 = 512
+
+priv fn studio_proposal_edge(text: str, offset: u64) -> u64 {
+    if offset == 0 || offset >= text.len() { return std.num.min(offset, text.len()) }
+    // Prefer a nearby complete line. A single very long value may span several pages.
+    let stop = offset
+    while stop > 0 && offset - stop < 128 {
+        if text.byte(stop - 1) == 10 { return stop }
+        stop -= 1
+    }
+    text.floor_char_boundary(offset)
+}
+
+priv fn studio_proposal_range(text: str, offset: u64) -> (u64, u64) {
+    (studio_proposal_edge(text, offset), studio_proposal_edge(text, offset + STUDIO_PROPOSAL_BYTES))
+}
 
 priv fn studio_proposal_page(mut review: StudioRegistration, next: bool) {
-    let text = if review.show_before { review.original.clone() } else { review.candidate.clone() }
-    let at = std.num.min(review.offset, text.len())
+    let size = if review.show_before { review.original.len() } else { review.preview.len() }
     if next {
-        let end = text.floor_char_boundary(std.num.min(text.len(), at + 512))
-        if end < text.len() { review.offset = end }
-    } else {
-        review.offset = text.floor_char_boundary(if at > 512 { at - 512 } else { 0 })
+        if review.offset + STUDIO_PROPOSAL_BYTES < size { review.offset += STUDIO_PROPOSAL_BYTES }
+    } else if review.offset >= STUDIO_PROPOSAL_BYTES {
+        review.offset -= STUDIO_PROPOSAL_BYTES
     }
 }
 
@@ -150,25 +174,27 @@ priv fn studio_registration_view(pa: Palette, hs: StudioGraph, mut v: ui.View<Ev
     studio_field(pa, mut v, "proposal-path", "Local proposal file", review.path)
     studio_button(pa, mut v, "review-proposal", "Review proposal", .ReviewProposal)
     if review.reviewed.is_empty() { return }
-    let text = if review.show_before { review.original.clone() } else { review.candidate.clone() }
-    let at = std.num.min(review.offset, text.len())
-    let end = text.floor_char_boundary(std.num.min(text.len(), at + 512))
+    let text = if review.show_before { review.original.clone() } else { review.preview.clone() }
+    let (at, end) = studio_proposal_range(text, review.offset)
     v.row("versions", ui.Box.row(6.0)) { mut v =>
-        studio_button(pa, mut v, "before", "Current graph", .ProposalView(true), review.show_before)
-        studio_button(pa, mut v, "after", "Proposed graph", .ProposalView(false), !review.show_before)
+        studio_button(pa, mut v, "before", "Current", .ProposalView(true), review.show_before)
+        studio_button(pa, mut v, "after", "Proposed", .ProposalView(false), !review.show_before)
     }
-    caption(pa, mut v, "range", "Bytes ${at + 1}–$end of ${text.len()}", 12.0, pa.muted)
-    // Keep even a minified single-line JSON proposal readable in the narrow inspector.
-    let pos = at
-    while pos < end {
-        let stop = text.floor_char_boundary(std.num.min(end, pos + 28))
-        caption(pa, mut v, "part-$pos", text[pos..stop], 12.0, pa.text)
-        pos = stop
-    }
+    let version = if review.show_before { "Current" } else { "Proposed" }
+    let page = review.offset / STUDIO_PROPOSAL_BYTES + 1
+    let total = (text.len() + STUDIO_PROPOSAL_BYTES - 1) / STUDIO_PROPOSAL_BYTES
+    caption(pa, mut v, "range", "$version graph  ·  Page $page of $total", 13.0, pa.muted)
+    // The native text system wraps at the actual inspector width and falls back to
+    // measured graphemes for long tokens. No fixed-width chunks or ellipsis.
+    let code = v.style(ui.Style { font: ui.Font.sized(13.0 * pa.ui_scale, ui.FACE_MONO), color: .Some(ink(pa.title)),
+        bg: .Some(ink(pa.rail)), pad: ui.Insets.all(10.0), radius: 6.0 })
+    v.text_box("proposal-source", text[at..end], .Fill, .Hug, code)
+    v.describe_label("$version graph preview, bytes ${at+1}–$end of ${text.len()}")
     v.row("pages", ui.Box.row(6.0)) { mut v =>
         if at > 0 { studio_button(pa, mut v, "previous-page", "Previous", .ProposalPage(false)) }
         if end < text.len() { studio_button(pa, mut v, "next-page", "Next", .ProposalPage(true)) }
     }
-    studio_button(pa, mut v, "apply-proposal", "Replace draft with reviewed graph", .ApplyProposal)
+    caption(pa, mut v, "replace-hint", "The proposed graph will replace your current draft.", 13.0, pa.text)
+    studio_button(pa, mut v, "apply-proposal", "Replace draft", .ApplyProposal)
     studio_button(pa, mut v, "discard-proposal", "Discard proposal", .DiscardProposal)
 }

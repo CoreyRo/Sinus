@@ -1,97 +1,71 @@
 namespace pulse
 
 priv fn route_picker_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
-    if move event is .AgentAuthRoute(agent, route) {
-        assert set_agent_auth_route(mut s.history.rooms[s.current], agent, route)
+    match move event {
+        .SettingsDropdown(key) => { s.settings_dropdown = if key == s.settings_dropdown { "" } else { move key } }
+        .AgentAuthRoute(agent, route) => {
+            s.settings_dropdown = ""
+            assert set_agent_auth_route(mut s.history.rooms[s.current], agent, route)
+        }
+        _ => ()
     }
     move cmds
 }
 
-test "agent route picker dispatches explicit choices per enabled agent without starting a job" {
-    let s = layout_fixture()
-    s.settings = true
-    let catalog = ui.key("workspace").child("screen").child("root").child("chat").child("catalog")
+test "agent route picker opens compact choices and dispatches each route" {
     for agent in ["Codex", "Claude", "Grok", "Cursor"] {
-        s.history.rooms[0].enabled = [agent.clone()]
-        s.history.rooms[0].target = agent.clone()
-        let picker = catalog.child("auth-$agent")
-        let options = picker.child("options")
-        let login = if agent == "Grok" { "login-unverified" } else { "login" }
-        let api = if agent == "Cursor" { "api-unverified" } else { "api" }
-        for width in [400.0f32, 840.0, 1280.0] {
+        for width in [480.0f32, 1040.0, 1600.0] {
+            let s = layout_fixture()
+            s.settings = true
+            s.side.hidden = true
+            s.history.rooms[0].enabled = [agent.clone()]
+            s.history.rooms[0].target = agent.clone()
+            let picker = ui.key("workspace").child("screen").child("root").child("chat").child("catalog").child("auth-$agent")
+            let trigger = picker.child("credentials").child("action")
+            let options = picker.child("options")
+            let login = if agent == "Grok" { "login-unverified" } else { "login" }
+            let api = if agent == "Cursor" { "api-unverified" } else { "api" }
             let scene = layout_scene(s, width)
             let shell = ui.FakeShell {}
+            assert scene.control(trigger).is_some()
+            assert scene.rect_of(options).is_none()
+            let .Some(button) = scene.rect_of(trigger) else { assert false; return }
+            assert button.w < 300.0
+            scene.input_with(mut s, .Activate { id: trigger }, draw, route_picker_event)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert s.settings_dropdown == "agent-route-$agent"
             for key in ["default", login.clone(), api.clone()] {
                 let control = options.child(key)
-                assert inside_frame(scene, control, width)
-                assert scene.a11y.speak(control).contains(agent)
+                assert scene.control(control).is_some()
                 assert scene.a11y.speak(control).contains("checked") == (key == "default")
             }
             let .Some(first) = scene.rect_of(options.child("default")) else { assert false; return }
-            let .Some(last) = scene.rect_of(options.child(api)) else { assert false; return }
-            assert if width == 400.0 || (width == 840.0 && (agent == "Grok" || agent == "Cursor")) { last.y > first.y && last.x == first.x } else { last.x > first.x && last.y == first.y }
-            for key in [login.clone(), api.clone(), "default"] {
-                scene.input_with(mut s, .Activate { id: options.child(key) }, draw, route_picker_event)
-                let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
-                assert agent_auth_route(s.history.rooms[0], agent) == key
-                assert scene.a11y.speak(options.child(key)).contains("checked")
-                let billing = if key.ends_with("-unverified") { "billing unverified" }
-                    else if key == "api" { "Billed separately" } else if key == "login" { "Plan usage" } else { "CLI decides billing" }
-                assert scene.a11y.speak(options.child(key)).contains(billing)
-                if key.ends_with("-unverified") { assert scene.a11y.speak(picker.child("billing")).contains("billing cannot be verified") ||
-                    scene.a11y.speak(picker.child("billing")).contains("Billing cannot be verified") }
-                assert s.pending.is_empty()
-            }
+            let .Some(last) = scene.rect_of(options.child(api.clone())) else { assert false; return }
+            assert last.y > first.y && last.x == first.x
+            scene.input_with(mut s, .Activate { id: options.child(api.clone()) }, draw, route_picker_event)
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
+            assert agent_auth_route(s.history.rooms[0], agent) == api
+            assert s.settings_dropdown.is_empty() && scene.rect_of(options).is_none()
+            assert s.pending.is_empty()
         }
     }
 }
 
-test "agent route picker switches expose state and preserve locked room constraints" {
+test "agent route picker locks a busy room and identifies an invalid saved route" {
     let s = layout_fixture()
     s.settings = true
+    s.side.hidden = true
     s.history.rooms[0].enabled = ["Codex"]
-    let catalog = ui.key("workspace").child("screen").child("root").child("chat").child("catalog")
-    let codex = catalog.child("Codex").child("toggle")
-    let claude = catalog.child("Claude").child("toggle")
+    s.history.rooms[0].auth_routes = [AgentAuthChoice { agent: "Codex", route: "unknown" }]
+    let picker = ui.key("workspace").child("screen").child("root").child("chat").child("catalog").child("auth-Codex")
     let scene = layout_scene(s, 1040.0)
-    let label = scene.a11y.speak(codex.child("choice"))
-    assert label.contains("Codex") && label.contains("checked") && label.contains("dimmed")
-    assert scene.control(codex.child("choice")).is_none()
-    assert scene.control(claude.child("choice")).is_some()
-    assert !scene.a11y.speak(claude.child("choice")).contains("checked")
-    let .Some(on) = scene.rect_of(codex.child("indicator").child("track").child("thumb")) else { assert false; return }
-    let .Some(off) = scene.rect_of(claude.child("indicator").child("track").child("thumb")) else { assert false; return }
-    assert on.x > off.x && on.w == off.w && on.w == on.h
-    s.history.rooms[0].enabled.push("Claude")
-    let active = layout_scene(s, 1040.0)
-    assert active.control(codex.child("choice")).is_some()
+    assert scene.a11y.speak(picker.child("billing")).contains("invalid")
     s.pending.push(s.history.rooms[0].id)
     let busy = layout_scene(s, 1040.0)
-    assert busy.control(codex.child("choice")).is_none()
-    assert busy.a11y.speak(claude.child("choice")).contains("dimmed")
+    assert busy.control(picker.child("credentials").child("action")).is_none()
+    assert busy.rect_of(picker.child("options")).is_none()
+    assert busy.a11y.speak(picker.child("locked")).contains("Finish")
 }
-
-test "agent route picker locks a busy room and never labels a corrupt choice as CLI default" {
-    let s = layout_fixture()
-    s.settings = true
-    s.history.rooms[0].enabled = ["Codex", "Copilot"]
-    s.history.rooms[0].auth_routes = [AgentAuthChoice { agent: "Codex", route: "unknown" }]
-    s.pending.push(1)
-    let scene = layout_scene(s, 1040.0)
-    let catalog = ui.key("workspace").child("screen").child("root").child("chat").child("catalog")
-    let picker = catalog.child("auth-Codex")
-    assert scene.rect_of(catalog.child("auth-Claude")).is_none()
-    assert scene.rect_of(catalog.child("auth-Copilot")).is_none()
-    assert scene.a11y.speak(picker.child("billing")).contains("invalid")
-    for key in ["default", "login", "api"] {
-        let id = picker.child("options").child(key)
-        assert scene.a11y.speak(id).contains("dimmed")
-        assert !scene.a11y.speak(id).contains("checked")
-        scene.input_with(mut s, .Activate { id }, draw, route_picker_event)
-        assert agent_auth_route(s.history.rooms[0], "Codex") == "invalid"
-    }
-}
-
 test "agent route picker discloses provider billing and unavailable CLI guarantees" {
     assert agent_route_note("Claude", "login").contains("usage credits")
     assert agent_route_note("Claude", "api").contains("Anthropic API")

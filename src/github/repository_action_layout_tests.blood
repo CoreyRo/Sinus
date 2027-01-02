@@ -1,0 +1,94 @@
+namespace pulse
+
+priv fn repository_action_bounds(scene: ui.Scene<Event>, id: ui.Id, max_width: f32) needs { std.test.Asserts } {
+    let assert .Some(rect) = scene.rect_of(id)
+    assert rect.w > 30.0 && rect.w < max_width && rect.h >= 28.0
+    let assert .Some(control) = scene.control(id)
+    assert scene.pick(.Control, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) == .Some(control)
+}
+
+test "repository action buttons fit labels across GitHub editing and staged commit review" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.side.hidden = true
+    s.side.open = false
+    let root = repository_root(s)
+    s.repo_root = root.clone()
+    s.repo = GitHubResult { status: "1 local change", rows: [GitHubRow { title: "src/station.blood" }] }
+    s.source = GitState { root: root.clone(), message: "Update station readings", report: GitReport {
+        ok: true, branch: "main", files: [GitFile { path: "src/station.blood", xy: "M " }] } }
+    let panel = ui.key("workspace").child("screen").child("panel")
+    let github = panel.child("github")
+    let source = panel.child("source")
+    for width in [480.0f32, 1280.0f32] {
+        s.panel = "GitHub"
+        s.repo_category = "Local changes"
+        let scene = layout_scene(s, width)
+        let page = github.child("repository-Local changes-$root")
+        repository_action_bounds(scene, page.child("source-control"), 310.0)
+        let assert .Some(item) = scene.rect_of(page.child("result-0").child("title"))
+        assert item.w >= width - 60.0
+        for i in 0..6 {
+            let found = false
+            for r in 0..6 {
+                let id = github.child("sections-$r").child("repo-$i")
+                if scene.rect_of(id).is_some() {
+                    repository_action_bounds(scene, id, 145.0)
+                    assert inside_frame(scene, id, width)
+                    found = true
+                }
+            }
+            assert found
+        }
+        s.repo_category = "Issues"
+        s.github_write = GitHubWriteState { root: root.clone(), category: "Issues", draft: GitHubWriteRequest {
+            action: "Create", kind: "issue", repo: "example/station", title: "Missing readings", body: "Check the sensor." } }
+        let form = github.child("repository-Issues-$root")
+        let edit = layout_scene(s, width)
+        repository_action_bounds(edit, form.child("body-new-line"), 160.0)
+        for key in ["preview-write","cancel-write"] {
+            let id = form.child("actions-0").child(key)
+            assert edit.rect_of(id).is_some()
+            repository_action_bounds(edit, id, 160.0)
+        }
+        s.github_write.preview = true
+        let preview = layout_scene(s, width)
+        for key in ["confirm-write","edit-write","cancel-write"] {
+            let hit = false
+            for row in 0..3 {
+                let id = form.child("actions-$row").child(key)
+                if preview.rect_of(id).is_some() {
+                    repository_action_bounds(preview, id, 230.0)
+                    if width == 1280.0 { assert row == 0 }
+                    hit = true
+                }
+            }
+            assert hit
+        }
+        if width == 480.0 {
+            let narrow = layout_scene(s, 360.0)
+            let confirm = form.child("actions-0").child("confirm-write")
+            assert narrow.rect_of(confirm).is_some()
+            repository_action_bounds(narrow, confirm, 230.0)
+            let wrapped = false
+            for row in [1u64, 2u64] {
+                let cancel = form.child("actions-$row").child("cancel-write")
+                if narrow.rect_of(cancel).is_some() {
+                    repository_action_bounds(narrow, cancel, 100.0)
+                    assert inside_frame(narrow, cancel, 360.0)
+                    wrapped = true
+                }
+            }
+            assert wrapped
+        }
+        s.panel = "Source Control"
+        s.source.confirm = false
+        let changes = layout_scene(s, width)
+        repository_action_bounds(changes, source.child("review"), 150.0)
+        let assert .Some(field) = changes.rect_of(source.child("message-$root"))
+        assert field.w >= width - 60.0
+        s.source.confirm = true
+        let commit = layout_scene(s, width)
+        for key in ["cancel","commit"] { repository_action_bounds(commit, source.child("confirm").child(key), 160.0) }
+    }
+}

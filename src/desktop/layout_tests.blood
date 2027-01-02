@@ -177,10 +177,11 @@ test "layout Window shows compact presets and IDE workspace controls" {
         assert scene.control(presets.child(name)) is .Some(_)
         assert inside_frame(scene, presets.child(name), 960.0)
     }
-    assert scene.control(controls.child("display").child("fullscreen")) is .Some(_)
-    assert scene.control(controls.child("workspace").child("plasma-chat")) is .Some(_)
-    assert inside_frame(scene, controls.child("display").child("fullscreen"), 960.0)
-    assert inside_frame(scene, controls.child("workspace").child("plasma-chat"), 960.0)
+    let options = controls.child("options")
+    assert scene.control(options.child("display").child("fullscreen")) is .Some(_)
+    assert scene.control(options.child("workspace").child("plasma-chat")) is .Some(_)
+    assert inside_frame(scene, options.child("display").child("fullscreen"), 960.0)
+    assert inside_frame(scene, options.child("workspace").child("plasma-chat"), 960.0)
     let narrow = layout_scene(state, 600.0)
     let .Some(first) = narrow.rect_of(dimensions.child("Compact")) else { assert false; return }
     let .Some(last) = narrow.rect_of(dimensions.child("Wide")) else { assert false; return }

@@ -72,7 +72,7 @@ priv fn intel_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 hover_help(mut v, label, false)
             }
             for i in 0..intel.actions.len() {
-                button(pa, mut v, "action-$i", intel.actions[i].title, pa.selected, pa.title, .Intel("applyAction", "$i"))
+                row_button(pa, mut v, "action-$i", intel.actions[i].title, pa.selected, pa.title, .Intel("applyAction", "$i"))
             }
         }
     }

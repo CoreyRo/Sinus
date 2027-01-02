@@ -27,8 +27,8 @@ test "search privacy local project matches and offline misses keep Ollama and ch
     for tab in ["New tab", "Files"] {
         side_show(mut s.side, tab)
         let files = tab == "Files"
-        let field = if files { panel.child("web-address") } else { launcher.child("address") }
-        let open = if files { panel.child("open-browser") } else { launcher.child("open-url") }
+        let field = if files { panel.child("files-pane").child("web-address") } else { launcher.child("address") }
+        let open = if files { panel.child("files-pane").child("open-browser") } else { launcher.child("open-url") }
         let scene = ui.Scene.open<Event>(512, 1200.0, 800.0)
         scene.prefer(.Instant)
         let shell = ui.FakeShell {}

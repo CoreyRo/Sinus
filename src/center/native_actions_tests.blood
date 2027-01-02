@@ -1,0 +1,93 @@
+namespace pulse
+
+priv fn center_action_fixture() -> State {
+    let s = native_center_fixture()
+    s.studio.open = false
+    s.center.expanded = true
+    s.center.workspaces[0].title = "Release review"
+    s.center.workspaces[0].widgets = [
+        CenterWidget { id: "actions", title: "Agent tasks", kind: "control", source: "tasks", h: 5 },
+        CenterWidget { id: "section", title: "Release notes", kind: "accordion", content: "Inspect the packaged app.", y: 5, w: 6, h: 2 },
+        CenterWidget { id: "toggle", title: "Include diagnostics", kind: "control", source: "toggle", y: 5, x: 6, w: 6, h: 2 },
+        CenterWidget { id: "notes", title: "Review summary", kind: "control", source: "text", y: 7, h: 3 }
+    ]
+    let room = s.history.rooms[s.current]
+    for (id, status) in [(70u64, "Running"), (71, "Completed")] {
+        s.history.children.push(ChildTask { parent: room.id, room: id, owner: "Codex", scope: "Review", criteria: "Confirm smoke checks",
+            workspace: room.workspace.clone(), tree: "", adapter: "", effort: "", model: "", parent_turn: 1, run_id: 9, status: status.clone(), report_entry: 1 })
+    }
+    s.center.native.target = CenterNativeTarget { center: "studio", widget: "notes" }
+    s.center.native.draft = "Smoke checks passed"
+    s
+}
+
+priv fn center_action_scene(s: State, width: f32) -> ui.Scene<Event> {
+    let scene = ui.Scene.open<Event>(2048, width, 1000.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    scene
+}
+
+priv fn center_action_card(width: f32, id: str) -> ui.Id {
+    let body = ui.key("workspace").child("screen").child("center-dock").child("content").child("body")
+    let area = if width < 540.0 { body.child("compact") } else { body.child("canvas").child("position-$id") }
+    area.child("tile-$id").child("body").child("inside").child("card-$id")
+}
+
+test "center native actions follow their labels at compact and desktop widths while fields fill the tile" {
+    let s = center_action_fixture()
+    for width in [480.0f32, 1600.0] {
+        let scene = center_action_scene(s, width)
+        let tasks = center_action_card(width, "actions")
+        let note = center_action_card(width, "notes")
+        let assert .Some(field) = scene.rect_of(note.child("value"))
+        let assert .Some(tile) = scene.rect_of(note)
+        assert field.w >= tile.w - 26.0
+        let assert .Some(assign) = scene.rect_of(tasks.child("assign"))
+        let assert .Some(toggle) = scene.rect_of(center_action_card(width, "toggle").child("toggle"))
+        assert toggle.w < assign.w
+        for key in [tasks.child("assign"), tasks.child("child-70").child("stop"), tasks.child("child-71").child("approve"),
+            center_action_card(width, "section").child("fold"), center_action_card(width, "toggle").child("toggle"), note.child("apply")] {
+            let assert .Some(box) = scene.rect_of(key)
+            assert box.w > 20.0 && box.w < 200.0 && box.h == 32.0
+            assert box.x >= 0.0 && box.x + box.w <= width
+            assert scene.control(key).is_some()
+        }
+    }
+    let target = CenterNativeTarget { center: "studio", widget: "actions" }
+    let _ = center_native_update(mut s, .Request(target.clone(), "approve", 71, 9))
+    let ticket = s.center.native.ticket
+    let _ = center_native_update(mut s, .Input(target.clone(), ticket, "check", "Passed"))
+    for width in [480.0f32, 1600.0] {
+        let review = center_action_scene(s, width)
+        let card = center_action_card(width, "actions")
+        let actions = card.child("decision")
+        let assert .Some(choice) = review.slab.v.decl.find(card.child("Passed"))
+        let assert .Some(other) = review.slab.v.decl.find(card.child("Not applicable"))
+        let selected = review.slab.v.decl.style_of(choice.to_u64())
+        let inactive = review.slab.v.decl.style_of(other.to_u64())
+        assert selected.font.align is .Left && inactive.font.align is .Left && selected.bg != inactive.bg
+        let assert .Some(cancel) = review.rect_of(actions.child("cancel"))
+        let assert .Some(confirm) = review.rect_of(actions.child("confirm"))
+        assert cancel.w > 20.0 && cancel.w < confirm.w && confirm.w < 200.0
+        assert cancel.x + cancel.w + 4.0 <= confirm.x && confirm.x + confirm.w <= width
+    }
+    let _ = center_native_update(mut s, .Cancel(target.clone(), ticket))
+    s.history.rooms[s.current].enabled = ["Codex", "Claude"]
+    s.available = ["Codex", "Claude"]
+    let parent = s.history.rooms[s.current].id
+    let _ = center_native_update(mut s, .Request(target.clone(), "assign", parent, 0))
+    let next_ticket = s.center.native.ticket
+    let _ = center_native_update(mut s, .Input(target.clone(), next_ticket, "owner", "Claude"))
+    assert s.center.native.request.owner == "Claude"
+    for width in [480.0f32, 1600.0] {
+        let dialog = center_action_scene(s, width)
+        let card = center_action_card(width, "actions")
+        let assert .Some(owner) = dialog.slab.v.decl.find(card.child("Claude"))
+        let assert .Some(other) = dialog.slab.v.decl.find(card.child("Codex"))
+        let chosen = dialog.slab.v.decl.style_of(owner.to_u64())
+        assert chosen.font.align is .Left && chosen.bg != dialog.slab.v.decl.style_of(other.to_u64()).bg
+        assert dialog.control(card.child("Claude")).is_some() && dialog.control(card.child("Codex")).is_some()
+    }
+}

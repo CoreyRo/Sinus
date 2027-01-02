@@ -1,0 +1,64 @@
+namespace pulse
+
+priv fn chat_action_fixture(mode: str) -> State {
+    let s = layout_fixture()
+    s.side.hidden = true
+    s.side.open = false
+    s.studio.open = false
+    if mode == "start" || mode == "edit" {
+        s.history.rooms[0].artery_tab = true
+        s.artery.installed = true
+        s.artery.selected = true
+        s.artery.ready = true
+        s.artery.terminal.active = mode == "edit"
+        s.artery.terminal.prompt = "edit"
+    } else if mode == "refresh" || mode == "loading" {
+        s.picker = "Pi"
+        s.available = ["Pi"]
+        if mode == "loading" { s.scanning = ["Pi"] }
+    } else {
+        s.voice.openai = true
+        s.voice.prompt_target = "Codex"
+        s.voice.prompt = 1
+        if mode == "recording" { s.voice.running = 1 }
+    }
+    s
+}
+
+test "native chat actions fit their labels and keep content rows available at two widths" {
+    let chat = ui.key("workspace").child("screen").child("root").child("chat")
+    let center = chat.child("center")
+    let composer = center.child("composer")
+    let artery = chat.child("artery")
+    for width in [480.0f32,1600.0f32] {
+        for mode in ["start","edit","refresh","loading","consent","recording"] {
+            let scene = layout_scene(chat_action_fixture(mode),width)
+            let controls: Vec<ui.Id> = match mode {
+                "start" => [artery.child("controls").child("start")],
+                "edit" => {
+                    let row = artery.child("controls")
+                    let edits = artery.child("decision-0")
+                    [row.child("stop"), row.child("older"), row.child("newer"), edits.child("decline"), edits.child("apply")]
+                }
+                "consent" => {
+                    let row = composer.child("record")
+                    [row.child("local"),row.child("api"),row.child("cancel")]
+                }
+                "recording" => [composer.child("listening").child("discard")],
+                _ => [center.child("model-picker").child("lookup").child("refresh").child("load")]
+            }
+            for control in controls {
+                let assert .Some(rect) = scene.rect_of(control)
+                assert rect.w >= 42.0 && rect.w < 145.0 && rect.h == 32.0
+                assert inside_frame(scene,control,width)
+                let assert .Some(id) = scene.control(control)
+                assert scene.pick(.Control,rect.x + rect.w/2.0,rect.y + rect.h/2.0) == .Some(id)
+            }
+            if mode == "edit" || mode == "start" {
+                let assert .Some(output) = scene.rect_of(artery.child("output"))
+                let assert .Some(panel) = scene.rect_of(artery)
+                assert output.w >= panel.w - 33.0
+            }
+        }
+    }
+}

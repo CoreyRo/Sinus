@@ -66,6 +66,7 @@ test "Studio reviewed graph proposals reject stale drafts and use reviewed bytes
         hs.registration.path = path.clone()
         studio_review_proposal(mut hs)
         assert hs.error.is_empty() && hs.graph.title != graph.title && !hs.registration.reviewed.is_empty()
+        assert hs.registration.candidate == candidate && hs.registration.preview.contains("Reviewed change")
         hs.graph.title = "Concurrent change"
         studio_apply_proposal(mut hs)
         assert hs.graph.title == "Concurrent change" && !hs.error.is_empty()
@@ -79,11 +80,46 @@ test "Studio reviewed graph proposals reject stale drafts and use reviewed bytes
 }
 
 
+test "Studio reviewed graph proposals preserve every byte across line and Unicode page boundaries" {
+    let long = "a".repeat(510)
+    long.push("🧪")
+    long.push("雪".repeat(402))
+    long.push("  end")
+    let hs = StudioGraph {}
+    hs.registration.preview = long.clone()
+    hs.registration.original = "short"
+    let joined = ""
+    let pages: Vec<u64> = []
+    while true {
+        let (start, end) = studio_proposal_range(long, hs.registration.offset)
+        assert start == joined.len() && end > start
+        pages.push(start)
+        joined.push(long[start..end])
+        studio_proposal_page(mut hs.registration, true)
+        if end == long.len() { break }
+        assert hs.registration.offset > start
+    }
+    assert joined == long && pages[1] == 510
+    for i in 1..pages.len() {
+        studio_proposal_page(mut hs.registration, false)
+        let (start, end) = studio_proposal_range(long, hs.registration.offset)
+        assert start == pages[pages.len()-i-1] && end == pages[pages.len()-i]
+    }
+    assert hs.registration.offset == 0
+    let lines = "x".repeat(478)
+    lines.push("\n")
+    lines.push("雪".repeat(100))
+    let (first, stop) = studio_proposal_range(lines, 0)
+    assert first == 0 && stop == 479
+    let (second, last) = studio_proposal_range(lines, STUDIO_PROPOSAL_BYTES)
+    assert second == stop && last == lines.len()
+}
+
 test "Studio reviewed graph proposals expose owner review controls" {
     let s = layout_fixture()
     studio_graph_open(mut s.harness)
     s.harness.registration.reviewed = "reviewed"
-    s.harness.registration.candidate = studio_graph_json(s.harness.graph)
+    s.harness.registration.preview = studio_proposal_preview(studio_graph_json(s.harness.graph))
     let scene = ui.Scene.open<Event>(1024, 512.0, 1200.0)
     scene.prefer(.Instant)
     let window = ui.Window.headless(.Dark)

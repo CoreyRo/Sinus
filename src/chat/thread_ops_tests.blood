@@ -72,3 +72,53 @@ test "thread operations expose contextual controls and hide a deleted parent lin
     assert scene.control(actions.child("parent")).is_none()
     assert scene.control(actions.child("restore")) is .Some(_)
 }
+
+test "installed provider smoke clicks Fork on the thread board" {
+    let s = layout_fixture()
+    s.studio.open = false
+    s.panel = "Threads"
+    s.history.rooms[0].log = []
+    s.history.rooms[0].title = "Route fixture"
+    s.history.rooms[0].draft = "synthetic-route-prompt"
+    s.history.rooms[0].target = "Codex"
+    s.history.rooms[0].enabled = ["Codex"]
+    s.board.actions = 1
+    let scene = ui.Scene.open<Event>(512, 1100.0, 740.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+    let group = ui.key("workspace").child("screen").child("panel").child("thread-board").child("thread-groups")
+    let assert .Some(fork) = scene.control(group.child("actions-1").child("fork"))
+    assert scene.pick(.Control, 132.0, 340.0) == .Some(fork)
+}
+
+test "thread action labels keep their natural widths and the rename field uses the remaining space" {
+    for width in [360.0f32,480.0,1600.0] {
+        let s = layout_fixture()
+        s.studio.open = false
+        s.panel = "Threads"
+        s.board.actions = 1
+        let actions = ui.key("workspace").child("screen").child("panel").child("thread-board").child("thread-groups").child("actions-1")
+        for renaming in [false,true] {
+            s.board.renaming = renaming
+            let view = layout_scene(s,width)
+            let assert .Some(row) = view.rect_of(actions)
+            let keys: Vec<str> = if renaming { ["save-name","cancel-name"] } else { ["rename","fork","archive"] }
+            let edge = row.x
+            if renaming {
+                let assert .Some(input) = view.rect_of(actions.child("title-edit").child("name-1"))
+                assert input.x == row.x && input.w >= row.w - 180.0
+                edge = input.x + input.w
+            }
+            for name in keys {
+                let key = actions.child(name)
+                let assert .Some(r) = view.rect_of(key)
+                let assert .Some(c) = view.control(key)
+                assert r.x >= edge && r.x + r.w <= row.x + row.w && r.w >= 28.0 && r.w <= 90.0
+                assert view.pick(.Control,r.x+r.w/2.0,r.y+r.h/2.0) == .Some(c)
+                edge = r.x + r.w
+            }
+            if renaming { assert edge == row.x + row.w }
+        }
+    }
+}

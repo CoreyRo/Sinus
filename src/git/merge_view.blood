@@ -18,20 +18,20 @@ priv fn merge_join_line(draft: str, index: u64) -> str {
     serum.document_text(doc)
 }
 
-priv fn merge_page(pa: Palette, requested: u64, count: u64, result: bool, mut v: ui.View<Event>) -> u64 {
+priv fn merge_page(pa: Palette, requested: u64, count: u64, result: bool, width: f32, mut v: ui.View<Event>) -> u64 {
     if count <= MERGE_VIEW_PAGE { return 0 }
     let first = std.num.min(requested / MERGE_VIEW_PAGE, (count - 1) / MERGE_VIEW_PAGE) * MERGE_VIEW_PAGE
-    v.row("pages", ui.Box.row(3.0)) { mut v =>
+    editor_action_group(mut v, "pages", width < 300.0*pa.ui_scale, 3.0) { mut v =>
         if first > 0 {
             let prev = first - MERGE_VIEW_PAGE
             let event: MergeAction = if result { .ResultPage(prev) } else { .SourcePage(prev) }
-            button(pa, mut v, "prev", "Earlier lines", pa.control, pa.text, .Merge(move event))
+            button(pa, mut v, "prev", "Earlier lines", pa.control, pa.text, .Merge(move event), .Hug)
         }
         caption(pa, mut v, "range", "${first + 1}–${std.num.min(first + MERGE_VIEW_PAGE, count)} / $count", 12.0, pa.muted)
         if first + MERGE_VIEW_PAGE < count {
             let next = first + MERGE_VIEW_PAGE
             let event: MergeAction = if result { .ResultPage(next) } else { .SourcePage(next) }
-            button(pa, mut v, "next", "Later lines", pa.control, pa.text, .Merge(move event))
+            button(pa, mut v, "next", "Later lines", pa.control, pa.text, .Merge(move event), .Hug)
         }
     }
     first
@@ -45,37 +45,87 @@ priv fn merge_side_header(pa: Palette, name: str, label: str, incoming: bool, wi
         caption(pa, mut v, "heading", name, 15.0, accent)
         caption(pa, mut v, "branch", serum_label(if label.is_empty() { "—" } else { label }, width), 12.0, pa.muted)
         v.describe_label(label)
-        button(pa, mut v, "all", "Take All $name", pa.control, pa.text, .Merge(.Choose(side, true)))
+        let full = "Take All $name"
+        let fits = v.measure_text("Take All Incoming", ui.Font.sized(13.0*pa.ui_scale, pa.face))+22.0 <= width
+        button(pa, mut v, "all", if fits { full } else { "Take All" }, pa.control, pa.text, .Merge(.Choose(side, true)), .Hug)
+        v.describe_click_label(full)
     }
 }
 
+priv struct MergeVisualLine { runs: Vec<SyntaxRun> = [] }
+
+priv fn merge_visual_lines(line: str, tokens: Vec<SyntaxRun>, width: f32, styles: Map<u32, ui.StyleId>,
+    fallback: ui.StyleId, mut v: ui.View<Event>) -> Vec<MergeVisualLine> {
+    let rows: Vec<MergeVisualLine> = [MergeVisualLine {}]
+    let used: f32 = 0.0
+    for run in tokens {
+        let style = styles.lookup(syntax_slot(run.kind).to_u32()) ?? fallback
+        let font = v.lookup_style(style).font
+        let advance = v.measure_text(line[run.start..run.end], font)
+        if used > 0.0 && used+advance > width {
+            if line[run.start..run.end].trim().is_empty() { continue }
+            rows.push(MergeVisualLine {})
+            used = 0.0
+        }
+        if advance <= width {
+            rows[rows.len()-1].runs.push(run)
+            used += advance
+            continue
+        }
+        // Break oversized identifiers and strings only between complete characters.
+        let start = run.start
+        let at = start
+        while at < run.end {
+            let next = at+std.text.decode_char(line, at).len
+            let char_width = v.measure_text(line[at..next], font)
+            if used > 0.0 && used+char_width > width {
+                rows[rows.len()-1].runs.push(SyntaxRun { kind: run.kind, start, end: at })
+                rows.push(MergeVisualLine {})
+                start = at
+                used = 0.0
+            }
+            used += char_width
+            at = next
+        }
+        rows[rows.len()-1].runs.push(SyntaxRun { kind: run.kind, start, end: at })
+    }
+    rows
+}
+
 priv fn merge_source_cell(pa: Palette, rows: Vec<str>, i: u64, number: u64, present: bool, incoming: bool, changed: bool,
-    width: f32, rules: SyntaxRules, styles: Map<u32, ui.StyleId>, mut v: ui.View<Event>) {
+    width: f32, number_width: f32, rules: SyntaxRules, styles: Map<u32, ui.StyleId>, mut v: ui.View<Event>) {
     let side = if incoming { "incoming" } else { "current" }
     let accent = if incoming { pa.blue } else { pa.green }
     let background = if changed && present { mix(pa.surface, accent, 0.18) } else { pa.surface }
     let row = v.style(ui.Style { bg: .Some(ink(background)), clip_children: true })
-    v.row(side, ui.Box { w: .Fill, h: .Fixed { pt: 22.0 }, style: row, align: .Center }) { mut v =>
-        if present {
-            let gutter = v.style(ui.Style { font: ui.Font.aligned(11.0, 18, .Right), color: .Some(ink(pa.muted)) })
-            v.text_box("number", "$number ", .Fixed { pt: 46.0 }, .Hug, gutter)
-            let raw = rows[i]
-            let limit = std.num.max(4.0, width / 6.0).to_u64()
-            let end = raw.floor_char_boundary(std.num.min(raw.len(), limit * 4))
-            let line = raw[0..end]
-            let state = SyntaxState {}
-            let runs = syntax_scan(line, rules, mut state, true)
-            for run in runs {
-                let style = styles.lookup(syntax_slot(run.kind).to_u32()) ?? gutter
-                syntax_token(line, run, style, false, mut v)
+    v.row(side, ui.Box { w: .Fill, min_h: 22.0, style: row }) { mut v =>
+        if !present { return }
+        let gutter = v.style(ui.Style { font: ui.Font.aligned(11.0, 18, .Right), color: .Some(ink(pa.muted)) })
+        v.text_box("number", "$number ", .Fixed { pt: number_width }, .Fixed { pt: 22.0 }, gutter)
+        let raw = rows[i]
+        // Bound offscreen declarations for pathological lines; make the preview boundary visible.
+        let limit = std.num.max(384, (width/6.0).to_u64()*4)
+        let end = raw.floor_char_boundary(std.num.min(raw.len(), limit))
+        let line = if end == raw.len() { raw.clone() } else { "${raw[0..end]}…" }
+        let state = SyntaxState {}
+        let tokens = syntax_scan(line, rules, mut state, true)
+        let bands = merge_visual_lines(line, tokens, std.num.max(1.0, width-number_width), styles, gutter, mut v)
+        v.col("code", ui.Box { w: .Fill }) { mut v =>
+            for n in 0..bands.len() {
+                v.row("line-$n", ui.Box { h: .Fixed { pt: 22.0 }, align: .Center }) { mut v =>
+                    for run in bands[n].runs {
+                        let style = styles.lookup(syntax_slot(run.kind).to_u32()) ?? gutter
+                        syntax_token(line, run, style, false, mut v)
+                    }
+                }
             }
-
         }
     }
 }
 
 priv fn merge_sources(pa: Palette, m: MergeState, h: serum.MergeHunk, width: f32, mut v: ui.View<Event>) {
-    let half = (width - 12.0) / 2.0
+    let half = (width - 4.0) / 2.0
+    let number_width = if half < 210.0 { std.num.max(24.0, v.measure_text("${h.end_line+1} ", ui.Font.sized(11.0, 18))+4.0) } else { 46.0 }
     v.row("sides", ui.Box.row(4.0)) { mut v =>
         merge_side_header(pa, "Incoming", h.incoming_label, true, half, mut v)
         merge_side_header(pa, "Current", h.current_label, false, half, mut v)
@@ -91,8 +141,8 @@ priv fn merge_sources(pa: Palette, m: MergeState, h: serum.MergeHunk, width: f32
     let language = language_for(m.path)
     let rules = syntax_rules(language.name, language.comment)
     let styles = syntax_styles(syntax_language_palette(pa, m.path), 13.0, mut v)
-    let first = merge_page(pa, m.source_page, count, false, mut v)
-    v.scroll("source-$first", ui.Box { h: .Fixed { pt: std.num.clamp(count.to_f32() * 22.0, 24.0, 132.0) } }) { mut v =>
+    let first = merge_page(pa, m.source_page, count, false, width, mut v)
+    v.scroll("source-$first", ui.Box { h: .Hug, min_h: 22.0, max_h: 132.0 }) { mut v =>
         for i in first..std.num.min(first + MERGE_VIEW_PAGE, count) {
             let tail = i >= count - suffix
             let left = if tail { ni - (count - i) } else { i }
@@ -100,18 +150,18 @@ priv fn merge_sources(pa: Palette, m: MergeState, h: serum.MergeHunk, width: f32
             let has_left = tail || left < ni - suffix
             let has_right = tail || right < nc - suffix
             let changed = !has_left || !has_right || incoming[left] != current[right]
-            v.row("pair-$i", ui.Box.row(4.0)) { mut v =>
-                merge_source_cell(pa, incoming, left, h.divider_line + left + 2, has_left, true, changed, half, rules, styles, mut v)
-                merge_source_cell(pa, current, right, h.start_line + right + 2, has_right, false, changed, half, rules, styles, mut v)
+            v.row("pair-$i", ui.Box { gap: 4.0 }) { mut v =>
+                merge_source_cell(pa, incoming, left, h.divider_line + left + 2, has_left, true, changed, half, number_width, rules, styles, mut v)
+                merge_source_cell(pa, current, right, h.start_line + right + 2, has_right, false, changed, half, number_width, rules, styles, mut v)
             }
         }
     }
-    v.row("choose", ui.Box.row(4.0)) { mut v =>
-        button(pa, mut v, "incoming", "Take Incoming", pa.control, pa.text, .Merge(.Choose("incoming", false)))
-        button(pa, mut v, "current", "Take Current", pa.control, pa.text, .Merge(.Choose("current", false)))
-        if width >= 380.0 { button(pa, mut v, "both", "Take Both", pa.control, pa.text, .Merge(.Choose("both", false))) }
+    editor_action_group(mut v, "choose", width < 240.0*pa.ui_scale, 4.0) { mut v =>
+        button(pa, mut v, "incoming", "Take Incoming", pa.control, pa.text, .Merge(.Choose("incoming", false)), .Hug)
+        button(pa, mut v, "current", "Take Current", pa.control, pa.text, .Merge(.Choose("current", false)), .Hug)
+        if width >= 380.0*pa.ui_scale { button(pa, mut v, "both", "Take Both", pa.control, pa.text, .Merge(.Choose("both", false)), .Hug) }
     }
-    if width < 380.0 { button(pa, mut v, "both", "Take Both", pa.control, pa.text, .Merge(.Choose("both", false))) }
+    if width < 380.0*pa.ui_scale { button(pa, mut v, "both", "Take Both", pa.control, pa.text, .Merge(.Choose("both", false)), .Hug) }
 }
 
 priv fn merge_editor_view(s: State, width: f32, mut v: ui.View<Event>) {
@@ -129,20 +179,20 @@ priv fn merge_editor_view(s: State, width: f32, mut v: ui.View<Event>) {
             caption(pa, mut v, "count", "Conflict ${index + 1} of $count · $count remaining", 13.0, pa.title)
             if count > 1 {
                 v.row("navigate", ui.Box.row(4.0)) { mut v =>
-                    button(pa, mut v, "previous", "Previous", pa.control, pa.text, .Merge(.Pick((index + count - 1) % count)))
-                    button(pa, mut v, "next", "Next", pa.control, pa.text, .Merge(.Pick((index + 1) % count)))
+                    button(pa, mut v, "previous", "Previous", pa.control, pa.text, .Merge(.Pick((index + count - 1) % count)), .Hug)
+                    button(pa, mut v, "next", "Next", pa.control, pa.text, .Merge(.Pick((index + 1) % count)), .Hug)
                 }
             }
             merge_sources(pa, m, plan.hunks[index], width - 12.0, mut v)
         } else if plan.valid { caption(pa, mut v, "count", "0 conflicts remaining", 13.0, pa.green) }
         v.row("result-heading", ui.Box.row(4.0)) { mut v =>
             caption(pa, mut v, "title", "Result", 15.0, pa.title)
-            if !m.undo.is_empty() { button(pa, mut v, "undo", "Undo", pa.control, pa.text, .Merge(.Undo)) }
-            if !m.redo.is_empty() { button(pa, mut v, "redo", "Redo", pa.control, pa.text, .Merge(.Redo)) }
+            if !m.undo.is_empty() { button(pa, mut v, "undo", "Undo", pa.control, pa.text, .Merge(.Undo), .Hug) }
+            if !m.redo.is_empty() { button(pa, mut v, "redo", "Redo", pa.control, pa.text, .Merge(.Redo), .Hug) }
         }
         let rows = serum.source_lines(m.draft)
         v.col("result", ui.Box { h: .Fill }) { mut v =>
-            let start = merge_page(pa, m.result_page, rows.len(), true, mut v)
+            let start = merge_page(pa, m.result_page, rows.len(), true, width-12.0, mut v)
             let style = v.style(ui.Style { font: ui.Font.sized(13.0, 18), bg: .Some(ink(pa.surface)), color: .Some(ink(pa.text)) })
             let number = v.style(ui.Style { font: ui.Font.aligned(11.0, 18, .Right), color: .Some(ink(pa.muted)) })
             v.scroll("lines-$start", ui.Box { h: .Fill }) { mut v =>
@@ -162,8 +212,8 @@ priv fn merge_editor_view(s: State, width: f32, mut v: ui.View<Event>) {
             }
         }
         v.row("finish", ui.Box.row(4.0)) { mut v =>
-            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Merge(.Cancel))
-            if plan.valid && count == 0 { button(pa, mut v, "accept", "Accept Merge", pa.accent, pa.on_accent, .Merge(.Accept)) }
+            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Merge(.Cancel), .Hug)
+            if plan.valid && count == 0 { button(pa, mut v, "accept", "Accept Merge", pa.accent, pa.on_accent, .Merge(.Accept), .Hug) }
             else { caption(pa, mut v, "blocked", "Accept Merge", 13.0, pa.muted) }
         }
     }

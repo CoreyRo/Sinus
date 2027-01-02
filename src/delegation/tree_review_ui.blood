@@ -107,7 +107,11 @@ priv fn tree_review_update(mut s: State, move action: TreeReviewAction, jobs: st
 priv fn tree_review_controls(pa: Palette, s: State, id: u64, owner: str, child: bool, mut v: ui.View<Event>) {
     let .Some(current) = tree_review_request(s, id, owner) else { return }
     if !s.tree_review.busy {
-        button(pa, mut v, "tree-review-$id-$owner", "Review $owner worktree", pa.control, pa.text, .TreeReview(.Inspect(id, owner.clone())))
+        let inspect = "Review $owner worktree"
+        let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+        let label = if v.measure_text(inspect, font) > 175.0 { "Review worktree" } else { inspect.clone() }
+        button(pa, mut v, "tree-review-$id-$owner", label, pa.control, pa.text, .TreeReview(.Inspect(id, owner.clone())), .Hug)
+        v.describe_label(inspect)
     }
     if s.tree_review.room != id || s.tree_review.owner != owner { return }
     if s.tree_review.busy { caption(pa, mut v, "working", "Checking worktree…", 12.0, pa.muted); return }
@@ -126,18 +130,30 @@ priv fn tree_review_controls(pa: Palette, s: State, id: u64, owner: str, child: 
         let field = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), font: ui.Font.sized(13.0, pa.face) })
         v.field("review-findings", "Findings for $owner", s.tree_review.findings, ui.FieldSpec { style: field, h: .Fixed { pt: 32.0 } },
             { move value => Event.TreeReview(.Findings(serial, move value)) })
-        if !s.tree_review.findings.trim().is_empty() {
-            button(pa, mut v, "return-findings", "Return findings to $owner", pa.control, pa.text, .TreeReview(.Return(serial, r.head.clone())))
-        }
+    }
+    let has_findings = child && !s.tree_review.findings.trim().is_empty()
+    if !has_findings && !r.ready && !r.integrated { return }
+    let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+    let actions = delegation_actions(pa, s, mut v, "tree-actions-$id-$owner", 575.0)
+    if has_findings {
+        let full = "Return findings to $owner"
+        let label = if v.measure_text(full, font) > 175.0 { "Return findings" } else { full.clone() }
+        button(pa, mut v, "return-findings", label, pa.control, pa.text, .TreeReview(.Return(serial, r.head.clone())), .Hug)
+        v.describe_label(full)
     }
     if r.ready && !s.tree_review.approved {
-        button(pa, mut v, "approve-tree", "Approve this revision", pa.control, pa.accent, .TreeReview(.Approve(serial, r.head.clone(), r.target.clone())))
+        button(pa, mut v, "approve-tree", "Approve this revision", pa.control, pa.accent, .TreeReview(.Approve(serial, r.head.clone(), r.target.clone())), .Hug)
     } else if r.ready && s.tree_review.approved {
-        button(pa, mut v, "merge-tree", "Merge approved revision into ${r.base}", pa.selected, pa.accent, .TreeReview(.Merge(serial, r.head.clone(), r.target.clone())))
+        let full = "Merge approved revision into ${r.base}"
+        let label = if v.measure_text(full, font) > 175.0 { "Merge approved revision" } else { full.clone() }
+        button(pa, mut v, "merge-tree", label, pa.selected, pa.accent, .TreeReview(.Merge(serial, r.head.clone(), r.target.clone())), .Hug)
+        v.describe_label(full)
     }
     if r.integrated {
-        button(pa, mut v, "remove-tree", "Remove merged checkout · keep branch", pa.control, pa.warning, .TreeReview(.Cleanup(serial, r.head.clone(), r.target.clone())))
+        button(pa, mut v, "remove-tree", "Remove merged checkout", pa.control, pa.warning, .TreeReview(.Cleanup(serial, r.head.clone(), r.target.clone())), .Hug)
+        v.describe_label("Remove merged checkout · keep branch")
     }
+    v.end(move actions)
 }
 
 priv fn tree_review_card(pa: Palette, s: State, task: ChildTask, mut v: ui.View<Event>) {

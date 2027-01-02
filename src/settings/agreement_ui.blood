@@ -28,6 +28,15 @@ priv fn agreement_shell(s: AgreementPrompt, mut shell: ui.app.Shell<PulseWindow,
     shell.on_close(.Decline)
 }
 
+priv fn agreement_action_style(pa: Palette, mut v: ui.View<AgreementChoice>, bg: u32, fg: u32) -> ui.StyleId {
+    v.style(ui.Style {
+        pad: ui.Insets.xy(14.0, 4.0), text_trim: .Cap, radius: 7.0,
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
+        bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
+        color: .Some(ink(fg)), font: ui.Font.aligned(14.0, 19, .Center)
+    })
+}
+
 priv fn agreement_view(id: PulseWindow, s: AgreementPrompt, mut v: ui.View<AgreementChoice>) {
     if id != .Main { return }
     let pa = palette(material_dark_plus(), false)
@@ -36,14 +45,16 @@ priv fn agreement_view(id: PulseWindow, s: AgreementPrompt, mut v: ui.View<Agree
     let logo = v.style(ui.Style { font: ui.Font.sized(17.0, 19), color: .Some(ink(link_ink(pa))) })
     let title = v.style(ui.Style { font: ui.Font.sized(25.0, 19), color: .Some(ink(pa.title)) })
     let body = v.style(ui.Style { font: ui.Font.sized(14.0, 19), color: .Some(ink(pa.text)) })
-    let accept = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.accent)), hover_bg: .Some(ink(mix(pa.accent, pa.bg, 0.15))), color: .Some(ink(pa.on_accent)), radius: 8.0 })
-    let decline = v.style(ui.Style { font: ui.Font.aligned(14.0, 19, .Center), bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)), color: .Some(ink(pa.title)), radius: 8.0 })
+    let accept = agreement_action_style(pa, mut v, pa.accent, pa.on_accent)
+    let decline = agreement_action_style(pa, mut v, pa.control, pa.title)
     v.col("agreement", ui.Box { w: .Fill, h: .Fill, style: bg, gap: 14.0, pad: ui.Insets.all(24.0) }) { mut v =>
         v.text_box("brand", "Sinus   /   Serum IDE", .Fill, .Hug, logo)
         if s.busy {
             v.text_box("title", "Could not open this profile", .Fill, .Hug, title)
             v.text_box("reason", "Close any other Sinus window and try again. If the problem continues, check write access to your app data folder.", .Fill, .Fill, body)
-            v.button_box("close", "Close", .Fill, .Fixed { pt: 42.0 }, decline, .Decline)
+            v.row("actions", ui.Box { w: .Fill, justify: .End }) { mut v =>
+                v.button_box("close", "Close", .Hug, .Fixed { pt: 32.0 }, decline, .Decline)
+            }
             return
         }
         v.text_box("title", "Software license", .Fill, .Hug, title)
@@ -60,9 +71,9 @@ priv fn agreement_view(id: PulseWindow, s: AgreementPrompt, mut v: ui.View<Agree
         } else {
             v.text_box("note", "Continue to remember this notice locally. Running Sinus requires no additional agreement.", .Fill, .Hug, body)
         }
-        v.row("choices", ui.Box.row(12.0)) { mut v =>
-            v.button_box("decline", "Exit", .Fill, .Fixed { pt: 42.0 }, decline, .Decline)
-            v.button_box("accept", "Continue", .Fill, .Fixed { pt: 42.0 }, accept, .Accept)
+        v.row("choices", ui.Box { w: .Fill, justify: .End, gap: 8.0 }) { mut v =>
+            v.button_box("decline", "Exit", .Hug, .Fixed { pt: 32.0 }, decline, .Decline)
+            v.button_box("accept", "Continue", .Hug, .Fixed { pt: 32.0 }, accept, .Accept)
         }
     }
 }

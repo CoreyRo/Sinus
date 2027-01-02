@@ -27,6 +27,9 @@ test "detached editor group routes live input and redocks dirty same file splits
     set_preference(mut s.history.preferences, detach)
     let main = layout_scene(s, 1200.0)
     assert main.rect_of(editor_group_scope(false)).is_none()
+    let placeholder = ui.key("workspace").child("screen").child("ide").child("detached-editor").child("redock-editor")
+    let assert .Some(restore) = main.rect_of(placeholder)
+    assert restore.w < 160.0
     let scene = ui.Scene.open<Event>(512, 960.0, 720.0)
     scene.prefer(.Instant)
     let shell = ui.FakeShell {}
@@ -43,6 +46,8 @@ test "detached editor group routes live input and redocks dirty same file splits
     let before = buffer_text(s.studio.tabs[1])
     let redock = editor.child("actions").child("redock-editor")
     assert scene.control(redock).is_some()
+    let assert .Some(redock_rect) = scene.rect_of(redock)
+    assert redock_rect.w < 100.0
     scene.input_with(mut s, .Activate { id: redock }, draw_editor_test_window, editor_popout_test_input)
     assert !s.history.preferences.editor_popout
     let dock = layout_scene(s, 1200.0)
@@ -96,6 +101,30 @@ test "detached editor runner restores focused input to the owning window after e
             let sel = s.studio.tabs[1].lines[1].selection
             assert sel.anchor == 3 && sel.caret == 1
             assert runner.is_open(.Editor) == detached
+        }
+    }
+}
+
+test "Serum project actions wrap below file controls with the compact sidebar open" {
+    let s = layout_fixture()
+    s.studio.open = true
+    s.studio.chat = false
+    s.history.preferences.sidebar = true
+    for width in [480.0f32, 1440.0] {
+        let scene = layout_scene(s, width)
+        let editor = editor_group_scope(false)
+        let assert .Some(file) = scene.rect_of(editor.child("actions"))
+        let group = editor.child(if width == 480.0 { "project-actions" } else { "actions" })
+        let assert .Some(check) = scene.rect_of(group.child("check"))
+        let assert .Some(run) = scene.rect_of(group.child("test"))
+        assert scene.control(group.child("test")).is_some()
+        assert check.x+check.w <= run.x && run.x+run.w <= width-14.0
+        if width == 480.0 {
+            assert run.y >= file.y+file.h
+            for id in [editor.child("views").child("lsp-hover"), editor.child("editing").child("comment"), editor.child("tools").child("lint")] {
+                let assert .Some(box) = scene.rect_of(id)
+                assert scene.control(id).is_some() && box.x+box.w <= width-14.0
+            }
         }
     }
 }

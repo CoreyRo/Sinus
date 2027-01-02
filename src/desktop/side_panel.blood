@@ -138,7 +138,7 @@ priv fn side_update(mut s: State, action: SideAction, mut _cmds: ui.Cmds<Event>,
 priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: str) {
     let tile = v.style(ui.Style {
         bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)),
-        pressed_bg: .Some(ink(mix(pa.hover, pa.title, 0.08))), radius: 2.0
+        pressed_bg: .Some(ink(mix(pa.hover, pa.title, 0.08))), radius: 7.0
     })
     v.col(title, ui.Box { w: .Fill, h: .Fixed { pt: 71.0 }, align: .Center, justify: .Center, gap: 4.0, style: tile }) { mut v =>
         glyph(pa, mut v, icon, pa.accent)
@@ -151,17 +151,14 @@ priv fn side_launch_tile(pa: Palette, mut v: ui.View<Event>, title: str, icon: s
 
 priv fn side_launcher(pa: Palette, s: State, projects_visible: bool, mut v: ui.View<Event>) {
     let tab = s.side.tabs[s.side.active]
-    let input = v.style(ui.Style {
-        bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), border: .Some(ink(pa.line)),
-        border_w: 1.0, radius: 2.0, pad: ui.Insets.xy(10.0, 6.0), font: ui.Font.sized(14.0, pa.face)
-    })
+    let input = rail_input_style(pa, mut v)
     v.scroll("launcher", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
         let hint = "Search files or enter a URL"
         v.field("address", hint, tab.query, ui.FieldSpec { style: input, h: .Fixed { pt: 38.0 } }, { move value => Event.Side(.Query(move value)) })
         // The address may be a pasted prompt. Only the separate browser button can send a URL.
         v.describe_label(hint)
         if side_web_url(tab.query) {
-            button(pa, mut v, "open-url", "Open in browser", pa.selected, pa.title, .WebLink(tab.query.clone()))
+            button(pa, mut v, "open-url", "Open in browser", pa.selected, pa.title, .WebLink(tab.query.clone()), .Hug)
         } else if !tab.query.trim().is_empty() {
             side_file_results(pa, s, tab.query, mut v)
         }
@@ -174,7 +171,7 @@ priv fn side_launcher(pa: Palette, s: State, projects_visible: bool, mut v: ui.V
             side_launch_tile(pa, mut v, "Files", "\u{e8b7}")
         }
         let agents_present = for tab in s.side.tabs { if tab.title == "Agents" { break true } } else { false }
-        if !agents_present { button(pa, mut v, "agents", "Subagents", pa.control, pa.text, .Side(.Launch("Agents"))) }
+        if !agents_present { button(pa, mut v, "agents", "Subagents", pa.control, pa.text, .Side(.Launch("Agents")), .Hug) }
     }
 }
 
@@ -222,7 +219,7 @@ priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
                         "Terminal ${tab.terminal_number}"
                     } else { tab.title.clone() }
                     let label = if tab.title == "New tab" && !tab.query.is_empty() { tab.query.clone() } else { title }
-                    button(pa, mut v, "select-$i", label, if i == side.active { pa.selected } else { pa.rail }, pa.title, .Side(.Select(i)))
+                    row_button(pa, mut v, "select-$i", label, if i == side.active { pa.selected } else { pa.rail }, pa.title, .Side(.Select(i)))
                 }
             }
             return
@@ -240,7 +237,7 @@ priv fn side_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
                         if room.workspace.is_empty() { caption(pa, mut v, "folder", "Choose a project to start this terminal.", 13.0, pa.muted) }
                         else {
                             caption(pa, mut v, "folder", room.workspace, 13.0, pa.muted)
-                            button(pa, mut v, "start", "Start terminal", pa.selected, pa.title, .Side(.StartTerminal(tab.terminal_number, room.id, room.workspace.clone())))
+                            button(pa, mut v, "start", "Start terminal", pa.selected, pa.title, .Side(.StartTerminal(tab.terminal_number, room.id, room.workspace.clone())), .Hug)
                         }
                     }
                     return

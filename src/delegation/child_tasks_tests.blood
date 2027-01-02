@@ -344,7 +344,8 @@ test "child task recovery panel exposes partial and manual decisions after reope
         })
         let card = ui.key("delegations").child("child-2")
         for key in ["approve-report", "partial", "return-report", "start-1"] {
-            assert scene.control(card.child(key)).is_some() && inside_frame(scene, card.child(key), 328.0)
+            let action = if key == "start-1" { card.child(key) } else { card.child("decisions").child(key) }
+            assert scene.control(action).is_some() && inside_frame(scene, action, 328.0)
         }
     }
 }
@@ -437,9 +438,11 @@ test "child review controls expose disabled decisions and a single selected chec
             let _ = scene.step_with(restored, mut window, ui.OutlineText {}, { state, mut v =>
                 child_panel(palette(blood_theme(), false), state, mut v)
             })
-            for key in ["approve-report", "return-report", "check-Not applicable"] { assert inside_frame(scene, card.child(key), 228.0) }
-            assert scene.a11y.speak(card.child("approve-report")).contains("dimmed") == (stage != 2)
-            assert scene.a11y.speak(card.child("return-report")).contains("dimmed") == (stage == 0)
+            let decisions = card.child("decisions")
+            for key in ["approve-report", "return-report"] { assert inside_frame(scene, decisions.child(key), 228.0) }
+            assert inside_frame(scene, card.child("check-Not applicable"), 228.0)
+            assert scene.a11y.speak(decisions.child("approve-report")).contains("dimmed") == (stage != 2)
+            assert scene.a11y.speak(decisions.child("return-report")).contains("dimmed") == (stage == 0)
             if stage == 0 { assert scene.rect_of(card.child("review-cue")).is_some() }
             assert scene.a11y.speak(card.child("check-Failed")).contains("checked") == (stage == 1)
             assert scene.a11y.speak(card.child("check-Not applicable")).contains("checked") == (stage == 2)

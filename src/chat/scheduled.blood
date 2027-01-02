@@ -305,13 +305,13 @@ priv fn schedule_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         v.col("editor", ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
             if !s.history.schedule.entries.is_empty() && !s.schedule_editor.editing {
                 let label = if s.schedule_editor.prompt.is_empty() { "New schedule" } else { "Continue draft" }
-                button(pa, mut v, "new", label, pa.control, pa.accent, .Schedule(.EditPrompt(true)))
+                button(pa, mut v, "new", label, pa.control, pa.accent, .Schedule(.EditPrompt(true)), .Hug)
             } else if s.schedule_editor.preview is .Some(item) {
                 caption(pa, mut v, "review", "Review scheduled prompt", 18.0, pa.title)
                 schedule_details(pa, item, mut v)
                 v.row("actions", ui.Box.row(8.0)) { mut v =>
-                    button(pa, mut v, "back", "Edit", pa.control, pa.text, .Schedule(.Back))
-                    button(pa, mut v, "confirm", "Confirm schedule", pa.accent, pa.on_accent, .Schedule(.Confirm))
+                    button(pa, mut v, "back", "Edit", pa.control, pa.text, .Schedule(.Back), .Hug)
+                    button(pa, mut v, "confirm", "Confirm schedule", pa.accent, pa.on_accent, .Schedule(.Confirm), .Hug)
                 }
             } else {
                 caption(pa, mut v, "prompt-label", "Prompt for ${s.history.rooms[s.current].target}", 16.0, pa.title)
@@ -326,7 +326,7 @@ priv fn schedule_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 v.field("check", "Ask the agent to reply with this line when done", s.schedule_editor.check, ui.FieldSpec { style: field, h: .Fixed { pt: 38.0 } }, { move t => Event.Schedule(.Check(move t)) })
                 button(pa, mut v, "review", "Review schedule", pa.control, pa.accent, .Schedule(.Review), .Hug)
                 if !s.history.schedule.entries.is_empty() {
-                    button(pa, mut v, "hide", "Hide editor", pa.control, pa.text, .Schedule(.EditPrompt(false)))
+                    button(pa, mut v, "hide", "Hide editor", pa.control, pa.text, .Schedule(.EditPrompt(false)), .Hug)
                 }
             }
             if !s.schedule_editor.notice.is_empty() { caption(pa, mut v, "notice", s.schedule_editor.notice, 14.0, pa.text) }
@@ -340,16 +340,16 @@ priv fn schedule_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 schedule_details(pa, item, mut v, long_prompt)
                 v.row("actions", ui.Box.row(8.0)) { mut v =>
                     if item.status == "Scheduled" {
-                        button(pa, mut v, "pause", "Pause", pa.control, pa.text, .Schedule(.Pause(item.id)))
+                        button(pa, mut v, "pause", "Pause", pa.control, pa.text, .Schedule(.Pause(item.id)), .Hug)
                     }
                     if item.status.starts_with("Paused") && schedule_target(s, item).is_some() {
-                        button(pa, mut v, "send", "Approve and send now", pa.selected, pa.accent, .Schedule(.SendNow(item.id)))
+                        button(pa, mut v, "send", "Approve and send now", pa.selected, pa.accent, .Schedule(.SendNow(item.id)), .Hug)
                     }
                     let label = if item.status == "Scheduled" || item.status.starts_with("Paused") { "Cancel schedule" } else { "Dismiss" }
-                    button(pa, mut v, "remove", label, pa.control, pa.text, .Schedule(.Remove(item.id)))
+                    button(pa, mut v, "remove", label, pa.control, pa.text, .Schedule(.Remove(item.id)), .Hug)
                     if long_prompt {
                         let toggle = if s.schedule_editor.expanded == .Some(item.id) { "Hide full prompt" } else { "View full prompt" }
-                        button(pa, mut v, "details", toggle, pa.control, pa.text, .Schedule(.TogglePrompt(item.id)))
+                        button(pa, mut v, "details", toggle, pa.control, pa.text, .Schedule(.TogglePrompt(item.id)), .Hug)
                     }
                 }
                 if long_prompt && s.schedule_editor.expanded == .Some(item.id) {

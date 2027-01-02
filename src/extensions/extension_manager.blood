@@ -217,37 +217,46 @@ priv fn project_extensions_view(pa: Palette, s: State, room: Room, mut v: ui.Vie
     let revision = s.lib.project_revision
     v.scroll("project-library", ui.Box { h: .Fill, gap: 7.0 }) { mut v =>
         caption(pa, mut v, "root", room.workspace, 14.0, pa.title)
-        button(pa, mut v, "scan", "Scan project", pa.selected, pa.accent, project_extension_event(room_id, revision, .Scan))
+        button(pa, mut v, "scan", "Scan project", pa.selected, pa.accent, project_extension_event(room_id, revision, .Scan), .Hug)
         if project.room != room.id || project.root != project_path(room.workspace.trim()) { return }
         if !project.notice.is_empty() { caption(pa, mut v, "notice", project.notice, 13.0, pa.accent) }
         caption(pa, mut v, "skills", "Import a skill into this thread", 16.0, pa.title)
-        let style = button_style(pa, mut v, pa.control, pa.title)
+        let style = button_style(pa, mut v, pa.control, pa.title, .Left)
         v.field("skill-path", "Project-relative path to SKILL.md", project.input, ui.FieldSpec { style, h: .Fixed { pt: 32.0 } }, { move p => project_extension_event(room_id, revision, .Input(move p)) })
-        button(pa, mut v, "preview", "Preview file", pa.control, pa.accent, project_extension_event(room_id, revision, .Preview(project.input.clone())))
+        button(pa, mut v, "preview", "Preview file", pa.control, pa.accent, project_extension_event(room_id, revision, .Preview(project.input.clone())), .Hug)
         for n in 0..project.paths.len() {
-            button(pa, mut v, "skill-$n", project.paths[n], pa.control, pa.text, project_extension_event(room_id, revision, .Preview(project.paths[n].clone())))
+            row_button(pa, mut v, "skill-$n", project.paths[n], pa.control, pa.text, project_extension_event(room_id, revision, .Preview(project.paths[n].clone())))
         }
         if !project.preview.path.is_empty() {
             for agent in project.eligible {
                 let enabled = project.preview.agents.contains(agent)
-                button(pa, mut v, "recipient-$agent", if enabled { "✓  $agent" } else { agent.clone() }, if enabled { pa.selected } else { pa.control }, pa.text, project_extension_event(room_id, revision, .Recipient(agent.clone())))
+                button(pa, mut v, "recipient-$agent", if enabled { "✓  $agent" } else { agent.clone() }, if enabled { pa.selected } else { pa.control }, pa.text, project_extension_event(room_id, revision, .Recipient(agent.clone())), .Hug)
             }
             caption(pa, mut v, "sharing", "Include ${project.preview.path} on future messages in this thread to ${std.text.join(project.preview.agents, ", ")}. Only this reviewed text is imported.", 14.0, pa.warning)
             caption(pa, mut v, "body", project.preview.body, 13.0, pa.text)
-            button(pa, mut v, "attach", "Confirm attachment", pa.selected, pa.accent, project_extension_event(room_id, revision, .Attach))
-            button(pa, mut v, "cancel-attach", "Cancel", pa.control, pa.text, project_extension_event(room_id, revision, .Cancel))
+            v.row("attachment", ui.Box.row(8.0)) { mut v =>
+                button(pa, mut v, "attach", "Confirm attachment", pa.selected, pa.accent, project_extension_event(room_id, revision, .Attach), .Hug)
+                button(pa, mut v, "cancel-attach", "Cancel", pa.control, pa.text, project_extension_event(room_id, revision, .Cancel), .Hug)
+            }
         }
-        if !room.skill.is_empty() { button(pa, mut v, "detach", "Remove ${room.skill} from thread", pa.control, pa.text, project_extension_event(room_id, revision, .Detach)) }
+        if !room.skill.is_empty() {
+            v.row("attached", ui.Box.row(8.0)) { mut v =>
+                caption(pa, mut v, "skill", room.skill, 14.0, pa.title)
+                button(pa, mut v, "detach", "Remove from thread", pa.control, pa.text, project_extension_event(room_id, revision, .Detach), .Hug)
+            }
+        }
         caption(pa, mut v, "registrations", "Project permissions", 16.0, pa.title)
         caption(pa, mut v, "scope", "Manage Claude enabledPlugins in .claude/settings.json and explicit OpenCode MCP enabled flags in opencode.json. Use the provider for installation, credentials and tool invocation.", 13.0, pa.muted)
         for i in 0..project.registrations.len() {
             let item = project.registrations[i]
             let operation = if item.enabled { "Disable" } else { "Enable" }
-            button(pa, mut v, "reg-$i", "$operation · ${item.agent} · ${item.name}", pa.control, pa.text, project_extension_event(room_id, revision, .Review(i)))
+            row_button(pa, mut v, "reg-$i", "$operation · ${item.agent} · ${item.name}", pa.control, pa.text, project_extension_event(room_id, revision, .Review(i)))
             if project.pending == .Some(i) {
                 caption(pa, mut v, "permissions-$i", "$operation ${item.name} for this project in ${item.file}? Enabling permits the provider to load it on a later session.", 13.0, pa.warning)
-                button(pa, mut v, "confirm-$i", "Confirm · $operation", pa.selected, pa.accent, project_extension_event(room_id, revision, .Toggle))
-                button(pa, mut v, "cancel-$i", "Cancel", pa.control, pa.text, project_extension_event(room_id, revision, .Cancel))
+                v.row("decision-$i", ui.Box.row(8.0)) { mut v =>
+                    button(pa, mut v, "confirm-$i", "Confirm · $operation", pa.selected, pa.accent, project_extension_event(room_id, revision, .Toggle), .Hug)
+                    button(pa, mut v, "cancel-$i", "Cancel", pa.control, pa.text, project_extension_event(room_id, revision, .Cancel), .Hug)
+                }
             }
         }
     }

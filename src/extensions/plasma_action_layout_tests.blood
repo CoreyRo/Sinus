@@ -1,0 +1,70 @@
+namespace pulse
+
+priv fn plasma_action_fixture(view: str) -> State {
+    let s = layout_fixture()
+    if view == "review" || view == "comment" {
+        s.panel = "Space"
+        s.studio.open = false
+        s.space.selected = 7
+        s.history.spaces.items = [SpaceItem { id:7,kind:"Page",title:"Release notes",body:"Verify the deployment checklist.",threads:[ReviewThread { comments:["Check the version number."] }] }]
+        s.review = ReviewState { item:7,page:0,thread:if view == "review" { .Some(0) } else { .None },agent:"Codex",choosing:view == "review" }
+    } else {
+        s.studio.open = true
+        s.studio.chat = false
+        s.history.preferences.sidebar = true
+        s.studio.tool = view.clone()
+        s.studio.packages = [PlasmaPackage { name:"Workspace tools", version:"1.0", commands:[
+            PlasmaCommand { title:"Check project",action:"check" },
+            PlasmaCommand { title:"Inspect the complete development workspace before running tests",action:"test" }
+        ], themes:[ThemeItem { name:"Night",author:"Workspace",background:"#202020",foreground:"#ffffff",accent:"#74bfff" }] }]
+        s.studio.find = "answer"
+        s.studio.creating = view == "Files"
+    }
+    s
+}
+
+test "region discussion and Plasma tool actions fit their labels in compact and desktop panes" {
+    let screen = ui.key("workspace").child("screen")
+    for width in [480.0f32,1600.0] {
+        for view in ["review","comment","Files","Extensions","Find"] {
+            let s = plasma_action_fixture(view)
+            let scene = layout_scene(s,width)
+            let files = screen.child("ide").child("files")
+            let content = files.child("content")
+            let panel = screen.child("panel").child("space-doc-7").child("document-and-comments").child("review-7-0")
+            let buttons: Vec<ui.Id> = []
+            if view == "review" || view == "comment" {
+                buttons.push(panel.child("post"))
+                if view == "review" {
+                    for name in ["agents","prepare"] { buttons.push(panel.child(name)) }
+                    for name in ["resolve","new"] { buttons.push(panel.child("status").child(name)) }
+                }
+                let assert .Some(thread) = scene.rect_of(panel.child("thread-0"))
+                let assert .Some(draft) = scene.rect_of(panel.child("review-draft"))
+                assert thread.w == draft.w
+            } else {
+                buttons.push(files.child("back-chat"))
+                buttons.push(files.child("terminal"))
+                if view == "Find" { buttons.push(content.child("replace")) }
+                if view == "Files" { buttons.push(content.child("create")); buttons.push(content.child("nav").child("new-file")) }
+                if view == "Extensions" {
+                    for label in ["marketplace","installed","import"] { buttons.push(content.child(label)) }
+                    buttons.push(content.child("actions").child("folder-open"))
+                    let pkg = content.child("packages").child("package-0")
+                    buttons.push(pkg.child("command-0"))
+                    let assert .Some(long) = scene.rect_of(pkg.child("command-1"))
+                    let assert .Some(pane) = scene.rect_of(content)
+                    assert long.x >= pane.x && long.x+long.w <= pane.x+pane.w
+                }
+            }
+            for key in buttons {
+                let assert .Some(r) = scene.rect_of(key)
+                let assert .Some(c) = scene.control(key)
+                let max_width = if key == content.child("replace") { 200.0f32 } else { 175.0f32 }
+                if r.w < 20.0 || r.w > max_width { std.test.fail_msg("$view action width ${r.w} at $width") }
+                assert r.x >= 0.0 && r.x+r.w <= width
+                assert scene.pick(.Control,r.x+r.w/2.0,r.y+r.h/2.0) == .Some(c)
+            }
+        }
+    }
+}

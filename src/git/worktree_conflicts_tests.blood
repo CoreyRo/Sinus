@@ -106,3 +106,25 @@ test "worktree conflict refresh queues one worker scan per interval for the visi
     conflict_accept(mut s, ConflictSnapshot { stamp: 2, project: "/src", report, queued: true })
     assert !s.conflicts.pending && s.conflicts.stamp == 1
 }
+
+test "worktree conflict actions hug labels and stack within the compact chat pane" {
+    let s = layout_fixture()
+    s.history.preferences.sidebar = false
+    s.history.rooms[0].tree = "/trees/check"
+    s.conflicts.project = s.history.rooms[0].workspace.clone()
+    s.conflicts.report = .Some(ConflictReport { project: s.conflicts.project.clone(), overlaps: [
+        WorktreeOverlap { path: "src/observations/aggregation/observations_export.blood", owners: ["one", "two"] },
+        WorktreeOverlap { path: "src/main.blood", owners: ["one", "two"] }] })
+    let group = ui.key("workspace").child("screen").child("root").child("chat").child("worktree-check")
+    for width in [480.0f32, 1440.0] {
+        let scene = layout_scene(s, width)
+        let assert .Some(bounds) = scene.rect_of(group)
+        let assert .Some(refresh) = scene.rect_of(group.child("refresh-conflicts"))
+        let assert .Some(open) = scene.rect_of(group.child("open-conflict"))
+        let assert .Some(next) = scene.rect_of(group.child("next-conflict"))
+        assert refresh.w < 160.0 && next.w < 120.0 && open.w < bounds.w
+        assert open.x+open.w <= bounds.x+bounds.w && next.x+next.w <= bounds.x+bounds.w
+        if width < 640.0 { assert open.y >= refresh.y+refresh.h && next.y >= open.y+open.h }
+        else { assert open.x >= refresh.x+refresh.w && next.x >= open.x+open.w }
+    }
+}

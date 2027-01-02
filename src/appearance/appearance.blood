@@ -169,7 +169,7 @@ priv fn font_rows(pa: Palette, s: State, mut v: ui.View<Event>) {
         for source in ["All fonts", "Google Fonts", "Nerd Fonts"] {
             button(pa, mut v, source, source, if s.gallery.source == source { pa.selected } else { pa.control }, pa.text, .FontSource(source.clone()))
         }
-        button(pa, mut v, "reset", "System font", pa.control, pa.text, .Look(.Font("")))
+        button(pa, mut v, "reset", "System font", pa.control, pa.text, .Look(.Font("")), .Hug)
     }
     v.row("face-styles", ui.Box.row(6.0)) { mut v =>
         for style in face_styles() {
@@ -196,8 +196,8 @@ priv fn font_rows(pa: Palette, s: State, mut v: ui.View<Event>) {
     }
     v.row("pages", ui.Box.row(10.0)) { mut v =>
         caption(pa, mut v, "total", "${hits.len()} fonts    ·    Page ${s.lib.page + 1}", 13.0, pa.muted)
-        if start > 0 { button(pa, mut v, "prev", "‹   Previous", pa.control, pa.text, .Page(s.lib.page - 1)) }
-        if end < hits.len() { button(pa, mut v, "next", "Next   ›", pa.control, pa.text, .Page(s.lib.page + 1)) }
+        if start > 0 { button(pa, mut v, "prev", "‹   Previous", pa.control, pa.text, .Page(s.lib.page - 1), .Hug) }
+        if end < hits.len() { button(pa, mut v, "next", "Next   ›", pa.control, pa.text, .Page(s.lib.page + 1), .Hug) }
     }
 }
 
@@ -209,7 +209,7 @@ priv fn theme_rows(pa: Palette, s: State, mut v: ui.View<Event>) {
     let items = if browse { gallery.themes.clone() } else { installed_themes(a) }
     let current = active_theme(a)
     if browse && gallery.pack.is_some() {
-        button(pa, mut v, "back", "‹   Return to results", pa.control, pa.accent, .Look(.Search(gallery.query.clone(), 1)))
+        button(pa, mut v, "back", "‹   Return to results", pa.control, pa.accent, .Look(.Search(gallery.query.clone(), 1)), .Hug)
     }
     let q = std.text.ascii_lower_str(s.lib.query.trim())
     v.scroll("themes-$page-$browse-$q", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
@@ -241,10 +241,10 @@ priv fn theme_rows(pa: Palette, s: State, mut v: ui.View<Event>) {
             caption(pa, mut v, "page", "Page $page   ·   ${items.len()} variants", 13.0, pa.muted)
             if page > 1 {
                 let prev = if gallery.pack is .Some(t) { LookTask.Pack(t.clone(), page - 1) } else { LookTask.Search(gallery.query.clone(), page - 1) }
-                button(pa, mut v, "prev", "‹   Previous", pa.control, pa.title, .Look(move prev))
+                button(pa, mut v, "prev", "‹   Previous", pa.control, pa.title, .Look(move prev), .Hug)
             }
             let next = if gallery.pack is .Some(t) { LookTask.Pack(t.clone(), page + 1) } else { LookTask.Search(gallery.query.clone(), page + 1) }
-            button(pa, mut v, "next", "Next   ›", pa.control, pa.title, .Look(move next))
+            button(pa, mut v, "next", "Next   ›", pa.control, pa.title, .Look(move next), .Hug)
         }
     }
 }

@@ -1,0 +1,57 @@
+namespace pulse
+
+priv fn delegation_action_fixture() -> State {
+    let s = child_test_state()
+    s.history.rooms[0].title = "Sensor calibration"
+    s.history.rooms.push(Room { id: 2, workspace: "station", tree: "readings", tree_base: "main" })
+    s.history.children = [ChildTask { room: 2, parent: 1, parent_turn: 1, owner: "Codex", scope: "Check the station readings",
+        criteria: "Validate the hourly average", workspace: "station", tree: "readings", adapter: "", model: "", effort: "",
+        status: "Interrupted", run_id: 1, draft_run: 1, draft_check: "Passed", draft_note: "Replayed 12 samples" }]
+    let assert .Some(request) = tree_review_request(s, 2, "Codex")
+    s.tree_review = TreeReviewState { room: 2, owner: "Codex", findings: "Cover the empty case",
+        report: .Some(TreeReviewResult { request: request.clone(), head: "aab220", target: "bb3421", base: "main",
+            path: "station/readings", notice: "Ready for review", ready: true }) }
+    move s
+}
+
+test "child actions group on wide screens and stack without overlap in the compact dock" {
+    let s = delegation_action_fixture()
+    let card = ui.key("delegations").child("child-2")
+    for width in [228.0f32, 328.0f32, 960.0f32] {
+        let scene = ui.Scene.open<Event>(512, width, 1150.0)
+        scene.prefer(.Instant)
+        let shell = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+            child_panel(palette(blood_theme(), false), state, mut v)
+        })
+        for keys in [["decisions", "approve-report", "return-report"], ["tree-actions-2-Codex", "return-findings", "approve-tree"]] {
+            let group = card.child(keys[0])
+            let assert .Some(first) = scene.rect_of(group.child(keys[1]))
+            let assert .Some(last) = scene.rect_of(group.child(keys[2]))
+            assert first.w > 40.0 && first.w < 220.0 && last.w > 40.0 && last.w < 220.0
+            assert first.x >= 0.0 && last.x+last.w <= width && first.h == 32.0 && last.h == 32.0
+            if width < 400.0 { assert first.x == last.x && first.y+first.h < last.y }
+            else { assert first.y == last.y && first.x+first.w < last.x }
+        }
+    }
+}
+
+test "child actions keep long merge targets within the narrow worktree pane" {
+    let s = delegation_action_fixture()
+    s.tree_review.approved = true
+    let assert .Some(report) = s.tree_review.report
+    let merge = report.clone()
+    merge.base = "features/weather-station/release-candidate-validation"
+    s.tree_review.report = .Some(move merge)
+    let scene = ui.Scene.open<Event>(512, 228.0, 1150.0)
+    scene.prefer(.Instant)
+    let shell = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut shell, ui.OutlineText {}, { state, mut v =>
+        child_panel(palette(blood_theme(), false), state, mut v)
+    })
+    let actions = ui.key("delegations").child("child-2").child("tree-actions-2-Codex")
+    let assert .Some(rect) = scene.rect_of(actions.child("merge-tree"))
+    assert rect.x >= 0.0 && rect.x+rect.w <= 228.0
+    assert scene.a11y.speak(actions.child("merge-tree")).contains("release-candidate-validation")
+    assert scene.control(actions.child("approve-tree")).is_none()
+}

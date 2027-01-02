@@ -21,11 +21,11 @@ test "extension catalog filters pages and details reset when switching to local 
         let window = ui.Window.headless(.Dark)
         let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
             v.col("catalog", ui.Box.fill()) { mut v =>
-                extension_rows(palette(blood_theme(), false), state.lib, state.lib.remote, mut v)
+                extension_rows(palette(blood_theme(), false), state.lib, state.lib.remote, v.width(), mut v)
             }
         })
         let catalog = ui.key("catalog")
-        let list = catalog.child("list-1-Connectors-true-LOCAL")
+        let list = catalog.child("list-1-Connectors-true-LOCAL").child("grid")
         assert scene.rect_of(list.child("entry-21").child("access")).is_some()
         assert scene.rect_of(list.child("entry-19")).is_none()
         assert scene.control(catalog.child("pages").child("prev")).is_some()
@@ -33,5 +33,89 @@ test "extension catalog filters pages and details reset when switching to local 
         terminal_consent_event(mut s, .Browse(false), jobs, replies)
         assert !s.lib.browse && s.lib.page == 0 && s.lib.detail.is_empty()
         assert jobs.try_recv().is_err()
+    }
+}
+
+test "thread extension actions hug labels while project inputs and catalog cards use the pane" {
+    let s = layout_fixture()
+    s.side.hidden = true
+    s.side.open = false
+    s.history.preferences.sidebar = false
+    s.studio.open = false
+    s.skills_open = true
+    s.history.rooms[0].skill = "review"
+    let chat = ui.key("workspace").child("screen").child("root").child("chat")
+    let project = chat.child("project-library")
+    let prior: f32 = 0.0
+    for (width, columns) in [(480.0f32, 1u64), (840.0, 2), (1120.0, 3), (1440.0, 4)] {
+        s.lib.kind = "Project"
+        s.lib.project = ExtProject { room: 1, root: project_path(s.history.rooms[0].workspace),
+            paths: ["review/SKILL.md"], eligible: ["Codex", "Claude"],
+            preview: ThreadSkill { path: "review/SKILL.md", body: "Review tests.", agents: ["Codex"] },
+            registrations: [ProjectRegistration { file: "opencode.json", name: "Docs", agent: "OpenCode", kind: "MCP", enabled: true }] }
+        let scene = layout_scene(s, width)
+        let assert .Some(path) = scene.rect_of(project.child("skill-path"))
+        let assert .Some(row) = scene.rect_of(project.child("skill-0"))
+        let margin = chat_gutter(width)
+        assert path.x == margin && path.x + path.w == width - margin
+        assert row.x == path.x && row.w == path.w && path.w > prior
+        prior = path.w
+        for key in [project.child("scan"), project.child("preview"), project.child("recipient-Codex"),
+            project.child("attachment").child("attach"), project.child("attachment").child("cancel-attach"),
+            project.child("attached").child("detach")] {
+            let assert .Some(rect) = scene.rect_of(key)
+            assert rect.w > 42.0 && rect.w < 222.0 && scene.control(key).is_some() && inside_frame(scene, key, width)
+        }
+        s.lib.project.preview = ThreadSkill {}
+        s.lib.project.pending = .Some(0)
+        let review = layout_scene(s, width)
+        let actions = project.child("decision-0")
+        let assert .Some(ok) = review.rect_of(actions.child("confirm-0"))
+        let assert .Some(cancel) = review.rect_of(actions.child("cancel-0"))
+        assert ok.x == path.x && ok.w < 200.0 && cancel.w < 110.0 && ok.x+ok.w < cancel.x && cancel.x+cancel.w <= width-margin
+        s.lib.kind = "All"
+        s.lib.local.clear()
+        for i in 0..42 { s.lib.local.push(Extension { name: "Review $i", kind: "Skills", agent: "Sinus", installed: true }) }
+        s.lib.page = 1
+        let catalog = layout_scene(s, width)
+        let assert .Some(search) = catalog.rect_of(chat.child("find-All"))
+        assert search.x == path.x && search.w == path.w
+        for key in [chat.child("library").child("scan"), chat.child("current").child("clear"),
+            chat.child("pages").child("prev"), chat.child("pages").child("next")] {
+            let assert .Some(rect) = catalog.rect_of(key)
+            assert rect.w > 42.0 && rect.w < 200.0 && inside_frame(catalog, key, width)
+        }
+        let grid = chat.child("list-1-All-false-").child("grid")
+        let assert .Some(first) = catalog.rect_of(grid.child("entry-20"))
+        let assert .Some(last) = catalog.rect_of(grid.child("entry-${19+columns}"))
+        let assert .Some(next) = catalog.rect_of(grid.child("entry-${20+columns}"))
+        assert first.x == path.x && last.x + last.w == width - margin && first.y == last.y
+        assert next.x == first.x && next.y > first.y && first.w >= 308.0
+        for col in 0..columns {
+            let id = grid.child("entry-${20+col}")
+            let assert .Some(card) = catalog.rect_of(id)
+            let assert .Some(use) = catalog.rect_of(id.child("actions").child("use"))
+            assert card.w == first.w && inside_frame(catalog, id, width)
+            assert use.w < 135.0 && use.x >= card.x + 14.0 && use.x+use.w < card.x+card.w
+        }
+        if columns == 1 {
+            let list = chat.child("list-1-All-false-")
+            let assert .Some(viewport) = catalog.rect_of(list)
+            let assert .Some(range) = catalog.scroll_range_of(list)
+            let shell = ui.Window.headless(.Dark)
+            for n in 20..24 {
+                let use = grid.child("entry-$n").child("actions").child("use")
+                let assert .Some(rect) = catalog.rect_of(use)
+                if rect.y + rect.h > viewport.y + viewport.h {
+                    assert catalog.eph.scroll_by(list, rect.y - viewport.y - 120.0, range.most, 0u64)
+                    catalog.invalidate()
+                    let _ = catalog.step_with(s, mut shell, ui.OutlineText {}, draw)
+                }
+                let assert .Some(visible) = catalog.rect_of(use)
+                let assert .Some(control) = catalog.control(use)
+                assert visible.y >= viewport.y && visible.y + visible.h <= viewport.y + viewport.h
+                assert catalog.pick(.Control, visible.x + visible.w/2.0, visible.y + visible.h/2.0) == .Some(control)
+            }
+        }
     }
 }

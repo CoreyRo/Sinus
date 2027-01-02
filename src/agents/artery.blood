@@ -115,10 +115,10 @@ priv fn artery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         if !term.status.is_empty() { caption(pa, mut v, "status", term.status, 14.0, pa.warning) }
         v.row("controls", ui.Box { gap: 8.0 }) { mut v =>
             if term.active {
-                button(pa, mut v, "stop", "Stop chat", pa.control, pa.text, .Artery(.Stop))
-                button(pa, mut v, "older", "Earlier", pa.control, pa.text, .Artery(.Page(true)))
-                button(pa, mut v, "newer", "Later", pa.control, pa.text, .Artery(.Page(false)))
-            } else { button(pa, mut v, "start", "Start chat", pa.accent, pa.on_accent, .Artery(.Start)) }
+                button(pa, mut v, "stop", "Stop chat", pa.control, pa.text, .Artery(.Stop), .Hug)
+                button(pa, mut v, "older", "Earlier", pa.control, pa.text, .Artery(.Page(true)), .Hug)
+                button(pa, mut v, "newer", "Later", pa.control, pa.text, .Artery(.Page(false)), .Hug)
+            } else { button(pa, mut v, "start", "Start chat", pa.accent, pa.on_accent, .Artery(.Start), .Hug) }
         }
         let text = v.style(ui.Style { font: ui.Font.sized(14.0, 18), color: .Some(ink(pa.text)) })
         v.scroll("output", ui.Box { h: .Fill }) { mut v =>
@@ -127,8 +127,8 @@ priv fn artery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         let generation = s.artery.generation
         if term.active && s.artery.ready && term.offset == 0 && term.prompt == "edit" {
             v.row("decision-$generation", ui.Box { gap: 8.0 }) { mut v =>
-                button(pa, mut v, "decline", "Decline edit", pa.control, pa.text, .Artery(.Decide(generation, false)))
-                button(pa, mut v, "apply", "Apply edit", pa.accent, pa.on_accent, .Artery(.Decide(generation, true)))
+                button(pa, mut v, "decline", "Decline edit", pa.control, pa.text, .Artery(.Decide(generation, false)), .Hug)
+                button(pa, mut v, "apply", "Apply edit", pa.accent, pa.on_accent, .Artery(.Decide(generation, true)), .Hug)
             }
         }
         if term.active && s.artery.ready && term.offset == 0 && term.prompt == "chat" {

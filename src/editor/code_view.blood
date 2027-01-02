@@ -86,11 +86,11 @@ priv fn code_view(pa: Palette, b: Buffer, ed: Studio, p: Preferences, width: f32
     // A same-file split shares merge history. Changes replaces the active code view.
     if (!same_peer || ed.changes) && (!plan.hunks.is_empty() || !b.merge_undo.is_empty() || !b.merge_redo.is_empty()) {
         v.col("merge-toolbar", ui.Box { gap: 3.0 }) { mut v =>
-            if !plan.hunks.is_empty() { button(pa, mut v, "open-merge", "Resolve in Merge Editor", pa.control, pa.title, .Merge(.Open(b.path.clone()))) }
+            if !plan.hunks.is_empty() { button(pa, mut v, "open-merge", "Resolve in Merge Editor", pa.control, pa.title, .Merge(.Open(b.path.clone())), .Hug) }
             if !b.merge_undo.is_empty() || !b.merge_redo.is_empty() {
-                v.row("history", ui.Box.row(4.0)) { mut v =>
-                    if !b.merge_undo.is_empty() { button(pa, mut v, "undo-merge", "Undo merge change", pa.surface, pa.text, .Merge(.BufferUndo(b.path.clone()))) }
-                    if !b.merge_redo.is_empty() { button(pa, mut v, "redo-merge", "Redo merge change", pa.surface, pa.text, .Merge(.BufferRedo(b.path.clone()))) }
+                editor_action_group(mut v, "history", width < 300.0*pa.ui_scale, 4.0) { mut v =>
+                    if !b.merge_undo.is_empty() { button(pa, mut v, "undo-merge", "Undo merge change", pa.surface, pa.text, .Merge(.BufferUndo(b.path.clone())), .Hug) }
+                    if !b.merge_redo.is_empty() { button(pa, mut v, "redo-merge", "Redo merge change", pa.surface, pa.text, .Merge(.BufferRedo(b.path.clone())), .Hug) }
                 }
             }
         }
@@ -108,11 +108,11 @@ priv fn code_view(pa: Palette, b: Buffer, ed: Studio, p: Preferences, width: f32
             caption(pa, mut v, "whitespace", "Line ${caret+1} · $summary", 12.0, pa.muted)
         }
     }
-    v.row("range", ui.Box.row(8.0)) { mut v =>
+    editor_action_group(mut v, "range", width < 360.0*pa.ui_scale && (first > page*100 || page > 0 || end < b.lines.len()), 8.0) { mut v =>
         caption(pa, mut v, "count", "${first+1}–$end of ${b.lines.len()} lines", 12.0, pa.muted)
-        if first > page * 100 { button(pa, mut v, "top", "Page top", pa.surface, pa.text, split_edit_event(side, .Page(page))) }
-        if page > 0 { button(pa, mut v, "prev", "Previous", pa.surface, pa.text, split_edit_event(side, .Page(page-1))) }
-        if end < b.lines.len() { button(pa, mut v, "next", "Next", pa.surface, pa.text, split_edit_event(side, .Page(page+1))) }
+        if first > page * 100 { button(pa, mut v, "top", "Page top", pa.surface, pa.text, split_edit_event(side, .Page(page)), .Hug) }
+        if page > 0 { button(pa, mut v, "prev", "Previous", pa.surface, pa.text, split_edit_event(side, .Page(page-1)), .Hug) }
+        if end < b.lines.len() { button(pa, mut v, "next", "Next", pa.surface, pa.text, split_edit_event(side, .Page(page+1)), .Hug) }
     }
 }
 

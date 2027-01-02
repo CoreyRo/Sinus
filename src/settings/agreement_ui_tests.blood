@@ -1,0 +1,35 @@
+namespace pulse
+
+priv fn agreement_test_view(s: AgreementPrompt, mut v: ui.View<AgreementChoice>) {
+    agreement_view(.Main, s, mut v)
+}
+
+test "license and profile actions hug their labels and remain separate native targets at both widths" {
+    let area = ui.key("agreement")
+    for (width, height) in [(480.0f32, 680.0f32), (760.0, 680.0), (1600.0, 940.0)] {
+        for busy in [false, true] {
+            let state = AgreementPrompt { terms: "Local license notice", folder: "", busy }
+            let h = if busy { 250.0f32 } else { height }
+            let scene = ui.Scene.open<AgreementChoice>(256, width, h)
+            scene.prefer(.Instant)
+            let window = ui.Window.headless(.Dark)
+            let _ = scene.step_with(state, mut window, ui.OutlineText {}, agreement_test_view)
+            let root = area.child(if busy { "actions" } else { "choices" })
+            let keys: Vec<str> = if busy { ["close"] } else { ["decline", "accept"] }
+            let right: f32 = 0.0
+            for key in keys {
+                let id = root.child(key)
+                let assert .Some(box) = scene.rect_of(id)
+                let assert .Some(control) = scene.control(id)
+                assert box.h == 32.0 && box.w > 40.0 && box.w < 160.0 && box.x > right
+                assert box.y + box.h <= h && scene.pick(.Control, box.x + box.w / 2.0, box.y + box.h / 2.0) == .Some(control)
+                if key == "accept" && width == 760.0 {
+                    // Also exercise the click used by the Linux portable installation check.
+                    assert scene.pick(.Control, 696.0, 640.0) == .Some(control)
+                }
+                right = box.x + box.w
+            }
+            assert right == width - 24.0
+        }
+    }
+}

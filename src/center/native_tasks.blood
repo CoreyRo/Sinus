@@ -103,7 +103,7 @@ priv fn center_task_view(pa: Palette, s: State, t: CenterNativeTarget, mut v: ui
         caption(pa, mut v, "review", if draft.action == "assign" { "Assign to an agent in ${parent.title}" } else { "$label · ${draft.owner} · task #${draft.task}, run #${draft.run}" }, 14.0, pa.title)
         if draft.action == "assign" {
             for agent in parent.enabled {
-                if s.available.contains(agent) { preference_choice(pa, mut v, agent, agent == draft.owner, .CenterNative(.Input(t.clone(), ticket, "owner", agent.clone()))) }
+                if s.available.contains(agent) { center_option(pa, mut v, agent, agent, agent == draft.owner, .CenterNative(.Input(t.clone(), ticket, "owner", agent.clone()))) }
             }
             center_native_field(pa, mut v, "scope", "Scope", draft.scope, { move val => .CenterNative(.Input(t.clone(), ticket, "scope", move val)) })
             center_native_field(pa, mut v, "criteria", "Success criteria", draft.criteria, { move val => .CenterNative(.Input(t.clone(), ticket, "criteria", move val)) })
@@ -113,13 +113,13 @@ priv fn center_task_view(pa: Palette, s: State, t: CenterNativeTarget, mut v: ui
             caption(pa, mut v, "criteria", task.criteria, 13.0, pa.text)
             if task.report_entry > 0 && task.report_entry <= parent.log.len() { caption(pa, mut v, "report", parent.log[task.report_entry-1].text, 13.0, pa.text) }
             for check in ["Passed", "Not applicable"] {
-                preference_choice(pa, mut v, check, draft.check == check, .CenterNative(.Input(t.clone(), ticket, "check", check.clone())))
+                center_option(pa, mut v, check, check, draft.check == check, .CenterNative(.Input(t.clone(), ticket, "check", check.clone())))
             }
             center_native_field(pa, mut v, "evidence", "Review evidence", draft.evidence, { move val => .CenterNative(.Input(t.clone(), ticket, "evidence", move val)) })
         }
         v.row("decision", ui.Box.row(4.0)) { mut v =>
-            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .CenterNative(.Cancel(t.clone(), ticket)))
-            button(pa, mut v, "confirm", label, pa.selected, pa.accent, .CenterNative(.Confirm(t.clone(), ticket)))
+            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .CenterNative(.Cancel(t.clone(), ticket)), .Hug)
+            button(pa, mut v, "confirm", label, pa.selected, pa.accent, .CenterNative(.Confirm(t.clone(), ticket)), .Hug)
         }
         return
     }
@@ -129,11 +129,11 @@ priv fn center_task_view(pa: Palette, s: State, t: CenterNativeTarget, mut v: ui
         v.col("child-${task.room}", ui.Box.col(3.0)) { mut v =>
             caption(pa, mut v, "task", "#${task.room} · ${task.owner} · ${task.status}", 13.0, pa.title)
             if task.status == "Running" {
-                button(pa, mut v, "stop", "Review stop…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "stop", task.room, task.run_id)))
+                button(pa, mut v, "stop", "Review stop…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "stop", task.room, task.run_id)), .Hug)
             } else if task.status == "Completed" && child_reviewable(s, task) {
-                button(pa, mut v, "approve", "Review report…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "approve", task.room, task.run_id)))
+                button(pa, mut v, "approve", "Review report…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "approve", task.room, task.run_id)), .Hug)
             }
         }
     }
-    button(pa, mut v, "assign", "New assignment…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "assign", parent.id, 0)))
+    button(pa, mut v, "assign", "New assignment…", pa.control, pa.text, .CenterNative(.Request(t.clone(), "assign", parent.id, 0)), .Hug)
 }

@@ -188,7 +188,7 @@ priv fn custom_view_filters(pa: Palette, s: State, width: f32, mut v: ui.View<Ev
     for i in 0..s.history.views.items.len() {
         let name = s.history.views.items[i].name
         let selected = name == s.view_editor.selected
-        button(pa, mut v, "saved-$i", name, if selected { pa.selected } else { pa.surface }, pa.title, .CustomView(.Select(i)))
+        row_button(pa, mut v, "saved-$i", name, if selected { pa.selected } else { pa.surface }, pa.title, .CustomView(.Select(i)))
     }
     caption(pa, mut v, "filters-heading", "Filters", 15.0, pa.title)
     v.field("view-name", "View name", draft.name, spec, { move t => Event.CustomView(.Name(move t)) })
@@ -198,10 +198,10 @@ priv fn custom_view_filters(pa: Palette, s: State, width: f32, mut v: ui.View<Ev
     let fresh = s.view_editor.selected.is_empty()
     studio_command(pa, mut v, "save", if fresh { "Save view" } else { "Save changes" }, .CustomView(.Save))
     if s.view_editor.deleting {
-        button(pa, mut v, "confirm-delete", "Confirm deletion", pa.control, pa.orange, .CustomView(.ConfirmDelete))
-        button(pa, mut v, "keep", "Cancel", pa.control, pa.text, .CustomView(.Picker("")))
+        button(pa, mut v, "confirm-delete", "Confirm deletion", pa.control, pa.orange, .CustomView(.ConfirmDelete), .Hug)
+        button(pa, mut v, "keep", "Cancel", pa.control, pa.text, .CustomView(.Picker("")), .Hug)
     } else if !fresh {
-        button(pa, mut v, "delete-view", "Delete view", pa.control, pa.orange, .CustomView(.Delete))
+        button(pa, mut v, "delete-view", "Delete view", pa.control, pa.orange, .CustomView(.Delete), .Hug)
     }
 }
 

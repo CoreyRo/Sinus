@@ -29,6 +29,11 @@ priv fn editor_choice_style(pa: Palette, mut v: ui.View<Event>, bg: u32) -> ui.S
     })
 }
 
+priv fn editor_action_group(mut v: ui.View<Event>, key: str, stacked: bool, gap: f32, body: |mut ui.View<Event>| -> ()) {
+    if stacked { v.col(key, ui.Box { gap }, body) }
+    else { v.row(key, ui.Box { gap, align: .Center }, body) }
+}
+
 priv fn editor_button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, move event: Event) {
     let style = button_style(pa, mut v, bg, pa.text)
     v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, style, move event)
@@ -67,7 +72,7 @@ priv fn studio_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         if prefs.editor_popout {
             v.col("detached-editor", ui.Box { h: .Fill, justify: .Center, align: .Center, gap: 8.0 }) { mut v =>
                 caption(pa, mut v, "label", "Editor in separate window", 16.0, pa.muted)
-                button(pa, mut v, "redock-editor", "Redock editor", pa.control, pa.title, .Preference(.EditorPopout(false)))
+                button(pa, mut v, "redock-editor", "Redock editor", pa.control, pa.title, .Preference(.EditorPopout(false)), .Hug)
             }
         } else { editor_group(pa, s, editor_width, wide, mut v) }
         if !prefs.sidebar_right && chat_width > 0.0 {

@@ -109,7 +109,7 @@ priv fn side_file_matches(paths: Vec<str>, query: str, limit: u64) -> Vec<str> {
 
 priv fn side_file_results(pa: Palette, s: State, query: str, mut v: ui.View<Event>) {
     if s.side_files.root.is_empty() || s.side_files.root != project_path(repository_root(s)) {
-        button(pa, mut v, "load-files", "Load project files", pa.control, pa.accent, .SideFile(.Refresh))
+        button(pa, mut v, "load-files", "Load project files", pa.control, pa.accent, .SideFile(.Refresh), .Hug)
         return
     }
     let limit: u64 = if s.side.tabs[s.side.active].title == "Files" { 80 } else { 5 }
@@ -117,24 +117,26 @@ priv fn side_file_results(pa: Palette, s: State, query: str, mut v: ui.View<Even
     if results.is_empty() { caption(pa, mut v, "empty-files", "No matching files", 13.0, pa.muted) }
     for i in 0..std.num.min(limit, results.len()) {
         let path = results[i]
-        button(pa, mut v, "open-$path", path, pa.rail, pa.text, .SideFile(.Open(path.clone())))
+        row_button(pa, mut v, "open-$path", path, pa.rail, pa.text, .SideFile(.Open(path.clone())))
     }
     if results.len() > limit { caption(pa, mut v, "more-files", "Type more to narrow the results.", 13.0, pa.muted) }
 }
 
 priv fn side_files(pa: Palette, s: State, mut v: ui.View<Event>) {
     let files = s.side_files
-    let spec = ui.FieldSpec { style: button_style(pa, mut v, pa.control, pa.title), h: .Fixed { pt: 34.0 } }
-    v.row("file-search", ui.Box.row(6.0)) { mut v =>
-        v.field("path", "Search project files", files.query, spec, { move q => Event.SideFile(.Query(move q)) })
-        action_icon(pa, mut v, "refresh-files", "\u{e72c}", "Refresh project files", false, .SideFile(.Refresh))
+    v.col("files-pane", ui.Box { h: .Fill, gap: 10.0, pad: ui.Insets.xy(14.0, 12.0) }) { mut v =>
+        let spec = ui.FieldSpec { style: rail_input_style(pa, mut v), h: .Fixed { pt: 38.0 } }
+        v.row("file-search", ui.Box.row(6.0)) { mut v =>
+            v.field("path", "Search project files", files.query, spec, { move q => Event.SideFile(.Query(move q)) })
+            action_icon(pa, mut v, "refresh-files", "\u{e72c}", "Refresh project files", false, .SideFile(.Refresh))
+        }
+        if files.limited { caption(pa, mut v, "limited", "Showing a partial project index.", 13.0, pa.muted) }
+        v.scroll("file-results", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+            side_file_results(pa, s, files.query, mut v)
+        }
+        if !files.status.is_empty() { caption(pa, mut v, "status", files.status, 13.0, pa.muted) }
+        v.field("web-address", "https://", files.url, spec, { move url => Event.SideFile(.Url(move url)) })
+        // Match the launcher: editing or pressing Enter never opens an external application.
+        button(pa, mut v, "open-browser", "Open in browser", pa.control, pa.accent, .SideFile(.Visit), .Hug)
     }
-    if files.limited { caption(pa, mut v, "limited", "Showing a partial project index.", 13.0, pa.muted) }
-    v.scroll("file-results", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
-        side_file_results(pa, s, files.query, mut v)
-    }
-    if !files.status.is_empty() { caption(pa, mut v, "status", files.status, 13.0, pa.muted) }
-    v.field("web-address", "https://", files.url, spec, { move url => Event.SideFile(.Url(move url)) })
-    // Match the launcher: editing or pressing Enter never opens an external application.
-    button(pa, mut v, "open-browser", "Open in browser", pa.control, pa.accent, .SideFile(.Visit))
 }
