@@ -159,38 +159,60 @@ priv fn refactor_dispatch(mut s: State, move action: RefactorAction) needs { std
 
 priv fn semantic_review_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let r = s.refactor
-    if r.resources.is_empty() { caption(pa, mut v, "heading", r.title, 23.0, pa.title) }
-    caption(pa, mut v, "count", "Review changes in ${r.plan.len()} files before applying.", 14.0, pa.muted)
-    let style = button_style(pa, mut v, pa.control, pa.text)
-    if r.resources.is_empty() { v.row("actions", ui.Box.row(6.0)) { mut v =>
-        let primary = button_style(pa, mut v, pa.selected, pa.title)
-        v.button_box("apply", "Apply workspace edit", .Hug, .Fixed { pt: 32.0 }, primary, .Refactor(.Accept))
-        v.button_box("cancel", "Cancel", .Hug, .Fixed { pt: 32.0 }, style, .Panel(""))
-    } }
     let change = r.plan[r.file]
-    v.row("files", ui.Box.row(6.0)) { mut v =>
-        if r.file > 0 { v.button_box("prev", "Previous file", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.ReviewFile(r.file-1))) }
-        if r.file+1 < r.plan.len() { v.button_box("next", "Next file", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.ReviewFile(r.file+1))) }
-        let path = context_relative(r.plan_root, change.file)
-        caption(pa, mut v, "path", "${r.file+1}/${r.plan.len()}  $path", 14.0, pa.title)
-        hover_help(mut v, change.file, false)
-    }
     let review = r.review
-    let size = std.num.max(review.before.len(), review.after.len())
-    v.row("pages", ui.Box.row(6.0)) { mut v =>
-        if review.page > 0 { button(pa, mut v, "back", "Previous lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page-1)), .Hug) }
-        if (review.page+1)*20 < size { button(pa, mut v, "forward", "Next lines", pa.control, pa.text, .Refactor(.ReviewPage(review.page+1)), .Hug) }
-    }
-    v.scroll("workspace-${r.file}-${review.page}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
-        if size == 0 { caption(pa, mut v, "eol", "Line endings changed.", 14.0, pa.text) }
-        for i in review.page*20..std.num.min((review.page+1)*20, size) {
-            let line = review.first+i+1
-            if i < review.before.len() && i < review.after.len() && review.before[i] == review.after[i] {
-                caption(pa, mut v, "same-$i", "$line   ${review.before[i]}", 13.0, pa.muted)
-            } else {
-                if i < review.before.len() { caption(pa, mut v, "old-$i", "− $line   ${review.before[i]}", 13.0, pa.warning) }
-                if i < review.after.len() { caption(pa, mut v, "new-$i", "+ $line   ${review.after[i]}", 13.0, pa.green) }
+    let size = std.num.max(review.before.len(),review.after.len())
+    let available = if s.center.open { v.width() - center_visible_width(s,v.width()) - 5.0 } else { v.width() }
+    let wide = available - 56.0 >= 850.0
+    let style = button_style(pa,mut v,pa.control,pa.text)
+    v.scroll("semantic-review-${r.file}-${review.page}",ui.Box { w: .Fill,h: .Fill,gap: 12.0 }) { mut v =>
+        if r.resources.is_empty() { center_heading(pa,mut v,"heading",r.title,if wide { 24.0 } else { 20.0 },.Fill) }
+        caption(pa,mut v,"count","Review changes in ${r.plan.len()} files before applying.",14.0,pa.muted)
+        shell_divider(pa,mut v,"context-divider")
+        center_heading(pa,mut v,"path",context_relative(r.plan_root,change.file),17.0,.Fill)
+        hover_help(mut v,change.file,false)
+        let position = "File ${r.file+1} of ${r.plan.len()}"
+        let nav_font = ui.Font.sized(13.0 * pa.ui_scale,pa.face)
+        let nav_style = v.style(ui.Style { font:nav_font,color:.Some(ink(pa.muted)) })
+        let nav_width = v.measure_text(position,nav_font) +
+            (if r.file > 0 { v.measure_text("Previous file",nav_font) + 30.0 } else { 0.0 }) +
+            (if r.file+1 < r.plan.len() { v.measure_text("Next file",nav_font) + 30.0 } else { 0.0 })
+        let separate = nav_width > available - 56.0
+        if separate { v.text_box("position",position,.Fill,.Hug,nav_style) }
+        v.row("files",ui.Box { w: .Fill,align: .Center,gap: 8.0 }) { mut v =>
+            if !separate { v.text_box("position",position,.Hug,.Hug,nav_style) }
+            if r.file > 0 { v.button_box("prev","Previous file",.Hug,.Fixed { pt: 32.0 },style,.Refactor(.ReviewFile(r.file-1))) }
+            if r.file+1 < r.plan.len() { v.button_box("next","Next file",.Hug,.Fixed { pt: 32.0 },style,.Refactor(.ReviewFile(r.file+1))) }
+        }
+        let start = review.page*20
+        let end = std.num.min(start+20,size)
+        if size == 0 { caption(pa,mut v,"eol","Line endings changed.",14.0,pa.text) }
+        else if wide {
+            v.row("diff",ui.Box { w: .Fill,gap: 8.0 }) { mut v =>
+                semantic_diff_panes(pa,review,start,end,true,mut v)
+            }
+        } else {
+            v.col("diff",ui.Box { w: .Fill,gap: 6.0 }) { mut v =>
+                semantic_diff_panes(pa,review,start,end,false,mut v)
+            }
+        }
+        if review.page > 0 || end < size {
+            v.row("pages",ui.Box.row(6.0)) { mut v =>
+                if review.page > 0 { button(pa,mut v,"back","Previous lines",pa.control,pa.text,.Refactor(.ReviewPage(review.page-1)),.Hug) }
+                if end < size { button(pa,mut v,"forward","Next lines",pa.control,pa.text,.Refactor(.ReviewPage(review.page+1)),.Hug) }
+            }
+        }
+        if r.resources.is_empty() {
+            shell_divider(pa,mut v,"decision-divider")
+            v.row("actions",ui.Box.row(6.0)) { mut v =>
+                button(pa,mut v,"apply","Apply workspace edit",pa.accent,pa.on_accent,.Refactor(.Accept),.Hug)
+                button(pa,mut v,"cancel","Cancel",pa.control,pa.text,.Panel(""),.Hug)
             }
         }
     }
+}
+
+priv fn semantic_diff_panes(pa: Palette, review: SemanticReview, start: u64, end: u64, wide: bool, mut v: ui.View<Event>) {
+    center_code_lines(pa,mut v,review.before,review.first,std.num.min(start,review.before.len()),std.num.min(end,review.before.len()),false,wide,review.after)
+    center_code_lines(pa,mut v,review.after,review.first,std.num.min(start,review.after.len()),std.num.min(end,review.after.len()),true,wide,review.before)
 }

@@ -22,23 +22,23 @@
 
 > **Sinus v0.2.0** · [Release downloads](https://github.com/CoreyRo/Sinus/releases) · [Build on Windows](#build-on-windows) · [Build on Linux](#build-on-linux)
 
-![Sinus on Windows with a new demo thread, Codex, Claude and Grok, and a blank project folder](docs/new-thread-windows.png)
+![A new Sinus thread on Windows with the TrailNotes project open and Codex selected in the message box](docs/new-thread-windows.png)
 
 ### What happens when the sensor goes quiet?
 
 A weather station still shows the last good reading. The sensor stopped reporting an hour ago. Should the app clear the number, flag it as stale or show the timestamp?
 
-![Sinus on Linux showing Codex, Claude and Grok answering the same question about stale sensor readings in a demo conversation](docs/sinus-linux.png)
+![A Sinus demo on Windows where Codex, Claude and Grok suggest how to display a sensor reading after three missed samples](docs/sinus-windows.png)
 
-Ask **All agents**. In the demo above, Codex suggests keeping the timestamp. Claude points out three boundary tests. Grok spots a missing state for sensors that have never reported. Open **Serum IDE** beside the conversation and check the condition that decides when a reading goes stale.
+Ask **All agents**. In the demo above, Codex suggests keeping the timestamp. Claude recommends testing at 29 seconds, at 30 seconds and when the sensor reports again. Grok points out that a sensor may never have sent its first reading. Open **Serum IDE** beside the conversation to check the timeout in `readings.hpp`.
 
-![Serum IDE on Linux with readings.hpp open beside the same conversation and the stale reading check visible](docs/serum-linux.png)
+![Serum IDE on Windows showing the 30-second timeout in readings.hpp beside the same conversation](docs/serum-windows.png)
 
 Try the boundary yourself. Put a breakpoint on the comparison, then check the result when the age equals the timeout. If you rename a type along the way, Serum shows the proposed changes across files before you apply them.
 
 <p align="center">
-  <a href="docs/rename-preview.png"><img src="docs/rename-preview.png" width="49%" alt="Serum previews a rename from Reading to SensorReading across two project files"></a>
-  <a href="docs/space.png"><img src="docs/space.png" width="49%" alt="Space lists the stale reading policy, boundary test matrix and field test handoff"></a>
+  <a href="docs/rename-preview.png"><img src="docs/rename-preview.png" width="49%" alt="Serum compares the original and proposed code in readings.hpp before renaming Reading to SensorReading across two files"></a>
+  <a href="docs/space.png"><img src="docs/space.png" width="49%" alt="Space lists six weather station resources, including the starred stale reading policy and a boundary test matrix"></a>
 </p>
 
 [Preview a rename](docs/help.md#rename-a-symbol) · [Debug in Serum](docs/help.md#debug-in-serum) · [Keep the test plan in Space](docs/help.md#work-in-space)
@@ -59,7 +59,7 @@ Press **F1** to search the [user guide](docs/help.md). For example, if **Send** 
 <details>
 <summary>See the Help center on Windows</summary>
 
-![Sinus Help center showing the Send a message shortcut and troubleshooting steps for a disabled Send button](docs/help-windows.png)
+![Sinus Help center on Windows showing how to start a conversation, choose an agent login and use worktrees](docs/help-windows.png)
 
 </details>
 

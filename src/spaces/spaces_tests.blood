@@ -71,3 +71,30 @@ test "Space library keeps meeting labels and dates clear of the title and star" 
         assert inside_frame(scene, row.child("star"), width)
     }
 }
+
+test "Space list retains a readable title and distinct star when metadata wraps" {
+    for theme in [Appearance {},Appearance { theme: "Blood",author: "Sinus" }] {
+        let s = layout_fixture()
+        s.history.appearance = theme.clone()
+        s.panel = "Space"
+        s.history.spaces.items = [SpaceItem { id: 1,kind: "Meeting",title: "Boundary test matrix",updated: 1 }]
+        for width in [480.0f32,1360.0] {
+            let scene = layout_scene(s,width)
+            let item = ui.key("workspace").child("screen").child("panel").child("space-library").child("results-Suggested").child("row-0").child("item-1")
+            let line = item.child("line")
+            let title = line.child("open")
+            let assert .Some(bounds) = scene.rect_of(title)
+            let assert .Some(star) = scene.rect_of(line.child("star"))
+            let assert .Some(card) = scene.slab.v.decl.find(item)
+            let assert .Some(index) = scene.slab.v.decl.find(title)
+            let style = scene.slab.v.decl.style_of(index.to_u64())
+            assert style.bg == scene.slab.v.decl.style_of(card.to_u64()).bg && style.hover_bg != style.bg
+            assert bounds.w >= 236.0 && star.w == 38.0 && bounds.x + bounds.w <= star.x
+            assert scene.control(title).is_some() && scene.control(line.child("star")).is_some()
+            if width < 640.0 {
+                let assert .Some(meta) = scene.rect_of(item.child("metadata").child("kind"))
+                assert meta.y >= bounds.y + bounds.h && meta.x == bounds.x
+            } else { assert scene.rect_of(item.child("metadata")).is_none() }
+        }
+    }
+}

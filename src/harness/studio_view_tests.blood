@@ -145,6 +145,49 @@ test "harness studio native header drag updates only the grabbed node and grid d
     assert studio_graph_json(s.harness.graph) == snapshot
 }
 
+test "harness studio preserves a one-line heading at enlarged text sizes" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let header = ui.key("workspace").child("screen").child("harness-studio").child("header")
+    for (width, size) in [(480.0f32, 21u64), (480.0, 14), (650.0, 21), (960.0, 21)] {
+        s.history.preferences.ui_size = size
+        let scene = ui.Scene.open<Event>(1536, width, 800.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+        let label = if width >= 840.0 { header.child("identity").child("title") } else { header.child("title") }
+        let assert .Some(title) = scene.rect_of(label)
+        let assert .Some(row) = scene.rect_of(header)
+        let assert .Some(first) = scene.rect_of(header.child(if width < 650.0 { "simulate" } else { "files" }))
+        assert title.y >= row.y && title.y + title.h <= row.y + row.h
+        assert title.x + title.w <= first.x
+        assert frame_has_text(scene, window, "Studio", row)
+        if width == 480.0 { assert frame_has_text(scene, window, "Harness", row) == (size == 14) }
+    }
+}
+
+test "harness studio wraps the capability heading and keeps the add node caption on one line" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    s.history.preferences.ui_size = 21
+    studio_graph_open(mut s.harness)
+    let bench = ui.key("workspace").child("screen").child("harness-studio").child("workbench")
+    for width in [960.0f32, 1600.0] {
+        let scene = layout_scene(s, width)
+        let panel = bench.child("inspector")
+        let assert .Some(title) = scene.rect_of(panel.child("access"))
+        let assert .Some(hint) = scene.rect_of(panel.child("limit"))
+        assert title.h > 33.0 && title.y + title.h < hint.y
+        if width == 1600.0 {
+            let actions = bench.child("design").child("tools")
+            let assert .Some(add) = scene.rect_of(actions.child("add-title"))
+            let assert .Some(prompt) = scene.rect_of(actions.child("prompt"))
+            assert add.w > 83.0 && add.h <= 32.0 && add.x + add.w <= prompt.x
+        }
+    }
+}
+
 test "harness studio actions fit the header and route through native pointer targets" {
     let s = layout_fixture()
     s.panel = "Harness Studio"

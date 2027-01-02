@@ -180,10 +180,10 @@ priv fn space_when(now: u64, updated: u64) -> str {
     date[0..10].clone()
 }
 
-priv fn space_entry(pa: Palette, item: SpaceItem, now: u64, grid: bool, mut v: ui.View<Event>) {
+priv fn space_entry(pa: Palette, item: SpaceItem, now: u64, grid: bool, compact: bool, mut v: ui.View<Event>) {
     let style = panel(pa, mut v, pa.surface, 9.0)
     let star = button_style(pa, mut v, pa.surface, if item.starred { pa.yellow } else { pa.muted })
-    let open = v.style(ui.Style { color: .Some(ink(pa.title)), hover_color: .Some(ink(pa.accent)),
+    let open = v.style(ui.Style { bg: .Some(ink(pa.surface)),hover_bg: .Some(ink(pa.hover)),pressed_bg: .Some(ink(pa.selected)),color: .Some(ink(pa.title)), hover_color: .Some(ink(pa.accent)),
         font: ui.Font.sized(15.0, pa.face), pad: ui.Insets.xy(2.0, 4.0) })
     let sub = v.style(ui.Style { color: .Some(ink(pa.text)), font: ui.Font.sized(13.0, pa.face) })
     let kind = v.style(ui.Style { color: .Some(ink(space_kind_color(pa, item.kind))), font: ui.Font.sized(13.0, pa.face) })
@@ -203,11 +203,20 @@ priv fn space_entry(pa: Palette, item: SpaceItem, now: u64, grid: bool, mut v: u
                 v.text_box("icon", space_kind_mark(item.kind), .Fixed { pt: 18.0 }, .Hug, kind)
                 v.button_box("open", item.title, .Fill, .Fixed { pt: 32.0 }, open, .Space(.Open(item.id)))
                 hover_help(mut v, item.title, false)
-                v.text_box("kind", item.kind, .Fixed { pt: 76.0 }, .Hug, kind)
-                v.text_box("updated", space_when(now, item.updated), .Fixed { pt: 100.0 }, .Hug, sub)
-                v.text_box("author", "You", .Fixed { pt: 40.0 }, .Hug, sub)
+                if !compact {
+                    v.text_box("kind", item.kind, .Fixed { pt: 76.0 }, .Hug, kind)
+                    v.text_box("updated", space_when(now, item.updated), .Fixed { pt: 100.0 }, .Hug, sub)
+                    v.text_box("author", "You", .Fixed { pt: 40.0 }, .Hug, sub)
+                }
                 v.button_box("star", mark, .Fixed { pt: 38.0 }, .Fixed { pt: 34.0 }, star, .Space(.Star(item.id)))
                 v.describe_label(if item.starred { "Unstar ${item.title}" } else { "Star ${item.title}" })
+            }
+            if compact {
+                v.row("metadata",ui.Box { align: .Center,gap: 9.0,pad: ui.Insets { left: 28.0 } }) { mut v =>
+                    v.text_box("kind",item.kind,.Hug,.Hug,kind)
+                    v.text_box("updated",space_when(now,item.updated),.Hug,.Hug,sub)
+                    v.text_box("author","You",.Hug,.Hug,sub)
+                }
             }
         }
     }
@@ -221,9 +230,11 @@ priv fn space_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let selected = button_style(pa, mut v, pa.selected, pa.accent)
     let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
     let tabs = ["Suggested", "All", "Spaces", "Pages", "Slides", "Sheets", "Images", "Sites", "Meetings"]
-    let narrow = v.width() < 960.0
-    let per_line: u64 = if v.width() < 580.0 { 3 } else if narrow { 5 } else { 9 }
-    let cols: u64 = if !s.space.grid || v.width() < 680.0 { 1 } else if v.width() < 1100.0 { 2 } else { 3 }
+    let viewport = v.width()
+    let width = viewport - if s.center.open { center_visible_width(s,viewport) + 5.0 } else { 0.0 }
+    let narrow = width < 960.0
+    let per_line: u64 = if width < 580.0 { 3 } else if narrow { 5 } else { 9 }
+    let cols: u64 = if !s.space.grid || width < 680.0 { 1 } else if width < 1100.0 { 2 } else { 3 }
     let rows = space_rows(s.history.spaces, s.space)
     v.col("space-library", ui.Box { h: .Fill, pad: ui.Insets.all(16.0), gap: 12.0 }) { mut v =>
         v.row("heading", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
@@ -260,7 +271,7 @@ priv fn space_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                     for col in 0..cols {
                         let j = row * cols + col
                         if j < rows.len() {
-                            space_entry(pa, s.history.spaces.items[rows[j].index], s.now, s.space.grid, mut v)
+                            space_entry(pa, s.history.spaces.items[rows[j].index], s.now, s.space.grid, width < 640.0 * pa.ui_scale, mut v)
                         } else { v.col("blank-$col", ui.Box { w: .Fill }) { mut _v => () } }
                     }
                 }

@@ -483,7 +483,7 @@ priv fn space_doc_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                             v.button_box("add-item", "Create item", .Hug, .Fixed { pt: 32.0 }, chip, .Space(.Create("Page")))
                         }
                         for child in s.history.spaces.items {
-                            if child.parent == item.id { space_entry(pa, child, s.now, false, mut v) }
+                            if child.parent == item.id { space_entry(pa, child, s.now, false, true, mut v) }
                         }
                     }
                 }

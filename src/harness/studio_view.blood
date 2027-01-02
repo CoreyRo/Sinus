@@ -23,7 +23,17 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                     caption(pa, mut v, "document", "${hs.graph.title}$mark", 14.0, pa.muted)
                 }
             } else {
-                caption(pa, mut v, "title", if width < 360.0 || (width >= 650.0 && width < 730.0) { "Studio" } else { "Harness Studio" }, if compact { 16.0 } else { 20.0 }, pa.title)
+                let size = if compact { 16.0f32 } else { 20.0f32 }
+                let face: u8 = if compact || pa.face == 19 { pa.face } else { 16 }
+                let font = ui.Font.sized(14.0, pa.face)
+                let room = width - (if compact { 20.0 } else { 32.0 })
+                if !compact {
+                    room -= studio_button_width(mut v, font, "Files") + studio_button_width(mut v, font, "Validate") + 16.0
+                }
+                room -= studio_button_width(mut v, font, "Simulate") + studio_button_width(mut v, font, "Run", width < 420.0) +
+                    studio_button_width(mut v, font, "Close", width < 440.0) + 24.0
+                let title = v.measure_text("Harness Studio", ui.Font.sized(size * pa.ui_scale, face))
+                caption(pa, mut v, "title", if title > room { "Studio" } else { "Harness Studio" }, size, pa.title)
             }
             if !compact {
                 studio_button(pa, mut v, "files", "Files", .Page("Files"), hs.page == "Files")
@@ -54,9 +64,8 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                     v.row("tools", ui.Box { gap: 8.0, align: .Center, h: .Fixed { pt: 52.0 }, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
                         if !compact {
                             if width >= 1080.0 {
-                                v.col("add-title", ui.Box { w: .Fixed { pt: 83.0 } }) { mut v =>
-                                    caption(pa, mut v, "label", "Add node", 14.0, pa.muted)
-                                }
+                                let label = v.style(ui.Style { font: ui.Font.sized(14.0 * pa.ui_scale, pa.face), color: .Some(ink(pa.muted)) })
+                                v.text_box("add-title", "Add node", .Hug, .Hug, label)
                             }
                             for (kind, label) in [("prompt", "Prompt"), ("model", "Model"), ("approval", "Approval"), ("tool", "Tool")] {
                                 studio_button(pa, mut v, kind, label, .Add(kind.clone()))
