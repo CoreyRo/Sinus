@@ -74,6 +74,28 @@ priv fn center_change_widget(mut w: CenterWidget, change: CenterMutation) -> str
     ""
 }
 
+// Carry unrelated live changes into the next owner preview. A pending edit or
+// removal of the same widget needs an explicit decision before changing it.
+priv fn center_refresh_pending_review(previous: Center, mut next: Center) -> str {
+    if previous.proposals.is_empty() { return "" }
+    let layout = center_proposed_layout(previous, previous.proposals[0])
+    for i in 0..previous.widgets.len() {
+        let before = previous.widgets[i]
+        let original = std.json.encode(before)
+        if original == std.json.encode(next.widgets[i]) { continue }
+        let .Some(slot) = center_widget_index(layout, before.id) else { return "Widget has a pending layout change." }
+        if original != std.json.encode(layout.widgets[slot]) { return "Widget has a pending layout change." }
+        next.proposals[0].widgets[slot] = next.widgets[i].clone()
+    }
+    center_rebase_review(mut next, previous.revision)
+    ""
+}
+
+priv fn center_rebase_review(mut c: Center, previous_revision: u64) {
+    c.proposals[0].id = "layout-$previous_revision"
+    c.proposals[0].base = previous_revision
+}
+
 // A batch addresses one snapshot. Never publish the working copy until all edits validate.
 pub fn center_apply(mut c: Center, expected_revision: u64, changes: Vec<CenterMutation>) -> str {
     if c.revision != expected_revision { return "Revision conflict. Inspect the dashboard again." }
@@ -87,9 +109,10 @@ pub fn center_apply(mut c: Center, expected_revision: u64, changes: Vec<CenterMu
         let error = center_change_widget(mut next.widgets[index], change)
         if !error.is_empty() { return error.clone() }
     }
-    if !center_valid(next) { return "Invalid dashboard data. Check card IDs, lanes and limits." }
-    next.proposals.clear()
+    let review_error = center_refresh_pending_review(c, mut next)
+    if !review_error.is_empty() { return review_error }
     next.revision += 1
+    if !center_valid(next) { return "Invalid dashboard data. Check card IDs, lanes and limits." }
     c = move next
     ""
 }

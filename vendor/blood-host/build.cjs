@@ -39,6 +39,23 @@ function packageDirectory() {
   return path.resolve(cache, 'v1/pkgs');
 }
 
+// Release source archives carry the complete independently versioned dependency.
+function copyScopedSource(destination) {
+  const pin = lock.packages.find(item => item.name === 'scopedfs');
+  if (!pin) throw Error('Missing scopedfs source pin');
+  const bundled = path.join(root, 'vendor/upstream/scopedfs');
+  const source = fs.existsSync(bundled) ? bundled : path.join(packageDirectory(), pin.blake3);
+  if (fs.existsSync(destination)) throw Error('Expected a new scopedfs staging directory');
+  fs.cpSync(source, destination, { recursive: true, filter(file) {
+    const stat = fs.lstatSync(file);
+    if (!stat.isDirectory() && !stat.isFile()) throw Error('Unsupported scopedfs entry ' + file);
+    return true;
+  } });
+  if (treeHash(destination) !== pin.sha256) throw Error('Scopedfs sources differ from the reviewed tree');
+  const distributed = fs.readFileSync(path.join(root, 'licenses/scopedfs/LICENSE'));
+  if (!distributed.equals(fs.readFileSync(path.join(destination, 'LICENSE')))) throw Error('Scopedfs license differs');
+}
+
 // Stage the application only. Dependencies and their tests have separate policies.
 function stageApplication(source, checkout) {
   for (const name of ['package.blood', 'main.blood']) {
@@ -84,6 +101,11 @@ function prepare(base) {
   const local = ['vendor/serum', 'vendor/harness', 'tools/harness-cli'];
   const members = ['.', ...local];
   for (const item of lock.packages) {
+    if (item.name === 'scopedfs') {
+      copyScopedSource(path.join(deps, item.name));
+      members.push('vendor/' + item.name);
+      continue;
+    }
     const upstream = process.env.SINUS_BLOOD_SOURCE;
     const src = upstream ? path.resolve(upstream, 'pkg', ...item.name.split('.')) : path.join(packages, item.blake3);
     const dest = path.join(deps, item.name);
@@ -124,6 +146,12 @@ function prepare(base) {
   // grants only on external dependencies. Every promoted source was verified.
   const manifest = path.join(checkout, 'package.blood');
   write(manifest, text(manifest).replaceAll(', source: .Blood', '').replace(', allow_callbacks: ["blood_ui_live_relayout_cb"]', ''));
+  const cliManifest = path.join(checkout, 'tools/harness-cli/package.blood');
+  const pin = lock.packages.find(item => item.name === 'scopedfs');
+  const gitSource = 'source: .Git { url: "' + pin.url + '", rev: "' + pin.commit + '", path: "library" }';
+  const cli = text(cliManifest);
+  if (!cli.includes(gitSource)) throw Error('Scopedfs manifest differs from the reviewed Git pin');
+  write(cliManifest, cli.replaceAll(', source: .Blood', '').replace(gitSource, 'source: .Path { path: "../../vendor/scopedfs" }'));
   write(path.join(checkout, 'workspace.blood'), 'Workspace { toolchain: "0.0.30", members: ' + JSON.stringify(members) + ' }\n');
   const env = { ...process.env, BLOOD_CACHE_DIR: path.join(base, 'cache'), AORTA_NO_UPDATE_CHECK: '1' };
   if (process.platform === 'win32') {
@@ -157,6 +185,11 @@ function verifyWorkspace(compiler, options, aorta, run = execFileSync) {
 
 function main() {
   const [action, ...args] = process.argv.slice(2);
+  if (action === 'copy-scoped-source') {
+    if (args.length !== 1) throw Error('Pass a new scopedfs staging directory');
+    copyScopedSource(path.resolve(args[0]));
+    return;
+  }
   if (!['prepare', 'finish', 'verify', 'build', 'test', 'check', 'lint'].includes(action)) throw Error('Use prepare DIRECTORY, verify, build, test, check or lint');
   const version = execFileSync(blood, ['--version'], { encoding: 'utf8' }).trim();
   if (!/^blood 0\.0\.30\b/.test(version)) throw Error('Expected Blood 0.0.30, got ' + version);

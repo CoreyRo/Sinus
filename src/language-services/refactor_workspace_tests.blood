@@ -1,0 +1,84 @@
+namespace pulse
+
+test "workspace spelling navigates drafts, reviews unopened files and rejects stale edits as a unit" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("pulse-project-spelling")?
+        defer temp.close_quiet()
+        let root = project_path(temp.path())
+        std.sys.Fs.make_dir_all("$root/lib")?
+        std.sys.Fs.make_dir_all("$root/target")?
+        let main = "$root/main.blood"
+        let lib = "$root/lib/item.blood"
+        let disk = "let old = 1"
+        let draft = "😀 old + old2 // old"
+        let original = "let old = 2\r\n\"old\"\r\nold\r\n"
+        std.sys.Fs.write_atomic(main, disk)?
+        std.sys.Fs.write_atomic(lib, original)?
+        std.sys.Fs.write_atomic("$root/target/output.blood", "old")?
+        let s = layout_fixture()
+        s.studio = Studio { open: true, root: root.clone(), tabs: [source_buffer(main, draft)] }
+        s.studio.tabs[0].original = disk.clone()
+        s.studio.tabs[0].dirty = true
+        s.refactor.source = "old"
+        s.refactor.target = "fresh"
+        s.panel = "Refactor"
+        let area = ui.key("workspace").child("screen").child("panel").child("workspace")
+        for width in [760.0f32, 1360.0] {
+            let scene = layout_scene(s, width)
+            assert inside_frame(scene, area.child("find"), width) && inside_frame(scene, area.child("preview"), width)
+        }
+        refactor_dispatch(mut s, .WorkspaceMatches)
+        assert s.panel == "Intelligence" && s.intel.locations.len() == 3
+        assert s.intel.locations[0].character == 3 && s.intel.locations[2].line == 2
+        assert s.studio.tabs.len() == 1 && s.refactor.plan.is_empty()
+        s.panel = "Refactor"
+        refactor_dispatch(mut s, .WorkspacePreview)
+        assert s.refactor.plan.len() == 2 && s.refactor.plan[1].closed_snapshot
+        assert s.refactor.plan[1].edit.content == "let fresh = 2\r\n\"old\"\r\nfresh\r\n"
+        std.sys.Fs.write_atomic(lib, "changed")?
+        refactor_dispatch(mut s, .Accept)
+        assert s.refactor.plan.is_empty() && s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == draft
+        std.sys.Fs.write_atomic(lib, original)?
+        refactor_dispatch(mut s, .WorkspacePreview)
+        refactor_dispatch(mut s, .Accept)
+        assert s.studio.tabs.len() == 2 && buffer_text(s.studio.tabs[0]) == "😀 fresh + old2 // old"
+        assert buffer_text(s.studio.tabs[1]) == "let fresh = 2\r\n\"old\"\r\nfresh\r\n"
+        assert project_read(root, lib) == .Some(original.clone())
+        refactor_dispatch(mut s, .Undo)
+        assert buffer_text(s.studio.tabs[0]) == draft && buffer_text(s.studio.tabs[1]) == original
+    }
+}
+
+test "workspace spelling and language server references keep independent limits and report overflow" {
+    provide { std.sys.MemFs } {
+        let path = if pulse_windows() { "C:/project/file.blood" } else { "/project/file.blood" }
+        let s = State { history: History {}, path: "", studio: Studio { open: true, root: "/project", tabs: [source_buffer(path, "v")] } }
+        s.studio.tabs[0].lines[0].select(0, 0)
+        let uri = std.json.encode(lsp_uri(path))
+        let loc = "{\"uri\":$uri,\"range\":{\"start\":{\"line\":0,\"character\":0}}}"
+        for count in [256u64, 257] {
+            s.intel = IntelState { active: true, pending: true, session: 2, request: 7, action: "references", file: path.clone(), original: "v" }
+            let list = std.text.join(Vec.filled<str>(count, loc.clone()), ",")
+            intel_accept(mut s, LspUpdate { session: 2, request: 7, action: "references", file: path.clone(), raw: "{\"result\":[$list]}" })
+            assert s.intel.locations.len() == 256
+            assert s.intel.status.contains("first 256") == (count == 257)
+        }
+    }
+}
+
+test "workspace spelling refuses partial previews and discloses truncated result lists" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/project")?
+        std.sys.Fs.write_atomic("/project/a.py", "orbit = 1\n".repeat(257))?
+        std.sys.Fs.write_atomic("/project/b.js", "const orbit = 1; /orbit/.test(orbit)")?
+        let s = layout_fixture()
+        s.studio = Studio { open: true, root: "/project" }
+        s.refactor.source = "orbit"
+        s.refactor.target = "cycle"
+        refactor_dispatch(mut s, .WorkspacePreview)
+        assert s.refactor.plan.is_empty() && s.refactor.message.contains("Skipped 1")
+        refactor_dispatch(mut s, .WorkspaceMatches)
+        assert s.intel.locations.len() == 256 && s.intel.status.contains("first 256")
+        assert s.intel.status.contains("Skipped 1")
+    }
+}

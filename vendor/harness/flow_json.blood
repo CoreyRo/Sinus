@@ -1,0 +1,17 @@
+namespace harness
+
+pub fn flow_json(p: FlowPlan) -> str {
+    let steps: Vec<str> = []
+    for step in p.steps {
+        let fields: Vec<str> = ["\"id\":${std.json.encode(step.id)}", "\"needs\":${std.json.encode(step.needs)}",
+            "\"repeat\":${step.repeat}", "\"retries\":${step.retries}"]
+        if !step.role.is_empty() { fields.push("\"role\":${std.json.encode(step.role)}") }
+        if step.until is .Some(stop) { fields.push("\"until\":${std.json.encode(stop)}") }
+        if step.when is .Some(w) {
+            let extra = if w.equals is .Some(text) { ",\"equals\":${std.json.encode(text)}" } else { "" }
+            fields.push("\"when\":{\"step\":${std.json.encode(w.step)},\"status\":${std.json.encode(w.status)}${extra}}")
+        }
+        steps.push("{${std.text.join(fields, ",")}}")
+    }
+    "{\"roles\":${std.json.encode(p.roles)},\"steps\":[${std.text.join(steps, ",")}],\"parallelism\":${p.parallelism},\"result\":${std.json.encode(p.result)}}"
+}

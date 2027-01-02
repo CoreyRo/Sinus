@@ -90,8 +90,8 @@ priv fn resource_recovery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     caption(pa, mut v, "heading", "Recover interrupted file operations", 21.0, pa.title)
     caption(pa, mut v, "description", "Restore missing original files. Existing files and published destinations are kept.", 14.0, pa.text)
     v.row("actions", ui.Box.row(6.0)) { mut v =>
-        button(pa, mut v, "recover", "Restore original locations", pa.selected, pa.title, .Refactor(.RecoverResources))
-        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources))
+        button(pa, mut v, "recover", "Restore original locations", pa.selected, pa.title, .Refactor(.RecoverResources), .Hug)
+        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources), .Hug)
     }
     caption(pa, mut v, "message", s.refactor.message, 14.0, pa.accent)
     v.scroll("backups", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>

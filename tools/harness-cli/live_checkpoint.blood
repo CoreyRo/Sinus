@@ -1,0 +1,109 @@
+namespace harness_cli
+
+// Snapshots and dispatch claims are create-only. A process may advance only by
+// winning the next claim. An interrupted external action has an unknown outcome.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct LiveCheckpoint {
+    format: str = "sinus.session.v1"
+    directory: str = ""
+    graph_hash: str = ""
+    policy_hash: str = ""
+    input: str = ""
+    next: u64 = 0
+    elapsed_ms: u64 = 0
+    run: harness.HarnessRun = harness.HarnessRun {}
+    values: Map<str,str> = Map.new()
+}
+
+priv const CHECKPOINT_BOUND: u64 = 131072
+priv const SESSION_MEMORY_BOUND: u64 = 65536
+
+// Slot zero contains the initial input. Claim i and the state after
+// completing step i share a single immutable slot i + 1.
+priv fn checkpoint_slots(store: scopedfs.CheckpointOwner, count: u64) -> Vec<scopedfs.CheckpointSlot> needs { scopedfs.Bootstrap } {
+    let grants: Vec<scopedfs.CheckpointSlot> = []
+    for i in 0..=count {
+        let .Some(slot) = scopedfs.grant_checkpoint(store, i) else { return [] }
+        grants.push(move slot)
+    }
+    move grants
+}
+
+priv fn checkpoint_claim(slots: Vec<scopedfs.CheckpointSlot>, position: u64) -> bool needs { scopedfs.CheckpointOps } {
+    position + 1 < slots.len() && scopedfs.checkpoint_claim(slots[position + 1])
+}
+
+priv fn checkpoint_commit(slots: Vec<scopedfs.CheckpointSlot>, session: LiveCheckpoint, next: u64, run: harness.HarnessRun,
+    values: Map<str,str>, elapsed: u64) -> bool needs { scopedfs.CheckpointOps } {
+    if next >= slots.len() { return false }
+    let record = LiveCheckpoint { graph_hash: session.graph_hash.clone(), policy_hash: session.policy_hash.clone(),
+        next, run: run.clone(), values: values.clone(), elapsed_ms: elapsed,
+        input: if next == 0 { session.input.clone() } else { "" } }
+    let json = std.json.encode(record)
+    json.len() <= CHECKPOINT_BOUND && scopedfs.checkpoint_commit(slots[next], json)
+}
+
+priv fn checkpoint_progress(graph: harness.HarnessGraph, order: Vec<u64>, record: LiveCheckpoint) -> bool {
+    if record.run.steps.len() > graph.limits.max_steps { return false }
+    let cursor: u64 = 0
+    let frontier = Set.new<str>()
+    for i in 0..record.next {
+        let node = graph.nodes[order[i]]
+        if node.kind == "orchestrate" && graph.flow is .Some(flow) {
+            while cursor < record.run.steps.len() {
+                let step = record.run.steps[cursor]
+                if step.node == node.id { break }
+                let known = for member in flow.steps {
+                    let kind = if member.role.is_empty() { "aggregate" } else { "agent" }
+                    if step.node == "${node.id}.${member.id}" && step.kind == kind { break true }
+                } else { false }
+                if !known || (!step.status.starts_with("ok · iteration ") && !step.status.starts_with("failed · iteration ")) { return false }
+                cursor += 1
+            }
+        }
+        if cursor >= record.run.steps.len() { return false }
+        let step = record.run.steps[cursor]
+        if step.node != node.id || step.kind != node.kind || step.status != "ok" { return false }
+        cursor += 1
+        for edge in graph.edges {
+            if edge.to.node == node.id && edge.to.port != "approved" { frontier.remove(edge.from.node); break }
+        }
+        if node.kind != "output" { frontier.insert(node.id.clone()) }
+    }
+    if cursor != record.run.steps.len() || frontier.len() != record.values.len() { return false }
+    for key in record.values.keys_view() { if !frontier.contains(key) { return false } }
+    true
+}
+
+priv fn checkpoint_decode(bytes: Vec<u8>, n: u64, graph: harness.HarnessGraph, order: Vec<u64>, expected: LiveCheckpoint) -> Option<LiveCheckpoint> {
+    let .Ok(record) = try std.json.decode_bytes<LiveCheckpoint>(bytes.view_of()) else { return .None }
+    if n > order.len() || record.next != n || record.format != "sinus.session.v1" || record.graph_hash != expected.graph_hash ||
+        record.policy_hash != expected.policy_hash || !record.directory.is_empty() || !record.run.error.is_empty() ||
+        !checkpoint_progress(graph, order, record) || record.run.tokens > graph.limits.max_tokens ||
+        record.elapsed_ms >= graph.limits.timeout_seconds * 1000 || record.run.ok != (n == order.len()) ||
+        (n > 0 && !record.input.is_empty()) || record.input.len() > SESSION_MEMORY_BOUND ||
+        (n != order.len() && !record.run.output.is_empty()) { return .None }
+    record.directory = expected.directory.clone()
+    .Some(move record)
+}
+
+priv fn checkpoint_restore(slots: Vec<scopedfs.CheckpointSlot>, graph: harness.HarnessGraph, order: Vec<u64>,
+    expected: LiveCheckpoint) -> Option<LiveCheckpoint> needs { scopedfs.CheckpointOps } {
+    if slots.len() != order.len() + 1 { return .None }
+    let last: Option<LiveCheckpoint> = .None
+    let ended = false
+    for n in 0..slots.len() {
+        let status = scopedfs.checkpoint_state(slots[n])
+        // A claimed slot is a durable tombstone. A hole followed by any record
+        // or an unreadable slot is never interpreted as an unexecuted prefix.
+        if status == 0 { ended = true; continue }
+        if ended || status < 0 || status > 2 { return .None }
+        if status == 1 { ended = true; continue }
+        let .Some(bytes) = scopedfs.checkpoint_read(slots[n]) else { return .None }
+        let .Some(record) = checkpoint_decode(bytes, n, graph, order, expected) else { return .None }
+        if last is .Some(previous) && (record.elapsed_ms < previous.elapsed_ms || record.run.tokens < previous.run.tokens) { return .None }
+        last = .Some(move record)
+    }
+    move last
+}

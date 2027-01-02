@@ -1,6 +1,7 @@
 namespace pulse
 
 pub struct MarketState {
+    widgets: WidgetMarketState = WidgetMarketState {}
     query: str = ""
     results: MarketResult = MarketResult {}
     detail: Option<MarketItem> = .None
@@ -18,7 +19,7 @@ pub struct MarketState {
     review_text: str = ""
 }
 
-priv enum MarketAction { Query(str), Search, Next, Previous, Details(u64), Browse, Review, Cancel, Install, Preview, Installed, Open(u64), Update(u64), Remove(u64), Uninstall(str), Switch(u64), Activate(str) }
+priv enum MarketAction { Widgets(WidgetMarketAction), Query(str), Search, Next, Previous, Details(u64), Browse, Review, Cancel, Install, Preview, Installed, Open(u64), Update(u64), Remove(u64), Uninstall(str), Switch(u64), Activate(str) }
 
 priv fn market_job(job: Job) -> ResultMessage needs { std.sys.Process, std.sys.Fs } {
     let entry = Entry { author: "Marketplace", target: job.turn.session.clone(), text: "", demo: false }
@@ -85,6 +86,7 @@ priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel
     let offset: u64 = 0
     let prompt = s.market.query.trim()
     match action {
+        .Widgets(_) => return
         .Query(q) => {
             if !s.market.local && s.market.detail.is_none() { s.market.query = q.clone() }
             return
@@ -112,6 +114,7 @@ priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel
             task = "Details"
         }
         .Browse | .Installed => {
+            s.market.widgets = WidgetMarketState {}
             s.market.reviewed_removal = .None
             s.market.confirm = false
             s.market.selected = .None
@@ -233,28 +236,181 @@ priv fn market_update(mut s: State, action: MarketAction, jobs: std.sync.Channel
     } else { s.market.status = "Workers busy. Please retry." }
 }
 
+priv fn market_primary_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ink(pa.accent)), hover_bg: .Some(ink(mix(pa.accent, pa.on_accent, 0.09))),
+        pressed_bg: .Some(ink(mix(pa.accent, pa.on_accent, 0.17))), color: .Some(ink(pa.on_accent)),
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)), radius: 7.0,
+        pad: ui.Insets.xy(10.0, 3.0), font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap
+    })
+}
+
+priv fn market_content_width(s: State, viewport: f32) -> f32 {
+    let dock = if s.center.open { center_visible_width(s, viewport) + 5.0 } else { 0.0 }
+    std.num.max(0.0f32, viewport - dock - 56.0)
+}
+
+priv fn market_columns(width: f32) -> u64 {
+    if width >= 1360.0 { 4 } else if width >= 1020.0 { 3 } else if width >= 680.0 { 2 } else { 1 }
+}
+
+priv fn market_grid_tracks(width: f32) -> Vec<ui.GridTrack> {
+    let tracks: Vec<ui.GridTrack> = []
+    for _ in 0..market_columns(width) { tracks.push(ui.GridTrack.fr(1.0)) }
+    tracks
+}
+
+// Use measured text rather than byte counts. Only the card is abbreviated.
+// The full metadata remains in the package review and hover descriptions.
+priv fn market_card_text(pa: Palette, mut v: ui.View<Event>, key: str, raw: str, width: f32, size: f32,
+    color: u32, lines: u64 = 1, strong: bool = false) {
+    let font = ui.Font.sized(size * pa.ui_scale, if strong { settings_semibold(pa) } else { pa.face })
+    let style = v.style(ui.Style { font, color: .Some(ink(color)) })
+    let body = raw.replace("\n", " ").replace("\r", " ").replace("\t", " ").trim()
+    let shown: Vec<str> = []
+    let start: u64 = 0
+    for line in 0..lines {
+        if start >= body.len() { break }
+        let upper = std.num.min(body.len(), start + 384)
+        let lower = start
+        while lower < upper {
+            let mid = (lower + upper + 1) / 2
+            let end = body.floor_char_boundary(mid)
+            let suffix = if line + 1 == lines && end < body.len() { "…" } else { "" }
+            if v.measure_text("${body[start..end]}$suffix", font) <= width - 4.0 { lower = mid } else { upper = mid - 1 }
+        }
+        let end = body.floor_char_boundary(lower)
+        if end <= start { break }
+        if end < body.len() && line + 1 < lines {
+            let split = end
+            while split > start && body.byte(split-1) != 32 { split -= 1 }
+            if split > start { end = split }
+        }
+        let suffix = if line + 1 == lines && end < body.len() { "…" } else { "" }
+        shown.push("${body[start..end].trim()}$suffix")
+        start = end
+    }
+    v.text_box(key, std.text.join(shown, "\n"), .Fill, .Fixed { pt: lines.to_f32() * (size + 5.0) * pa.ui_scale }, style)
+    if start < body.len() { hover_help(mut v, raw, false) }
+}
+
+priv fn market_card_identity(pa: Palette, mut v: ui.View<Event>, id: str, title: str, publisher: str, width: f32) {
+    let bg = if id.is_empty() || id.byte(0) % 3 == 0 { pa.blue } else if id.byte(0) % 3 == 1 { pa.violet } else { pa.green }
+    let tile = panel(pa, mut v, mix(pa.control, bg, 0.19), 8.0)
+    let text = v.style(ui.Style { font: ui.Font.aligned(18.0, settings_semibold(pa), .Center), color: .Some(ink(bg)), text_trim: .Cap })
+    let end: u64 = 1
+    while end < title.len() && !title.is_char_boundary(end) { end += 1 }
+    let initial = if title.is_empty() { "+" } else { std.text.ascii_upper_str(title[0..end].clone()) }
+    v.row("title", ui.Box { gap: 12.0, align: .Center }) { mut v =>
+        v.col("icon", ui.Box { style: tile, w: .Fixed { pt: 44.0 }, h: .Fixed { pt: 44.0 }, justify: .End, align: .Center }) { mut v =>
+            v.text_box("letter", initial, .Fill, .Fill, text)
+        }
+        v.col("identity", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+            market_card_text(pa, mut v, "name", title, width - 56.0, 16.0, pa.title, 1, true)
+            market_card_text(pa, mut v, "publisher", publisher, width - 56.0, 13.0, pa.muted)
+        }
+    }
+}
+
+priv fn market_card_style(pa: Palette, mut v: ui.View<Event>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(ink(pa.surface)), border_w: 1.0, border: .Some(ink(mix(pa.surface, pa.title, 0.14))), radius: 8.0 })
+}
+
+priv fn market_catalog(pa: Palette, m: MarketState, width: f32, mut v: ui.View<Event>) {
+    let tracks = market_grid_tracks(width)
+    let inner = (width - (tracks.len() - 1).to_f32() * 16.0) / tracks.len().to_f32() - 36.0
+    let card = market_card_style(pa, mut v)
+    let chip = center_control_style(pa, mut v, false)
+    let primary = market_primary_style(pa, mut v)
+    let list = if m.local { "installed-list" } else { "list" }
+    let count = if m.local { m.installed.len() } else { m.results.rows.len() }
+    v.scroll(list, ui.Box { h: .Fill, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
+        if m.local && count == 0 { caption(pa, mut v, "empty", "No marketplace extensions installed.", 15.0, pa.muted) }
+        v.grid("grid", ui.Box { w: .Fill, gap: 16.0 }, tracks) { mut v =>
+            for i in 0..count {
+                let key = if m.local { "package-$i" } else { "result-$i" }
+                v.col(key, ui.Box { style: card, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    if m.local {
+                        let pkg = m.installed[i]
+                        let parts = pkg.id.split(".")
+                        let publisher = if pkg.publisher.is_empty() { parts[0].clone() } else { pkg.publisher.clone() }
+                        let title = if pkg.title.is_empty() { pkg.id.clone() } else { pkg.title.clone() }
+                        market_card_identity(pa, mut v, pkg.id, title, publisher, inner)
+                        market_card_text(pa, mut v, "summary", pkg.description, inner, 14.0, pa.text, 2)
+                        market_card_text(pa, mut v, "meta", "${pkg.id}  ·  v${pkg.version}", inner, 13.0, pa.muted)
+                        studio_rule(pa, mut v, "rule")
+                        v.row("actions", ui.Box.row(8.0)) { mut v =>
+                            v.button_box("open", "Preview", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Open(i)))
+                            v.button_box("switch", "Activate or roll back…", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Switch(i)))
+                        }
+                        v.row("management", ui.Box.row(8.0)) { mut v =>
+                            v.button_box("update", "Check for update", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Update(i)))
+                            v.button_box("remove", "Uninstall…", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Remove(i)))
+                        }
+                    } else {
+                        let item = m.results.rows[i]
+                        market_card_identity(pa, mut v, item.id, item.title, item.publisher, inner)
+                        market_card_text(pa, mut v, "summary", item.description, inner, 14.0, pa.text, 2)
+                        market_card_text(pa, mut v, "meta", "${item.id}  ·  v${item.version}", inner, 13.0, pa.muted)
+                        studio_rule(pa, mut v, "rule")
+                        v.row("footer", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
+                            caption(pa, mut v, "status", "${item.downloads} downloads", 13.0, pa.muted)
+                            v.button_box("details", "Details", .Hug, .Fixed { pt: 32.0 }, primary, .Market(.Details(i)))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     let m = s.market
     let busy = s.scanning.contains("Marketplace")
-    let card = panel(pa, mut v, pa.surface, 10.0)
-    let chip = button_style(pa, mut v, pa.control, pa.text)
-    let primary = button_style(pa, mut v, pa.accent, pa.on_accent)
+    let chip = center_control_style(pa, mut v, false)
+    let primary = market_primary_style(pa, mut v)
+    let active_bg = mix(pa.control, pa.accent, 0.36)
+    let active_tab = v.style(ui.Style {
+        bg: .Some(ink(active_bg)), hover_bg: .Some(ink(mix(active_bg, pa.title, 0.08))),
+        pressed_bg: .Some(ink(mix(active_bg, pa.title, 0.15))), color: .Some(ink(pa.title)),
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
+        radius: 7.0, pad: ui.Insets.xy(12.0, 4.0), text_trim: .Cap,
+        font: ui.Font.aligned(13.0 * pa.ui_scale, settings_semibold(pa), .Center)
+    })
+    let viewport = v.width()
+    let width = market_content_width(s, viewport)
     v.col("marketplace", ui.Box { h: .Fill, gap: 12.0 }) { mut v =>
+        v.row("title-row", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+            v.canvas("mark", ui.Size { w: 20.0, h: 20.0 }) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(link_ink(pa)) }
+                for (x, y) in [(1.5f32, 1.5f32), (11.5, 1.5), (1.5, 11.5), (11.5, 11.5)] {
+                    settings_path(mut ctx, pen, [(x, y), (x + 7.0, y), (x + 7.0, y + 7.0), (x, y + 7.0), (x, y)])
+                }
+            }
+            center_heading(pa, mut v, "title", "Extension marketplace", 23.0, .Fill)
+        }
         v.row("header", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-            caption(pa, mut v, "title", "Extension marketplace", 23.0, pa.title)
             if !busy {
-                v.button_box("browse", "Browse", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Browse))
-                v.button_box("installed", "Installed", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Installed))
+                let active = if m.widgets.open { "widgets" } else if m.local { "installed" } else { "browse" }
+                for (key, title, action) in [("browse", "Browse", MarketAction.Browse),
+                    ("installed", "Installed", MarketAction.Installed), ("widgets", "Widgets", MarketAction.Widgets(.Open))] {
+                    let selected = key == active
+                    v.button_box(key, title, .Hug, .Fixed { pt: 32.0 }, if selected { active_tab } else { chip }, .Market(action.clone()))
+                    if selected { v.describe(ui.SELECTED, "") }
+                }
             }
         }
+        studio_rule(pa, mut v, "divider")
         if !m.status.is_empty() { caption(pa, mut v, "status", m.status, 14.0, pa.accent) }
-        if m.local && m.confirm && !m.conversion.is_empty() {
+        if m.widgets.open {
+            widget_market_view(pa, s, viewport, mut v)
+        } else if m.local && m.confirm && !m.conversion.is_empty() {
             if m.selected is .Some(pkg) {
                 v.scroll("activation", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
                     caption(pa, mut v, "review", m.review_text, 15.0, pa.warning)
                     v.row("actions", ui.Box.row(8.0)) { mut v =>
-                        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel))
-                        button(pa, mut v, "activate", "Confirm activation", pa.accent, pa.on_accent, .Market(.Activate(pkg.folder.clone())))
+                        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel), .Hug)
+                        button(pa, mut v, "activate", "Confirm activation", pa.accent, pa.on_accent, .Market(.Activate(pkg.folder.clone())), .Hug)
                     }
                 }
             }
@@ -264,27 +420,13 @@ priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                     caption(pa, mut v, "identity", "Uninstall ${pkg.id} v${pkg.version}?", 18.0, pa.warning)
                     caption(pa, mut v, "path", "Delete this folder and all local changes inside it: ${pkg.folder}. If active, its verified themes and snippets will also be removed.", 14.0, pa.text)
                     v.row("actions", ui.Box.row(8.0)) { mut v =>
-                        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel))
-                        button(pa, mut v, "uninstall", "Confirm uninstall", pa.warning, pa.text, .Market(.Uninstall(pkg.folder.clone())))
+                        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel), .Hug)
+                        button(pa, mut v, "uninstall", "Confirm uninstall", pa.warning, pa.text, .Market(.Uninstall(pkg.folder.clone())), .Hug)
                     }
                 }
             }
         } else if m.local && !busy {
-            v.scroll("installed-list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-                if m.installed.is_empty() { caption(pa, mut v, "empty", "No marketplace extensions installed.", 15.0, pa.muted) }
-                for i in 0..m.installed.len() {
-                    let pkg = m.installed[i]
-                    v.col("package-$i", ui.Box { style: card, pad: ui.Insets.all(12.0), gap: 8.0 }) { mut v =>
-                        caption(pa, mut v, "label", "${pkg.id}   ${pkg.version}", 15.0, pa.title)
-                        v.row("actions", ui.Box.row(8.0)) { mut v =>
-                            v.button_box("open", "Preview", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Open(i)))
-                            v.button_box("switch", "Activate or roll back…", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Switch(i)))
-                            v.button_box("update", "Check for update", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Update(i)))
-                            v.button_box("remove", "Uninstall…", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Remove(i)))
-                        }
-                    }
-                }
-            }
+            market_catalog(pa, m, width, mut v)
         } else if m.detail is .Some(item) {
             v.scroll("detail", ui.Box { h: .Fill, gap: 10.0 }) { mut v =>
                 caption(pa, mut v, "name", item.title, 21.0, pa.title)
@@ -297,17 +439,17 @@ priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 if !busy {
                     if !m.folder.is_empty() {
                         caption(pa, mut v, "folder", m.folder, 14.0, pa.muted)
-                        button(pa, mut v, "preview", "Open Import preview", pa.selected, pa.accent, .Market(.Preview))
+                        button(pa, mut v, "preview", "Open Import preview", pa.selected, pa.accent, .Market(.Preview), .Hug)
                     } else if item.download_url.is_empty() {
                         caption(pa, mut v, "missing", "No supported download available for this version.", 14.0, pa.warning)
                     } else if m.confirm {
                         caption(pa, mut v, "trust", "Install ${item.id} v${item.version} from Open VSX? Sinus unpacks the VSIX locally. Review the license and publisher before installing. Commands require separate approval.", 15.0, pa.warning)
                         v.row("confirm", ui.Box.row(8.0)) { mut v =>
-                            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel))
-                            button(pa, mut v, "install", "Confirm install", pa.accent, pa.on_accent, .Market(.Install))
+                            button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Market(.Cancel), .Hug)
+                            button(pa, mut v, "install", "Confirm install", pa.accent, pa.on_accent, .Market(.Install), .Hug)
                         }
                     } else {
-                        button(pa, mut v, "review", "Review install…", pa.selected, pa.accent, .Market(.Review))
+                        button(pa, mut v, "review", "Review install…", pa.selected, pa.accent, .Market(.Review), .Hug)
                     }
                 }
             }
@@ -331,19 +473,7 @@ priv fn market_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                     if m.results.more { v.button_box("next", "Next", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Next)) }
                 }
             }
-            v.scroll("list", ui.Box { h: .Fill, gap: 8.0 }) { mut v =>
-                for i in 0..m.results.rows.len() {
-                    let row = m.results.rows[i]
-                    v.col("result-$i", ui.Box { style: card, gap: 5.0, pad: ui.Insets.xy(14.0, 11.0) }) { mut v =>
-                        v.row("title", ui.Box { align: .Center, gap: 8.0 }) { mut v =>
-                            caption(pa, mut v, "name", row.title, 17.0, pa.title)
-                            v.button_box("details", "Details", .Hug, .Fixed { pt: 32.0 }, chip, .Market(.Details(i)))
-                        }
-                        caption(pa, mut v, "meta", "${row.id}   ·   v${row.version}   ·   ${row.downloads} downloads", 13.0, pa.muted)
-                        if !row.description.is_empty() { caption(pa, mut v, "summary", row.description, 14.0, pa.text) }
-                    }
-                }
-            }
+            market_catalog(pa, m, width, mut v)
         }
     }
 }

@@ -13,12 +13,15 @@ priv fn inline_merge_plan(b: Buffer) -> (serum.MergePlan, str) {
     (serum.MergePlan {}, "")
 }
 
-priv fn inline_merge_actions(pa: Palette, path: str, hunk: u64, snapshot: str, width: f32, mut v: ui.View<Event>) {
-    let columns: u64 = if width >= 650.0 { 4 } else if width >= 326.0 { 2 } else { 1 }
+priv fn inline_merge_actions(pa: Palette, path: str, hunk: u64, snapshot: str, width: f32, margin: f32, mut v: ui.View<Event>) {
+    let available = width - margin - 6.0
+    let columns: u64 = if available >= 650.0 { 4 } else if available >= 326.0 { 2 } else { 1 }
     let labels = ["Accept Current Change", "Accept Incoming Change", "Accept Both Changes", "Compare Changes"]
     let sides = ["current", "incoming", "both", "compare"]
     for row in 0..(4 / columns) {
         v.row("hunk-$hunk-actions-$row", ui.Box.row(3.0)) { mut v =>
+            v.spacer("margin", .Fixed { pt: margin - 3.0 }, .Fill)
+            gutter_edge(pa, mut v)
             for i in row * columns..(row + 1) * columns {
                 let event = if i == 3 { Event.Merge(.OpenAt(path.clone(), hunk, snapshot.clone())) }
                     else { Event.Merge(.Inline(path.clone(), hunk, sides[i].clone(), snapshot.clone())) }

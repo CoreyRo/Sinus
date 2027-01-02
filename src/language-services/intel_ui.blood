@@ -23,14 +23,34 @@ priv fn intel_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             v.button_box("search", "Search", .Hug, .Fixed { pt: 32.0 }, selected, .Intel("workspaceSymbols", intel.query.clone()))
         }
         let keys = ["definition", "references", "symbols", "signature", "codeAction", "organizeImports", "problems"]
-        let labels = ["Definition", "References", "Document symbols", "Signature help", "Code actions", "Organize imports", "Problems ($problem_count)"]
-        for row in 0..2 {
+        let viewport = v.width()
+        let dock = if s.center.open { center_visible_width(s, viewport) + 5.0 } else { 0.0 }
+        let room = viewport - dock - 56.0
+        let compact = room < 510.0 * pa.ui_scale
+        let labels = ["Definition", "References", if compact { "Symbols" } else { "Document symbols" },
+            if compact { "Signature" } else { "Signature help" }, "Code actions", "Organize imports", "Problems ($problem_count)"]
+        let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+        let first: u64 = 0
+        let row: u64 = 0
+        while first < keys.len() {
+            let end = first
+            let used: f32 = 0.0
+            while end < keys.len() {
+                let needed = v.measure_text(labels[end], font) + 20.0 + if end == first { 0.0 } else { 6.0 }
+                if end > first && used + needed > room { break }
+                used += needed
+                end += 1
+            }
             v.row("tools-$row", ui.Box.row(6.0)) { mut v =>
-                for i in row*4..std.num.min(row*4+4, keys.len()) {
+                for i in first..end {
                     let bg = if intel.action == keys[i] { pa.selected } else { pa.control }
-                    button(pa, mut v, keys[i], labels[i], bg, pa.text, .Intel(keys[i].clone(), ""))
+                    button(pa, mut v, keys[i], labels[i], bg, pa.text, .Intel(keys[i].clone(), ""), .Hug)
+                    if compact && i == 2 { v.describe_label("Document symbols") }
+                    if compact && i == 3 { v.describe_label("Signature help") }
                 }
             }
+            first = end
+            row += 1
         }
     }
     v.scroll("results-${intel.action}", ui.Box { h: .Fill, gap: 5.0 }) { mut v =>

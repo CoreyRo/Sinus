@@ -1,0 +1,98 @@
+namespace pulse
+
+test "Studio live bundle uses current graph without transient decisions and fails closed" {
+    let hs = StudioGraph {}
+    studio_graph_open(mut hs)
+    hs.approvals.push("approval-1")
+    hs.sample = "private test"
+    hs.output = "fixture response"
+    hs.live.input = "private run"
+    hs.live.destination = "relative"
+    assert studio_prepare_request(mut hs, false).is_none() && hs.error.contains("absolute")
+    hs.live.destination = if pulse_windows() { "D:/Local files/New bundle" } else { "/tmp/New bundle" }
+    let assert .Some(req) = studio_prepare_request(mut hs, false)
+    assert !req.execute && req.value == hs.live.destination
+    assert !req.graph.contains(hs.live.input) && !req.graph.contains(hs.sample) && !req.graph.contains(hs.output)
+    assert !req.graph.contains("approval-1")
+    let receipt = std.json.encode(StudioReceipt { ok: true, id: hs.graph.id.clone() })
+    assert studio_decode_reply(req, true, receipt).ok && !studio_decode_reply(req, false, receipt).ok
+    assert !studio_decode_reply(req, true, "{").ok
+    let error = std.json.encode(StudioReceipt { error: "Destination exists" })
+    assert studio_decode_reply(req, false, error).error == "Destination exists"
+    provide { std.sys.MemFs } { studio_graph_update(mut hs, .Add("prompt")) }
+    assert studio_prepare_request(mut hs, false).is_none() && !hs.error.is_empty()
+}
+
+test "Studio live host run retains failure and steps separately from offline simulation" {
+    let hs = StudioGraph {}
+    studio_graph_open(mut hs)
+    provide { std.sys.MemFs } { studio_graph_update(mut hs, .Simulate) }
+    let simulated = hs.output.clone()
+    assert !simulated.is_empty() && hs.live.run.output.is_empty()
+    assert studio_prepare_request(mut hs, true).is_none()
+    hs.live.input = "fixture input"
+    let assert .Some(req) = studio_prepare_request(mut hs, true)
+    let failure = harness.HarnessRun { error: "No binding", steps: [harness.HarnessStep { node: "draft", kind: "model", status: "blocked" }] }
+    let blocked = studio_decode_reply(req, false, std.json.encode(failure))
+    hs.live.busy = true
+    assert studio_prepare_request(mut hs, true).is_none()
+    studio_receive(mut hs, StudioReply { execute: true, value: req.value.clone(), result: move blocked })
+    assert !hs.live.busy && hs.error == "No binding" && hs.live.run.steps.len() == 1 && hs.output == simulated
+    let success = harness.HarnessRun { ok: true, output: "Local fixture", tokens: 9 }
+    hs.live.busy = true
+    studio_receive(mut hs, StudioReply { execute: true, value: req.value.clone(), result: success.clone() })
+    assert hs.live.run.output == "Local fixture" && hs.error.is_empty()
+    hs.live.busy = true
+    provide { std.sys.MemFs } { studio_graph_update(mut hs, .Edit("title", "Changed while pending")) }
+    studio_receive(mut hs, StudioReply { execute: true, value: req.value.clone(), result: move success })
+    assert hs.live.run.output.is_empty() && hs.note.contains("earlier")
+}
+
+test "Studio live run opens for review without starting until requested" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let root = ui.key("workspace").child("screen").child("harness-studio")
+    let inspector = root.child("workbench").child("inspector")
+    for width in [360.0f32, 480.0, 650.0, 800.0, 1540.0] {
+        let scene = layout_scene(s, width)
+        let header = root.child("header")
+        let assert .Some(run) = scene.rect_of(header.child("run"))
+        let assert .Some(sim) = scene.rect_of(header.child("simulate"))
+        let assert .Some(close) = scene.rect_of(header.child("close"))
+        assert sim.x + sim.w <= run.x && run.x + run.w <= close.x && close.x + close.w <= width
+        studio_test_click(mut scene, mut s, header.child("run"))
+        assert s.harness.page == "Run" && !s.harness.live.busy
+        assert scene.control(inspector.child("input")).is_some() && scene.control(inspector.child("execute")).is_some()
+        let files = if width < 650.0 { root.child("compact").child("files") } else { header.child("files") }
+        studio_test_click(mut scene, mut s, files)
+        assert scene.control(inspector.child("bundle")).is_some() && scene.control(inspector.child("destination")).is_some()
+        assert scene.control(inspector.child("actions").child("export")).is_some()
+    }
+}
+
+test "Studio live provider roles follow the wired draft after removal of its last model" {
+    let s = layout_fixture()
+    s.panel = "Harness Studio"
+    studio_graph_open(mut s.harness)
+    let side = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+    s.harness.page = "Run"
+    let before = layout_scene(s, 1440.0)
+    assert before.rect_of(side.child("role-writer")).is_some()
+    assert before.rect_of(side.child("role-policy")).is_some()
+    provide { std.sys.MemFs } {
+        studio_graph_update(mut s.harness, .Select("draft"))
+        studio_graph_update(mut s.harness, .Remove)
+        studio_graph_update(mut s.harness, .Source("brief", "text"))
+        studio_graph_update(mut s.harness, .Target("summary", "text"))
+        studio_graph_update(mut s.harness, .Page("Run"))
+    }
+    assert s.harness.graph.model_requirements.len() == 1 && harness.harness_parse(studio_graph_json(s.harness.graph)).ok
+    for width in [420.0f32, 1440.0] {
+        let scene = layout_scene(s, width)
+        assert scene.rect_of(side.child("roles")).is_none() && scene.rect_of(side.child("role-writer")).is_none()
+        assert scene.rect_of(side.child("role-policy")).is_none() && scene.rect_of(side.child("local")).is_some()
+        for spec in harness.provider_capabilities() { assert scene.rect_of(side.child("binding-${spec.name}")).is_none() }
+        assert scene.control(side.child("input")).is_some() && scene.control(side.child("execute")).is_some()
+    }
+}

@@ -1,0 +1,101 @@
+namespace harness_cli
+
+priv fn bundle_runner() -> str {
+    if std.path.host_flavor() is .Windows { "sinus-harness.exe" } else { "sinus-harness" }
+}
+
+priv fn bundle_instructions() -> str {
+    let exe = bundle_runner()
+    let launch = "Run ./${exe} with no arguments to serve graph.harness.json over MCP stdio. Keep harness-export.json and the graph beside the executable. Use the same operating system and architecture. On Linux preserve execute permissions."
+    let setup = "The mcp.json command runs relative to this folder. Set the MCP server working directory to this verified folder or replace command in your client configuration with the absolute path to ${exe}. To validate from this folder, run ./${exe} validate graph.harness.json."
+    let policy = "Review the graph text and tool definitions before sharing. This graph includes authored text and binding IDs. Configure providers and credentials on the receiving machine. Set SINUS_HARNESS_POLICY in the launch environment to the absolute path of a private policy granting the required bindings."
+    "# Standalone harness\n\n${launch}\n\n${setup}\n\n${policy}\n\nKeep LICENSE-scopedfs.txt with the executable. It contains the MIT license for blood-scoped-fs.\n"
+}
+
+// Embed the pinned notice so a relocated runner can export another complete bundle.
+// standalone-live.cjs compares the delivered bytes with licenses/scopedfs/LICENSE.
+priv fn bundle_scopedfs_license() -> str {
+    let notice = """
+    MIT License
+
+    Copyright (c) 2027 blood-scoped-fs contributors
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+    """
+    "${notice.trim()}\n"
+}
+
+// Dispatch has already validated the exact bounded UTF-8 document. Never serialize
+// the host's bindings, environment, session, model outputs or other sibling files.
+priv fn harness_live_bundle(raw: str, destination: str) -> str needs { std.sys.Fs, std.sys.Process } {
+    let executable = std.sys.Process.self_path() ?? ""
+    if executable.is_empty() { return "Cannot locate the standalone harness runtime." }
+    stage_live_bundle(raw, destination, executable)
+}
+
+priv fn stage_live_bundle(raw: str, destination: str, executable: str) -> str needs { std.sys.Fs } {
+    if destination.trim().is_empty() || (try std.sys.Fs.create_dir_mode(destination, 448)).is_err() {
+        return "Choose a new folder in a writable directory. Existing destinations are preserved."
+    }
+    let .Ok(folder) = try std.sys.Fs.resolve(destination) else {
+        let _ = try std.sys.Fs.remove(destination)
+        return "Cannot resolve the new harness folder."
+    }
+    let runner = std.path.join(folder, bundle_runner())
+    let command = "./${bundle_runner()}"
+    let config = "{\"mcpServers\":{\"sinus-harness\":{\"command\":${std.json.encode(command)},\"args\":[]}}}\n"
+    let names = ["graph.harness.json", "harness-export.json", "mcp.json", "README.md", "LICENSE-scopedfs.txt"]
+    let contents = [raw.clone(), harness.export_manifest_json(), config, bundle_instructions(), bundle_scopedfs_license()]
+    // Activate last. The copy preserves the Linux execute bit and refuses replacement.
+    let written: u64 = 0
+    while written < names.len() {
+        if !export_graph(contents[written], std.path.join(folder, names[written])) { break }
+        written += 1
+    }
+    if written == names.len() && bundle_copy_runner(executable, runner) { return "" }
+    // Only unlink entries we created. Never recursively delete a user-provided path.
+    while written > 0 {
+        written -= 1
+        let _ = try std.sys.Fs.remove(std.path.join(folder, names[written]))
+    }
+    let _ = try std.sys.Fs.remove(folder)
+    "Could not write the standalone harness. Check free space and folder permissions."
+}
+
+// Blood 0.0.30's copy_file_with fails with EBADF on a running Windows image.
+// Stream through Fs on both targets, creating a private executable exclusively.
+priv fn bundle_copy_runner(executable: str, runner: str) -> bool needs { std.sys.Fs } {
+    let .Ok(source) = try std.sys.Fs.open(executable, .ReadNonBlockNoFollow) else { return false }
+    defer std.sys.close_quiet(move source)
+    let .Ok(size) = try std.sys.Fs.size(source) else { return false }
+    if size == 0 { return false }
+    let .Ok(output) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(runner), .CreateNew, 448) else { return false }
+    let chunk = std.bytes.Bytes.with_capacity(65536)
+    let copied: u64 = 0
+    while copied < size {
+        chunk.clear()
+        let .Ok(n) = try std.sys.Fs.read_some(source, mut chunk) else { break }
+        if n == 0 || (try std.sys.Fs.write_all(output, chunk.view_of())).is_err() { break }
+        copied += n
+    }
+    let closed = try std.sys.Fs.close(move output)
+    if closed.is_ok() && copied == size { return true }
+    let _ = try std.sys.Fs.remove(runner)
+    false
+}

@@ -1,14 +1,22 @@
 namespace pulse
 
-pub struct MarketInstall { folder: str = "", status: str = "", id: str = "", version: str = "" }
+pub struct MarketInstall {
+    folder: str = "", status: str = "", id: str = "", version: str = ""
+    publisher: str = "", title: str = "", description: str = ""
+}
+
+@derive(std.Json)
+priv struct MarketManifest {
+    name: str, version: str, publisher: str, displayName: str = "", description: str = ""
+}
 
 priv fn market_key(id: str, version: str) -> str {
     std.text.ascii_lower_str("vsix-${id}@${version}")
 }
 
-priv fn market_metadata(root: str) -> Option<VscodeMetadata> needs { std.sys.Fs } {
+priv fn market_metadata(root: str) -> Option<MarketManifest> needs { std.sys.Fs } {
     let .Some(raw) = vscode_read(root, "package.json", 262144) else { return .None }
-    let .Ok(meta) = try std.json.decode<VscodeMetadata>(jsonc_clean(raw)) else { return .None }
+    let .Ok(meta) = try std.json.decode<MarketManifest>(jsonc_clean(raw)) else { return .None }
     if !market_token(meta.publisher, false) || !market_token(meta.name, false) || !market_token(meta.version, true) { return .None }
     .Some(move meta)
 }
@@ -24,7 +32,9 @@ priv fn market_installed(folder: str) -> Vec<MarketInstall> needs { std.sys.Fs }
         let .Some(meta) = market_metadata(path) else { continue }
         let id = "${meta.publisher}.${meta.name}"
         if entry.name == market_key(id, meta.version) {
-            rows.push(MarketInstall { folder: path.clone(), id, version: meta.version.clone() })
+            let title = github_text(meta.displayName)
+            rows.push(MarketInstall { folder: path.clone(), id, version: meta.version.clone(), publisher: meta.publisher.clone(),
+                title: if title.is_empty() { meta.name.clone() } else { title.clone() }, description: github_text(meta.description) })
         }
     }
     rows

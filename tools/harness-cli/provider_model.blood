@@ -1,0 +1,64 @@
+namespace harness_cli
+
+priv fn provider_binding_valid(m: LiveModel) -> bool {
+    if m.provider.is_empty() { return m.route.is_empty() && m.model.is_empty() && m.effort.is_empty() }
+    if !harness.graph_provider_supported(m.provider,m.route,m.model,m.effort) { return false }
+    // A named role supplies exactly text. Structured/tool callbacks are separate graph operations.
+    if m.capabilities != ["text-generation"] { return false }
+    if m.provider == "Codex" || m.provider == "Claude" || (m.provider == "Grok" && m.route == "login-unverified") { return m.args.len() == 1 && catalog_local_path(m.args[0]) }
+    m.args.is_empty()
+}
+
+priv fn provider_live_command(m: LiveModel, call: harness.HarnessCall) -> Option<std.sys.Command> needs { std.sys.Env } {
+    if !provider_binding_valid(m) { return .None }
+    if m.provider.is_empty() { return live_command(m.executable,m.args,m.cwd,call.remaining_ms,[]) }
+    // Treat the local policy's companion executable as trusted. Never resolve it through PATH.
+    let args: Vec<str> = ["--harness-provider",m.provider.clone(),m.route.clone(),m.model.clone(),m.effort.clone()]
+    for arg in m.args { args.push(arg.clone()) }
+    let env: Vec<str> = []
+    if m.provider == "Claude" {
+        // Refuse conflicting routes before reducing the child's environment.
+        for key in ["ANTHROPIC_AUTH_TOKEN","CLAUDE_CODE_OAUTH_TOKEN","ANTHROPIC_PROFILE","ANTHROPIC_BASE_URL",
+            "ANTHROPIC_CUSTOM_HEADERS","ANTHROPIC_FEDERATION_RULE_ID","CLAUDE_CODE_USE_BEDROCK","CLAUDE_CODE_USE_VERTEX",
+            "CLAUDE_CODE_USE_FOUNDRY","CLAUDE_CODE_USE_ANTHROPIC_AWS","CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+            "CLAUDE_CODE_USE_MANTLE","CLAUDE_CODE_USE_GATEWAY"] {
+            if std.sys.Env.var(key).is_some() { return .None }
+        }
+        if m.route == "login" && std.sys.Env.var("ANTHROPIC_API_KEY").is_some() { return .None }
+    }
+    if m.provider == "Codex" {
+        for key in ["CODEX_API_KEY","OPENAI_API_KEY","OPENAI_BASE_URL","CODEX_ACCESS_TOKEN","CODEX_EXEC_SERVER_URL","OPENAI_FEDERATION_RULE_ID","OPENAI_IDENTITY_TOKEN","OPENAI_IDENTITY_TOKEN_FILE"] {
+            if std.sys.Env.var(key).is_some() { return .None }
+        }
+    }
+    let grok_login = m.provider == "Grok" && m.route == "login-unverified"
+    if grok_login {
+        for key in ["XAI_API_KEY","GROK_XAI_API_BASE_URL","GROK_MODELS_BASE_URL"] {
+            if std.sys.Env.var(key).is_some() { return .None }
+        }
+    }
+    if m.provider == "Codex" || m.provider == "Claude" || grok_login {
+        let config_key = if m.provider == "Codex" { "CODEX_HOME" } else if grok_login { "GROK_HOME" } else { "CLAUDE_CONFIG_DIR" }
+        let paths: Vec<str> = ["HOME","USERPROFILE","APPDATA","LOCALAPPDATA",config_key,"XDG_CONFIG_HOME"]
+        if m.provider == "Codex" { paths.push("TEMP"); paths.push("TMP") }
+        for key in paths {
+            if std.sys.Env.var_non_empty(key) is .Some(path) {
+                if !catalog_local_path(path) { return .None }
+                env.push("$key=$path")
+            }
+        }
+    }
+    let key = if m.provider == "Grok" && m.route == "api" { "XAI_API_KEY" } else if m.provider == "Claude" && m.route == "api" { "ANTHROPIC_API_KEY" } else { "" }
+    if !key.is_empty() {
+        let .Some(value) = std.sys.Env.var_non_empty(key) else { return .None }
+        if value.trim().is_empty() { return .None }
+        env.push("$key=$value")
+    }
+    live_command(m.executable,args,m.cwd,call.remaining_ms,env)
+}
+
+priv fn provider_live_model(m: LiveModel, call: harness.HarnessCall, cancel_file: str) -> harness.HarnessReply
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let .Some(command) = provider_live_command(m, call) else { return harness.HarnessReply {} }
+    live_command_run(command, call.text, cancel_file)
+}

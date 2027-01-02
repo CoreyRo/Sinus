@@ -1,0 +1,50 @@
+namespace harness
+
+/// Portable tools carry a host binding or an authored pure transformation.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct HarnessTool {
+    pub id: str
+    pub kind: str
+    @std.Json(omit_empty: true) pub binding: str = ""
+    pub description: str
+    @std.Json(omit_empty: true) pub template: str = ""
+    @std.Json(omit_empty: true) pub transform: str = ""
+}
+
+pub fn harness_tool_kinds() -> Vec<str> {
+    ["markdown.lookup", "sqlite.query", "vector.search", "rag.retrieve", "mcp.call", "custom.call", "text.template"]
+}
+
+pub fn harness_catalog_error(tools: Vec<HarnessTool>) -> str {
+    if tools.len() > 64 { return "Too many tool declarations." }
+    let ids = Set.new<str>()
+    let kinds = harness_tool_kinds()
+    for tool in tools {
+        if !harness_id(tool.id) || ids.contains(tool.id) {
+            return "Invalid or duplicate tool identifier."
+        }
+        if !kinds.contains(tool.kind) { return "Unknown tool kind." }
+        if tool.kind == "text.template" {
+            if !tool.binding.is_empty() || !template_shape_valid(tool) { return "Invalid authored text template." }
+        } else if !harness_id(tool.binding) || !tool.template.is_empty() || !tool.transform.is_empty() {
+            return "Invalid host binding or unexpected authored fields."
+        }
+        let text = tool.description
+        if !harness_text(text,512) || text.contains("\u{0085}") || text.contains("\u{2028}") || text.contains("\u{2029}") {
+            return "Invalid tool description."
+        }
+        for i in 0..text.len() {
+            if text.byte(i) < 32 || text.byte(i) == 127 { return "Invalid tool description." }
+        }
+        ids.insert(tool.id.clone())
+    }
+    ""
+}
+
+pub fn harness_tool_find(tools: Vec<HarnessTool>, capability: str) -> Option<HarnessTool> {
+    for tool in tools {
+        if capability == "tool.${tool.id}" { return .Some(tool.clone()) }
+    }
+    .None
+}

@@ -1,0 +1,43 @@
+namespace harness
+
+test "authored template transforms render a single literal input without evaluating inserted text" {
+    let tool = HarnessTool { id: "formatter", kind: "text.template", description: "Format a cell", template: "[{input}]" }
+    assert harness_template_render(tool,"{input}",20) == .Some("[{input}]")
+    assert harness_template_render(HarnessTool { transform: "raw", ..tool.clone() },"",2) == .Some("[]")
+    assert harness_template_render(HarnessTool { transform: "trim", ..tool.clone() }," \nÄa\t",6) == .Some("[Äa]")
+    assert harness_template_render(HarnessTool { transform: "upper", ..tool.clone() },"ÄéaZ",10) == .Some("[ÄéAZ]")
+    assert harness_template_render(HarnessTool { transform: "lower", ..tool.clone() },"ÄéaZ",10) == .Some("[Äéaz]")
+    let json = HarnessTool { template: r#"{"cell":"{input}"}"#, transform: "json", ..tool.clone() }
+    let input = "x\"\\\n\t{input}鳥"
+    let assert .Some(out) = harness_template_render(json,input,100)
+    assert std.json.Cursor.new(out).field("cell")?.as_str()? == input
+    assert harness_template_render(tool,"é",3).is_none()
+    assert harness_template_render(tool,"é",4) == .Some("[é]")
+    assert harness_template_render(HarnessTool { transform: "run", ..tool.clone() },"x",100).is_none()
+}
+
+test "authored template bounds input output and source in UTF-8 bytes independently" {
+    let tool = HarnessTool { id: "cell", description: "A cell", kind: "text.template", template: "{input}" }
+    let text = "x"
+    for _ in 0..16 { text = "$text$text" }
+    assert text.len() == 65536 && harness_template_render(tool,text,100000).is_some()
+    assert harness_template_render(tool,"${text}x",100000).is_none()
+    assert harness_template_render(HarnessTool { template: "-{input}", ..tool.clone() },text,100000).is_none()
+    let source = "é"
+    for _ in 0..11 { source = "$source$source" }
+    let boundary = "${source}${source[0..4088]}x{input}"
+    assert boundary.len() == 8192 && harness_catalog_error([HarnessTool { template: boundary.clone(), ..tool.clone() }]).is_empty()
+    for bad in ["", "literal-only", "{input} {input}", "${boundary}x"] {
+        assert !harness_catalog_error([HarnessTool { template: bad.clone(), ..tool.clone() }]).is_empty()
+    }
+}
+
+test "authored template serialization omits unused authority and transform fields" {
+    let local = HarnessTool { id: "cell", kind: "text.template", description: "Render", template: "{input}" }
+    let remote = HarnessTool { id: "other", kind: "custom.call", description: "Call", binding: "approved" }
+    let saved = std.json.encode(local)
+    assert !saved.contains("\"binding\"") && !saved.contains("\"transform\"") && saved.contains("\"template\"")
+    assert !std.json.encode(remote).contains("\"template\"") && !std.json.encode(remote).contains("\"transform\"")
+    let decoded = std.json.decode<HarnessTool>(saved)?
+    assert harness_template_render(decoded,"ok",2) == .Some("ok")
+}

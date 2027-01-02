@@ -1,0 +1,25 @@
+{
+  "format": "sinus-command-center-layout",
+  "version": 1,
+  "id": "release-health",
+  "title": "Release health",
+  "widgets": [
+    {
+      "id": "gate", "kind": "custom", "title": "Release checks",
+      "visualization": {
+        "id": "release-checks",
+        "fields": [
+          { "name": "passed", "kind": "number" },
+          { "name": "ready", "kind": "boolean" },
+          { "name": "note", "kind": "string", "required": false }
+        ],
+        "components": [
+          { "kind": "meter", "text": "Checks passed", "field": "passed", "maximum": 10 },
+          { "kind": "status", "text": "Ready to ship", "field": "ready" },
+          { "kind": "item", "field": "note" }
+        ]
+      },
+      "content": "{\"passed\":8,\"ready\":false,\"note\":\"Waiting on integration tests\"}"
+    }
+  ]
+}

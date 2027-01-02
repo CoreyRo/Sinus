@@ -1,0 +1,147 @@
+namespace harness_cli
+
+// A single client session per approved call. No discovery, callbacks, retries,
+// inherited environment, stderr forwarding or server-provided instructions.
+priv const MCP_FRAME_BYTES: u64 = 65536
+
+priv fn mcp_send(mut child: std.sys.IoChild, mut client: mcp.client.Client, deadline: u64) -> bool needs { std.sys.Clock } {
+    for frame in move client.take_outbound() {
+        if frame.bytes.len() > MCP_FRAME_BYTES { return false }
+        let bytes = frame.bytes
+        bytes.push('\n')
+        let data: [u8] = bytes
+        let at: u64 = 0
+        while at < data.len() {
+            if std.tasks.scope_cancelled() || std.sys.Clock.now() >= deadline { return false }
+            let end = std.num.min(at + 4096, data.len())
+            match try child.write_some(data[at..end]) {
+                .Ok(n) => { if n == 0 { return false }; at += n }
+                .Err(err) => if err.kind == .WouldBlock { std.sys.Clock.sleep(std.time.millis(1)) } else { return false }
+            }
+        }
+    }
+    true
+}
+
+priv fn mcp_tool_text(result: mcp.client.ToolResult, limit: u64) -> harness.HarnessReply {
+    if result.is_error || result.content.is_empty() { return harness.HarnessReply {} }
+    // The generic MCP decoder treats a malformed optional flag as absent.
+    if (try std.json.Cursor.new(result.raw.as_str()).field("isError")) is .Ok(flag) && (flag.as_bool() ?? true) {
+        return harness.HarnessReply {}
+    }
+    let out = std.bytes.Bytes.new()
+    for block in result.content {
+        let .Text { text } = block else { return harness.HarnessReply {} }
+        if !out.is_empty() { out.push_byte('\n') }
+        if out.len() + text.len() > limit { return harness.HarnessReply {} }
+        out.push_str(text)
+    }
+    if out.is_empty() { return harness.HarnessReply {} }
+    harness.HarnessReply { ok: true, output: out.into_str_lossy() }
+}
+
+priv fn mcp_exchange(mut child: std.sys.IoChild, operation: str, call: harness.HarnessCall, deadline: u64)
+    -> harness.HarnessReply needs { std.sys.Clock } {
+    let denied = harness.HarnessReply {}
+    let config = mcp.client.Client.Config.new("sinus-harness", "0.1.0")
+    config.mode = .Legacy
+    config.max_message_bytes = MCP_FRAME_BYTES
+    config.max_in_flight = 1
+    config.max_outbound_messages = 2
+    let .Ok(client) = try mcp.client.Client.new(move config) else { return denied }
+    let .Ok(framer) = try mcp.LineFramer.new(MCP_FRAME_BYTES) else { return denied }
+    let .Ok(args) = try mcp.JsonObject.parse("{\"input\":${std.json.encode(call.text)}}") else { return denied }
+    if args.as_bytes().len() > MCP_FRAME_BYTES-512 { return denied }
+    if (try client.start()).is_err() || !mcp_send(mut child, mut client, deadline) { return denied }
+
+    let pending: Option<mcp.client.CallId> = .None
+    let received: u64 = 0
+    let chunk = std.bytes.Bytes.new()
+    let line = std.bytes.Bytes.new()
+    loop {
+        let now = std.sys.Clock.now()
+        if now >= deadline || std.tasks.scope_cancelled() { return denied }
+        chunk.clear()
+        let wait = std.num.min(deadline-now, 25000000)
+        match try child.read_stdout_within(mut chunk, wait) {
+            .Ok(count) => {
+                received += count
+                if count == 0 || received > 2*MCP_FRAME_BYTES { return denied }
+            }
+            .Err(err) => if err.kind == .TimedOut { continue } else { return denied }
+        }
+        let offset: u64 = 0
+        while offset < chunk.len() {
+            match framer.feed(chunk.view_range(offset, chunk.len()), mut line) {
+                .Line(consumed) => offset += consumed
+                .NeedMore => break
+                .TooLong(_) => return denied
+            }
+            let .Some(event) = client.feed(line.view_of()) else { return denied }
+            match move event {
+                .Ready { .. } => {
+                    if pending.is_some() || offset < chunk.len() || std.sys.Clock.now() >= deadline || std.tasks.scope_cancelled() { return denied }
+                    let .Some(caps) = client.capabilities() else { return denied }
+                    let .Ok(tools) = try std.json.Cursor.new(caps.as_str()).field("tools") else { return denied }
+                    if (tools.kind() ?? .Null) != .Object { return denied }
+                    let .Ok(id) = try client.call_tool(operation, .Some(args.clone())) else { return denied }
+                    pending = .Some(id)
+                    if !mcp_send(mut child, mut client, deadline) { return denied }
+                }
+                .Response { call: id, response: .CallTool { outcome: .Complete { result } } } => {
+                    if pending != .Some(id) || std.sys.Clock.now() >= deadline || std.tasks.scope_cancelled() { return denied }
+                    return mcp_tool_text(result, std.num.min(call.remaining_tokens, MCP_FRAME_BYTES))
+                }
+                .Progress { .. } | .Notification { .. } | .ListChanged { .. } => ()
+                _ => return denied
+            }
+        }
+        if framer.is_discarding() { return denied }
+    }
+}
+
+priv fn mcp_catalog_call(program: str, args: Vec<str>, cwd: str, operation: str, call: harness.HarnessCall, cancel_file: str = "")
+    -> harness.HarnessReply needs { std.sys.Process, std.sys.Clock, std.sys.Env, std.sys.Fs, std.tasks.Tasks } {
+    let denied = harness.HarnessReply {}
+    if !catalog_process_config(program, cwd, args) || operation.is_empty() ||
+        call.remaining_ms == 0 || call.remaining_tokens == 0 || call.text.len() > 16384 || live_cancelled(cancel_file) { return denied }
+    let cmd = std.sys.command(program)
+    cmd.cwd = cwd.clone()
+    cmd.args = args.clone()
+    cmd.env = .Some([])
+    if std.os.target() is .Windows {
+        let system = std.sys.Env.var_non_empty("SystemRoot") ?? "C:\\Windows"
+        if !catalog_local_path(system) || !std.text.ascii_lower_str(program).ends_with(".exe") { return denied }
+        cmd.env = .Some(["SystemRoot=$system"])
+    }
+    cmd.timeout_ns = std.num.min(call.remaining_ms, 30000) * 1000000
+    let deadline = std.sys.Clock.now() + cmd.timeout_ns
+    if cancel_file.is_empty() { return mcp_session(cmd, operation, call, deadline) }
+
+    // A Windows pipe write can wait for the server to consume its request.
+    // Cancel the scope even while the client is inside that write.
+    let done = std.sync.Channel.unbounded<bool>()
+    defer std.sync.Channel.release(move done)
+    scope {
+        let token = std.tasks.scope_token()
+        let watcher = fork {
+            while !token.is_cancelled() {
+                if live_cancelled(cancel_file) || std.sys.Clock.now() >= deadline { token.cancel(); break }
+                if done.recv_timeout(20000000).is_ok() { break }
+            }
+        }
+        let reply = mcp_session(cmd, operation, call, deadline)
+        let _ = done.try_send(true)
+        let _ = std.tasks.Task.join(move watcher)
+        if token.is_cancelled() || live_cancelled(cancel_file) { denied } else { move reply }
+    }
+}
+
+priv fn mcp_session(cmd: std.sys.Command, operation: str, call: harness.HarnessCall, deadline: u64)
+    -> harness.HarnessReply needs { std.sys.Process, std.sys.Clock } {
+    if std.tasks.scope_cancelled() { return harness.HarnessReply {} }
+    let pipes = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let .Ok(child) = try std.sys.spawn_io(cmd, pipes) else { return harness.HarnessReply {} }
+    defer child.abort()
+    mcp_exchange(mut child, operation, call, deadline)
+}

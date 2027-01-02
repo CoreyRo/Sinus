@@ -1,0 +1,22 @@
+namespace harness_cli
+
+test "graph proposal commands require reviewed digest and immutable base" {
+    provide { std.sys.MemFs } {
+        let graph = cli_test_graph()
+        let candidate = graph.replace("\"title\":\"Test\"", "\"title\":\"New\"")
+        std.sys.Fs.write_atomic("base",graph)?
+        std.sys.Fs.write_atomic("candidate",candidate)?
+        assert graph_proposal_command(["propose-graph","base","candidate","proposal"]).status == 0
+        let review = graph_proposal_command(["review-graph","base","proposal"])
+        let hash = std.json.Cursor.new(review.json).str_or("review_sha256","")?
+        assert hash.len() == 64 && review.json.contains("after")
+        assert graph_proposal_command(["accept-graph","base","proposal","invalid","new"]).status != 0
+        assert graph_proposal_command(["accept-graph","base","proposal",hash.clone(),"new"]).status == 0
+        assert std.sys.Fs.read_text("new")? == candidate
+        assert graph_proposal_command(["accept-graph","base","proposal",hash.clone(),"new"]).status != 0
+        std.sys.Fs.write_atomic("base",candidate)?
+        assert graph_proposal_command(["review-graph","base","proposal"]).status != 0
+        assert graph_proposal_command(["propose-graph","-","candidate","create"]).status == 0
+        assert graph_proposal_command(["review-graph","-","create"]).status == 0
+    }
+}

@@ -31,13 +31,13 @@ priv fn set_project_workers(mut p: Preferences, root: str, count: u64) {
     if count > 0 { p.project_workers.push(ProjectWorkerLimit { root: move key, count }) }
 }
 
-priv fn project_workers_view(pa: Palette, p: Preferences, mut v: ui.View<Event>, root: str) {
+priv fn project_workers_view(pa: Palette, p: Preferences, mut v: ui.View<Event>, root: str, available: f32) {
     let key = worker_project(root)
     if key.is_empty() { return }
     let current = project_worker_limit(p, key)
     caption(pa, mut v, "project-limit", "Worker limit for this project", 15.0, pa.title)
     caption(pa, mut v, "project-worker-root", root, 13.0, pa.muted)
-    preference_choices(mut v, "project-workers", 480.0) { mut v =>
+    settings_choices(pa, mut v, "project-workers", available, ["Use profile", "1", "2", "3"]) { mut v =>
         for count in [0u64, 1, 2, 3] {
             let label = if count == 0 { "Use profile" } else { "$count" }
             preference_choice(pa, mut v, label, current == count, .Preference(.ProjectWorkers(key.clone(), count)))

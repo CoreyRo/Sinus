@@ -1,0 +1,50 @@
+namespace pulse
+
+// Changing the palette must keep hit targets and menus in their original locations.
+// Exercise the full application draw path so panel nesting and compact layouts are covered.
+test "major screens preserve the bounds of their visible controls across palettes" {
+    let workspace = ui.key("workspace")
+    let screen = workspace.child("screen")
+    let composer = screen.child("root").child("chat").child("center").child("composer")
+    let settings = workspace.child("settings").child("center").child("dialog")
+    let dock = screen.child("center-dock")
+    let source = screen.child("ide").child("editor").child("source-area")
+    let studio = screen.child("harness-studio")
+    for width in [480.0f32, 1600.0] {
+        for page in ["chat","settings","dashboard","editor","studio"] {
+            let s = layout_fixture()
+            s.side.open = false
+            s.side.hidden = true
+            s.studio.open = page == "editor"
+            s.studio.chat = false
+            let keys: Vec<ui.Id> = if page == "chat" {
+                [composer,composer.child("tools").child("mic"),composer.child("tools").child("send")]
+            } else if page == "settings" {
+                s.panel = "Preferences"
+                [settings,settings.child("body").child("header").child("close").child("action")]
+            } else if page == "dashboard" {
+                s.center.open = true
+                s.center.expanded = true
+                s.center.workspaces = [center_development()]
+                s.center.page = "add"
+                [dock.child("header"),dock.child("open-panel").child("popup").child("position").child("menu")]
+            } else if page == "editor" {
+                [source,source_field_id(source,s.studio.tabs[s.studio.active],s.studio.active)]
+            } else {
+                s.panel = "Harness Studio"
+                studio_graph_open(mut s.harness)
+                [studio.child("header"),studio.child("header").child("simulate"),studio.child("header").child("close")]
+            }
+            use_theme(mut s.history.appearance, one_dark())
+            let reference = layout_scene(s,width)
+            use_theme(mut s.history.appearance, blood_theme())
+            let scene = layout_scene(s,width)
+            for id in keys {
+                if !inside_frame(scene,id,width) { std.test.fail_msg("$page at width $width lost a visible target: $id") }
+                let assert .Some(a) = reference.rect_of(id)
+                let assert .Some(b) = scene.rect_of(id)
+                assert a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h
+            }
+        }
+    }
+}

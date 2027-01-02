@@ -1,0 +1,118 @@
+namespace harness_cli
+
+// Grants belong to the host policy. No grant, executable, argv or workspace
+// is taken from the graph, the model reply or the incoming tool arguments.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BuiltinGrant {
+    workspace: str = ""
+    capabilities: Vec<str> = []
+    files: Vec<str> = []
+    tests: Vec<BuiltinTest> = []
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BuiltinTest { name: str, executable: str, args: Vec<str> = [] }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BuiltinRead { path: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BuiltinEdit { path: str, content: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct BuiltinTestRequest { r#test: str }
+
+priv fn builtin_absolute(path: str) -> bool {
+    if path.len() > 4096 || path.contains("\u{0}") { return false }
+    if std.os.target() is .Windows {
+        return path.len() >= 3 && ((path.byte(0) >= 65 && path.byte(0) <= 90) || (path.byte(0) >= 97 && path.byte(0) <= 122)) && path.byte(1) == 58 &&
+            (path.byte(2) == 47 || path.byte(2) == 92)
+    }
+    path.starts_with("/") && !path.starts_with("//")
+}
+
+priv fn live_builtin_granted(capability: str, grant: BuiltinGrant) -> bool {
+    if !builtin_absolute(grant.workspace) || !grant.capabilities.contains(capability) { return false }
+    if capability == "test.run" { return !grant.tests.is_empty() }
+    (capability == "workspace.read" || capability == "workspace.propose_edit") && !grant.files.is_empty()
+}
+
+priv fn builtin_component(part: str) -> bool {
+    if part.is_empty() || part.len() > 255 || part == "." || part == ".." || part.ends_with(".") || part.ends_with(" ") { return false }
+    let stem = std.text.ascii_lower_str(part.split(".")[0])
+    for reserved in ["con", "prn", "aux", "nul", "conin$", "conout$"] { if stem == reserved { return false } }
+    if stem.len() == 4 && (stem.starts_with("com") || stem.starts_with("lpt")) && stem.byte(3) >= 48 && stem.byte(3) <= 57 { return false }
+    for i in 0..part.len() {
+        let b = part.byte(i)
+        if b < 32 || b == 127 || b == 58 || b == 92 || b == 47 || b == 42 || b == 63 || b == 34 || b == 60 || b == 62 || b == 124 { return false }
+    }
+    true
+}
+
+priv fn builtin_read(grant: BuiltinGrant, path: str, reads: PolicyReads) -> Option<str> needs { scopedfs.ReadOps } {
+    if !grant.files.contains(path) { return .None }
+    let .Some(raw) = policy_read_bytes(reads,grant.workspace,path,65536) else { return .None }
+    let .Ok(text) = try std.text.from_utf8(raw) else { return .None }
+    .Some(move text)
+}
+priv fn builtin_snapshot(grant: BuiltinGrant, folder: str, reads: PolicyReads) -> bool needs { std.sys.Fs, scopedfs.ReadOps } {
+    if grant.files.len() > 64 { return false }
+    let total: u64 = 0
+    for path in grant.files {
+        let .Some(data) = policy_read_bytes(reads,grant.workspace,path,65536) else { return false }
+        total += data.len()
+        if total > 1048576 { return false }
+        let dest = std.path.join(folder, path)
+        let .Ok(parent) = try std.path.parent(dest) else { return false }
+        if (try std.sys.Fs.make_dir_all(parent)).is_err() { return false }
+        if (try std.sys.Fs.write(dest, data)).is_err() { return false }
+    }
+    true
+}
+
+priv fn builtin_test(call: harness.HarnessCall, grant: BuiltinGrant, name: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Process, std.sys.Env, std.sys.Fs, scopedfs.ReadOps } {
+    let denied = harness.HarnessReply {}
+    let matched: Vec<BuiltinTest> = []
+    for item in grant.tests { if item.name == name { matched.push(item.clone()) } }
+    if name.is_empty() || matched.len() != 1 || !builtin_absolute(matched[0].executable) { return denied }
+    if reads.test_workspace.is_empty() || grant.workspace != reads.test_workspace { return denied }
+    let binding = matched[0]
+    let base = std.text.ascii_lower_str(std.path.file_name_in(std.path.host_flavor(),binding.executable) ?? "")
+    for shell in ["sh","bash","dash","zsh","fish","ksh","cmd","cmd.exe","pwsh","pwsh.exe","powershell","powershell.exe"] {
+        if base == shell { return denied }
+    }
+    let .Ok(scratch) = try std.r#test.TempDir.with_prefix("sinus-harness-test") else { return denied }
+    defer std.r#test.TempDir.close_quiet(move scratch)
+    let snapshot = scratch.path()
+    if !builtin_snapshot(grant, snapshot, reads) { return denied }
+    let .Some(cmd) = live_command(binding.executable, binding.args, snapshot, std.num.min(call.remaining_ms, 30000), []) else { return denied }
+    cmd.stdout = .Null
+    cmd.stderr = .Null
+    let .Ok(result) = try std.sys.Process.run_status(cmd) else { return denied }
+    let passed = result.status == (std.sys.Exit.Code { code: 0 })
+    harness.HarnessReply { ok: passed, output: if passed { "Test passed." } else { "Test failed." } }
+}
+priv fn live_builtin_tool(call: harness.HarnessCall, grant: BuiltinGrant, approved_node: str, reads: PolicyReads) -> harness.HarnessReply needs { std.sys.Fs, std.sys.Env, std.sys.Process, scopedfs.ReadOps } {
+    let denied = harness.HarnessReply {}
+    if approved_node.is_empty() || approved_node != call.node || call.remaining_ms == 0 || call.text.len() > 131072 ||
+        !live_builtin_granted(call.capability, grant) { return denied }
+    if call.capability == "test.run" {
+        let .Ok(request) = try std.json.decode<BuiltinTestRequest>(call.text) else { return denied }
+        return builtin_test(call, grant, request.r#test, reads)
+    }
+    if call.capability == "workspace.read" {
+        let .Ok(request) = try std.json.decode<BuiltinRead>(call.text) else { return denied }
+        let .Some(content) = builtin_read(grant, request.path, reads) else { return denied }
+        return harness.HarnessReply { ok: true, output: move content }
+    }
+    let .Ok(request) = try std.json.decode<BuiltinEdit>(call.text) else { return denied }
+    if request.content.len() > 65536 { return denied }
+    let .Some(original) = builtin_read(grant, request.path, reads) else { return denied }
+    let base = std.enc.hex_32(std.crypto.sha256(original))
+    harness.HarnessReply { ok: true, output: "{\"kind\":\"edit_proposal\",\"base_sha256\":${std.json.encode(base)},\"path\":${std.json.encode(request.path)},\"content\":${std.json.encode(request.content)}}" }
+}

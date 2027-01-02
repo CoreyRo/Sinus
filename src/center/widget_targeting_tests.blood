@@ -1,0 +1,104 @@
+namespace pulse
+
+test "Command Center agent targets every widget kind through scoped data grants or owner review" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("center-targets")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("centers")?
+        let token = "00000000-0000-4000-8000-000000000010"
+        let seen = Set.new<str>()
+        for variant in ["kanban", "meter", "progress", "line", "bar", "burndown", "card", "list", "panel",
+            "accordion", "control", "table", "text", "custom", "html", "code_review", "typed", "sandbox",
+            "bound", "formula", "action", "toggle", "select", "number"] {
+            let subject = CenterWidget { id: "subject", alias: "target", kind: variant.clone(), title: "Before" }
+            let writable = true
+            let operation = "widget.update"
+            let content = "Reviewed value"
+            let fields = ""
+            match variant {
+                "kanban" | "list" | "table" => {
+                    operation = "card.create"
+                    subject.lanes = ["ready"]
+                    fields = r#""id":"entry","title":"Work item","lane":"ready""#
+                }
+                "meter" | "progress" => { fields = r#""value":7"# }
+                "line" | "bar" | "burndown" => { operation = "metric.record"; fields = r#""value":7,"label":"Monday""# }
+                "control" => { subject.source = "text" }
+                "number" | "toggle" | "select" => {
+                    subject.kind = "control"
+                    subject.source = variant.clone()
+                    if variant == "number" { content = "7" }
+                    if variant == "toggle" { content = "true" }
+                    if variant == "select" { subject.lanes = ["ready"]; content = "ready" }
+                }
+                "custom" | "html" => { writable = false }
+                "typed" => {
+                    subject.kind = "custom"
+                    subject.visualization = CenterVisualization { id: "subject", fields: [CenterField { name: "count", kind: "number" }],
+                        components: [CenterComponent { kind: "metric", field: "count" }] }
+                    subject.package_id = "subject"
+                    subject.package_version = "1.0.0"
+                    subject.content = r#"{"count":1}"#
+                    content = r#"{"count":7}"#
+                }
+                "sandbox" => {
+                    writable = false
+                    subject.kind = "html"
+                    subject.source = "sandbox"
+                    subject.package_id = "subject"
+                    subject.package_version = "1.0.0"
+                    subject.content = r#"{"html":"<p>Ready</p>"}"#
+                }
+                "action" => { writable = false; subject.kind = "control"; subject.source = "tasks" }
+                "bound" => { writable = false; subject.kind = "meter"; subject.source = "provider-usage"; fields = r#""value":7"# }
+                "formula" => { writable = false; subject.kind = "meter"; subject.formula = "2 + 3"; fields = r#""value":7"# }
+                _ => ()
+            }
+            seen.insert(subject.kind.clone())
+            if fields.is_empty() { fields = "\"content\":${std.json.encode(content)}" }
+            let other = CenterWidget { id: "other", kind: "text", title: "Sibling", content: "unchanged" }
+            let dashboard = Center { id: variant.clone(), title: variant.clone(), widgets: [subject.clone(), other.clone()] }
+            let initial = center_store_create(base, "", dashboard, "user")
+            assert initial.ok
+            let target = "\"dashboard\":${std.json.encode(variant)},\"widget\":\"target\""
+            let read = center_command_at(base, "widget.read", "{$target}", "")
+            assert read.ok && read.data == std.json.encode(subject)
+            let description = center_command_at(base, "widget.describe", "{$target}", "")
+            let mode = if writable { "grant" } else { "proposal" }
+            assert description.ok && std.json.Cursor.new(description.data).str_or("write_mode", "")? == mode
+            let grant = center_store_transaction(base, "", variant, initial.revision, CenterStoreRequest {
+                actor: "user", kind: "grant", widget_id: "subject", credential: token.clone(), enable: true })
+            assert grant.ok == writable
+            let revision = if writable { grant.revision } else { initial.revision }
+            let args = "{$target,\"expected_revision\":$revision,\"request_id\":\"update\",$fields}"
+            assert !center_command_at(base, operation, args, "").ok
+            let wrong = "{\"dashboard\":${std.json.encode(variant)},\"widget\":\"other\",\"content\":\"unexpected\",\"expected_revision\":$revision,\"request_id\":\"cross-scope\"}"
+            assert !center_command_at(base, "widget.update", wrong, token).ok
+            let update = center_command_at(base, operation, args, token)
+            assert update.ok == writable
+            let latest = center_command_at(base, "widget.read", "{$target}", "")
+            assert latest.ok
+            let widget = std.json.decode<CenterWidget>(latest.data)?
+            if !writable { assert std.json.encode(widget) == std.json.encode(subject) }
+            else if operation == "card.create" { assert widget.cards.len() == 1 && widget.cards[0].id == "entry" && widget.cards[0].lane == "ready" }
+            else if operation == "metric.record" { assert widget.points.len() == 1 && widget.points[0].value == 7.0 && widget.points[0].label == "Monday" }
+            else if variant == "meter" || variant == "progress" { assert widget.value == 7.0 }
+            else { assert widget.content == content }
+
+            // Every kind supports replacing its definition only after owner review.
+            widget.title = "Approved title"
+            let proposal = "{$target,\"expected_revision\":${latest.revision},\"request_id\":\"propose\",\"definition\":${std.json.encode(widget)}}"
+            assert center_command_at(base, "widget.propose", proposal, "").ok
+            let pending = std.json.decode<Center>(center_store_get(base, "", variant).data)?
+            assert pending.widgets[0].title == "Before" && pending.proposals.len() == 1
+            let review = CenterStoreRequest { actor: "agent", kind: "review", proposal_id: pending.proposals[0].id.clone(), enable: true }
+            assert !center_store_transaction(base, "", variant, pending.revision, review).ok
+            review.actor = "user"
+            let accepted = center_store_transaction(base, "", variant, pending.revision, review)
+            assert accepted.ok
+            let reviewed = std.json.decode<Center>(accepted.data)?
+            assert reviewed.widgets[0].title == "Approved title" && std.json.encode(reviewed.widgets[1]) == std.json.encode(other)
+        }
+        for entry in center_manifest() { assert seen.contains(entry.kind) }
+    }
+}

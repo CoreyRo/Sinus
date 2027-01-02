@@ -1,0 +1,63 @@
+namespace pulse
+
+priv fn guide_cli(args: Vec<str>, status: u8, input: str = "") -> str
+    needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Random }
+{
+    provide { std.sys.Stdio.Capture } {
+        if !input.is_empty() { std.sys.Stdio.Capture.feed_text(input) }
+        if center_cli(args) != .Some(status) { return "" }
+        std.sys.Stdio.Capture.stdout_text() ?? ""
+    }
+}
+
+test "Command Center agent guide scopes project CLI errors retries and observations" {
+    provide { std.sys.Host } {
+        let topic = agent_topics(load_agent_guide("docs/agent-help.json"), "command-center")
+        assert topic.error.is_empty() && topic.topics.len() == 1 && topic.topics[0].id == "command-center"
+        assert std.json.encode(topic).contains("--project") && std.json.encode(topic).contains("Permission denied")
+        let tmp = std.r#test.TempDir.with_prefix("sinus-guide-scope")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let project = tmp.join("project one")?
+        let peer = tmp.join("project two")?
+        std.sys.Fs.create_dir_mode(project, 448)?
+        std.sys.Fs.create_dir_mode(peer, 448)?
+        provide { std.sys.Env.Test } {
+            for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_DATA_HOME"] { std.sys.Env.Test.set(key, tmp.path()) }
+            std.sys.Env.Test.set("SINUS_CENTER_TOKEN", "")
+            let discover = guide_cli(["--command-center", "help", "metric.record"], 0)
+            assert discover.contains("input_schema") && discover.contains("expected_revision")
+            let invalid = guide_cli(["dashboard", "list", "--project", "relative"], 1)
+            assert invalid.contains("Invalid Command Center scope.") && invalid.contains("\"ok\":false")
+            let initial = guide_cli(["dashboard", "inspect", "development", "--project", project.clone()], 0)
+            assert initial.contains("usage_meter") && initial.contains("\"revision\":0")
+            let description = guide_cli(["widget", "describe", "usage_meter", "--dashboard", "development", "--project", project.clone()], 0)
+            assert description.contains("\"write_mode\":\"grant\"") && description.contains("set_value")
+            assert guide_cli(["--command-center", "metric.record", "--stdin"], 1, r#"{"widget":"usage_meter","value":72}"#).contains("revision_and_request_id_required")
+            let token = "00000000-0000-4000-8000-000000000071"
+            let grant = CenterStoreRequest { actor: "user", kind: "grant", widget_id: "usage_meter", enable: true, credential: token.clone() }
+            let approved = center_store_transaction(center_store_root(), project, "development", 0, grant)
+            assert approved.ok && approved.revision > 0
+            let raw = std.sys.Fs.read_text("examples/command-center/record-usage.json")?
+            let scoped = raw.replace("{", "{\"project\":${std.json.encode(project)},")
+            let write: Vec<str> = ["--command-center", "metric.record", "--stdin"]
+            assert guide_cli(write, 1, scoped).contains("Dashboard revision changed.")
+            let body = scoped.replace("\"expected_revision\": 0", "\"expected_revision\": ${approved.revision}")
+            assert guide_cli(write, 1, body).contains("Permission denied for this widget or operation.")
+            std.sys.Env.Test.set("SINUS_CENTER_TOKEN", token)
+            let result = guide_cli(write, 0, body)
+            assert result.contains("\"ok\":true") && !result.contains(token)
+            assert guide_cli(write, 0, body) == result
+            assert guide_cli(write, 1, body.replace("\"value\": 72", "\"value\": 73")).contains("Request ID unavailable.")
+            let reading = guide_cli(["widget", "query", "usage_meter", "--dashboard", "development", "--project", project.clone()], 0)
+            let frame = std.json.Cursor.new(reading)
+            assert (frame.u64_or("revision", 0) ?? 0) == approved.revision + 1
+            assert reading.contains("\"data\":72")
+            let wrong = body.replace(std.json.encode(project), std.json.encode(peer))
+            let other = center_store_transaction(center_store_root(), peer, "development", 0, CenterStoreRequest {
+                actor: "user", kind: "grant", widget_id: "usage_meter", enable: true, credential: "00000000-0000-4000-8000-000000000072" })
+            assert other.ok && other.revision == approved.revision
+            assert guide_cli(write, 1, wrong).contains("Permission denied for this widget or operation.")
+            assert guide_cli(["dashboard", "inspect", "development"], 0).contains("\"revision\":0")
+        }
+    }
+}

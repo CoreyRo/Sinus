@@ -1,0 +1,114 @@
+namespace pulse
+
+test "Blood binding fallback keeps provider routes and other languages intact" {
+    let basic = r#"{"result":{"capabilities":{"definitionProvider":true}}}"#
+    let full = r#"{"result":{"capabilities":{"definitionProvider":true,"renameProvider":{},"referencesProvider":true}}}"#
+    for action in ["rename", "references"] {
+        let cmd = LspCommand { action: action.clone(), file: "library.blood" }
+        assert blood_fallback(basic, cmd)
+        assert !blood_fallback(full, cmd)
+        assert !blood_fallback("{}", cmd)
+        cmd.file = "library.py"
+        assert !blood_fallback(basic, cmd)
+    }
+}
+
+test "Blood binding fallback verifies a cross-file function and proposed drafts" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let assert .Some(compiler) = std.sys.which(pulse_program("blood"), .BinaryOnly)
+        let dir = std.r#test.TempDir.with_prefix("pulse-bindings")?
+        defer dir.close_quiet()
+        let root = project_path(dir.path())
+        let library = "$root/library.blood"
+        std.sys.Fs.make_dir_all("$root/target")?
+        let caller = "$root/target/caller.blood"
+        let main = "namespace fixture\npub fn main() -> u64 { toy()+toy() }\n"
+        let lib = "namespace fixture\npub fn toy() -> u64 { 1 }\n"
+        std.sys.Fs.write_atomic("$root/package.blood", "Package { name: \"fixture\" }")?
+        std.sys.Fs.write_atomic(library, lib)?
+        std.sys.Fs.write_atomic(caller, main)?
+        let draft = main.replace("toy()+toy() }", "toy()+toy()+toy() } // toy")
+        let docs: Vec<LspDocument> = [LspDocument { file: caller.clone(), uri: lsp_uri(caller), text: draft.clone(), version: 2 }]
+        let cmd = LspCommand { action: "references", compiler, root: root.clone(), file: caller.clone(), text: draft.clone(), offset: draft.find("toy")? }
+        let requests = std.sync.Channel.unbounded<LspCommand>()
+        defer std.sync.Channel.release(move requests)
+        let updates = std.sync.Channel.unbounded<LspUpdate>()
+        defer std.sync.Channel.release(move updates)
+        cmd.request = 11
+        cmd.version = 2
+        assert requests.try_send(cmd.clone()).is_ok()
+        scope {
+            let worker = fork { provide { std.sys.Env.Snapshot } { lsp_worker(requests, updates) } }
+            let found = false
+            let deadline = std.sys.Clock.now() + 15000000000
+            while std.sys.Clock.now() < deadline {
+                let .Ok(reply) = updates.recv_timeout(100000000) else { continue }
+                if reply.request != cmd.request { continue }
+                found = reply.proof.locations.len() == 4
+                break
+            }
+            requests.close()
+            std.tasks.Task.join_ok(move worker)
+            assert found
+        }
+        cmd.action = "rename"
+        cmd.argument = "fresh_name"
+        let proof = blood_prove(docs, cmd)
+        assert proof.changes.len() == 2 && proof.locations.len() == 4
+        for change in proof.changes {
+            if change.file == caller {
+                assert change.edit.content == draft.replace("toy()+toy()+toy()", "fresh_name()+fresh_name()+fresh_name()")
+            } else { assert change.file == library && change.edit.content == lib.replace("toy", "fresh_name") }
+        }
+        let s = State { history: History {}, path: "", panel: "Refactor" }
+        s.studio = Studio { open: true, root: root.clone(), tabs: [source_buffer(caller, main)] }
+        s.studio.tabs[0].lines[1].value = "pub fn main() -> u64 { toy()+toy()+toy() } // toy"
+        s.studio.tabs[0].dirty = true
+        s.refactor.pending = true
+        s.intel.action = "rename"
+        s.intel.rename_origins.push((caller.clone(), resource_disk_id(caller)))
+        blood_accept(mut s, proof)
+        assert s.refactor.plan.len() == 2
+        semantic_accept(mut s)
+        assert s.studio.tabs.len() == 2 && s.refactor.undo.len() == 2
+        assert buffer_text(s.studio.tabs[0]) == draft.replace("toy()+toy()+toy()", "fresh_name()+fresh_name()+fresh_name()")
+        assert buffer_text(s.studio.tabs[1]) == lib.replace("toy", "fresh_name")
+        semantic_undo(mut s)
+        assert buffer_text(s.studio.tabs[0]) == draft && buffer_text(s.studio.tabs[1]) == lib
+        let _ = (try s.studio.tabs.remove(1)).ok()
+        s.refactor.pending = true
+        blood_accept(mut s, proof)
+        assert s.refactor.plan.len() == 2
+        std.sys.Fs.write_atomic("$root/collision.blood", "namespace fixture\npub fn fresh_name() -> u64 { 3 }\n")?
+        semantic_accept(mut s)
+        assert s.refactor.plan.is_empty() && s.studio.tabs.len() == 1 && buffer_text(s.studio.tabs[0]) == draft
+        assert blood_prove(docs, cmd).changes.is_empty()
+        assert std.sys.Fs.read_text(library)? == lib && std.sys.Fs.read_text(caller)? == main
+        cmd.argument = "alternate"
+        let other = "$root/target/alias.blood"
+        std.sys.Fs.write_atomic(other, "namespace fixture\npub fn use(toy: u64) -> u64 { toy }\n")?
+        assert blood_prove(docs, cmd).changes.is_empty()
+        std.sys.Fs.write_atomic(other, r#"namespace fixture
+pub fn describe() -> str { "${toy()}" }
+"#)?
+        assert blood_prove(docs, cmd).changes.is_empty()
+        std.sys.Fs.write_atomic(other, r#"namespace fixture
+pub fn describe() -> str { "${
+    toy()
+}" }
+"#)?
+        assert blood_prove(docs, cmd).changes.is_empty()
+        std.sys.Fs.write_atomic(other, r#"namespace fixture
+pub fn describe() -> str { "${alternate()}" }
+"#)?
+        assert blood_prove(docs, cmd).changes.is_empty()
+        std.sys.Fs.write_atomic(other, r#"namespace fixture
+pub fn describe() -> str { "$toy" }
+"#)?
+        assert blood_prove(docs, cmd).changes.is_empty()
+        std.sys.Fs.write_atomic(other, "namespace fixture\npub fn untouched() -> u64 { 2 }\n")?
+        assert blood_prove(docs, cmd).changes.len() == 2
+        cmd.text = main.clone()
+        assert blood_prove(docs, cmd).changes.is_empty()
+    }
+}

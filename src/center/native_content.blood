@@ -51,6 +51,7 @@ priv fn center_html_blocks(html: str) -> Option<Vec<CenterCustomBlock>> {
 }
 
 priv fn center_custom_widget(pa: Palette, widget: CenterWidget, mut v: ui.View<Event>) {
+    if !widget.visualization.id.is_empty() { center_render_visualization(pa, widget, mut v); return }
     if widget.content.is_empty() { return }
     let blocks: Vec<CenterCustomBlock> = []
     if widget.kind == "html" {

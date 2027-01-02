@@ -1,0 +1,87 @@
+namespace pulse
+
+test "dashboard sandbox queues exact widget bytes and replays only visible local controls at the same revision" {
+    let s = native_center_fixture()
+    let source = r#"{"html":"<button id=\"go\">Go</button>"}"#
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "web", kind: "html", source: "sandbox", content: source.clone() })
+    let t = CenterNativeTarget { project: s.center.project.clone(), center: "studio", widget: "web", revision: 0 }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    center_sandbox_queue(mut s, t, 0, "", jobs)
+    let assert .Ok(job) = jobs.try_recv()
+    let assert .Some(req) = job.browser_render
+    assert req.kind == "dashboard" && req.entry == "widget.json" && req.source == source && req.events.is_empty()
+    center_sandbox_queue(mut s, t, 0, "", jobs)
+    assert jobs.try_recv().is_err()
+    let nodes: Vec<BrowserNode> = [BrowserNode { tag: "button", id: "go", action: "go", text: "Go [off]" }]
+    center_sandbox_receive(mut s, BrowserRendered { serial: job.ticket, dashboard_source: "old", ok: true, nodes: nodes.clone() })
+    assert s.center.native.sandboxes[0].busy
+    center_sandbox_receive(mut s, BrowserRendered { serial: job.ticket, dashboard_source: source.clone(), ok: true, nodes: nodes.clone() })
+    center_sandbox_queue(mut s, t, job.ticket, "unknown", jobs)
+    assert jobs.try_recv().is_err()
+    center_sandbox_queue(mut s, t, job.ticket, "go", jobs)
+    let assert .Ok(next) = jobs.try_recv()
+    let assert .Some(replay) = next.browser_render
+    assert replay.events.len() == 1 && replay.events[0] == "go"
+    s.center.workspaces[0].revision += 1
+    center_sandbox_receive(mut s, BrowserRendered { serial: next.ticket, dashboard_source: source.clone(), ok: true, nodes })
+    assert s.center.native.sandboxes.is_empty()
+    center_sandbox_queue(mut s, t, next.ticket, "go", jobs)
+    assert jobs.try_recv().is_err()
+}
+
+test "dashboard sandbox raw authoring passes only the reviewed widget measure and private button history" {
+    let raw = "<button id='next'>Next</button><script>document.body.append(valueText + eventCount);</script>"
+    let pkg = r#"{"schema":1,"id":"local.counter","version":"1.0.0","title":"Builds","permissions":["display","sandbox"],"content":"#
+    pkg.push(std.json.encode(raw))
+    pkg.push("}")
+    let assert .Some(w) = widget_package_decode(pkg)
+    w.formula = "metric * 2"
+    w.maximum = 99.0
+    let s = native_center_fixture()
+    s.center.workspaces[0].widgets.push(CenterWidget { id: "metric", title: "Private sibling title", kind: "meter", value: 2.25 })
+    s.center.workspaces[0].widgets.push(w.clone())
+    let t = CenterNativeTarget { project: s.center.project.clone(), center: "studio", widget: w.id.clone(), revision: 0 }
+    let jobs = std.sync.Channel.unbounded<Job>()
+    defer std.sync.Channel.release(move jobs)
+    center_sandbox_queue(mut s, t, 0, "", jobs)
+    let assert .Ok(job) = jobs.try_recv()
+    let assert .Some(request) = job.browser_render
+    assert request.source == raw && request.value_text == "4.5" && request.maximum_text == "99" && request.widget_title == "Builds"
+    assert !std.json.encode(request).contains("Private sibling title")
+    let i = center_widget_index(s.center.workspaces[0], "metric") ?? 0
+    s.center.workspaces[0].widgets[i].available = false
+    assert center_sandbox_current(s, t).is_none()
+}
+
+test "dashboard sandbox actions fit their labels in compact and desktop widget cards" {
+    let s = native_center_fixture()
+    s.center.expanded = true
+    s.side.hidden = true
+    let doc = "<button id='details'>Inspect checks</button>"
+    s.center.workspaces[0].widgets = [CenterWidget { id: "web", kind: "html", source: "sandbox", title: "Checks", content: doc.clone() }]
+    let target = CenterNativeTarget { project: s.center.project.clone(), center: "studio", widget: "web", revision: 0 }
+    let root = ui.key("workspace").child("screen").child("center-dock").child("content").child("body")
+    for width in [480.0f32, 1280.0f32] {
+        let layer = if width < 540.0 { root.child("compact") } else { root.child("canvas").child("position-web") }
+        let card = layer.child("tile-web").child("body").child("inside").child("card-web")
+        for mode in ["render", "retry", "off", "on", "reset"] {
+            s.center.native.sandboxes.clear()
+            if mode != "render" {
+                let node = BrowserNode { tag: "button", id: "details", action: "details",
+                    text: if mode == "off" { "Inspect checks [off]" } else { "Inspect checks [on]" } }
+                let saved = CenterSandbox { target: target.clone(), serial: 1, source: doc.clone(),
+                    busy: false, ok: mode != "retry", nodes: [move node] }
+                if mode == "reset" { for _ in 0..32 { saved.events.push("details") } }
+                s.center.native.sandboxes.push(move saved)
+            }
+            let key = if mode == "on" || mode == "off" { "control-0" } else { mode.clone() }
+            let scene = layout_scene(s, width)
+            assert inside_frame(scene,card.child(key),width)
+            let assert .Some(bounds) = scene.rect_of(card)
+            let assert .Some(action) = scene.rect_of(card.child(key))
+            assert action.w >= 28.0 && action.w < 170.0 && action.w < bounds.w / 2.0
+            assert action.x >= bounds.x && action.x + action.w <= bounds.x + bounds.w
+        }
+    }
+}

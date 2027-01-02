@@ -1,0 +1,33 @@
+namespace harness
+
+test "portable tool catalog validates all kinds and resolves only declared capabilities" {
+    let tools: Vec<HarnessTool> = []
+    for kind in harness_tool_kinds() {
+        if kind == "text.template" { tools.push(HarnessTool { id: "authored", kind: kind.clone(), description: "Local transformation", template: "{input}" }); continue }
+        tools.push(HarnessTool { id: "entry-${tools.len()}", kind: kind.clone(), binding: "local", description: "Host-provided operation" })
+    }
+    assert tools.len() == 7
+    assert harness_catalog_error(tools).is_empty() && harness_catalog_error([]).is_empty()
+    let assert .Some(hit) = harness_tool_find(tools,"tool.entry-5")
+    assert hit.kind == "custom.call" && hit.binding == "local"
+    assert harness_tool_find(tools,"entry-5").is_none() && harness_tool_find(tools,"tool.entry-6").is_none()
+}
+
+test "portable tool catalog rejects ambiguous ids local authority and invalid descriptions" {
+    let valid = HarnessTool { id: "notes", kind: "markdown.lookup", binding: "my-notes", description: "Read a note" }
+    assert !harness_catalog_error([valid.clone(),valid.clone()]).is_empty()
+    assert !harness_catalog_error([HarnessTool { binding: "/private/notes", ..valid.clone() }]).is_empty()
+    assert !harness_catalog_error([HarnessTool { id: "tool.docs", ..valid.clone() }]).is_empty()
+    assert !harness_catalog_error([HarnessTool { kind: "shell", ..valid.clone() }]).is_empty()
+    for text in ["", "one\ntwo", "\u{007f}", "one\u{2028}two"] {
+        assert !harness_catalog_error([HarnessTool { description: text.clone(), ..valid.clone() }]).is_empty()
+    }
+    let text = ""
+    for _ in 0..512 { text.push("鳥") }
+    assert harness_catalog_error([HarnessTool { description: text.clone(), ..valid.clone() }]).is_empty()
+    text.push("a")
+    assert !harness_catalog_error([HarnessTool { description: move text, ..valid.clone() }]).is_empty()
+    let many: Vec<HarnessTool> = []
+    for i in 0..65 { many.push(HarnessTool { id: "entry-$i", ..valid.clone() }) }
+    assert !harness_catalog_error(many).is_empty()
+}

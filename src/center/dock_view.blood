@@ -28,6 +28,7 @@ priv fn center_widget(pa: Palette, s: State, widget: CenterWidget, tile_width: f
             if s.center.editing && designer_writable(s) { center_button(pa,s,mut v,"edit","Edit",false,.Widget(widget.id.clone())) }
         }
         match widget.kind {
+            "code_review" => center_code_tile(pa,s,widget,mut v)
             "kanban" => center_kanban(pa,s,widget,mut v)
             "line" | "bar" | "meter" | "progress" | "burndown" => center_chart(pa,s,widget,std.num.max(8.0,tile_width - 2.0 * CENTER_TILE_INSET),mut v)
             _ => center_native_widget(pa,s,widget,mut v)
@@ -140,7 +141,15 @@ priv fn center_form(pa:Palette,s:State,width:f32,mut v:ui.View<Event>) {
         "widget" => {
             v.field("title","Widget title",d.title,field,{ move t => Event.CenterAt(basis.clone(),.Title(move t)) })
             v.field("source","Data source",d.binding,field,{ move t => Event.CenterAt(basis.clone(),.Binding(move t)) })
-            v.field("content","Content",d.content,field,{ move t => Event.CenterAt(basis.clone(),.Content(move t)) })
+            let custom = false
+            if d.selected < d.workspaces.len() && center_widget_index(d.workspaces[d.selected], d.widget_id) is .Some(index) {
+                custom = d.workspaces[d.selected].widgets[index].kind == "custom"
+            }
+            if custom {
+                v.field("visualization","Visualization JSON (ID, fields and components)",d.visualization_json,field,
+                    { move t => Event.CenterAt(basis.clone(),.Visualization(move t)) })
+            }
+            v.field("content",if custom && !d.visualization_json.is_empty() { "Widget data JSON" } else { "Content" },d.content,field,{ move t => Event.CenterAt(basis.clone(),.Content(move t)) })
             v.field("lanes","Lanes or choices, separated by commas",d.lanes,field,{ move t => Event.CenterAt(basis.clone(),.Lanes(move t)) })
             v.field("formula","Computed formula",d.formula,field,{ move t => Event.CenterAt(basis.clone(),.Formula(move t)) })
             v.row("buttons",ui.Box.row(5.0)) { mut v =>
@@ -160,7 +169,7 @@ priv fn center_dashboard(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.scroll("content",ui.Box { w: .Fill,h: .Fill }) { mut v =>
         v.col("body",ui.Box { w: .Fill,gap: 7.0 }) { mut v =>
             let valid = s.center.selected < s.center.workspaces.len()
-            if valid {
+            if valid && s.center.designer.preview.is_none() {
                 let c = s.center.workspaces[s.center.selected]
                 center_heading(pa,mut v,"workspace",c.title,19.0,.Fill)
                 if !c.proposals.is_empty() && s.center.page != "permissions" { center_button(pa,s,mut v,"proposals","Review proposed changes",false,.Page("permissions")) }
@@ -230,7 +239,8 @@ priv fn center_dock(pa:Palette,s:State,viewport:f32,mut v:ui.View<Event>) {
             action_icon(pa,mut v,"hide","\u{e711}","Hide Command Center",false,.CenterAt(center_scope(s),.Toggle))
         }
         if !wide { center_tools(pa,s,width,mut v) }
-        if s.center.page.is_empty() { center_dashboard(pa,s,mut v) }
+        if s.center.page == "code-review" { center_code_panel(pa,s,mut v) }
+        else if s.center.page.is_empty() { center_dashboard(pa,s,mut v) }
         else {
             v.stack("open-panel",ui.Box.fill()) { mut v =>
                 center_dashboard(pa,s,mut v)

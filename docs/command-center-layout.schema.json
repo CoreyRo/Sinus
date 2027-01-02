@@ -3,6 +3,7 @@
   "title": "Sinus Command Center layout exchange v1",
   "description": "Portable widget layout and displayed data. Sinus also checks the 1 MiB UTF-8 limit, ID collisions, parents, references, formulas, lane membership and grid geometry.",
   "type": "object",
+  "additionalProperties": false,
   "required": ["format", "version", "id", "title", "widgets"],
   "properties": {
     "format": { "const": "sinus-command-center-layout" },
@@ -23,7 +24,7 @@
         "id": { "$ref": "#/$defs/id" },
         "title": { "$ref": "#/$defs/label" },
         "alias": { "$ref": "#/$defs/optionalId" },
-        "kind": { "enum": ["kanban", "meter", "progress", "line", "bar", "burndown", "card", "list", "panel", "accordion", "control", "table", "text", "custom", "html"] },
+        "kind": { "enum": ["kanban", "meter", "progress", "line", "bar", "burndown", "card", "list", "panel", "accordion", "control", "table", "text", "custom", "html", "code_review"] },
         "parent": { "$ref": "#/$defs/optionalId" },
         "x": { "type": "integer", "minimum": 0, "maximum": 11 },
         "y": { "type": "integer", "minimum": 0, "maximum": 999 },
@@ -33,8 +34,14 @@
         "formula": { "type": "string", "maxLength": 1024 },
         "available": { "type": "boolean" },
         "value": { "$ref": "#/$defs/number" },
-        "maximum": { "$ref": "#/$defs/number", "exclusiveMinimum": 0 },
+        "maximum": { "$ref": "#/$defs/number", "type": "number", "exclusiveMinimum": 0 },
         "content": { "type": "string", "maxLength": 16384 },
+        "visualization": {
+          "anyOf": [
+            { "$ref": "custom-widget.schema.json" },
+            { "type": "object", "properties": { "id": { "const": "" }, "fields": { "const": [] }, "components": { "const": [] } }, "additionalProperties": false }
+          ]
+        },
         "lanes": { "type": "array", "maxItems": 32, "uniqueItems": true, "items": { "$ref": "#/$defs/id" } },
         "cards": {
           "type": "array", "maxItems": 256,
@@ -42,7 +49,7 @@
             "type": "object", "required": ["id", "title"],
             "properties": {
               "id": { "$ref": "#/$defs/id" }, "lane": { "$ref": "#/$defs/optionalId" },
-              "title": { "$ref": "#/$defs/label", "minLength": 1 }, "content": { "type": "string", "maxLength": 4096 }
+              "title": { "$ref": "#/$defs/label", "type": "string", "minLength": 1 }, "content": { "type": "string", "maxLength": 4096 }
             }
           }
         },

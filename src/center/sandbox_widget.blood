@@ -1,0 +1,112 @@
+namespace pulse
+
+priv struct CenterSandbox {
+    target: CenterNativeTarget, serial: u64, source: str, busy: bool = true
+    ok: bool = false, events: Vec<str> = [], nodes: Vec<BrowserNode> = []
+}
+
+priv fn center_sandbox_current(s: State, t: CenterNativeTarget) -> Option<CenterWidget> {
+    if !s.center.open || s.center.project != t.project || s.center.selected >= s.center.workspaces.len() { return .None }
+    let c = s.center.workspaces[s.center.selected]
+    if c.id != t.center || c.revision != t.revision { return .None }
+    let .Some(i) = center_widget_index(c, t.widget) else { return .None }
+    let w = c.widgets[i]
+    if w.id != t.widget || w.kind != "html" || w.source != "sandbox" || !w.available ||
+        w.content.is_empty() || w.content.len() > 8192 || !center_native_visible(s, w) { return .None }
+    let widget = w.clone()
+    if !widget.formula.is_empty() {
+        let measured = center_metric(c, widget.id)
+        if !measured.available { return .None }
+        widget.value = measured.value
+    }
+    .Some(move widget)
+}
+
+priv fn center_sandbox_queue(mut s: State, t: CenterNativeTarget, serial: u64, id: str, jobs: std.sync.Channel<Job>) {
+    let .Some(w) = center_sandbox_current(s, t) else { return }
+    let events: Vec<str> = []
+    for saved in s.center.native.sandboxes {
+        if saved.target != t { continue }
+        if saved.busy || saved.serial != serial || saved.source != w.content { return }
+        if !id.is_empty() {
+            if !saved.ok || saved.events.len() >= 32 { return }
+            let allowed = false
+            for n in saved.nodes { if n.tag == "button" && n.action == id { allowed = true } }
+            if !allowed { return }
+            events = saved.events.clone()
+            events.push(id.clone())
+        }
+    }
+    if serial != 0 {
+        let found = false
+        for saved in s.center.native.sandboxes { if saved.target == t && saved.serial == serial { found = true } }
+        if !found { return }
+    } else if !id.is_empty() { return }
+    let ticket = s.center.native.sandbox_serial + 1
+    let request = BrowserRequest { kind: "dashboard", entry: "widget.json", source: w.content.clone(), events: events.clone(),
+        widget_title: w.title.clone(), value_text: center_chart_number(w.value), maximum_text: center_chart_number(w.maximum) }
+    let turn = Turn { agent: "Dashboard widget", session: "", prompt: "", workspace: "" }
+    let job = Job { id: 0, ticket, turn: move turn, browser_render: .Some(move request) }
+    if jobs.try_send(move job).is_err() { s.center.status = "The widget renderer queue is full. Try again."; return }
+    s.center.native.sandbox_serial = ticket
+    s.center.native.sandboxes = s.center.native.sandboxes.filter { old =>
+        old.target.project == t.project && old.target.center == t.center && old.target.revision == t.revision && old.target != t
+    }
+    s.center.native.sandboxes.push(CenterSandbox { target: t.clone(), serial: ticket, source: w.content.clone(), events: move events })
+}
+
+priv fn center_sandbox_receive(mut s: State, result: BrowserRendered) {
+    for i in 0..s.center.native.sandboxes.len() {
+        let saved = s.center.native.sandboxes[i]
+        if saved.serial != result.serial || !saved.busy || saved.source != result.dashboard_source { continue }
+        let .Some(w) = center_sandbox_current(s, saved.target) else {
+            s.center.native.sandboxes = s.center.native.sandboxes.filter { old => old.serial != result.serial }
+            return
+        }
+        if w.content != saved.source { return }
+        s.center.native.sandboxes[i].busy = false
+        s.center.native.sandboxes[i].ok = result.ok
+        if result.ok { s.center.native.sandboxes[i].nodes = result.nodes.clone() }
+        return
+    }
+}
+
+priv fn center_sandbox_view(pa: Palette, s: State, t: CenterNativeTarget, mut v: ui.View<Event>) {
+    let .Some(w) = center_sandbox_current(s, t) else {
+        caption(pa, mut v, "unavailable", "Widget unavailable", 13.0, pa.muted)
+        return
+    }
+    for saved in s.center.native.sandboxes {
+        if saved.target != t || saved.source != w.content { continue }
+        if saved.busy { caption(pa, mut v, "loading", "Rendering widget…", 13.0, pa.muted); return }
+        if !saved.ok {
+            caption(pa, mut v, "failed", "Unsupported widget content or local renderer unavailable.", 13.0, pa.muted)
+            button(pa, mut v, "retry", "Retry", pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, "")), .Hug)
+            return
+        }
+        for i in 0..saved.nodes.len() {
+            let n = saved.nodes[i]
+            if n.tag == "button" {
+                // The helper appends exactly one state suffix after the author's label.
+                let selected = n.text.ends_with(" [on]")
+                let label = if selected { n.text[0..n.text.len()-5].clone() }
+                    else if n.text.ends_with(" [off]") { n.text[0..n.text.len()-6].clone() } else { n.text.clone() }
+                let display = if selected { "✓  $label" } else { label.clone() }
+                if saved.events.len() < 32 {
+                    let style = center_control_style(pa, mut v, selected)
+                    v.button_box("control-$i", display, .Hug, .Fixed { pt: 29.0 }, style, .Browser(.Dashboard(t.clone(), saved.serial, n.action.clone())))
+                    v.describe_label(label)
+                    v.describe_switch(selected)
+                } else { caption(pa, mut v, "text-$i", display, 14.0, pa.muted) }
+            } else {
+                let size: f32 = if n.font_size > 0 { n.font_size.to_f32() } else if n.tag == "heading" { 18.0 } else { 14.0 }
+                caption(pa, mut v, "text-$i", n.text, size, pa.text)
+            }
+        }
+        if saved.events.len() >= 32 {
+            button(pa, mut v, "reset", "Reset widget", pa.control, pa.text, .Browser(.Dashboard(t.clone(), saved.serial, "")), .Hug)
+        }
+        return
+    }
+    button(pa, mut v, "render", "Render widget", pa.control, pa.text, .Browser(.Dashboard(t.clone(), 0, "")), .Hug)
+}

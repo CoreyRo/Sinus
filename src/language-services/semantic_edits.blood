@@ -96,7 +96,7 @@ priv fn semantic_replace(text: str, edits: std.json.Cursor, preserve_eol: bool =
     if formatter_text(result) { .Some(move result) } else { .None }
 }
 
-priv struct SemanticPlan { seen: Vec<str> = [], changes: Vec<WorkspaceChange> = [], bytes: u64 = 0 }
+priv struct SemanticPlan { seen: Vec<str> = [], changes: Vec<WorkspaceChange> = [], bytes: u64 = 0, symbol_rename: bool = false }
 
 priv fn semantic_target(ed: Studio, uri: str, version: Option<u64>, edits: std.json.Cursor, opened: Vec<CompatDocument>, mut plan: SemanticPlan) -> str needs { std.sys.Fs } {
     let .Some(path) = lsp_file_path(uri) else { return "Workspace edit contains an invalid local file URI." }
@@ -104,7 +104,12 @@ priv fn semantic_target(ed: Studio, uri: str, version: Option<u64>, edits: std.j
     for seen in plan.seen { if semantic_same_file(seen, path) { return "Workspace edit contains repeated document edits." } }
     if plan.seen.len() >= EDITOR_TAB_LIMIT { return "Workspace edits support up to 64 files." }
     plan.seen.push(path.clone())
+    // A rename preview is tied to the particular file and draft reviewed.
+    // Equal bytes on a new file are not evidence of the original symbol.
+    let disk_id = if plan.symbol_rename { resource_disk_id(path) } else { "" }
+    if plan.symbol_rename && disk_id.is_empty() { return "Cannot verify file identity for $path." }
     let .Some(disk) = project_read(ed.root, path) else { return "Cannot read $path." }
+    if plan.symbol_rename && resource_disk_id(path) != disk_id { return "$path was replaced during preview." }
     let tab = semantic_tab(ed, path)
     let before = if tab is .Some(i) {
         if ed.tabs[i].original != disk { return "$path changed on disk. Reopen it before requesting another edit." }
@@ -129,19 +134,21 @@ priv fn semantic_target(ed: Studio, uri: str, version: Option<u64>, edits: std.j
         plan.bytes += before.len() + after.len()
         if plan.bytes > 16777216 { return "The workspace edit exceeds the 16 MiB preview limit." }
         let file = if tab is .Some(i) { ed.tabs[i].path.clone() } else { path.clone() }
-        plan.changes.push(WorkspaceChange { file, edit: FileEdit { original: move before, content: move after } })
+        plan.changes.push(WorkspaceChange { file, open_only: plan.symbol_rename && tab.is_some(),
+            closed_snapshot: plan.symbol_rename && tab.is_none(), disk_id: move disk_id,
+            edit: FileEdit { original: move before, content: move after } })
     }
     ""
 }
 
 // Versions correspond to the didOpen documents in the current LSP session.
-priv fn semantic_plan(ed: Studio, raw: str, opened: Vec<CompatDocument>, mut changes: Vec<WorkspaceChange>) -> str needs { std.sys.Fs } {
+priv fn semantic_plan(ed: Studio, raw: str, opened: Vec<CompatDocument>, mut changes: Vec<WorkspaceChange>, symbol_rename: bool = false) -> str needs { std.sys.Fs } {
     changes.clear()
     if raw.len() > RPC_BODY_LIMIT { return "Workspace edit exceeds the language server message limit." }
     let stream = std.json.Cursor.new(raw)
     let .Some(edit) = stream.next_doc() ?? .None else { return "Invalid workspace edit." }
     if !stream.at_end() || (edit.kind() ?? .Null) != .Object { return "Invalid workspace edit." }
-    let plan = SemanticPlan {}
+    let plan = SemanticPlan { symbol_rename }
     if (try edit.field("documentChanges")) is .Ok(value) {
         let docs = value
         if (docs.kind() ?? .Null) != .Array { return "Invalid documentChanges in workspace edit response." }
@@ -208,7 +215,9 @@ priv fn semantic_apply(mut ed: Studio, changes: Vec<WorkspaceChange>) -> str nee
         let buffer = source_buffer(if index < ed.tabs.len() { ed.tabs[index].path.clone() } else { path.clone() }, change.edit.content)
         buffer.dirty = disk != change.edit.content
         buffer.reviewed_disk_id = if !change.disk_id.is_empty() { change.disk_id.clone() } else if tab is .Some(i) { ed.tabs[i].reviewed_disk_id.clone() } else { "" }
-        buffer.reviewed_origin_id = if change.closed_snapshot { change.disk_id.clone() } else if tab is .Some(i) { ed.tabs[i].reviewed_origin_id.clone() } else { "" }
+        // A first-party atomic save replaces both newly opened files and existing tabs.
+        // Preserve the reviewed identity so workspace undo can follow that save.
+        buffer.reviewed_origin_id = if !change.disk_id.is_empty() { change.disk_id.clone() } else if tab is .Some(i) { ed.tabs[i].reviewed_origin_id.clone() } else { "" }
         buffer.original = move disk
         updates.push(WorkspaceTabUpdate { index, buffer: move buffer })
     }

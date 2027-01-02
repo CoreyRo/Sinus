@@ -1,5 +1,34 @@
 namespace pulse
 
+test "layout Window keeps both sets of step controls visible at compact size" {
+    let state = layout_fixture()
+    state.panel = "Window"
+    state.shell.main_width = 480.0
+    state.shell.main_height = 680.0
+    let scene = ui.Scene.open<Event>(512, 480.0, 680.0)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(state, mut window, ui.OutlineText {}, draw)
+    let dimensions = ui.key("workspace").child("screen").child("panel").child("window-controls").child("dimensions")
+    let assert .Some(card) = scene.rect_of(dimensions)
+    let bottom: f32 = 0.0
+    for axis in ["width", "height"] {
+        let row = dimensions.child(axis)
+        let assert .Some(first) = scene.rect_of(row.child("−100"))
+        assert first.y >= bottom && first.y + first.h <= 680.0
+        let edge = card.x
+        for step in ["−100", "−10", "+10", "+100"] {
+            let id = row.child(step)
+            let assert .Some(rect) = scene.rect_of(id)
+            let assert .Some(control) = scene.control(id)
+            assert rect.y == first.y && rect.x >= edge && rect.w >= 30.0 && rect.w < 100.0
+            assert rect.x + rect.w <= card.x + card.w && rect.h == 32.0
+            assert scene.pick(.Control, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) == .Some(control)
+            edge = rect.x + rect.w
+        }
+        bottom = first.y + first.h
+    }
+}
+
 test "programmatic main window resize updates the standard window viewport seen by controls" {
     provide { ui.WindowHost } {
         let runner = ui.app.Runner.open_headless<PulseWindow, Event>()

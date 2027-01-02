@@ -17,11 +17,16 @@ $overlay = Get-Content -LiteralPath "$PSScriptRoot/../vendor/blood-host/sources.
 if ($lockHash -ne $overlay.lockSha256) {
     throw 'package.lock changed. Review the Blood source pins and package list before bundling.'
 }
-$packages = [regex]::Matches($lock, 'path: "(pkg/[^"]+)"') | ForEach-Object { $_.Groups[1].Value }
-$commits = @([regex]::Matches($lock, 'commit: "([^"]+)"') | ForEach-Object { $_.Groups[1].Value })
-if (!$packages -or $commits.Count -ne $packages.Count -or @($commits -cne $commit).Count) {
-    throw "Expected every locked Blood package to use upstream commit $commit."
+$packages = @()
+foreach ($entry in [regex]::Matches($lock, 'LockedDep\s*\{([^}]+)\}')) {
+    $record = $entry.Groups[1].Value
+    if ($record -match 'name: "scopedfs"') { continue }
+    if ($record -cnotmatch ('commit: "' + $commit + '"') -or $record -cnotmatch 'path: "(pkg/[^"]+)"') {
+        throw "Expected an official Blood package at upstream commit $commit."
+    }
+    $packages += $Matches[1]
 }
+if (!$packages.Count) { throw 'No official Blood packages found in the lock.' }
 $required = @('LICENSE', 'THIRD-PARTY-NOTICES.md', 'UNICODE-LICENSE.txt', 'std/package.blood', 'std/rt/arena.blood')
 $required += $packages | ForEach-Object { "$_/package.blood" }
 $instructions = @"

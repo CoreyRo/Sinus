@@ -62,11 +62,26 @@ test "Help filters expose each section and clear restores the guide" {
     }
 }
 
+test "Help links dashboard creation to reporting, grants, templates and owner actions" {
+    let topics = help_topics()
+    for query in ["Command Center New workspace", "Studio harness-runs", "Workspace history Templates",
+        "Permissions Grant write access", "--command-center-mcp batch.apply",
+        "Add alert rule quota-warning", "Widgets Review package", "Review proposed edit Apply all files"] {
+        let found = for topic in topics { if topic.section == "Tools" && help_matches(topic, query) { break true } } else { false }
+        assert found
+    }
+}
+
 test "Help custom harnesses shows CLI setup and offline Harness Studio workflows" {
     let topics = help_topics()
     for query in ["harnesses.json {prompt} executable", "custom agent CLI", "Claude Code Anthropic API",
         "Harness Studio simulate export", ".harness.json deterministic offline", "starter.harness.json ports.json",
-        "advanced.harness.json approval", "validate.cjs schema", "--agent-help harness", "agent guide harness"] {
+        "advanced.harness.json approval", "validate.cjs schema", "--agent-help harness", "agent guide harness",
+        "sinus-harness run SINUS_HARNESS_POLICY", "bundle harness-export.json", "MCP stdio harness.run",
+        "Review proposal", "Register current graph", "session-resume",
+        "Text template Sample input", "node.headline tool.title",
+        "Agent roles orchestration.harness.json", "--import-v1 checkpoints.bin",
+        "markdown.lookup tool.docs", "export graph bindings"] {
         let found = for topic in topics { if topic.section == "Harnesses" && help_matches(topic, query) { break true } } else { false }
         assert found
     }
@@ -81,4 +96,35 @@ test "Help custom harnesses shows CLI setup and offline Harness Studio workflows
     let results = ui.key("workspace").child("screen").child("panel").child("help-center").child("help-results-Harnesses")
     assert help.rect_of(results.child("group-Harnesses")).is_some()
     assert help.rect_of(results.child("none")).is_none()
+}
+
+test "Help compact title, actions and section filters keep readable widths" {
+    let s = layout_fixture()
+    s.panel = "Help"
+    s.studio.open = false
+    s.side.hidden = true
+    s.help_query = "unmatched-phrase-999"
+    let root = ui.key("workspace").child("screen").child("panel").child("help-center")
+    for width in [480.0f32, 960.0f32] {
+        let scene = layout_scene(s, width)
+        let heading = root.child("heading")
+        let label = if width == 480.0 { root.child("heading-title") } else { heading.child("heading-title") }
+        let .Some(title) = scene.rect_of(label) else { assert false; return }
+        let .Some(guide) = scene.rect_of(heading.child("guide")) else { assert false; return }
+        assert title.w >= 140.0 && title.h < 40.0
+        if width == 480.0 { assert guide.y >= title.y + title.h }
+        else { assert guide.x >= title.x + title.w }
+        for action in ["guide", "preferences", "docs"] {
+            assert inside_frame(scene, heading.child(action), width)
+        }
+        let first = root.child("topics")
+        let last = if width == 480.0 { root.child("more-topics") } else { first }
+        let .Some(start) = scene.rect_of(first.child("Getting started")) else { assert false; return }
+        let .Some(trouble) = scene.rect_of(last.child("Troubleshooting")) else { assert false; return }
+        assert start.w >= 115.0 && trouble.w >= 124.0
+        if width == 480.0 { assert trouble.y >= start.y + start.h }
+        else { assert trouble.y == start.y }
+        assert inside_frame(scene, last.child("Privacy"), width)
+        assert inside_frame(scene, root.child("help-results-unmatched-phrase-999").child("reset"), width)
+    }
 }

@@ -1,0 +1,89 @@
+namespace harness_cli
+
+// Local, deterministic server. Only the fixed host fixture appears on argv.
+priv fn mcp_synthetic_server() -> str {
+    """
+    const readline = require('node:readline');
+    const mode = process.argv[1];
+    const send = x => process.stdout.write(JSON.stringify({jsonrpc:'2.0',...x}) + String.fromCharCode(10));
+    let initialized = false;
+    const input = readline.createInterface({ input: process.stdin });
+    input.on('line', line => {
+      const req = JSON.parse(line);
+      if (req.method === 'initialize') {
+        if (mode === 'stall') return;
+        if (mode === 'blocked' || mode === 'no-read') {
+          process.stdin.pause();
+          if (mode === 'blocked') {
+            require('node:fs').writeFileSync('fixture.pid',String(process.pid));
+            require('node:fs').writeFileSync('backpressure','');
+          }
+          setTimeout(() => {},30000);
+        }
+        if (mode === 'oversize') return process.stdout.write('a'.repeat(150000));
+        if (mode === 'bad') return process.stdout.write('bad' + String.fromCharCode(10));
+        send({id:req.id,result:{protocolVersion:'2025-06-18',capabilities:{tools:{}},serverInfo:{name:'fixture',version:'1'}}});
+      } else if (req.method === 'notifications/initialized') {
+        initialized = true;
+      } else if (req.method === 'tools/call' && initialized) {
+        const payload = req.params.arguments;
+        const valid = req.params.name === 'echo.safe-1' && process.argv.length === 2 &&
+          Object.keys(payload).join(',') === 'input' && !process.env.PATH && !process.env.HOME;
+        const text = valid ? payload.input : 'unexpected wire request';
+        if (mode === 'rpc') return send({id:req.id,error:{code:-32603,message:'private details'}});
+        if (mode === 'wait') return;
+        if (mode === 'cancel') { require('node:fs').writeFileSync('stop',''); return; }
+        if (mode === 'bad-flag') return send({id:req.id,result:{content:[{type:'text',text}],isError:'yes'}});
+        const content = [{type:mode === 'image' ? 'image' : 'text',text}];
+        send({id:mode === 'wrong-id' ? 123 : req.id,result:{content,isError:mode === 'error'}});
+        if (mode === 'wrong-id') process.exit(0);
+      } else process.exit(11);
+    });
+    """
+}
+
+test "Harness MCP client exchanges approved local tool input as JSON data" {
+    provide { HarnessHost, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("harness-stdio-client")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let call = harness.HarnessCall { node: "demo", text: "hello\n\"quit\"; --operation other 🐾", remaining_ms: 4000, remaining_tokens: 4096 }
+        let result = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), "echo"], temp.path(), "echo.safe-1", call)
+        assert result.ok && result.output == call.text
+        let cancel = temp.join("stop")?
+        let start = std.sys.Clock.now()
+        let stopped = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), "cancel"], temp.path(), "echo.safe-1", call, cancel)
+        assert std.sys.Fs.exists(cancel)? && !stopped.ok && stopped.output.is_empty()
+        assert std.sys.Clock.now() - start < 2500000000
+        let stop = temp.join("backpressure")?
+        let marker = temp.join("fixture.pid")?
+        let large = harness.HarnessCall { node: "demo", text: "\n".repeat(16384), remaining_ms: 15000, remaining_tokens: 4096 }
+        let began = std.sys.Clock.now()
+        let blocked = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), "blocked"], temp.path(), "echo.safe-1", large, stop)
+        assert !blocked.ok && std.sys.Fs.exists(stop)? && std.sys.Clock.now() - began < 4500000000
+        assert live_fixture_reaped(marker)
+        // The graph can omit its cancellation marker. Pipe backpressure must
+        // still stop at the same absolute deadline used by the read loop.
+        large.remaining_ms = 700
+        let started = std.sys.Clock.now()
+        let denied = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), "no-read"], temp.path(), "echo.safe-1", large)
+        assert !denied.ok && denied.output.is_empty() && std.sys.Clock.now() - started < 4000000000
+    }
+}
+
+test "Harness MCP client refuses malformed excess late and failed tool replies" {
+    provide { HarnessHost, std.tasks.PoolTasks } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("harness-stdio-client-negative")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let call = harness.HarnessCall { node: "demo", text: "private input", remaining_ms: 3000, remaining_tokens: 4096 }
+        for mode in ["bad", "oversize", "wrong-id", "error", "image", "bad-flag", "rpc", "echo", "stall", "wait"] {
+            call.remaining_tokens = if mode == "echo" { 3 } else { 4096 }
+            call.remaining_ms = if mode == "stall" || mode == "wait" { 400 } else { 3000 }
+            let start = std.sys.Clock.now()
+            let result = mcp_catalog_call(node, ["-e", mcp_synthetic_server(), mode.clone()], temp.path(), "echo.safe-1", call)
+            assert !result.ok && result.output.is_empty()
+            if call.remaining_ms == 400 { assert std.sys.Clock.now() - start < 2500000000 }
+        }
+    }
+}

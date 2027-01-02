@@ -1,0 +1,53 @@
+namespace pulse
+
+// The script runs one phase per native process. The normal suite runs the
+// same assertions with fresh State values and its own temporary directory.
+test "Sinus embedded theme process restart" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("pulse-theme")?
+        defer tmp.close_quiet()
+        let profile = std.sys.Env.var_non_empty("SINUS_RESTART_PROFILE") ?? tmp.path().clone()
+        let step = std.sys.Env.var_non_empty("SINUS_RESTART_PHASE") ?? ""
+        let phases: Vec<str> = if step.is_empty() { ["initial", "custom", "restore", "follow"] } else { [step.clone()] }
+        provide { std.sys.Env.Test } {
+            std.sys.Env.Test.set("LOCALAPPDATA", profile)
+            std.sys.Env.Test.set("XDG_DATA_HOME", profile)
+            let root = pulse_data(profile)
+            assert std.path.OsPath.from_str(root).is_absolute()
+            std.sys.Fs.make_dir_all(root)?
+            let file = std.path.join(root, "pulse-history.json")
+            let shared = std.path.join(root, "serum-themes.json")
+            for phase in phases {
+                let s = load(file)
+                assert s.path == file && !s.history.rooms.is_empty()
+                let prior = active_theme(s.history.appearance)
+                if phase == "initial" {
+                    assert !(std.sys.Fs.exists(file) ?? true) && prior.name == "Material Dark+"
+                    apply_serum_theme(mut s, blood_theme())
+                } else if phase == "custom" {
+                    assert prior.name == "Blood" && prior.accent == "#CC2740"
+                    apply_serum_theme(mut s, ThemeItem { name: "Test paper", author: "Fixture", background: "#eff3f6",
+                        foreground: "#12151b", accent: "#005691", syntax: ["#171717", "#003377"] })
+                } else if phase == "restore" {
+                    assert prior.name == "Test paper" && prior.author == "Fixture" && prior.syntax[1] == "#003377"
+                    apply_serum_theme(mut s, material_dark_plus())
+                } else {
+                    assert phase == "follow" && prior.name == "Material Dark+"
+                    export_serum_themes(mut s)
+                }
+                save(mut s)
+                assert s.warning.is_empty() && s.gallery.status.is_empty()
+                let current = active_theme(s.history.appearance)
+                let exported = std.json.decode<SerumThemes>(std.sys.Fs.read_text(shared)?)?
+                assert exported.theme == current.name && exported.author == current.author
+                for item in exported.saved {
+                    if item.name == current.name && item.author == current.author {
+                        assert item.accent == current.accent && item.syntax == current.syntax
+                        break
+                    }
+                } else { assert false }
+                std.sys.Fs.write_atomic(std.path.join(profile, "$phase.ok"), current.name)?
+            }
+        }
+    }
+}

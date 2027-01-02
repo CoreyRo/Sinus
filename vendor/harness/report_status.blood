@@ -1,0 +1,67 @@
+namespace harness
+
+// A report reveals only a fixed outcome. Graph text, tool arguments and errors stay local.
+pub fn report_phase(run: HarnessRun) -> str {
+    if run.ok { return "completed" }
+    for step in run.steps {
+        if step.kind == "approval" && step.status == "denied" { return "approval" }
+        if step.status == "blocked" { return "blocked" }
+    }
+    if run.error == "missing or invalid host policy" || run.error == "unbound orchestration role" ||
+        run.error.starts_with("unbound role: ") || run.error.starts_with("tool denied: ") { return "blocked" }
+    "failed"
+}
+
+pub fn report_label(phase: str) -> str {
+    match phase {
+        "running" => "Running", "completed" => "Completed", "blocked" => "Blocked",
+        "approval" => "Approval denied", "interrupted" => "Interrupted", _ => "Failed"
+    }
+}
+
+// The bridge and its observer share local profile and lease identities.
+pub fn report_store_root() -> str needs { std.sys.Env } {
+    let profile = ""
+    if std.os.target() is .Windows {
+        let home = std.sys.Env.var_non_empty("USERPROFILE") ?? ""
+        profile = std.path.join(std.sys.Env.var_non_empty("LOCALAPPDATA") ?? home.clone(), "Pulse")
+    } else {
+        let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? ""
+        let home = std.sys.Env.var_non_empty("HOME") ?? ""
+        profile = if std.path.OsPath.from_str(data).is_absolute() { std.path.join(data,"pulse") } else { std.path.join(home,".local/share/pulse") }
+    }
+    if !std.path.OsPath.from_str(profile).is_absolute() { return "" }
+    std.path.join(profile,"command-centers")
+}
+
+pub fn report_lease_path(base: str, project: str, dashboard: str, widget: str, id: str, grant_digest: str) -> str needs { std.sys.Fs } {
+    if !std.path.OsPath.from_str(base).is_absolute() { return "" }
+    let scope = ""
+    if !project.is_empty() {
+        let .Ok(real) = try std.path.resolve(project) else { return "" }
+        scope = if std.os.target() is .Windows { std.text.ascii_lower_str(real.replace("\\","/")) } else { real.clone() }
+    }
+    let key: Vec<str> = [scope, dashboard.clone(), widget.clone(), id.clone(), grant_digest.clone()]
+    std.path.join(std.path.join(base,"report-leases"),std.enc.hex_str(std.hash.blake3(std.json.encode(key))))
+}
+
+// Bind the private marker to both its path and its original file identity.
+// A copied marker, missing file, unreadable file or contended lock is inconclusive.
+pub fn report_lease_marker(path: str, info: std.sys.Stat) -> str {
+    if info.kind != .File || info.nlink != 1 || info.file_id().is_none() { return "" }
+    let name = std.path.file_name(path) ?? ""
+    "$name/${info.dev}/${info.inode_hi}/${info.inode}"
+}
+
+pub fn report_lease_released(path: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let .Ok(fd) = try std.sys.Fs.open(path,.ReadNonBlockNoFollow) else { return false }
+    defer std.sys.Fs.close_quiet(move fd)
+    if (try std.sys.Fs.lock(fd,.SharedNonBlocking)).is_err() { return false }
+    let .Ok(info) = try std.sys.Fs.stat_fd(fd) else { return false }
+    let expected = report_lease_marker(path,info)
+    if expected.is_empty() || info.len != expected.len() { return false }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_fd(fd,256) else { return false }
+    let .Ok(current) = try std.sys.Fs.lstat(path) else { return false }
+    current.file_id() == info.file_id() && (bytes.to_str() ?? "") == expected
+}

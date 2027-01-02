@@ -54,7 +54,8 @@ const sha256 = 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad
 function serve(host, req, res) {
     const u = new URL(req.url, 'http://fixture.invalid');
     const auth = req.headers.authorization === undefined ? 'anonymous' :
-        req.headers.authorization === 'Bearer hf_fixture_only' ? 'fixture' : 'unexpected';
+        req.headers.authorization === 'Bearer hf_fixture_only' ? 'fixture' :
+        req.headers.authorization === 'Bearer hf_fixture_pending' ? 'pending' : 'unexpected';
     const basename = u.pathname.split('/').at(-1);
     fs.appendFileSync('trace', host + ' ' + u.pathname + ' ' + auth + '\n');
     const send = (code, body) => { res.writeHead(code); res.end(body); };
@@ -68,7 +69,7 @@ function serve(host, req, res) {
             return send(403, 'untrusted server diagnostic');
         }
         if (u.pathname === '/api/models/org/restricted' || u.pathname === '/api/models/org/public') {
-            if (u.pathname.endsWith('/restricted') && auth !== 'fixture') return send(401, 'untrusted server diagnostic');
+            if (u.pathname.endsWith('/restricted') && auth !== 'fixture') return send(auth === 'pending' ? 403 : 401, 'untrusted server diagnostic');
             return send(200, JSON.stringify({sha:commit, cardData:{license:'mit'},
                 siblings:[{rfilename:'model.gguf',size:3,lfs:{sha256}}]}));
         }
@@ -151,6 +152,8 @@ test "HF protocol loopback catalog artifact redirects checksums authorization an
         assert private_catalog.items.len() == 1 && private_catalog.items[0].repo == "org/restricted"
         let metadata = hf_fixture_transport(hf_catalog_request(curl, "", "org/restricted"), node, folder)
         assert hf_catalog_fetch(metadata, "", "org/restricted").items.is_empty()
+        let pending = hf_catalog_fetch(metadata, "hf_fixture_pending", "org/restricted")
+        assert pending.items.is_empty() && pending.note.contains("access") && !pending.note.contains("diagnostic")
         let result = hf_catalog_fetch(metadata, token, "org/restricted")
         assert result.items.len() == 1 && result.items[0].license == "mit"
         let item = result.items[0].clone()
@@ -179,6 +182,8 @@ fs.appendFileSync('imports', tag + '\n');
         let public_create = hf_import_command(node, stage, public_tag)
         assert hf_install_commands(stage, public_item, transfer, "", hasher, inventory, public_create, 7, stops, replies) == "Installed $public_tag in local Ollama."
         assert hf_download(transfer, item, "", 1, stops, replies) == "denied"
+        assert hf_download(transfer, item, "hf_fixture_pending", 10, stops, replies) == "denied"
+        assert std.sys.Fs.read_text(std.path.join(stage, "imports"))? == "${public_tag}\n"
         let tag = hf_local_tag(item)
         let create = hf_import_command(node, stage, tag)
         assert hf_install_commands(stage, item, transfer, token, hasher, inventory, create, 2, stops, replies) == "Installed $tag in local Ollama."

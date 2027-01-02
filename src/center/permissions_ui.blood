@@ -38,11 +38,12 @@ priv fn center_permission_apply(mut s: State) needs { std.sys.Fs, std.sys.Clock 
         s.center.status = "Preview has changed. Reopen the proposal."
         return
     }
+    let proposal_is_new = center_creation_pending(c)
     let request = CenterStoreRequest { kind: "review", actor: "user", proposal_id: c.proposals[0].id.clone(), enable: true }
     if center_permission_commit(mut s, request) {
         designer_reset(mut s)
         s.center.page = ""
-        s.center.status = "Layout approved. Previous write tokens were revoked."
+        s.center.status = if proposal_is_new { "Dashboard created." } else { "Layout approved. Previous write tokens were revoked." }
     }
 }
 
@@ -65,7 +66,7 @@ priv fn center_permission_action(mut s: State, action: CenterPermissionAction) n
             }
             s.center.permissions.review_id = action.id.clone()
             s.center.page = ""
-            s.center.status = "Review all widgets. Applying this layout revokes existing write tokens."
+            s.center.status = ""
         } else {
             let request = CenterStoreRequest { kind: "review", actor: "user", proposal_id: action.id.clone() }
             if center_permission_commit(mut s, request) { s.center.status = "Layout declined." }
@@ -94,7 +95,8 @@ priv fn center_permission_button(pa: Palette, s: State, mut v: ui.View<Event>, o
     let c = s.center.workspaces[s.center.selected]
     let action = CenterPermissionAction { op: op.clone(), project: s.center.project.clone(),
         workspace: c.id.clone(), revision: c.revision, id: id.clone() }
-    center_form_action(pa, mut v, "$op-$id", label, .CenterPermission(move action))
+    let style = if op == "preview" { market_primary_style(pa, mut v) } else { center_control_style(pa, mut v, true) }
+    v.button_box("$op-$id", label, .Hug, .Fixed { pt: 30.0 }, style, .CenterPermission(move action))
 }
 
 priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
@@ -102,14 +104,19 @@ priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
     let c = s.center.workspaces[s.center.selected]
     if !c.proposals.is_empty() {
         let proposal = c.proposals[0]
-        caption(pa, mut v, "pending", "Agent layout · ${proposal.widgets.len()} widgets", 15.0, pa.title)
-        caption(pa, mut v, "pending-title", proposal.title, 14.0, pa.text)
-        caption(pa, mut v, "scope", "Replaces the layout and revokes write tokens.", 12.0, pa.warning)
-        v.row("review", ui.Box.row(6.0)) { mut v =>
-            center_permission_button(pa, s, mut v, "preview", "Preview layout", proposal.id)
-            center_permission_button(pa, s, mut v, "reject", "Decline", proposal.id)
+        let inset = v.style(ui.Style { bg: .Some(ink(pa.surface)), border: .Some(ink(pa.line)), border_w: 1.0, radius: 7.0 })
+        v.col("proposal", ui.Box { w: .Fill, style: inset, pad: ui.Insets.all(12.0), gap: 6.0 }) { mut v =>
+            center_heading(pa, mut v, "pending", if proposal.creation { "Proposed dashboard" } else { "Proposed layout" }, 17.0, .Fill)
+            caption(pa, mut v, "pending-title", "${proposal.title} · ${proposal.widgets.len()} widgets", 14.0, pa.title)
+            let scope = if proposal.creation { "Approval creates this dashboard." } else { "Approval replaces the layout and revokes existing write tokens." }
+            caption(pa, mut v, "scope", scope, 13.0, pa.text)
+            v.row("review", ui.Box { w: .Fill, gap: 6.0, justify: .End }) { mut v =>
+                center_permission_button(pa, s, mut v, "reject", "Decline", proposal.id)
+                center_permission_button(pa, s, mut v, "preview", "Preview layout", proposal.id)
+            }
         }
     }
+    center_heading(pa, mut v, "heading", "Agent write access", 16.0, .Fill)
     let state = s.center.permissions
     if !state.token.is_empty() && state.revision == c.revision {
         caption(pa, mut v, "secret", "Copy once for ${state.widget_id}", 15.0, pa.title)
@@ -119,15 +126,23 @@ priv fn center_permission_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         v.field("token", "Widget token", state.token, field, { move _text => Event.CenterPermission(hide.clone()) })
         center_permission_button(pa, s, mut v, "dismiss", "Hide token", state.widget_id)
     }
-    caption(pa, mut v, "heading", "Agent write access", 15.0, pa.title)
+
     caption(pa, mut v, "scope-info", "A token allows edits and clearing one widget.", 12.0, pa.muted)
-    caption(pa, mut v, "scope-source", "Live sources and controls stay read-only.", 12.0, pa.muted)
+    caption(pa, mut v, "scope-source", "Live sources and task actions require owner review.", 12.0, pa.muted)
     for w in c.widgets {
         if !center_grantable(c, w.id) { continue }
-        caption(pa, mut v, "label-${w.id}", "${w.title} · ${w.id}", 14.0, pa.text)
-        if center_has_grant(c, w.id) {
-            center_permission_button(pa, s, mut v, "revoke", "Revoke write access", w.id)
-        } else { center_permission_button(pa, s, mut v, "grant", "Grant write access", w.id) }
+        v.row("access-${w.id}", ui.Box { w: .Fill, gap: 8.0, align: .Center }) { mut v =>
+            v.col("widget", ui.Box { w: .Fill, gap: 2.0 }) { mut v =>
+                caption(pa, mut v, "label", if w.title.is_empty() { w.id.clone() } else { w.title.clone() }, 14.0, pa.title)
+                if !w.title.is_empty() && w.title != w.id { caption(pa, mut v, "id", w.id, 12.0, pa.muted) }
+            }
+            if center_has_grant(c, w.id) {
+                center_permission_button(pa, s, mut v, "revoke", "Revoke access", w.id)
+            } else { center_permission_button(pa, s, mut v, "grant", "Grant access", w.id) }
+        }
     }
-    center_button(pa, s, mut v, "done", "Done", false, .Page(""))
+    shell_divider(pa, mut v, "footer-divider")
+    v.row("footer", ui.Box { w: .Fill, justify: .End }) { mut v =>
+        center_button(pa, s, mut v, "done", "Done", false, .Page(""))
+    }
 }

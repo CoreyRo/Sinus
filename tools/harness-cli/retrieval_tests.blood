@@ -1,0 +1,44 @@
+namespace harness_cli
+
+priv fn retrieval_sample() -> str {
+    "# Motor\nTorque limit for rotor.\n\n# Cooling\nCoolant pump rotor.\n\n# Paint\nAmber housing."
+}
+
+test "Studio local retrieval ranks sparse term vectors and preserves cited text" {
+    let q = retrieval_terms("red red blue")
+    let exact = retrieval_similarity(q,"blue red red")
+    assert exact > 0.999 && exact <= 1.001
+    assert retrieval_similarity(q,"blue") < retrieval_similarity(q,"red")
+    assert retrieval_similarity(q,"orange") == 0.0
+    let result = retrieval_search("vector.search","service.md",retrieval_sample(),"coolant rotor",4096)
+    assert result.ok
+    let hits: Vec<RetrievalPassage> = std.json.decode(result.output)?
+    assert hits.len() == 2 && hits[0].heading == "Cooling" && hits[0].line == 5
+    assert hits[1].heading == "Motor" && hits[0].score > hits[1].score
+    let literal = retrieval_search("markdown.lookup","service.md",retrieval_sample(),"tOrQuE LiMit",4096)
+    assert literal.ok && literal.output.contains("Torque limit") && !literal.output.contains("Coolant")
+    let rag = retrieval_search("rag.retrieve","service.md",retrieval_sample(),"amber",4096)
+    let context: RetrievalContext = std.json.decode(rag.output)?
+    assert rag.ok && context.query == "amber" && context.passages.len() == 1
+    assert context.passages[0].source == "service.md" && context.passages[0].text == "Amber housing."
+    assert retrieval_search("vector.search","service.md",retrieval_sample(),"zebra",4096).output == "[]"
+    assert !retrieval_search("rag.retrieve","service.md",retrieval_sample(),"amber",1).ok
+}
+
+test "Studio local retrieval confines file binding to a bounded Markdown document" {
+    provide { HarnessHost, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = temp.join("library")?
+        std.sys.Fs.create_dir(root)?
+        std.sys.Fs.write_atomic(std.path.join(root,"service.md"),retrieval_sample())?
+        let call = harness.HarnessCall {node:"lookup",text:"coolant",remaining_tokens:4096,remaining_ms:1000}
+        let binding = ToolBinding { id:"lookup",node:"lookup",capability:"tool.lookup",kind:"rag.retrieve",root:root.clone(),path:"service.md" }
+        let session = policy_reads_prepare(BuiltinGrant {}, [move binding])
+        defer policy_reads_close(move session)
+        assert retrieval_catalog_call("rag.retrieve",root,"service.md",call,session.reads).ok
+        for path in ["../service.md","/service.md","x\\service.md","./service.md",".notes.md","C:/service.md","service.txt"] {
+            assert !retrieval_catalog_call("markdown.lookup",root,path,call,session.reads).ok
+        }
+    }
+}

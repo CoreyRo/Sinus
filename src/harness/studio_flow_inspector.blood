@@ -1,0 +1,120 @@
+namespace pulse
+
+priv fn studio_flow_count(pa: Palette, mut v: ui.View<Event>, key: str, label: str, value: u64, low: u64, high: u64,
+    move less: StudioFlowAction, move more: StudioFlowAction) {
+    v.row(key, ui.Box { align: .Center, gap: 6.0 }) { mut v =>
+        caption(pa, mut v, "label", "$label   $value", 13.0, pa.title)
+        v.spacer("space", .Fill, .Fixed { pt: 1.0 })
+        let style = v.style(ui.Style { bg: .Some(ink(pa.control)), hover_bg: .Some(ink(pa.hover)), pressed_border: .Some(ink(pa.title)),
+            border_w: 1.0, border: .Some(ui.Color.clear()), color: .Some(ink(pa.title)), radius: 7.0, font: ui.Font.sized(16.0, pa.face) })
+        if value > low {
+            v.button_box("less", "−", .Fixed { pt: 34.0 }, .Fixed { pt: 34.0 }, style, .StudioGraph(.Flow(move less)))
+            v.describe_click_label("Decrease $label")
+        }
+        if value < high {
+            v.button_box("more", "+", .Fixed { pt: 34.0 }, .Fixed { pt: 34.0 }, style, .StudioGraph(.Flow(move more)))
+            v.describe_click_label("Increase $label")
+        }
+    }
+}
+
+priv fn studio_flow_text(pa: Palette, mut v: ui.View<Event>, id: str, key: str, title: str, value: str) {
+    caption(pa, mut v, "$key-label", title, 13.0, pa.text)
+    let style = studio_input_style(pa, mut v)
+    v.field(key, title, value, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, { move text =>
+        let action: StudioFlowAction = match key {
+            "responsibility" => .Responsibility(id.clone(), move text)
+            "requirement" => .Requirement(id.clone(), move text)
+            "equals" => .Equals(id.clone(), .Some(move text))
+            _ => .Until(id.clone(), .Some(move text))
+        }
+        Event.StudioGraph(.Flow(move action))
+    })
+    v.describe_label(title)
+}
+
+priv fn studio_flow_condition(pa: Palette, s: harness.FlowStep, mut v: ui.View<Event>) {
+    if s.needs.is_empty() { return }
+    let id = s.id.clone()
+    caption(pa, mut v, "condition", "Run when", 13.0, pa.title)
+    settings_option(pa, mut v, "always", "Ready", s.when.is_none(), .StudioGraph(.Flow(.Branch(id.clone(), "", ""))))
+    for dep in s.needs {
+        for status in ["ok", "failed", "skipped"] {
+            let active = s.when is .Some(w) && w.step == dep && w.status == status
+            settings_option(pa, mut v, "$dep-$status", "$dep · $status", active,
+                .StudioGraph(.Flow(.Branch(id.clone(), dep.clone(), status.clone()))))
+        }
+    }
+    if s.when is .Some(w) && w.status == "ok" {
+        if w.equals is .Some(text) {
+            studio_flow_text(pa, mut v, id, "equals", "Exact output", text)
+            studio_button(pa, mut v, "clear-match", "Any output", .Flow(.Equals(id.clone(), .None)))
+        } else { studio_button(pa, mut v, "match", "Match output", .Flow(.Equals(id.clone(), .Some("")))) }
+    }
+}
+
+priv fn studio_flow_step(pa: Palette, p: harness.FlowPlan, s: harness.FlowStep, mut v: ui.View<Event>) {
+    let id = s.id.clone()
+    caption(pa, mut v, "agent", "Run as", 13.0, pa.title)
+    settings_option(pa, mut v, "merge", "Combine inputs", s.role.is_empty(), .StudioGraph(.Flow(.Assign(id.clone(), ""))))
+    for r in p.roles {
+        settings_option(pa, mut v, "use-${r.id}", r.id, s.role == r.id, .StudioGraph(.Flow(.Assign(id.clone(), r.id.clone()))))
+    }
+    if p.steps.len() > 1 {
+        caption(pa, mut v, "dependencies", "Wait for these steps", 13.0, pa.title)
+        for dep in p.steps {
+            if dep.id == id { continue }
+            settings_checkbox(pa, mut v, "need-${dep.id}", dep.id, s.needs.contains(dep.id),
+                .StudioGraph(.Flow(.Need(id.clone(), dep.id.clone()))))
+        }
+        studio_flow_condition(pa, s, mut v)
+    }
+    studio_flow_count(pa, mut v, "repeat", "Iterations", s.repeat, 1, 8,
+        .Repeat(id.clone(), s.repeat - 1), .Repeat(id.clone(), s.repeat + 1))
+    if s.repeat > 1 {
+        if s.until is .Some(text) {
+            studio_flow_text(pa, mut v, id, "until", "Stop on exact output", text)
+            studio_button(pa, mut v, "clear-stop", "Use all iterations", .Flow(.Until(id.clone(), .None)))
+        } else { studio_button(pa, mut v, "stop", "Add stop condition", .Flow(.Until(id.clone(), .Some("")))) }
+    }
+    let previous = if s.retries > 0 { s.retries - 1 } else { 0 }
+    studio_flow_count(pa, mut v, "retries", "Retries", s.retries, 0, 3,
+        .Retries(id.clone(), previous), .Retries(id.clone(), s.retries + 1))
+    settings_option(pa, mut v, "result", "Final result", p.result == id, .StudioGraph(.Flow(.Result(id.clone()))))
+    if p.result != id { studio_button(pa, mut v, "remove-step", "Remove step", .Flow(.RemoveStep(id.clone()))) }
+}
+
+priv fn studio_flow_inspector(pa: Palette, p: harness.FlowPlan, focus: str, mut v: ui.View<Event>) {
+    studio_flow_count(pa, mut v, "parallelism", "Parallel jobs", p.parallelism, 1, 8,
+        .Parallelism(p.parallelism - 1), .Parallelism(p.parallelism + 1))
+    studio_heading(pa, mut v, "roles", "Agent roles")
+    for r in p.roles {
+        let key = "role-${r.id}"
+        let open = focus == key
+        v.col(key, ui.Box.col(7.0)) { mut v =>
+            settings_option(pa, mut v, "expand", "${r.id}  ·  ${r.requirement}", open,
+                .StudioGraph(.Flow(.Focus(if open { "" } else { key.clone() }))))
+            if open {
+                studio_flow_text(pa, mut v, r.id, "responsibility", "Responsibility", r.responsibility)
+                studio_flow_text(pa, mut v, r.id, "requirement", "Model requirement ID", r.requirement)
+                studio_button(pa, mut v, "remove-role", "Remove role", .Flow(.RemoveRole(r.id.clone())))
+            }
+        }
+    }
+    studio_button(pa, mut v, "add-role", "Add role", .Flow(.AddRole))
+    studio_heading(pa, mut v, "steps", "Steps")
+    caption(pa, mut v, "result-label", "Final result  ·  ${p.result}", 13.0, pa.muted)
+    for step in p.steps {
+        let key = "step-${step.id}"
+        let open = focus == key
+        let label = if step.role.is_empty() { "Combine" } else { step.role.clone() }
+        v.col(key, ui.Box.col(7.0)) { mut v =>
+            settings_option(pa, mut v, "expand", "${step.id}  ·  $label", open,
+                .StudioGraph(.Flow(.Focus(if open { "" } else { key.clone() }))))
+            if open { studio_flow_step(pa, p, step, mut v) }
+        }
+    }
+    studio_button(pa, mut v, "add-step", "Add step", .Flow(.AddStep))
+    let error = harness.flow_plan_error(p)
+    if !error.is_empty() { caption(pa, mut v, "issue", error, 13.0, pa.warning) }
+}

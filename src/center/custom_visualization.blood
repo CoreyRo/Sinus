@@ -1,0 +1,118 @@
+namespace pulse
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CenterField {
+    name: str = ""
+    kind: str = ""
+    required: bool = true
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CenterComponent {
+    kind: str = ""
+    field: str = ""
+    text: str = ""
+    maximum: f64 = 100.0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct CenterVisualization {
+    id: str = ""
+    fields: Vec<CenterField> = []
+    components: Vec<CenterComponent> = []
+}
+
+priv fn center_component_valid(component: CenterComponent, fields: Vec<CenterField>) -> bool {
+    if component.text.len() > 256 || !center_number_valid(component.maximum) || component.maximum <= 0.0 { return false }
+    let plain = component.kind == "heading" || component.kind == "text" || component.kind == "item" || component.kind == "code"
+    if component.field.is_empty() { return plain && !component.text.is_empty() }
+    for field in fields {
+        if field.name != component.field { continue }
+        return plain || (component.kind == "status" && field.kind == "boolean") ||
+            ((component.kind == "meter" || component.kind == "metric") && field.kind == "number")
+    }
+    false
+}
+
+priv fn center_visualization_data_valid(definition: CenterVisualization, data: std.json.Value) -> bool {
+    if !data.is_object() { return false }
+    let count: u64 = 0
+    for field in definition.fields {
+        let .Some(value) = data.get_view(field.name) else {
+            if field.required { return false }
+            continue
+        }
+        count += 1
+        match field.kind {
+            "string" => {
+                let .Some(text) = value.as_str_view() else { return false }
+                if text.len() > 4096 { return false }
+            }
+            "number" => {
+                let .Some(number) = value.as_f64() else { return false }
+                if !center_number_valid(number) { return false }
+            }
+            "boolean" => if !value.is_bool() { return false }
+            _ => return false
+        }
+    }
+    count == data.len()
+}
+
+pub fn center_visualization_valid(widget: CenterWidget) -> bool {
+    let definition = widget.visualization
+    if definition.id.is_empty() { return definition.fields.is_empty() && definition.components.is_empty() }
+    if widget.kind != "custom" || !center_id_valid(definition.id) || definition.fields.len() > 32 ||
+        definition.components.is_empty() || definition.components.len() > 48 { return false }
+    let names = Set.new<str>()
+    for field in definition.fields {
+        if !center_id_valid(field.name) || !names.insert(field.name.clone()) ||
+            (field.kind != "string" && field.kind != "number" && field.kind != "boolean") { return false }
+    }
+    for component in definition.components {
+        if !center_component_valid(component, definition.fields) { return false }
+    }
+    if widget.content.is_empty() { return !widget.available }
+    if widget.content.len() > 16384 { return false }
+    let .Ok(data) = try std.json.Value.parse(widget.content) else { return false }
+    center_visualization_data_valid(definition, data)
+}
+
+priv fn center_render_visualization(pa: Palette, widget: CenterWidget, mut v: ui.View<Event>) {
+    if !widget.available { caption(pa, mut v, "status", "Data unavailable", 13.0, pa.muted); return }
+    let .Ok(data) = try std.json.Value.parse(widget.content) else { return }
+    for i in 0..widget.visualization.components.len() {
+        let component = widget.visualization.components[i]
+        let key = "component-$i"
+        if component.field.is_empty() { center_block(pa, mut v, key, component.kind, component.text); continue }
+        let .Some(value) = data.get_view(component.field) else { continue }
+        let label = if component.text.is_empty() { component.field.clone() } else { component.text.clone() }
+        if component.kind == "meter" {
+            let .Some(number) = value.as_f64() else { continue }
+            let amount = center_chart_number(number)
+            let maximum = center_chart_number(component.maximum)
+            let filled = (center_fill(number, component.maximum) * 10.0).to_u64()
+            v.col(key, ui.Box.col(3.0)) { mut v =>
+                caption(pa, mut v, "label", "$label  $amount / $maximum", 14.0, pa.text)
+                v.row("scale", ui.Box { gap: 2.0 }) { mut v =>
+                    for segment in 0..10 { signal_bar(mut v, "part-$segment", if segment < filled { pa.accent } else { pa.control }, 5.0, 4.0) }
+                }
+            }
+        } else if component.kind == "status" {
+            let active = value.as_bool() ?? false
+            let state = if active { "Yes" } else { "No" }
+            caption(pa, mut v, key, "$label  $state", 14.0, if active { pa.green } else { pa.muted })
+        } else if component.kind == "metric" {
+            let .Some(number) = value.as_f64() else { continue }
+            let amount = center_chart_number(number)
+            caption(pa, mut v, key, "$label  $amount", 19.0, pa.title)
+        } else {
+            let display = value.as_str() ?? value.encode()
+            let text = if component.text.is_empty() { display.clone() } else { "$label  $display" }
+            center_block(pa, mut v, key, component.kind, text)
+        }
+    }
+}

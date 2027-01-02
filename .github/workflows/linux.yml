@@ -58,14 +58,24 @@ jobs:
           echo "WGPU_PREFIX=$PWD/wgpu" >> "$GITHUB_ENV"
           echo "LIBRARY_PATH=$PWD/wgpu/lib" >> "$GITHUB_ENV"
       - name: Test the Linux scanner gate and scan Blood sources locally
+        if: github.event_name != 'pull_request'
         run: bash scripts/scan-blood.sh --test-gate
+      - name: Build the pinned Aorta offline guide adapter
+        run: |
+          set -euo pipefail
+          rev=4f20725f862f2251c149de2a36f73a635f0ef08a
+          src="$RUNNER_TEMP/aorta-src"
+          git init --quiet "$src"
+          git -C "$src" fetch --depth 1 https://github.com/CoreyRo/Aorta.git "$rev"
+          git -C "$src" checkout --quiet --detach FETCH_HEAD
+          test "$(git -C "$src" rev-parse HEAD)" = "$rev"
+          BLOOD_BIN="$RUNNER_TEMP/blood/blood" BLOOD_CACHE_DIR="$RUNNER_TEMP/aorta-cache-0.0.30" sh "$src/build.sh"
       - name: Verify and build
         run: |
           blood --version | grep -E '^blood 0\.0\.30([[:space:]]|$)'
           blood pkg fetch
           node vendor/blood-host/build.cjs verify
-          node vendor/blood-host/build.cjs build harness_cli.main -o "$RUNNER_TEMP/sinus-harness"
-          node tests/harness/acceptance.cjs "$RUNNER_TEMP/sinus-harness"
+          pwsh -NoProfile -File ./scripts/test-theme-restart.ps1
           node --test tests/*.test.cjs
           bash Build-Linux.sh
           bash scripts/package-linux.sh
@@ -86,6 +96,13 @@ jobs:
           test -x "$HOME/.local/bin/sinus"
           "$HOME/.local/bin/sinus" --agent-help worktree | node -e 'const g=JSON.parse(require("fs").readFileSync(0,"utf8")); if(g.schema!=="pulse.help.v1" || !g.topics.length) process.exit(1)'
           app="$HOME/.local/opt/sinus"
+          test -x "$app/sinus-harness"
+          node tests/harness/acceptance.cjs "$app/sinus-harness"
+          node tests/harness/standalone-live.cjs "$app/sinus-harness"
+          node tests/harness/aorta-offline.cjs "$app/sinus-harness" "$RUNNER_TEMP/aorta-src/bin/aorta" "$RUNNER_TEMP/blood/blood"
+          node tests/harness/provider-companion.cjs "$app/sinus" "$app/sinus-harness"
+          node tests/harness/standalone-reporting.cjs "$app/sinus-harness" "$app/sinus"
+          node tests/command-center/installed-mcp.cjs "$app/sinus"
           desktop="$HOME/.local/share/applications/sinus.desktop"
           grep -Fx 'Name=Sinus' "$desktop"
           grep -Fx "Icon=$app/assets/Orbit.svg" "$desktop"
@@ -105,7 +122,19 @@ jobs:
           '
           sudo unshare --net -- setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups \
             python3 -I scripts/tests/provider-executable.py "$app/sinus"
+      # Keep the PR scanner mandatory even if the package checks failed.
+      - name: Restore clean PR sources for the Linux scanner
+        id: restore_scan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Test and enforce the Linux scanner gate on the PR
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.restore_scan.outcome == 'success' }}
+        run: bash scripts/scan-blood.sh --test-gate
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name != 'pull_request'
         with:
           name: sinus-linux
           path: |

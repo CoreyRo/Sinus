@@ -1,0 +1,40 @@
+namespace harness_cli
+
+test "Harness live bundle writes only the checked document and native host configuration" {
+    provide { std.sys.MemFs } {
+        let raw = "  ${cli_test_graph()}\r\n"
+        std.sys.Fs.write_atomic("runner", "native image")?
+        std.sys.Fs.write_atomic("profile", "secret")?
+        let dir = "my export"
+        assert stage_live_bundle(raw, dir, "runner") == ""
+        let runtime = std.path.join(std.sys.Fs.resolve(dir)?, bundle_runner())
+        assert std.sys.Fs.read_text(runtime)? == "native image"
+        assert std.sys.Fs.read_text(std.path.join(dir, "graph.harness.json"))? == raw
+        assert std.sys.Fs.read_text(std.path.join(dir, "harness-export.json"))? == harness.export_manifest_json()
+        let config = std.sys.Fs.read_text(std.path.join(dir, "mcp.json"))?
+        assert config.contains(std.json.encode("./${bundle_runner()}")) && config.contains("\"args\":[]")
+        assert !config.contains(dir)
+        let license = std.sys.Fs.read_text(std.path.join(dir, "LICENSE-scopedfs.txt"))?
+        assert license.contains("Copyright (c) 2027 blood-scoped-fs contributors")
+        assert license.contains("SOFTWARE IS PROVIDED")
+        assert !config.contains("secret") && !std.sys.Fs.exists(std.path.join(dir, "profile"))?
+        assert std.sys.Fs.read_text(std.path.join(dir, "README.md"))?.contains("mcp.json")
+        assert !stage_live_bundle("replacement", dir, "runner").is_empty()
+        assert std.sys.Fs.read_text(std.path.join(dir, "graph.harness.json"))? == raw
+    }
+}
+
+test "Harness live bundle refuses occupied destinations and rolls back a missing runner" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("empty")?
+        std.sys.Fs.write_atomic("data", "original")?
+        for path in ["empty", "data", ""] {
+            assert !stage_live_bundle(cli_test_graph(), path, "data").is_empty()
+        }
+        assert std.sys.Fs.read_text("data")? == "original"
+        assert std.sys.Fs.exists("empty")?
+        assert !std.sys.Fs.exists(std.path.join("empty", "graph.harness.json"))?
+        assert !stage_live_bundle(cli_test_graph(), "delivery", "absent").is_empty()
+        assert !std.sys.Fs.exists("delivery")?
+    }
+}

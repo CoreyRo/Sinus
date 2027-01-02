@@ -24,7 +24,8 @@ priv fn codex_quota_bucket(bucket: std.json.Cursor, prefix: str, mut quota: Acco
             else if mins % 1440 == 0 { "${mins / 1440}d" }
             else if mins % 60 == 0 { "${mins / 60}h" } else { "${mins}m" }
         let label = if prefix.is_empty() { period.clone() } else { "$prefix $period" }
-        quota.windows.push(QuotaWindow { label: move label, used, resets: window.u64_or("resetsAt", 0) ?? 0 })
+        let .Ok(resets) = try window.u64_or("resetsAt", 0) else { continue }
+        quota.windows.push(QuotaWindow { label: move label, used, resets })
     }
 }
 

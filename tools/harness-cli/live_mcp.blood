@@ -1,0 +1,109 @@
+namespace harness_cli
+
+priv const GRAPH_RESOURCE: str = "harness://graph/definition"
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GraphCallInput { input: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GraphProposalInput { candidate: str }
+
+priv fn harness_mcp_session(graph: harness.HarnessGraph, raw: str) -> mcp.Session
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps } fails { mcp.Error } {
+    let empty = mcp.Schema.parse(r#"{"type":"object","properties":{},"additionalProperties":false}"#)?
+    let input = mcp.Schema.parse(r#"{"type":"object","properties":{"input":{"type":"string"}},"required":["input"],"additionalProperties":false}"#)?
+    let proposal = mcp.Schema.parse(r#"{"type":"object","properties":{"candidate":{"type":"string","description":"Complete proposed graph JSON."}},"required":["candidate"],"additionalProperties":false}"#)?
+    let tools: Vec<mcp.Tool> = [
+        mcp.Tool.new("graph.propose", "Prepare a validated graph proposal for its owner to review.", move proposal),
+        mcp.Tool.new("harness.describe", "Inspect this graph's requirements, permissions and execution limits.", move empty),
+        mcp.Tool.new("harness.run", "Run this graph with the local account's configured bindings and approvals.", input.clone())
+    ]
+    for node in graph.nodes {
+        if node.kind == "tool" && harness_live_granted(graph, node.id, raw) {
+            tools.push(mcp.Tool.new("node.${node.id}", "Call graph tool ${node.id} with its local grant and approval checks.", input.clone()))
+        }
+    }
+    let resources: Vec<mcp.Resource> = [mcp.Resource {
+        uri: GRAPH_RESOURCE, name: "Harness graph definition", mime_type: .Some("application/json")
+    }]
+    let catalog = mcp.Catalog.new(tools: move tools, resources: .Static(move resources))?
+    let config = mcp.Session.Config.new("sinus-harness", "1.0")
+    config.max_message_bytes = 1048576
+    mcp.Session.new(move config, move catalog)?
+}
+
+priv fn harness_mcp_call(graph: harness.HarnessGraph, raw: str, call: mcp.Tool.Call, target: Option<StandaloneReportTarget> = .None) -> mcp.Tool.Result
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } fails { mcp.Error } {
+    if call.name == "graph.propose" {
+        let .Ok(args) = try std.json.decode<GraphProposalInput>(call.arguments_raw) else {
+            return mcp.Tool.Result.error("Expected a single string field named candidate.")
+        }
+        let json = harness.graph_proposal(raw, args.candidate)
+        if json.is_empty() { return mcp.Tool.Result.error("Expected a valid graph document.") }
+        let result = mcp.Tool.Result.text(json.clone())
+        result.structured = .Some(mcp.JsonValue.parse(json)?)
+        return result
+    }
+    if call.name == "harness.describe" {
+        let .Ok(args) = try std.json.decode<std.json.Value>(call.arguments_raw) else {
+            return mcp.Tool.Result.error("Expected an empty arguments object.")
+        }
+        if args.len() != 0 { return mcp.Tool.Result.error("Expected an empty arguments object.") }
+        let json = "{\"id\":${std.json.encode(graph.id)},\"title\":${std.json.encode(graph.title)},\"modelRequirements\":${std.json.encode(graph.model_requirements)},\"permissions\":${std.json.encode(graph.permissions)},\"limits\":${std.json.encode(graph.limits)}}"
+        let result = mcp.Tool.Result.text(json.clone())
+        result.structured = .Some(mcp.JsonValue.parse(json)?)
+        return result
+    }
+    let .Ok(args) = try std.json.decode<GraphCallInput>(call.arguments_raw) else {
+        return mcp.Tool.Result.error("Expected a single string field named input.")
+    }
+    let run = if call.name == "harness.run" {
+        let id = standalone_start(target)
+        let result = harness_live_run(graph, args.input, raw)
+        standalone_finish(target,move id,result)
+        move result
+    } else {
+        if !call.name.starts_with("node.") { return mcp.Tool.Result.error("Unknown graph tool.") }
+        let id = call.name[5..call.name.len()]
+        if !harness_live_granted(graph, id, raw) { return mcp.Tool.Result.error("Graph tool is unavailable.") }
+        harness_live_tool(graph, id, args.input, raw)
+    }
+    let json = std.json.encode(run)
+    let result = if run.ok { mcp.Tool.Result.text(json.clone()) } else { mcp.Tool.Result.error(json.clone()) }
+    result.structured = .Some(mcp.JsonValue.parse(json)?)
+    result
+}
+
+priv fn harness_mcp_event(mut session: mcp.Session, graph: harness.HarnessGraph, raw: str, move event: mcp.Event, target: Option<StandaloneReportTarget> = .None)
+    needs { std.sys.Random, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } fails { mcp.Error } {
+    match move event {
+        .CallTool(call) => { let _ = session.reply_tool(call.id, harness_mcp_call(graph, raw, call, target)?) }
+        .ReadResource(request) => {
+            if request.uri == GRAPH_RESOURCE {
+                let _ = session.reply_resource_contents(request.id, [
+                    .Text { uri: GRAPH_RESOURCE, mime_type: .Some("application/json"), text: raw.clone() }
+                ])?
+            } else { let _ = session.reply_error(request.id, mcp.resource_not_found(request.uri)) }
+        }
+        _ => ()
+    }
+}
+
+priv fn harness_live_serve(graph: harness.HarnessGraph, raw: str, target: Option<StandaloneReportTarget> = .None) -> u8
+    needs { std.sys.Random, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process, std.tasks.Tasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+    try {
+        let session = harness_mcp_session(graph, raw)?
+        let runner = mcp.stdio.Runner.new()
+        loop {
+            let .Some(event) = runner.next(mut session)? else { break }
+            harness_mcp_event(mut session, graph, raw, move event, target)?
+            if !runner.flush(mut session)? { break }
+        }
+        0
+    } catch {
+        mcp.Error { .. } => 1,
+        mcp.stdio.Error { .. } => 1
+    }
+}

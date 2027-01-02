@@ -1,0 +1,22 @@
+namespace harness
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+pub struct GraphProposal {
+    pub format: str
+    pub base: str
+    pub candidate: str
+}
+
+pub fn graph_proposal(base: str, candidate: str) -> str {
+    if (!base.is_empty() && !harness_parse(base).ok) || !harness_parse(candidate).ok { return "" }
+    std.json.encode(GraphProposal { format: "sinus.graph-proposal/1", base: base.clone(), candidate: candidate.clone() })
+}
+
+pub fn graph_proposal_read(raw: str) -> Option<GraphProposal> {
+    if raw.is_empty() || raw.len() > 16777216 { return .None }
+    let .Ok(proposal) = try std.json.decode<GraphProposal>(raw) else { return .None }
+    if proposal.format != "sinus.graph-proposal/1" || (!proposal.base.is_empty() && !harness_parse(proposal.base).ok) ||
+        !harness_parse(proposal.candidate).ok { return .None }
+    .Some(move proposal)
+}

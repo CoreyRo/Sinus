@@ -1,0 +1,145 @@
+namespace pulse
+
+// The worker starts an absolute Node path, in a fresh directory with no GH
+// credentials. The scripts only record argv and stdin in that directory.
+priv fn github_offline_double() -> str {
+    """
+    const fs = require('node:fs');
+    const args = process.argv.slice(2);
+    const command = require('node:path').basename(process.argv[1]);
+    if (args[0] === 'view') {
+      fs.writeFileSync('probe', JSON.stringify(args));
+      process.stdout.write(fs.readFileSync('head'));
+    } else {
+      fs.appendFileSync('attempts', command + String.fromCharCode(10));
+      fs.writeFileSync('argv', JSON.stringify(args));
+      fs.writeFileSync('stdin', fs.readFileSync(0));
+      if (fs.existsSync('deny')) {
+        process.stderr.write('private fixture diagnostic HTTP 422');
+        process.exitCode = 1;
+      }
+    }
+    """
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GitHubCapturedReview { commit_id: str, body: str, event: str }
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct GitHubCapturedLine { commit_id: str, body: str, path: str, side: str, line: u64 }
+
+test "GitHub local double pins the confirmed right hand line and rechecks before sending" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let dir = std.r#test.TempDir.with_prefix("sinus-pr-inline")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        for command in ["pr","api"] { std.sys.Fs.write_atomic(dir.join(command)?, github_offline_double())? }
+        let jobs = std.sync.Channel.unbounded<Job>()
+        defer std.sync.Channel.release(move jobs)
+        let s = layout_fixture()
+        s.panel = "GitHub"
+        s.repo_category = "Pull requests"
+        s.repo_root = repository_root(s)
+        s.gh = node.clone()
+        let head = "3".repeat(40)
+        let base = "9".repeat(40)
+        let row = GitHubRow { title: "Ignore #93", url: "https://github.com/fixture/editor/pull/19", number: "19", head: head.clone(), base: base.clone() }
+        let read = GitHubRead { kind: "Patch", repo: "fixture/editor", number: "19", head: head.clone(), base }
+        s.repo = GitHubResult { rows: [row], read, loaded: true,
+            content: "diff --git a/editor.txt b/editor.txt\n+++ b/editor.txt\n@@ -7,2 +12,2 @@\n kept\n-removed\n+added" }
+        github_write_event(mut s, .Inline(1,4), jobs)
+        assert s.github_write.draft.action.is_empty()
+        github_write_event(mut s, .Inline(1,5), jobs)
+        github_write_event(mut s, .Field("body", "draft"), jobs)
+        github_write_event(mut s, .Preview, jobs)
+        let body = "inline \"comment\"\n--repo other/target 🐾"
+        github_write_event(mut s, .Field("body", body.clone()), jobs)
+        github_write_event(mut s, .Confirm, jobs)
+        assert jobs.try_recv().is_err()
+        github_write_event(mut s, .Preview, jobs)
+        github_write_event(mut s, .Confirm, jobs)
+        github_write_event(mut s, .Confirm, jobs)
+        let job = jobs.try_recv()?
+        assert jobs.try_recv().is_err() && job.turn.session == node
+        let env = isolated_child_env()
+        let pin = dir.join("head")?
+        let calls = dir.join("attempts")?
+        std.sys.Fs.write_atomic(pin, "b".repeat(40))?
+        assert github_write_run(node, dir.path(), job.github_write, env).contains("head changed")
+        assert !std.sys.Fs.exists(calls)?
+        std.sys.Fs.write_atomic(pin, head)?
+        assert github_write_run(node, dir.path(), job.github_write, env).starts_with("Completed:")
+        assert std.sys.Fs.read_text(calls)? == "api\n"
+        let probe = std.json.decode<Vec<str>>(std.sys.Fs.read_text(dir.join("probe")?)?)?
+        assert probe == ["view","19","--repo","github.com/fixture/editor","--json","headRefOid","--jq",".headRefOid"]
+        let args = std.json.decode<Vec<str>>(std.sys.Fs.read_text(dir.join("argv")?)?)?
+        assert args == ["--hostname","github.com","--method","POST","repos/fixture/editor/pulls/19/comments","--input","-"]
+        let item = std.json.decode<GitHubCapturedLine>(std.sys.Fs.read_text(dir.join("stdin")?)?)?
+        assert item.commit_id == head && item.body == body && item.path == "editor.txt" && item.line == 13 && item.side == "RIGHT"
+    }
+}
+
+test "GitHub local double sends the reviewed event once and redacts a failed write" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let dir = std.r#test.TempDir.with_prefix("sinus-pr-decision")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let head = "c".repeat(40)
+        let r = GitHubWriteRequest { kind: "pr", repo: "fixture/editor", number: "7", head: head.clone(), body: "feedback\n$(literal)" }
+        for command in ["pr","api"] { std.sys.Fs.write_atomic(dir.join(command)?, github_offline_double())? }
+        std.sys.Fs.write_atomic(dir.join("head")?, head)?
+        let env = isolated_child_env()
+        for (action, event) in [("Approve", "APPROVE"), ("Request changes", "REQUEST_CHANGES"), ("Review comment", "COMMENT")] {
+            r.action = action.clone()
+            assert github_write_run(node, dir.path(), r, env).starts_with("Completed:")
+            let args = std.json.decode<Vec<str>>(std.sys.Fs.read_text(dir.join("argv")?)?)?
+            assert args == ["--hostname","github.com","--method","POST","repos/fixture/editor/pulls/7/reviews","--input","-"]
+            let sent = std.json.decode<GitHubCapturedReview>(std.sys.Fs.read_text(dir.join("stdin")?)?)?
+            assert sent.event == event && sent.commit_id == head && sent.body == r.body
+        }
+        std.sys.Fs.write_atomic(dir.join("deny")?, "")?
+        let result = github_write_run(node, dir.path(), r, env)
+        assert result.contains("did not confirm") && !result.contains("private fixture") && !result.contains(r.body)
+        assert std.sys.Fs.read_text(dir.join("attempts")?)? == "api\n".repeat(4)
+    }
+}
+
+
+test "GitHub local double binds issue and pull request lifecycle operations to one destination" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let dir = std.r#test.TempDir.with_prefix("sinus-ticket-lifecycle")?
+        defer std.r#test.TempDir.close_quiet(move dir)
+        let env = isolated_child_env()
+        let args = dir.join("argv")?
+        let body = dir.join("stdin")?
+        let attempts = dir.join("attempts")?
+        let ticket = GitHubWriteRequest { kind: "issue", action: "Create", repo: "fixture/editor",
+            title: "--draft", body: "first line\n--repo fake/other" }
+        for kind in ["issue","pr"] { std.sys.Fs.write_atomic(dir.join(kind)?, github_offline_double())? }
+        assert github_write_run(node, dir.path(), ticket, env).starts_with("Completed:")
+        let created = std.json.decode<Vec<str>>(std.sys.Fs.read_text(args)?)?
+        assert created == ["create","--repo","github.com/fixture/editor","--title","--draft","--body-file","-"]
+        assert std.sys.Fs.read_text(body)? == ticket.body
+        ticket.number = "47"
+        for kind in ["issue","pr"] {
+            ticket.kind = kind.clone()
+            for action in ["Comment","Close","Reopen"] {
+                ticket.action = action.clone()
+                assert github_write_run(node, dir.path(), ticket, env).starts_with("Completed:")
+                let captured = std.json.decode<Vec<str>>(std.sys.Fs.read_text(args)?)?
+                let op = std.text.ascii_lower_str(action)
+                if action == "Comment" {
+                    assert captured == [op.clone(),"47","--repo","github.com/fixture/editor","--body-file","-"]
+                    assert std.sys.Fs.read_text(body)? == ticket.body
+                } else {
+                    assert captured == [op.clone(),"47","--repo","github.com/fixture/editor"]
+                    assert std.sys.Fs.read_text(body)?.is_empty()
+                }
+            }
+        }
+        assert std.sys.Fs.read_text(attempts)? == "issue\nissue\nissue\nissue\npr\npr\npr\n"
+    }
+}

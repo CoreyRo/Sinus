@@ -5,17 +5,17 @@ priv struct CenterCommandArgs {
     project: str = "", dashboard: str = "development", widget: str = "", id: str = "", lane: str = "",
     title: str = "", content: Option<str> = .None, value: Option<f64> = .None, label: str = "",
     expected_revision: Option<u64> = .None, request_id: str = "", changes: Vec<CenterMutation> = [],
-    layout: Option<Center> = .None, after_revision: u64 = 0, limit: u64 = 100
+    definition: Option<CenterWidget> = .None, layout: Option<Center> = .None, after_revision: u64 = 0, limit: u64 = 100, actor: str = "", operation: str = ""
 }
 
 priv fn center_command_operations() -> Vec<str> {
-    ["workspace.list", "workspace.inspect", "workspace.propose_layout", "widget.list", "widget.describe",
-     "widget.read", "widget.query", "widget.update", "widget.append", "card.create", "card.move",
+    ["workspace.list", "workspace.inspect", "workspace.propose_create", "workspace.propose_layout", "widget.list", "widget.describe",
+     "widget.read", "widget.query", "widget.propose", "widget.update", "widget.append", "card.create", "card.move",
      "metric.record", "history.query", "batch.apply"]
 }
 
 priv fn center_command_write(op: str) -> bool {
-    op == "workspace.propose_layout" || op == "widget.update" || op == "widget.append" || op == "card.create" ||
+    op == "widget.propose" || op == "workspace.propose_create" || op == "workspace.propose_layout" || op == "widget.update" || op == "widget.append" || op == "card.create" ||
         op == "card.move" || op == "metric.record" || op == "batch.apply"
 }
 
@@ -24,8 +24,9 @@ priv fn center_command_fields(op: str) -> Vec<str> {
     if op != "workspace.list" { fields.push("dashboard") }
     if center_command_write(op) { fields.push("expected_revision"); fields.push("request_id") }
     let extra: Vec<str> = match op {
-        "workspace.propose_layout" => ["layout"]
+        "workspace.propose_create" | "workspace.propose_layout" => ["layout"]
         "widget.describe" | "widget.read" => ["widget"]
+        "widget.propose" => ["widget", "definition"]
         "widget.query" => ["widget", "lane", "limit"]
         "widget.update" => ["widget", "content", "value"]
         "widget.append" => ["widget", "value", "label", "id", "title", "lane", "content"]
@@ -33,7 +34,7 @@ priv fn center_command_fields(op: str) -> Vec<str> {
         "card.move" => ["widget", "id", "lane"]
         "metric.record" => ["widget", "value", "label"]
         "batch.apply" => ["changes"]
-        "history.query" => ["after_revision", "limit"]
+        "history.query" => ["after_revision", "limit", "widget", "actor", "operation"]
         _ => []
     }
     for field in extra { fields.push(field.clone()) }
@@ -97,6 +98,7 @@ priv fn center_json_result(data: str, revision: u64 = 0) -> CenterStoreResult {
 
 priv fn center_safe_result(r: CenterStoreResult) -> CenterStoreResult {
     if !r.ok { return center_command_error(r.error, r.revision) }
+    if r.data.is_empty() { return center_json_result(r#"{"applied":true,"snapshot_expired":true}"#, r.revision) }
     let .Ok(c) = try std.json.decode<Center>(r.data) else { return center_command_error("invalid_store_data", r.revision) }
     center_json_result(std.json.encode(center_public_view(c)), r.revision)
 }
@@ -115,12 +117,13 @@ priv fn center_command_widget(c: Center, a: CenterCommandArgs, op: str) -> Optio
     index
 }
 
-priv fn center_read_widget(op: str, w: CenterWidget, a: CenterCommandArgs, revision: u64) -> CenterStoreResult {
+priv fn center_read_widget(op: str, w: CenterWidget, a: CenterCommandArgs, revision: u64, credential_slot: u64 = 0) -> CenterStoreResult {
     if op == "widget.read" { return center_json_result(std.json.encode(w), revision) }
     if op == "widget.describe" {
         for kind in center_manifest() {
             if kind.kind == w.kind {
-                let data = "{\"widget\":${std.json.encode(w)},\"manifest\":${std.json.encode(kind)}}"
+                let mode = if center_widget_grantable(w) { "grant" } else { "proposal" }
+                let data = "{\"widget\":${std.json.encode(w)},\"manifest\":${std.json.encode(kind)},\"write_mode\":${std.json.encode(mode)},\"credential_slot\":$credential_slot}"
                 return center_json_result(data, revision)
             }
         }
@@ -175,16 +178,36 @@ priv fn center_command_at(base: str, op: str, raw: str, credential: str, interac
         if !result.ok { return center_command_error(result.error, result.revision) }
         let .Ok(list) = try std.json.decode<Vec<Center>>(result.data) else { return center_command_error("invalid_store_data") }
         let safe: Vec<Center> = []
-        for dashboard in list { safe.push(center_public_view(dashboard)) }
+        for dashboard in mut list {
+            let _ = center_reconcile_leases(mut dashboard,base,a.project)
+            if !center_creation_pending(dashboard) { safe.push(center_public_view(dashboard)) }
+        }
         return center_json_result(std.json.encode(safe), result.revision)
     }
+    if op == "workspace.propose_create" {
+        let .Some(layout) = a.layout else { return center_command_error("layout_required") }
+        if layout.id != a.dashboard { return center_command_error("layout_id_mismatch") }
+        if a.expected_revision != .Some(0) || a.request_id.is_empty() { return center_command_error("new_dashboard_requires_revision_zero_and_request_id") }
+        let request = CenterStoreRequest { kind: "propose_create", actor: "agent", request_id: a.request_id.clone(),
+            replacement: .Some(center_public_view(layout)) }
+        let result = center_store_transaction(base, a.project, a.dashboard, 0, request)
+        if !result.ok { return center_command_error(result.error, result.revision) }
+        return center_json_result(r#"{"submitted":true}"#, result.revision)
+    }
     if op == "history.query" {
+        let current = center_store_get(base,a.project,a.dashboard)
+        if current.ok && (try std.json.decode<Center>(current.data)) is .Ok(saved) {
+            let dashboard = saved.clone()
+            let _ = center_reconcile_leases(mut dashboard,base,a.project)
+        }
         let result = center_store_history(base, a.project, a.dashboard)
         if !result.ok { return center_command_error(result.error, result.revision) }
         let .Ok(records) = try std.json.decode<Vec<CenterAudit>>(result.data) else { return center_command_error("invalid_store_data") }
         let found: Vec<CenterAudit> = []
         for record in records {
-            if record.revision <= a.after_revision { continue }
+            if record.revision <= a.after_revision || (!a.actor.is_empty() && record.actor != a.actor) ||
+                (!a.operation.is_empty() && record.operation != a.operation) ||
+                (!a.widget.is_empty() && !record.widgets.contains(a.widget)) { continue }
             found.push(record.clone())
             if found.len() >= a.limit { break }
         }
@@ -193,11 +216,23 @@ priv fn center_command_at(base: str, op: str, raw: str, credential: str, interac
     let fetched = center_store_get(base, a.project, a.dashboard)
     if !fetched.ok { return center_command_error(fetched.error, fetched.revision) }
     let .Ok(c) = try std.json.decode<Center>(fetched.data) else { return center_command_error("invalid_store_data") }
-    if op == "workspace.inspect" { return center_safe_result(fetched) }
+    if center_creation_pending(c) { return center_command_error("Dashboard awaiting owner review.") }
+    if !center_command_write(op) { let _ = center_reconcile_leases(mut c,base,a.project) }
+    if op == "workspace.inspect" { return center_json_result(std.json.encode(center_public_view(c)),c.revision) }
     if op == "widget.list" { return center_json_result(std.json.encode(c.widgets), c.revision) }
     if !center_command_write(op) {
         let .Some(i) = center_command_widget(c, a, op) else { return center_command_error("widget_not_found", c.revision) }
-        return center_read_widget(op, c.widgets[i], a, c.revision)
+        let slot: u64 = 0
+        if op == "widget.describe" && credential.len() <= 64 * 37 {
+            let tokens = credential.split(",")
+            for grant in c.grants {
+                if grant.widget_id != c.widgets[i].id { continue }
+                for j in 0..tokens.len() {
+                    if tokens[j].len() == 36 && center_grant_digest(tokens[j]) == grant.digest { slot = j+1; break }
+                }
+            }
+        }
+        return center_read_widget(op, c.widgets[i], a, c.revision,slot)
     }
     if !interactive && (a.expected_revision.is_none() || a.request_id.is_empty()) { return center_command_error("revision_and_request_id_required", c.revision) }
     let expected = a.expected_revision ?? c.revision
@@ -205,6 +240,15 @@ priv fn center_command_at(base: str, op: str, raw: str, credential: str, interac
     if key.is_empty() {
         let .Ok(uuid) = try std.Uuid.v4() else { return center_command_error("request_id_unavailable", c.revision) }
         key = uuid.text()
+    }
+    if op == "widget.propose" {
+        let .Some(widget) = a.definition else { return center_command_error("definition_required", c.revision) }
+        let .Some(index) = center_widget_index(c, a.widget) else { return center_command_error("widget_not_found", c.revision) }
+        if widget.id != c.widgets[index].id { return center_command_error("widget_id_mismatch", c.revision) }
+        let change = Center { id: c.id.clone(), widgets: [widget.clone()] }
+        let proposal = CenterStoreRequest { kind: "propose_widget", actor: "agent", request_id: key.clone(),
+            widget_id: widget.id.clone(), replacement: .Some(move change) }
+        return center_safe_result(center_store_transaction(base, a.project, a.dashboard, expected, proposal))
     }
     if op == "workspace.propose_layout" {
         let .Some(layout) = a.layout else { return center_command_error("layout_required", c.revision) }

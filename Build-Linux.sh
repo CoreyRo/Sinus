@@ -25,6 +25,8 @@ for header in webgpu.h wgpu.h; do
 done
 
 node scripts/build-webview.cjs
+# Build before the GUI linker wrapper so exported servers can run headlessly.
+node vendor/blood-host/build.cjs build harness_cli.main -o "$PWD/sinus-harness"
 
 # Blood identifies Clang by the compiler filename.
 stage=$(mktemp -d)

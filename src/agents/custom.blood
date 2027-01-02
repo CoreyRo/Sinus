@@ -89,8 +89,21 @@ priv fn harness_args_ok(h: Harness) -> bool {
     occurrences == 1 && harness_command_fits(h.executable, h.args, pulse_windows())
 }
 
+// Studio pins this exact protocol in memory. Manual harnesses.json entries
+// still require one explicit {prompt} substitution and keep their original ABI.
+priv fn studio_agent_pipe(h: Harness) -> bool {
+    h.args.len() == 5 && h.args[0] == "agent-run" && h.args[2] == "--sha256" &&
+        hf_valid_hex(h.args[3], 64) && h.args[4] == "--input-stdin" && !h.args[1].contains("\u{0}")
+}
+
+priv fn custom_stdin(turn: Turn) -> str {
+    if turn.custom is .Some(h) && studio_agent_pipe(h) { return turn.prompt.clone() }
+    ""
+}
+
 priv fn custom_turn_issue(h: Harness, turn: Turn) -> str needs { std.sys.Fs } {
-    if h.name != turn.agent || !harness_name(h.name) || !harness_executable(h.executable, pulse_windows()) || !harness_args_ok(h) {
+    let registered = studio_agent_pipe(h)
+    if h.name != turn.agent || !harness_name(h.name) || !harness_executable(h.executable, pulse_windows()) || (!registered && !harness_args_ok(h)) {
         return "Invalid custom command. Check the adapter name, absolute executable path, argument size and single {prompt} in harnesses.json."
     }
     if !turn.review_png.is_empty() || !turn.image.is_empty() {
@@ -100,6 +113,12 @@ priv fn custom_turn_issue(h: Harness, turn: Turn) -> str needs { std.sys.Fs } {
         return "Custom adapters do not accept Sinus model or effort overrides. Clear the overrides or set supported flags in harnesses.json."
     }
     if turn.prompt.contains("\u{0}") { return "The custom CLI prompt contains a NUL character. Remove it before sending." }
+    if registered {
+        if turn.prompt.is_empty() || turn.prompt.len() > 1048576 { return "Registered agents require a nonempty prompt up to 1 MiB." }
+        let .Ok(bin) = try std.sys.Fs.lstat(h.executable) else { return "Install sinus-harness beside Sinus first." }
+        if bin.kind != .File { return "Install sinus-harness beside Sinus first." }
+        return ""
+    }
     let .Ok(info) = try std.sys.Fs.stat(h.executable) else { return "Custom executable unavailable. Check the absolute path in harnesses.json and restart Sinus." }
     if info.kind != .File { return "Custom executable path is not a regular file. Choose the CLI binary in harnesses.json and restart Sinus." }
     ""
@@ -124,7 +143,7 @@ priv fn parse_harnesses(raw: str, mut warning: str, mut history: History) -> Vec
         if old { legacy_names += 1 }
         let .Ok(h) = try std.json.decode<Harness>(source) else { continue }
         if (!old && !harness_name(h.name)) || !harness_executable(h.executable, pulse_windows()) { continue }
-        let invalid = !harness_args_ok(h)
+        let invalid = studio_agent_pipe(h) || !harness_args_ok(h)
         for existing in accepted { if harness_equal(existing.name, h.name) { invalid = true } }
         if invalid { continue }
         if old { legacy.push(move h) } else { accepted.push(move h) }
@@ -153,6 +172,7 @@ priv fn custom_command(h: Harness, turn: Turn) -> std.sys.Command {
     let cmd = std.sys.command(h.executable)
     cmd.cwd = turn.workspace.clone()
     cmd.timeout_ns = 300000000000
+    if studio_agent_pipe(h) { cmd.args = h.args.clone(); return cmd }
     for arg in h.args { cmd.args.push(arg.replace("{prompt}", turn.prompt)) }
     cmd
 }

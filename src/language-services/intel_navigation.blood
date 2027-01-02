@@ -42,12 +42,12 @@ priv fn intel_collect_locations(items: std.json.Cursor, file: str, depth: u64, m
     }
 }
 
-priv fn intel_locations(raw: str, file: str) -> Vec<IntelLocation> {
+priv fn intel_locations(raw: str, file: str, limit: u64 = 256) -> Vec<IntelLocation> {
     let reply = std.json.Cursor.new(raw)
     let .Ok(result) = try reply.field("result") else { return [] }
     if intel_location(result, file) is .Some(location) { return [move location] }
     let locations: Vec<IntelLocation> = []
-    let remaining: u64 = 256
+    let remaining = limit
     intel_collect_locations(result, file, 0, mut remaining, mut locations)
     locations
 }
@@ -59,20 +59,27 @@ priv fn intel_jump(mut ed: Studio, location: IntelLocation) needs { std.sys.Fs }
         ed.status = "This location is outside the project or inaccessible."
         return
     }
-    let cmds = ui.Cmds.new<Event>()
-    studio_action(mut ed, root, .File(file.clone()), mut cmds)
-    if ed.active >= ed.tabs.len() || ed.tabs[ed.active].path != file { return }
+    // Validate the actual draft or freshly loaded file before switching panes.
+    let tab = semantic_tab(ed, file)
+    let fresh: Option<Buffer> = if tab.is_none() { editor_load_tab(mut ed, file) } else { .None }
+    let index = tab ?? ed.tabs.len()
+    if index == ed.tabs.len() && fresh.is_none() { return }
     let line = location.line
-    if line >= ed.tabs[ed.active].lines.len() {
-        ed.status = "This line is beyond the end of the file."
+    let offset = if fresh is .Some(b) { intel_destination(b, location) } else { intel_destination(ed.tabs[index], location) }
+    let .Some(at) = offset else {
+        ed.status = "The line or column is unavailable. Request fresh locations."
         return
     }
-    let .Some(offset) = lsp_byte_offset(ed.tabs[ed.active].lines[line].value, 0, location.character) else {
-        ed.status = "This column is unavailable in the current file."
-        return
-    }
+    if fresh is .Some(b) { ed.tabs.push(move b) }
+    let cmds = ui.Cmds.new<Event>()
+    studio_action(mut ed, root, .Tab(index), mut cmds)
     studio_action(mut ed, root, .Locate(line), mut cmds)
-    ed.tabs[ed.active].lines[line].select(offset, offset)
+    ed.tabs[ed.active].lines[line].select(at, at)
     ed.preview = false
     ed.changes = false
+}
+
+priv fn intel_destination(b: Buffer, location: IntelLocation) -> Option<u64> {
+    if location.line >= b.lines.len() { return .None }
+    lsp_byte_offset(b.lines[location.line].value, 0, location.character)
 }

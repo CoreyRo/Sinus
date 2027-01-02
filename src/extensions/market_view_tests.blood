@@ -1,5 +1,39 @@
 namespace pulse
 
+test "marketplace browse and installed grids reflow with usable width and keep each card action reachable" {
+    let s = layout_fixture()
+    s.panel = "Marketplace"
+    let panel = ui.key("workspace").child("screen").child("panel").child("marketplace")
+    for i in 0..9 {
+        let id = "example.package-$i"
+        let title = if i == 0 { "插件 designer — a very long project extension title for native layout" } else { "Tools $i" }
+        let description = "A quick overview of project statistics and files, with a long identifier and extra information for every workspace."
+        s.market.results.rows.push(MarketItem { id: id.clone(), title: title.clone(), publisher: "example", version: "1.0", description: description.clone() })
+        s.market.installed.push(MarketInstall { id, title, publisher: "example", version: "1.0", description })
+    }
+    for (width, columns) in [(480.0f32, 1u64), (800.0, 2), (1200.0, 3), (1600.0, 4)] {
+        for local in [false, true] {
+            s.market.local = local
+            let scene = layout_scene(s, width)
+            let grid = panel.child(if local { "installed-list" } else { "list" }).child("grid")
+            let prefix = if local { "package" } else { "result" }
+            let assert .Some(first) = scene.rect_of(grid.child("${prefix}-0"))
+            let assert .Some(next) = scene.rect_of(grid.child("${prefix}-$columns"))
+            assert first.x == 28.0 && first.y + first.h <= next.y && next.x == first.x
+            for i in 0..columns {
+                let card = grid.child("${prefix}-$i")
+                let assert .Some(rect) = scene.rect_of(card)
+                assert rect.y == first.y && rect.h == first.h && rect.w >= first.w - 1.0 && rect.w <= first.w + 1.0
+                assert rect.x >= 28.0 && rect.x + rect.w <= width - 27.0
+                let action = if local { card.child("management").child("remove") } else { card.child("footer").child("details") }
+                let assert .Some(button) = scene.rect_of(action)
+                assert button.x >= rect.x && button.x + button.w <= rect.x + rect.w && button.w < 150.0
+                if i + 1 == columns { assert rect.x + rect.w >= width - 30.0 }
+            }
+        }
+    }
+}
+
 test "marketplace reports corrupt installed package folders without importing commands" {
     provide { std.sys.MemFs } {
         let s = State { path: "", history: History {}, panel: "Marketplace" }
@@ -170,7 +204,7 @@ test "marketplace shows search results and confirmation in the native panel" {
     let panel = ui.key("workspace").child("screen").child("panel").child("marketplace")
     let list = layout_scene(s, 960.0)
     assert inside_frame(list, panel.child("lookup").child("search"), 960.0)
-    assert inside_frame(list, panel.child("list").child("result-0").child("title").child("details"), 960.0)
+    assert inside_frame(list, panel.child("list").child("grid").child("result-0").child("footer").child("details"), 960.0)
     s.market.detail = .Some(move item)
     s.market.confirm = true
     let review = layout_scene(s, 960.0)

@@ -23,14 +23,15 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                     caption(pa, mut v, "document", "${hs.graph.title}$mark", 14.0, pa.muted)
                 }
             } else {
-                caption(pa, mut v, "title", if width < 330.0 { "Studio" } else { "Harness Studio" }, if compact { 16.0 } else { 20.0 }, pa.title)
+                caption(pa, mut v, "title", if width < 360.0 || (width >= 650.0 && width < 730.0) { "Studio" } else { "Harness Studio" }, if compact { 16.0 } else { 20.0 }, pa.title)
             }
             if !compact {
                 studio_button(pa, mut v, "files", "Files", .Page("Files"), hs.page == "Files")
                 studio_button(pa, mut v, "validate", "Validate", .Check)
             }
             studio_button(pa, mut v, "simulate", "Simulate", .Simulate, true)
-            studio_command(pa, mut v, "close", "Close", .Panel(""), false, width < 400.0)
+            studio_button(pa, mut v, "run", "Run", .Page("Run"), hs.page == "Run", width < 420.0)
+            studio_command(pa, mut v, "close", "Close", .Panel(""), false, width < 440.0)
         }
         studio_rule(pa, mut v, "header-divider")
         if compact {
@@ -42,9 +43,9 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                 studio_button(pa, mut v, "canvas", "Graph", .Page("Graph"), hs.page == "Graph", tiny)
             }
         }
-        let status = if !hs.error.is_empty() { hs.error.clone() } else if !hs.note.is_empty() { hs.note.clone() }
+        let status = if hs.live.busy { "Harness worker active  ·  ${hs.live.activity}" } else if !hs.error.is_empty() { hs.error.clone() } else if !hs.note.is_empty() { hs.note.clone() }
             else if !hs.source.is_empty() { "Wiring ${hs.source}.${hs.pin}  ·  Choose a destination input" }
-            else { "${hs.graph.nodes.len()} nodes   /   ${hs.graph.edges.len()} connections     ·     Offline simulation" }
+            else { "${hs.graph.nodes.len()} nodes   /   ${hs.graph.edges.len()} connections     ·     Harness Studio" }
         let height = std.num.max(160.0f32, v.height() - MENU_BAR_HEIGHT - (if compact { 214.0 } else { 158.0 }))
         let inspector: f32 = if narrow { 0.0 } else if width < 1120.0 { 282.0 } else { 340.0 }
         v.row("workbench", ui.Box { h: .Fill }) { mut v =>
@@ -80,6 +81,7 @@ priv fn studio_graph_view(pa: Palette, hs: StudioGraph, width: f32, mut v: ui.Vi
                     style, gap: 10.0, pad: ui.Insets.all(18.0) }) { mut v =>
                     if narrow && !compact { studio_button(pa, mut v, "done", "Back to graph", .Page("Graph")) }
                     if hs.page == "Files" { studio_graph_files(pa, hs, mut v) }
+                    else if hs.page == "Run" { studio_live_view(pa, hs, mut v) }
                     else if hs.page == "Simulate" { studio_simulation(pa, hs, mut v) }
                     else { studio_node_inspector(pa, hs, compact, mut v) }
                 }

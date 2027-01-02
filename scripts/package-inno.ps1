@@ -32,7 +32,7 @@ try {
     [IO.Compression.ZipFile]::ExtractToDirectory($archive, $stage)
     $app = Join-Path $stage 'Sinus'
     foreach ($file in @(
-        'Sinus.exe', 'sinus-webview.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses\blood\LICENSE', 'assets\Sinus.ico', 'assets\compat\host.cjs', 'docs\help.md',
+        'Sinus.exe', 'sinus-webview.exe', 'sinus-harness.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses\blood\LICENSE', 'assets\Sinus.ico', 'assets\compat\host.cjs', 'docs\help.md',
         'assets\Aorta-Icon-coral-64x64.png', 'assets\Aorta-Logo-coral-860x256.png',
         'fonts\google\Kripa\Regular.ttf', 'fonts\google\Kripa\OFL.txt',
         'fonts\google\FiraCode\Regular.ttf', 'fonts\google\FiraCode\OFL.txt',

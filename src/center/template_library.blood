@@ -12,13 +12,25 @@ priv struct CenterTemplateState {
     page: u64 = 0
 }
 
-priv enum CenterTemplateAction { Refresh, Key(str), Json(str), Select(str), Page(u64), Save, Restore, Export, Import, Preview }
+priv enum CenterTemplateAction { Refresh, Key(str), Json(str), Select(str), Page(u64), Save, Restore, Export, Import, Preview, Retention(str) }
 
 priv fn center_template_records(base: str, project: str) -> Option<Vec<Center>> needs { std.sys.Fs } {
     if base.is_empty() { return .None }
     let result = center_store_list_raw(std.path.join(base, "templates"), project)
     if !result.ok { return .None }
-    (try std.json.decode<Vec<Center>>(result.data)).ok()
+    let .Ok(records) = try std.json.decode<Vec<Center>>(result.data) else { return .None }
+    if !project.is_empty() {
+        let raw_global = center_store_list_raw(std.path.join(base, "templates"), "")
+        if !raw_global.ok { return .None }
+        let .Ok(global) = try std.json.decode<Vec<Center>>(raw_global.data) else { return .None }
+        for i in 0..records.len() {
+            let c = records[i]
+            let .Some(prior) = center_template_parent(std.path.join(base, "templates"), project, c) else { continue }
+            let .Some(layout) = center_template_global(global, prior.id) else { continue }
+            if center_inherit_layout(c, prior, layout) is .Some(merged) { records[i] = move merged }
+        }
+    }
+    .Some(move records)
 }
 
 priv fn center_template_lookup(records: [Center], key: str) -> Option<Center> {
@@ -33,6 +45,11 @@ priv fn center_template_builtin(key: str) -> Option<Center> {
     .None
 }
 
+priv fn center_template_global(records: [Center], key: str) -> Option<Center> {
+    if center_template_lookup(records, key) is .Some(c) { return .Some(move c) }
+    center_template_builtin(key)
+}
+
 priv fn center_template_resolve(base: str, project: str, name: str) -> Option<Center> needs { std.sys.Fs } {
     let key = center_template_key(name)
     if !project.is_empty() {
@@ -40,8 +57,7 @@ priv fn center_template_resolve(base: str, project: str, name: str) -> Option<Ce
         if center_template_lookup(records, key) is .Some(c) { return .Some(move c) }
     }
     let .Some(records) = center_template_records(base, "") else { return .None }
-    if center_template_lookup(records, key) is .Some(c) { return .Some(move c) }
-    center_template_builtin(key)
+    center_template_global(records, key)
 }
 
 priv fn center_template_refresh(mut s: State) needs { std.sys.Fs } {
@@ -89,6 +105,22 @@ priv fn center_template_action(mut s: State, move action: CenterTemplateAction) 
     }
     if s.center.selected >= s.center.workspaces.len() { return }
     let current = s.center.workspaces[s.center.selected]
+    if action is .Retention(preset) {
+        if !current.proposals.is_empty() { s.center.templates.notice = "Finish the pending layout review first."; return }
+        let updated = current.clone()
+        match preset {
+            "Short" => { updated.history_limit = 2; updated.audit_limit = 32; updated.point_limit = 64 }
+            "Standard" => { updated.history_limit = 8; updated.audit_limit = 128; updated.point_limit = 512 }
+            "Extended" => { updated.history_limit = 32; updated.audit_limit = 512; updated.point_limit = 512 }
+            _ => { return }
+        }
+        let saved = center_store_save(s.center.base, s.center.project, updated, current.revision, "user")
+        if !saved.ok { s.center.templates.notice = saved.error.clone(); return }
+        if (try std.json.decode<Center>(saved.data)) is .Ok(record) { s.center.workspaces[s.center.selected] = move record }
+        designer_reset(mut s)
+        s.center.templates.notice = "Saved $preset history for this workspace."
+        return
+    }
     let key = center_template_key(s.center.templates.key)
     if action is .Export {
         let .Some(raw) = center_template_export(current) else { s.center.templates.notice = "This layout cannot be exported."; return }
@@ -119,8 +151,16 @@ priv fn center_template_action(mut s: State, move action: CenterTemplateAction) 
     let .Some(raw) = center_template_export(current) else { s.center.templates.notice = "This layout cannot be saved as a template."; return }
     let .Some(c) = center_template_import(raw) else { return }
     c.id = key.clone()
-    let result = if local is .Some(prior) { center_store_save(base, s.center.project, c, prior.revision, "user") }
-        else { center_store_create(base, s.center.project, c, "user") }
+    let snapshot = if !s.center.project.is_empty() && center_template_global(s.center.templates.global_records, key) is .Some(parent) {
+        center_template_export(parent) ?? ""
+    } else { "" }
+    let result = if local is .Some(prior) {
+        center_store_transaction(base, s.center.project, key, prior.revision,
+            CenterStoreRequest { kind: "save", actor: "user", replacement: .Some(c.clone()) }, snapshot)
+    } else {
+        center_store_transaction(base, s.center.project, key, 0,
+            CenterStoreRequest { kind: "create", actor: "user", replacement: .Some(c.clone()) }, snapshot)
+    }
     center_template_refresh(mut s)
     s.center.templates.notice = if result.ok { "Saved template '$key'." } else { result.error.clone() }
 }

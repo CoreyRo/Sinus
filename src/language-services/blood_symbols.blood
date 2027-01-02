@@ -1,0 +1,126 @@
+namespace pulse
+
+priv fn blood_name(text: str, at: u64) -> str {
+    if at > text.len() { return "" }
+    let start = at
+    let end = at
+    while start > 0 && completion_char(text.byte(start-1)) { start -= 1 }
+    while end < text.len() && completion_char(text.byte(end)) { end += 1 }
+    let name = text[start..end].clone()
+    if rename_identifier(name) && !syntax_keyword(name, "Blood") { move name } else { "" }
+}
+
+priv fn blood_candidates(basis: Vec<BloodInput>, name: str, target: str) -> Vec<BloodHit> {
+    let hits: Vec<BloodHit> = []
+    for i in 0..basis.len() {
+        let doc = basis[i]
+        if !doc.text.contains(name) && (target.is_empty() || !doc.text.contains(target)) { continue }
+        // Interpolation may span lines. The spelling lexer skips quoted
+        // spans, so decline files whose executable regions are uncertain.
+        let dollar = r#"$"#
+        if doc.text.contains(r#"${"#) || doc.text.contains("r#") || doc.text.contains("/*") ||
+            doc.text.contains("$dollar$name") || (!target.is_empty() && doc.text.contains("$dollar$target")) { return [] }
+        let rows = serum.source_lines(doc.text, false)
+        let lex = RenameLex {}
+        let collision = RenameLex {}
+        let base: u64 = 0
+        for row in 0..rows.len() {
+            let line = rows[row]
+            // A target already in scope could capture an unedited use. Reject
+            // any existing spelling until the compiler can prove non-capture.
+            if !target.is_empty() && !rename_offsets(line, "Blood", target, mut collision).is_empty() { return [] }
+            let offsets = rename_offsets(line, "Blood", name, mut lex)
+            if lex.ambiguous || collision.ambiguous { return [] }
+            for at in offsets {
+                if hits.len() == 256 { return [] }
+                let prefix = line[0..at].clone()
+                let declaration = prefix.trim() == "fn" || prefix.trim() == "pub fn" || prefix.trim() == "priv fn"
+                hits.push(BloodHit { doc: i, line: row, column: std.utf16.utf8_to_utf16(prefix).len(), offset: base+at, declaration })
+            }
+            base += line.len()+1
+        }
+    }
+    move hits
+}
+
+priv fn blood_stage(mut proof: BloodProof, hits: Vec<BloodHit>, source: str, target: str) -> Vec<BloodHit> {
+    let proposed: Vec<BloodHit> = []
+    for i in 0..proof.basis.len() {
+        let doc = proof.basis[i]
+        let text = ""
+        let consumed: u64 = 0
+        let line: u64 = 0
+        let prior: u64 = 0
+        for hit in hits {
+            if hit.doc != i { continue }
+            if hit.line != line { line = hit.line; prior = 0 }
+            text.push(doc.text[consumed..hit.offset])
+            let column = hit.column - prior*source.len() + prior*target.len()
+            proposed.push(BloodHit { doc: i, line, column, offset: text.len(), declaration: hit.declaration })
+            text.push(target)
+            prior += 1
+            consumed = hit.offset + source.len()
+        }
+        if consumed == 0 { continue }
+        text.push(doc.text[consumed..doc.text.len()])
+        if !formatter_text(text) || proof.changes.len() >= EDITOR_TAB_LIMIT { return [] }
+        proof.changes.push(WorkspaceChange { file: doc.file.clone(), open_only: doc.opened, closed_snapshot: !doc.opened,
+            disk_id: doc.id.clone(), edit: FileEdit { original: doc.text.clone(), content: move text } })
+    }
+    move proposed
+}
+
+priv fn blood_prove(docs: Vec<LspDocument>, cmd: LspCommand) -> BloodProof needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+    let name = blood_name(cmd.text, cmd.offset)
+    let rename = cmd.action == "rename"
+    let target = if rename { cmd.argument.clone() } else { "" }
+    let reserved = " main _ Self assert fail try provide scope fork all race quote race_ok with_timeout dyn buf simd String Substring is as in where from needs fails catch extern service layer bundle default trait impl type linear defer copy errdefer shareable pub prop bool str char u8 u16 u32 u64 i8 i16 i32 i64 f32 f64 "
+    if name.is_empty() || (rename && (name == "main" || target == name || !rename_identifier(target) ||
+        syntax_keyword(target, "Blood") || reserved.contains(" $target "))) { return BloodProof {} }
+    for doc in docs {
+        if !semantic_same_file(doc.file, cmd.file) { continue }
+        if doc.text != cmd.text { return BloodProof {} }
+        break
+    } else { return BloodProof {} }
+    let basis = blood_inputs(project_path(cmd.root), docs)
+    let hits = blood_candidates(basis, name, target)
+    let anchor = hits.len()
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        if semantic_same_file(basis[hit.doc].file, cmd.file) && hit.offset <= cmd.offset && cmd.offset <= hit.offset+name.len() {
+            anchor = i
+            break
+        }
+    }
+    if anchor == hits.len() { return BloodProof {} }
+    let targets = blood_definitions(cmd, basis, hits, name)
+    if targets.len() != hits.len() { return BloodProof {} }
+    let symbol = targets[anchor]
+    let proof = BloodProof { basis: move basis }
+    let selected: Vec<BloodHit> = []
+    let declaration = hits.len()
+    for i in 0..hits.len() {
+        if targets[i] != symbol { continue }
+        let hit = hits[i]
+        if i == symbol { declaration = selected.len() }
+        selected.push(hit.clone())
+        proof.locations.push(IntelLocation { file: proof.basis[hit.doc].file.clone(), line: hit.line, character: hit.column, name: name.clone() })
+    }
+    // Require at least one compiler-confirmed use. A lone lexical declaration
+    // with a null definition is never sufficient evidence for a rename.
+    if selected.len() < 2 || declaration >= selected.len() { return BloodProof {} }
+    if !rename { return move proof }
+    if selected.len() != hits.len() { return BloodProof {} }
+    let proposed = blood_stage(mut proof, selected, name, target)
+    if proposed.len() != selected.len() { return BloodProof {} }
+    let after = proof.basis.clone()
+    for change in proof.changes {
+        for i in 0..after.len() {
+            if after[i].file == change.file { after[i].text = change.edit.content.clone(); break }
+        }
+    }
+    let checked = blood_definitions(cmd, after, proposed, target)
+    if checked.len() != proposed.len() { return BloodProof {} }
+    for id in checked { if id != declaration { return BloodProof {} } }
+    move proof
+}

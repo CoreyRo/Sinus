@@ -1,0 +1,52 @@
+namespace pulse
+
+test "Command Center agent operations example updates four named widgets in one project" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("center-agent-operations")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("centers")?
+        let project = temp.join("demo project")?
+        std.sys.Fs.create_dir_mode(project, 448)?
+        let raw = std.sys.Fs.read_text("examples/command-center/agent-operations.json")?
+        let scoped = raw.replace("\"<absolute-project-path>\"", std.json.encode(project))
+        let revision: u64 = 0
+        let tokens: Vec<str> = []
+        for widget in ["in_flight", "usage_meter", "burndown", "needs_attention"] {
+            let token = "00000000-0000-4000-8000-00000000008$revision"
+            let grant = center_store_transaction(base, project, "development", revision, CenterStoreRequest {
+                kind: "grant", actor: "user", widget_id: widget.clone(), enable: true, credential: token.clone() })
+            assert grant.ok
+            revision = grant.revision
+            tokens.push(move token)
+        }
+        let target = "{\"project\":${std.json.encode(project)},\"dashboard\":\"development\"}"
+        let before = center_command_at(base, "workspace.inspect", target, "")
+        assert before.ok && before.revision == revision
+        let body = scoped.replace("\"expected_revision\": 0", "\"expected_revision\": ${before.revision}")
+        let partial = "${tokens[0]},${tokens[1]},${tokens[2]}"
+        assert !center_command_at(base, "batch.apply", body, partial).ok
+        assert center_command_at(base, "workspace.inspect", target, "").data == before.data
+        let grants = "$partial,${tokens[3]}"
+        let result = center_command_at(base, "batch.apply", body, grants)
+        assert result.ok && result.revision == revision + 1
+        let replay = center_command_at(base, "batch.apply", body, grants)
+        assert replay.ok && replay.revision == result.revision
+        let latest = center_command_at(base, "workspace.inspect", target, "")
+        assert latest.ok && latest.revision == result.revision
+        let dashboard = std.json.decode<Center>(latest.data)?
+        let .Some(board) = center_widget_index(dashboard, "in_flight") else { assert false; return }
+        let .Some(meter) = center_widget_index(dashboard, "usage_meter") else { assert false; return }
+        let .Some(chart) = center_widget_index(dashboard, "burndown") else { assert false; return }
+        let .Some(summary) = center_widget_index(dashboard, "needs_attention") else { assert false; return }
+        let cards = dashboard.widgets[board].cards
+        assert cards.len() == 2
+        assert cards[0].id == "task-104" && cards[0].lane == "in_flight" && cards[0].title.contains("Finch")
+        assert cards[1].id == "task-105" && cards[1].lane == "needs_attention" && cards[1].title.contains("Rowan")
+        assert dashboard.widgets[meter].value == 72.0
+        let points = dashboard.widgets[chart].points
+        assert points.len() == 2 && points[0].value == 5.0 && points[1].value == 3.0
+        assert dashboard.widgets[summary].content.contains("task-105")
+        let global = center_command_at(base, "workspace.inspect", "{}", "")
+        assert global.ok && global.revision == 0 && !global.data.contains("task-104")
+    }
+}

@@ -1,5 +1,48 @@
 namespace pulse
 
+test "settings preferences keep named shortcuts and actions readable in narrow and wide dialogs" {
+    let s = layout_fixture()
+    s.panel = "Preferences"
+    let content = ui.key("workspace").child("settings").child("center").child("dialog").child("body").child("content")
+    for width in [420.0f32, 480.0, 760.0, 1600.0] {
+        s.settings_tab = "Keyboard"
+        let scene = layout_scene(s, width)
+        let keyboard = content.child("Keyboard")
+        let assert .Some(area) = scene.rect_of(content)
+        let bottom = area.y
+        for (action, binding) in [("Open Help", "F1"), ("Open Preferences", "Ctrl + ,"), ("Toggle the sidebar", "Ctrl + B")] {
+            let group = keyboard.child(action)
+            let assert .Some(title) = scene.rect_of(group.child("command"))
+            assert title.w >= 150.0 && title.y >= bottom
+            for key in [binding.clone(), "F6", "F7", "F8", "Off"] {
+                let id = group.child("options").child(key)
+                let assert .Some(rect) = scene.rect_of(id)
+                assert rect.x >= area.x && rect.x + rect.w <= area.x + area.w + 1.0
+                assert rect.y >= title.y + title.h && rect.y + rect.h <= area.y + area.h
+                assert rect.w >= 40.0 && rect.w < 145.0 && scene.control(id).is_some()
+                if key.starts_with("Ctrl") { assert rect.w >= 80.0 }
+                bottom = rect.y + rect.h
+            }
+        }
+        for (tab, action) in [("Help", "guide"), ("Source control", "source"), ("Models", "models"), ("Usage", "usage")] {
+            s.settings_tab = tab.clone()
+            let page = layout_scene(s, width)
+            let assert .Some(rect) = page.rect_of(content.child(tab).child(action))
+            assert rect.w >= 70.0 && rect.w < 220.0 && rect.x + rect.w <= area.x + area.w
+        }
+    }
+    s.settings_tab = "Keyboard"
+    s.history.preferences.ui_size = 24
+    s.history.preferences.shortcuts.help = "F6"
+    let scaled = layout_scene(s, 480.0)
+    let row = content.child("Keyboard").child("Open Preferences").child("options")
+    let assert .Some(used) = scaled.rect_of(row.child("F6").child("used"))
+    let assert .Some(first) = scaled.rect_of(row.child("Ctrl + ,"))
+    assert scaled.control(row.child("F6")).is_none() && scaled.control(row.child("F7")).is_some()
+    assert used.x >= first.x + first.w && used.y >= first.y && used.y + used.h <= first.y + first.h
+    assert used.x + used.w <= 451.0 && first.w >= 100.0
+}
+
 test "settings profile restores typography and layout without losing legacy choices" {
     provide { std.sys.MemFs } {
         let path = "profile.json"

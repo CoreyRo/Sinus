@@ -1,0 +1,69 @@
+namespace pulse
+
+priv fn center_code_replace(fd: std.os.Fd, content: str) -> bool needs { std.sys.Fs } {
+    let bytes = std.bytes.of_str(content)
+    let offset: u64 = 0
+    while offset < bytes.len() {
+        let .Ok(n) = try std.sys.Fs.write_at(fd,offset,bytes.view_range(offset,bytes.len()-offset)) else { return false }
+        if n == 0 || n > bytes.len()-offset { return false }
+        offset += n
+    }
+    (try std.sys.Fs.truncate(fd,bytes.len())).is_ok()
+}
+
+priv fn center_code_apply_files(mut s: State, review: CenterCodeReview, source: str, undo: bool, mut retryable: bool) -> str needs { std.sys.Fs, std.sys.Clock } {
+    let handles = Vec.new_linear<std.os.Fd>()
+    defer Vec.drain_with(move handles, |move fd: std.os.Fd| { std.sys.Fs.close_quiet(move fd) })
+    // Retain every handle through the revision claim, writes and rollback.
+    // Non-blocking locks allow overlapping reviews to fail without deadlock.
+    for file in review.files {
+        let path = center_code_file(review.project,file.relative)
+        if path.is_empty() { return "A reviewed file was moved or replaced." }
+        let .Ok(fd) = try std.sys.Fs.open(path,.ReadWriteNoFollow) else { return "Cannot open a reviewed file." }
+        handles.push_linear(move fd)
+        let handle: view std.os.Fd = handles.view_linear()[handles.len_linear()-1]
+        let .Ok(_) = try std.sys.Fs.lock(handle,.ExclusiveNonBlocking) else { retryable = true; return "A reviewed file is in use." }
+        let .Ok(info) = try std.sys.Fs.stat_fd(handle) else { return "Cannot verify a reviewed file." }
+        if info.kind != .File || info.nlink != 1 || resource_id(.Some(info)) != file.file_id { return "A reviewed file was replaced." }
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_fd(handle,65536) else { return "Cannot read a reviewed file." }
+        let old = if undo { file.after.clone() } else { file.before.clone() }
+        if (try bytes.to_str()).ok() != .Some(old.clone()) { return "A file changed. No edit was written." }
+        if semantic_tab(s.studio,path) is .Some(tab) && (s.studio.tabs[tab].dirty || buffer_text(s.studio.tabs[tab]) != old) {
+            retryable = true
+            return "Resolve unsaved editor changes before reviewing again."
+        }
+    }
+    if resource_disk_id(review.project) != review.root_id { return "The reviewed project was replaced." }
+    for file in review.files {
+        let path = center_code_file(review.project,file.relative)
+        if path.is_empty() || resource_disk_id(path) != file.file_id { return "A reviewed file was replaced." }
+    }
+    if !undo {
+        // Reserve the exact displayed revision without erasing the proposal.
+        // If writing fails, it remains available for a fresh human review.
+        let change = CenterMutation { op: "set_content", widget_id: review.widget.clone(), content: source.clone() }
+        let result = center_store_apply(s.center.base,review.project,review.dashboard,review.revision,[change],"user")
+        if !result.ok { return "The proposal changed. Refresh and review it again." }
+        let .Ok(saved) = try std.json.decode<Center>(result.data) else { return "Refresh the dashboard before continuing." }
+        s.center.workspaces[s.center.selected] = move saved
+    }
+    for i in 0..review.files.len() {
+        let file = review.files[i]
+        let replacement = if undo { file.before.clone() } else { file.after.clone() }
+        if center_code_replace(handles.view_linear()[i],replacement) { continue }
+        let restored = true
+        for j in 0..=i {
+            let original = if undo { review.files[j].after.clone() } else { review.files[j].before.clone() }
+            if !center_code_replace(handles.view_linear()[j],original) { restored = false }
+        }
+        if restored { retryable = true; return "The write failed. The original contents were restored." }
+        return "A write and rollback failed. Inspect the affected files before retrying."
+    }
+    for file in review.files {
+        let path = project_path(std.path.join(review.project,file.relative))
+        if semantic_tab(s.studio,path) is .Some(tab) {
+            s.studio.tabs[tab] = source_buffer(path,if undo { file.before.clone() } else { file.after.clone() })
+        }
+    }
+    ""
+}

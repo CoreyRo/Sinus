@@ -1,0 +1,107 @@
+namespace pulse
+
+priv fn center_visualization_fixture() -> CenterWidget {
+    CenterWidget { id: "gate", kind: "custom", visualization: CenterVisualization { id: "release-checks",
+        fields: [CenterField { name: "passed", kind: "number" }, CenterField { name: "ready", kind: "boolean" },
+            CenterField { name: "note", kind: "string", required: false }],
+        components: [CenterComponent { kind: "meter", field: "passed", maximum: 10.0 },
+            CenterComponent { kind: "status", field: "ready" }, CenterComponent { kind: "item", field: "note" }] },
+        content: "{\"passed\":8,\"ready\":true}" }
+}
+
+test "center visualization validates types and commits only a complete typed update" {
+    let c = Center { id: "release", widgets: [center_visualization_fixture()] }
+    assert center_valid(c)
+    for invalid in ["{}", "[]", "{\"passed\":true,\"ready\":false}", "{\"passed\":1,\"ready\":\"yes\"}",
+            "{\"passed\":1,\"ready\":false,\"extra\":7}", "{\"passed\":1,\"passed\":2,\"ready\":true}"] {
+        let prior = std.json.encode(c)
+        assert !center_mutate(mut c, CenterMutation { widget_id: "gate", op: "set_content", content: invalid.clone() }).is_empty()
+        assert std.json.encode(c) == prior
+    }
+    assert center_mutate(mut c, CenterMutation { widget_id: "gate", op: "set_content", content: "{\"passed\":9,\"ready\":false,\"note\":\"<review>\"}" }).is_empty()
+    assert center_mutate(mut c, CenterMutation { widget_id: "gate", op: "clear", expected_revision: 1 }).is_empty()
+    assert !c.widgets[0].available && c.widgets[0].visualization.id == "release-checks"
+    let .Some(layout) = center_template_export(c) else { assert false; return }
+    let .Some(restored) = center_template_import(layout) else { assert false; return }
+    assert restored.widgets[0].visualization.components.len() == 3
+}
+
+test "center visualization rejects unknown components incompatible bindings and duplicate fields" {
+    let widget = center_visualization_fixture()
+    for component in [CenterComponent { kind: "script", text: "unknown" }, CenterComponent { kind: "metric", field: "ready" },
+        CenterComponent { kind: "status", field: "missing" }, CenterComponent { kind: "meter", field: "passed", maximum: 0.0 }] {
+        widget.visualization.components = [component.clone()]
+        assert !center_visualization_valid(widget)
+    }
+    widget.visualization.components = [CenterComponent { kind: "heading", text: "Release checks" }]
+    assert center_visualization_valid(widget)
+    widget.visualization.fields.push(CenterField { name: "ready", kind: "boolean" })
+    assert !center_visualization_valid(widget)
+}
+
+test "center visualization scene renders typed data and skips missing optional fields" {
+    let widget = center_visualization_fixture()
+    let scene = ui.Scene.open<Event>(256, 320.0, 240.0)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(layout_fixture(), mut window, ui.OutlineText {}, { s, mut v =>
+        let pa = palette(active_theme(s.history.appearance), false)
+        v.col("card", ui.Box.fill()) { mut v => center_custom_widget(pa, widget, mut v) }
+    })
+    let root = ui.key("card")
+    assert scene.rect_of(root.child("component-0").child("scale").child("part-9")).is_some()
+    assert scene.rect_of(root.child("component-1")).is_some()
+    assert scene.rect_of(root.child("component-2")).is_none()
+}
+
+test "center visualization owner editor saves valid definitions and keeps rejected drafts editable" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-visualization")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = native_center_fixture()
+        s.center.base = temp.join("centers")?
+        let w = center_visualization_fixture()
+        let c = center_new("release", "Release")
+        c.widgets = [CenterWidget { id: "gate", kind: "custom", title: "Gate" }]
+        let created = center_store_create(s.center.base, "", c, "user")
+        assert created.ok
+        s.center.workspaces = [std.json.decode<Center>(created.data)?]
+        center_update(mut s, .Widget("gate"))
+        center_update(mut s, .Visualization(std.json.encode(w.visualization)))
+        center_update(mut s, .Content("{\"ready\":true}"))
+        center_update(mut s, .Commit)
+        assert s.center.page == "widget" && s.center.workspaces[0].revision == created.revision
+        center_update(mut s, .Content(w.content.clone()))
+        center_update(mut s, .Commit)
+        let latest = center_store_get(s.center.base, "", "release")
+        let saved = std.json.decode<Center>(latest.data)?
+        assert saved.revision == created.revision + 1 && saved.widgets[0].visualization.id == "release-checks"
+        assert saved.widgets[0].content == w.content
+    }
+}
+
+test "center visualization limits reject oversized definitions and preserve legacy widgets" {
+    let legacy = CenterWidget { id: "notes", kind: "custom", content: "[{\"kind\":\"heading\",\"text\":\"Status\"}]" }
+    assert center_visualization_valid(legacy)
+    let widget = center_visualization_fixture()
+    for i in 3..32 {
+        widget.visualization.fields.push(CenterField { name: "optional-$i", kind: "string", required: false })
+    }
+    assert center_visualization_valid(widget)
+    widget.visualization.fields.push(CenterField { name: "overflow", kind: "boolean", required: false })
+    assert !center_visualization_valid(widget)
+    widget = center_visualization_fixture()
+    for _ in 3..48 { widget.visualization.components.push(CenterComponent { kind: "heading", text: "Gate" }) }
+    assert center_visualization_valid(widget)
+    widget.visualization.components.push(CenterComponent { kind: "text", text: "Overflow" })
+    assert !center_visualization_valid(widget)
+}
+
+test "center visualization release health example imports and accepts a typed status update" {
+    provide { std.sys.Host } {
+        let raw = std.sys.Fs.read_text("examples/command-center/release-health.json")?
+        let .Some(c) = center_template_import(raw) else { assert false; return }
+        assert c.widgets[0].visualization.fields.len() == 3
+        assert center_mutate(mut c, CenterMutation { widget_id: "gate", op: "set_content", content: "{\"passed\":10,\"ready\":true}" }).is_empty()
+        assert c.revision == 1 && c.widgets[0].visualization.components[1].kind == "status"
+    }
+}

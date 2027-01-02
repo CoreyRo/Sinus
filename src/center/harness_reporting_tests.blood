@@ -1,0 +1,65 @@
+namespace pulse
+
+test "center harness reporting routes scoped outcomes and keeps provider usage authoritative" {
+    let s = State { path: "", history: History {}, now: 1700000000 }
+    s.center.project = "/synthetic"
+    s.center.workspaces = [Center { id: "routing", widgets: [
+        CenterWidget { id: "runs", kind: "kanban", source: "harness-runs" },
+        CenterWidget { id: "approvals", kind: "list", source: "harness-approvals" },
+        CenterWidget { id: "failures", kind: "list", source: "harness-failures" },
+        CenterWidget { id: "attention", kind: "list", source: "attention-tasks" },
+        CenterWidget { id: "remaining", kind: "burndown", source: "burndown" },
+        CenterWidget { id: "usage", kind: "meter", source: "provider-usage" },
+        CenterWidget { id: "blocked", kind: "list", source: "harness-blocked" }
+    ] }]
+    let ok = center_harness_start(mut s, "/synthetic")
+    let approval = center_harness_start(mut s, "/synthetic")
+    let failed = center_harness_start(mut s, "/synthetic")
+    let other = center_harness_start(mut s, "/different")
+    assert ok > 0 && other > failed && center_monitor_update(mut s)
+    assert s.center.workspaces[0].widgets[0].cards.len() == 3 && s.center.workspaces[0].widgets[4].value == 3.0
+    center_harness_finish(mut s, approval, harness.HarnessRun { error: "private failure", steps: [
+        harness.HarnessStep { kind: "approval", node: "private node", status: "denied" }
+    ] })
+    center_harness_finish(mut s, ok, harness.HarnessRun { ok: true, output: "private output", tokens: 999 })
+    center_harness_finish(mut s, ok, harness.HarnessRun {})
+    let unbound = center_harness_start(mut s, "/synthetic")
+    center_harness_finish(mut s, unbound, harness.HarnessRun { error: "unbound role: private role" })
+    center_harness_recover(mut s.history)
+    assert center_monitor_update(mut s)
+    let dashboard = s.center.workspaces[0]
+    assert dashboard.widgets[1].cards.len() == 1 && dashboard.widgets[1].cards[0].title == "Harness run #$approval"
+    assert dashboard.widgets[2].cards.len() == 1 && dashboard.widgets[2].cards[0].content.contains("Interrupted")
+    assert dashboard.widgets[3].cards.len() == 3 && dashboard.widgets[4].value == 3.0
+    assert dashboard.widgets[4].points.len() == 1 && !dashboard.widgets[5].available
+    assert dashboard.widgets[6].cards.len() == 1 && dashboard.widgets[6].cards[0].content.contains("Blocked")
+    assert !std.json.encode(dashboard).contains("private") && !center_monitor_update(mut s)
+}
+
+test "center harness reporting filters widget observation audits after cursor" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-reporting")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("centers")?
+        let s = State { path: "", history: History {} }
+        s.center.base = base.clone()
+        let c = Center { id: "routing", widgets: [
+            CenterWidget { id: "runs", source: "harness-runs", kind: "kanban" },
+            CenterWidget { id: "manual", kind: "text" }
+        ] }
+        let created = center_store_create(base, "", c, "user")
+        assert created.ok
+        s.center.workspaces = [std.json.decode<Center>(created.data)?]
+        let id = center_harness_start(mut s, "")
+        assert center_monitor_sync(mut s)
+        center_harness_finish(mut s, id, harness.HarnessRun { error: "synthetic" })
+        assert center_monitor_sync(mut s)
+        let page = center_command_at(base, "history.query", r#"{"dashboard":"routing","widget":"runs","actor":"monitor","operation":"observe","limit":1}"#, "")
+        let records = std.json.decode<Vec<CenterAudit>>(page.data)?
+        assert page.ok && records.len() == 1 && records[0].revision == created.revision+1
+        let next = center_command_at(base, "history.query", "{\"dashboard\":\"routing\",\"after_revision\":${records[0].revision},\"widget\":\"runs\"}", "")
+        assert next.ok && std.json.decode<Vec<CenterAudit>>(next.data)?[0].revision == created.revision+2
+        let empty = center_command_at(base, "history.query", r#"{"dashboard":"routing","widget":"manual","operation":"observe"}"#, "")
+        assert empty.ok && empty.data == "[]" && empty.revision == next.revision
+    }
+}

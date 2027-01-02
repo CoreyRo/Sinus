@@ -89,6 +89,7 @@ priv fn intel_accept(mut s: State, reply: LspUpdate) needs { std.sys.Fs } {
         return
     }
     if !reply.text.is_empty() { intel_error(mut s, reply.text); return }
+    if !reply.proof.basis.is_empty() { blood_accept(mut s, reply.proof); return }
     let raw = reply.raw
     if (try std.json.Cursor.new(raw).field("error")).is_ok() { intel_error(mut s, lsp_result(raw, false)); return }
     s.intel.status = ""
@@ -140,8 +141,11 @@ priv fn intel_accept(mut s: State, reply: LspUpdate) needs { std.sys.Fs } {
             if s.intel.actions.is_empty() { s.intel.status = "No direct edits available for this selection." }
         }
         _ => {
-            s.intel.locations = intel_locations(raw, s.intel.file)
-            if s.intel.locations.is_empty() { s.intel.status = "No matching locations." }
+            s.intel.locations = intel_locations(raw, s.intel.file, 257)
+            if s.intel.locations.len() > 256 {
+                s.intel.locations.truncate(256)
+                s.intel.status = "Showing the first 256 locations. Narrow the search for more specific results."
+            } else if s.intel.locations.is_empty() { s.intel.status = "No matching locations." }
         }
     }
 }

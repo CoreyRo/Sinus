@@ -1,0 +1,116 @@
+namespace harness_cli
+
+priv struct PolicyFile { root: str, path: str, limit: u64, file: scopedfs.ExactRead }
+priv struct PolicyIndex { store: str, root: str, path: str, documents: Vec<str>, index: scopedfs.IndexOwner, source_key: str }
+priv struct PolicyReads { test_workspace: str = "", files: Vec<PolicyFile> = [], indexes: Vec<PolicyIndex> = [] }
+
+priv struct PolicyRoot { path: str, owner: scopedfs.OwnerRoot }
+priv struct PolicyReadSession { roots: Vec<PolicyRoot> = [], reads: PolicyReads = PolicyReads {} }
+
+// Only the launcher retains directory owners. Adapters receive a table of
+// exact, bounded capabilities and cannot mint a read for a different name.
+priv fn policy_root(mut session: PolicyReadSession, root: str) -> Option<scopedfs.OwnerRoot> needs { scopedfs.Bootstrap } {
+    if !builtin_absolute(root) || root.len() <= (if std.os.target() is .Windows { 3 } else { 1 }) { return .None }
+    for entry in session.roots { if entry.path == root { return .Some(entry.owner) } }
+    let .Some(owner) = scopedfs.open_owner(root) else { return .None }
+    session.roots.push(PolicyRoot { path: root.clone(), owner: owner })
+    .Some(move owner)
+}
+
+priv fn policy_grant_file(mut session: PolicyReadSession, root: str, path: str, limit: u64) needs { scopedfs.Bootstrap } {
+    for file in session.reads.files { if file.root == root && file.path == path && file.limit == limit { return } }
+    let .Some(owner) = policy_root(mut session,root) else { return }
+    let .Some(handle) = scopedfs.grant_read(owner,path,limit) else { return }
+    session.reads.files.push(PolicyFile { root: root.clone(), path: path.clone(), limit, file: move handle })
+}
+
+priv fn policy_reads_prepare(tools: BuiltinGrant, bindings: Vec<ToolBinding>) -> PolicyReadSession
+    needs { scopedfs.Bootstrap, scopedfs.IndexAdmin, std.sys.Fs } {
+    let session = PolicyReadSession {}
+    if tools.capabilities.contains("test.run") && !tools.tests.is_empty() && policy_root(mut session,tools.workspace).is_some() { session.reads.test_workspace = tools.workspace.clone() }
+    for file in tools.files { policy_grant_file(mut session,tools.workspace,file,65536) }
+    for binding in bindings {
+        if !catalog_binding_valid(binding) { continue }
+        let limit: u64 = match binding.kind { "sqlite.query" => 1048576, "rag.retrieve" | "vector.search" | "markdown.lookup" => 65536, _ => 0 }
+        if limit == 0 { continue }
+        if binding.documents.is_empty() { policy_grant_file(mut session,binding.root,binding.path,limit) }
+        else { for name in binding.documents { policy_grant_file(mut session,binding.root,name,limit) } }
+        if binding.index_root.is_empty() { continue }
+        let .Some(corpus) = policy_root(mut session,binding.root) else { continue }
+        let .Some(store) = policy_root(mut session,binding.index_root) else { continue }
+        let .Some(index) = scopedfs.open_index(store) else { continue }
+        if !scopedfs.index_separate(index,corpus) { continue }
+        let .Ok(canonical) = try std.sys.Fs.resolve(binding.root) else { continue }
+        session.reads.indexes.push(PolicyIndex { root: binding.root.clone(), path: binding.path.clone(), documents: binding.documents.clone(), store: binding.index_root.clone(), index: move index, source_key: retrieval_directory_key(canonical) })
+    }
+    move session
+}
+
+priv fn policy_reads_open(graph: harness.HarnessGraph, policy: LivePolicy, order: Vec<u64>) -> PolicyReadSession
+    needs { scopedfs.Bootstrap, scopedfs.IndexAdmin, std.sys.Fs } {
+    let bindings: Vec<ToolBinding> = []
+    let tools = BuiltinGrant {}
+    for index in order {
+        let node = graph.nodes[index]
+        if node.kind != "tool" || !graph.permissions.allow.contains(node.capability) { continue }
+        if harness.harness_tool_find(graph.tools,node.capability) is .Some(tool) {
+            if catalog_binding(tool,node.id,policy.grants,policy.bindings) is .Some(binding) { bindings.push(move binding) }
+        } else if tools.files.is_empty() && live_builtin_granted(node.capability,policy.tools) { tools = policy.tools.clone() }
+    }
+    policy_reads_prepare(tools,bindings)
+}
+
+priv fn policy_reads_close(move session: PolicyReadSession) needs { scopedfs.Bootstrap } {
+    for root in move session.roots { scopedfs.close_owner(root.owner) }
+}
+
+priv fn policy_read_bytes(reads: PolicyReads, root: str, path: str, limit: u64) -> Option<Vec<u8>> needs { scopedfs.ReadOps } {
+    for file in reads.files {
+        if file.root == root && file.path == path && file.limit == limit { return scopedfs.read(file.file) }
+    }
+    .None
+}
+
+priv fn policy_index_binding(reads: PolicyReads, binding: ToolBinding) -> Option<PolicyIndex> {
+    for entry in reads.indexes {
+        if entry.store == binding.index_root && entry.root == binding.root && entry.path == binding.path &&
+            entry.documents == binding.documents { return .Some(entry.clone()) }
+    }
+    .None
+}
+
+priv fn policy_bootstrap_text(path: str) -> Option<str> needs { scopedfs.Bootstrap, scopedfs.ReadOps } {
+    if !catalog_local_path(path) { return .None }
+    let .Ok(directory) = try std.path.parent_in(std.path.host_flavor(),path) else { return .None }
+    let .Ok(name) = try std.path.file_name_in(std.path.host_flavor(),path) else { return .None }
+    let .Some(root) = scopedfs.open_owner(directory) else { return .None }
+    defer scopedfs.close_owner(root)
+    let .Some(file) = scopedfs.grant_read(root,name,2097152) else { return .None }
+    let .Some(bytes) = scopedfs.read(file) else { return .None }
+    (try std.text.from_utf8(bytes)).ok()
+}
+
+// A selected tool receives only its own read and index grant.
+priv fn policy_binding_reads(all: PolicyReads, binding: ToolBinding) -> PolicyReads {
+    let subset = PolicyReads {}
+    let limit: u64 = if binding.kind == "sqlite.query" { 1048576 } else { 65536 }
+    if !binding.index_root.is_empty() {
+        let entry=policy_index_binding(all,binding) ?? return subset
+        subset.indexes.push(move entry)
+    }
+    for file in all.files {
+        if file.root == binding.root && (file.path == binding.path || binding.documents.contains(file.path)) && file.limit == limit { subset.files.push(file.clone()) }
+    }
+    move subset
+}
+
+priv fn policy_builtin_reads(all: PolicyReads, grant: BuiltinGrant) -> PolicyReads {
+    let subset = PolicyReads {}
+    if all.test_workspace == grant.workspace { subset.test_workspace = grant.workspace.clone() }
+    for file in all.files {
+        if file.root == grant.workspace && file.limit == 65536 && grant.files.contains(file.path) {
+            subset.files.push(file.clone())
+        }
+    }
+    move subset
+}

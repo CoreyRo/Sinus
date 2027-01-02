@@ -1,5 +1,158 @@
 namespace pulse
 
+test "center store retention prunes pending layouts in current and historical documents before approval and recovery" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-retain-layout")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let c = center_new("review", "Review")
+        assert center_store_create(base, "", c, "user").ok
+        let proposed = c.clone()
+        proposed.widgets.push(CenterWidget { id: "series", title: "Series", kind: "line",
+            points: [CenterPoint { label: "expired-history-6384" }, CenterPoint { label: "survivor" }] })
+        let first = CenterStoreRequest { kind: "propose", actor: "agent", request_id: "historical-layout", replacement: .Some(proposed.clone()) }
+        assert center_store_transaction(base, "", c.id, 1, first).ok
+        assert center_store_transaction(base, "", c.id, 2, CenterStoreRequest {
+            kind: "review", actor: "user", proposal_id: "layout-1", enable: false }).ok
+        c.point_limit = 1
+        assert center_store_save(base, "", c, 3, "user").ok
+        let old = std.json.decode<Center>(center_store_revision(base, "", c.id, 2).data)?
+        assert old.proposals[0].widgets[0].points.len() == 1
+        assert old.proposals[0].widgets[0].points[0].label == "survivor"
+        let replay = center_store_transaction(base, "", c.id, 1, first)
+        assert replay.ok && replay.revision == 2 && !replay.data.contains("expired-history-6384")
+        proposed.widgets[0].points[0].label = "expired-pending-9126"
+        assert center_store_transaction(base, "", c.id, 4, CenterStoreRequest {
+            kind: "propose", actor: "agent", request_id: "new-layout", replacement: .Some(proposed.clone()) }).ok
+        let path = center_store_path(center_store_scope(base, ""), c.id)
+        let .Some(pending) = center_document_load(path) else { assert false; return }
+        assert pending.center.proposals[0].widgets[0].points.len() == 1
+        for file in [path.clone(), "$path.backup"] {
+            let raw = std.sys.Fs.read_text(file)?
+            assert !raw.contains("expired-pending-9126") && !raw.contains("expired-history-6384")
+        }
+        std.sys.Fs.write_atomic(path, "broken")?
+        let accepted = center_store_transaction(base, "", c.id, 5, CenterStoreRequest {
+            kind: "review", actor: "user", proposal_id: "layout-4", enable: true })
+        assert accepted.ok && accepted.revision == 6
+        let saved = std.json.decode<Center>(accepted.data)?
+        assert saved.widgets[0].points.len() == 1 && saved.widgets[0].points[0].label == "survivor"
+        assert !std.sys.Fs.read_text("$path.backup")?.contains("expired-")
+    }
+}
+
+test "center store retention uses revision order across clock resets and removes stale linked chart samples after reopening" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-retain-clock")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let c = center_new("clock", "Clock")
+        c.widgets.push(CenterWidget { id: "trend", title: "Trend", kind: "line",
+            points: [CenterPoint { label: "obsolete" }] })
+        let .Some(snapshot) = center_template_export(c) else { assert false; return }
+        let change = CenterMutation { widget_id: "trend", op: "append_point", label: "first", value: 7.0 }
+        provide { std.sys.Clock.Test } {
+            std.sys.Clock.Test.advance(std.time.seconds(1_700_000_000))
+            assert center_store_create(base, "", c, "user", snapshot).ok
+            std.sys.Clock.Test.advance(std.time.seconds(315360000))
+            assert center_store_apply(base, "", c.id, 1, [change.clone()], "user", "", "first").revision == 2
+        }
+        provide { std.sys.Clock.Test } {
+            let next = change.clone()
+            for r in 2..36 {
+                std.sys.Clock.Test.advance(std.time.seconds(86400))
+                next.label = "point-$r"
+                assert center_store_apply(base, "", c.id, r, [next.clone()], "user", "", "append-$r").revision == r+1
+            }
+            let reopened = std.json.decode<Center>(center_store_get(base, "", c.id).data)?
+            reopened.history_limit = 2
+            reopened.audit_limit = 32
+            reopened.point_limit = 3
+            assert center_store_save(base, "", reopened, 36, "user").ok
+            let replay = center_store_apply(base, "", c.id, 1, [change.clone()], "user", "", "first")
+            assert replay.ok && replay.revision == 2 && replay.data.is_empty()
+            let recent = center_store_apply(base, "", c.id, 35, [next.clone()], "user", "", "append-35")
+            assert recent.ok && recent.revision == 36 && !recent.data.contains("obsolete")
+            let path = center_store_path(center_store_scope(base, ""), c.id)
+            let .Some(doc) = center_document_load(path) else { assert false; return }
+            assert doc.center.revision == 37 && doc.audit.len() == 32 && doc.audit[0].revision == 6
+            assert doc.audit[31].revision == 37 && doc.audit[31].time_unix_s < 1_700_000_000
+            assert doc.history.len() == 2 && doc.history[0].revision == 35
+            assert doc.center.widgets[0].points.len() == 3 && doc.center.widgets[0].points[0].label == "point-33"
+            assert !std.json.encode(doc).contains("obsolete")
+            assert !std.sys.Fs.read_text("$path.backup")?.contains("obsolete")
+        }
+    }
+}
+
+test "center store retention sheds oldest snapshots before receipts and preserves the previous commit if capacity is exhausted" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("sinus-retain-size")?
+        defer std.r#test.TempDir.close_quiet(move tmp)
+        let base = tmp.path()
+        let c = center_new("budget", "Budget")
+        assert center_store_create(base, "", c, "user").ok
+        let path = center_store_path(center_store_scope(base, ""), c.id)
+        let .Some(doc) = center_document_load(path) else { assert false; return }
+        doc.center.revision = 4
+        doc.receipts.push(CenterReceipt { id: "recent", digest: "recent", revision: 4 })
+        doc.audit.push(CenterAudit { revision: 4, time_unix_s: std.u64.MAX, actor: "user", operation: "save", widgets: [] })
+        let capacity = std.json.encode(doc).len()
+        let _ = (try doc.audit.pop()).ok()
+        doc.receipts[0] = CenterReceipt { id: "old", digest: "old", revision: 3 }
+        doc.receipts.push(CenterReceipt { id: "recent", digest: "recent", revision: 4 })
+        for i in 1..4 { c.revision = i; doc.history.push(c.clone()) }
+        let request = CenterStoreRequest { kind: "save", actor: "user" }
+        assert center_store_commit(path, mut doc, request, "", [], capacity).ok
+        let .Some(saved) = center_document_load(path) else { assert false; return }
+        assert saved.history.is_empty() && saved.receipts.len() == 1 && saved.receipts[0].id == "recent"
+        assert std.json.encode(saved).len() <= capacity && saved.center.revision == 4
+        let before = std.json.encode(saved)
+        saved.center.revision = 5
+        assert !center_store_commit(path, mut saved, request, "", [], 1).ok
+        assert std.sys.Fs.read_text(path)? == before && std.sys.Fs.read_text("$path.backup")? == before
+    }
+}
+
+test "center store retries use retained history and acknowledge expired snapshots without repeating writes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("sinus-center-expired")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.path()
+        let c = center_new("samples", "Samples")
+        c.widgets.push(CenterWidget { id: "trend", title: "Trend", kind: "line" })
+        assert center_store_create(base, "", c, "user").ok
+        let token = "12345678-1234-1234-1234-123456789abc"
+        assert center_store_transaction(base, "", c.id, 1, CenterStoreRequest {
+            kind: "grant", actor: "user", widget_id: "trend", credential: token.clone(), enable: true }).ok
+        let update = CenterMutation { widget_id: "trend", op: "append_point", label: "expired-marker", value: 7.0 }
+        let result = center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample")
+        assert result.ok && result.revision == 3
+        let path = center_store_path(center_store_scope(base, ""), c.id)
+        let .Some(doc) = center_document_load(path) else { assert false; return }
+        assert doc.receipts.len() == 1 && doc.receipts[0].data.is_empty()
+        // Simulate a document saved before receipts became metadata-only.
+        doc.receipts[0].data = result.data.clone()
+        std.sys.Fs.write_atomic(path, std.json.encode(doc))?
+        let reduced = doc.center.clone()
+        reduced.point_limit = 0
+        reduced.history_limit = 1
+        assert center_store_save(base, "", reduced, 3, "user").ok
+        let retained = center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample")
+        assert retained.ok && retained.revision == 3 && !retained.data.contains("expired-marker")
+        assert center_store_save(base, "", reduced, 4, "user").ok
+        let expired = center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample")
+        assert expired.ok && expired.revision == 3 && expired.data.is_empty()
+        assert center_safe_result(expired).data.contains("snapshot_expired")
+        let .Some(saved) = center_document_load(path) else { assert false; return }
+        assert saved.center.revision == 5 && saved.receipts.len() == 1
+        assert !std.json.encode(saved).contains("expired-marker")
+        assert center_store_transaction(base, "", c.id, 5, CenterStoreRequest {
+            kind: "grant", actor: "user", widget_id: "trend", enable: false }).ok
+        assert !center_store_apply(base, "", c.id, 2, [update.clone()], "agent", token, "sample").ok
+    }
+}
+
 test "center store isolates canonical project scope and enforces atomic revisions" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("sinus-center-store")?

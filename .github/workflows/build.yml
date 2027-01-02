@@ -102,6 +102,7 @@ jobs:
           "BLOOD_SCANNER_WINDOWS_BIN=$scanner" >> $env:GITHUB_ENV
           "BLOOD_SCANNER_WINDOWS_SHA256=$((Get-FileHash $scanner).Hash)" >> $env:GITHUB_ENV
       - name: Scan Blood sources locally on Windows
+        if: github.event_name != 'pull_request'
         run: ./scripts/scan-blood.ps1
       - name: Test the Windows scanner gate with disposable fixtures
         run: ./scripts/test-scan-blood.ps1
@@ -173,9 +174,8 @@ jobs:
               ($finish.stages.name -join ',') -cne 'check,lint,test' -or
               @($finish.stages | Where-Object { $_.ok -isnot [bool] -or !$_.ok -or $_.status -ne 0 }).Count -gt 0 -or
               $finish.stages[-1].counts.passed -lt 1) { throw 'Aorta verification failed.' }
-          $harness = Join-Path $env:RUNNER_TEMP 'sinus-harness.exe'
-          node vendor/blood-host/build.cjs build harness_cli.main -o $harness
-          node tests/harness/acceptance.cjs $harness
+          pwsh -NoProfile -File ./scripts/test-theme-restart.ps1
+          if ($LASTEXITCODE) { throw 'Embedded theme restart check failed.' }
           $nodeTests = (Get-ChildItem tests\*.test.cjs).FullName
           node --test @nodeTests
           ./scripts/package-windows.ps1
@@ -188,10 +188,49 @@ jobs:
           ./install.ps1 -Local dist
           node scripts/tests/webview-package.cjs "$env:LOCALAPPDATA/Programs/Sinus/sinus-webview.exe"
           if ($LASTEXITCODE) { throw 'Installed webview helper fixture failed.' }
+          $harness = "$env:LOCALAPPDATA/Programs/Sinus/sinus-harness.exe"
+          node tests/harness/acceptance.cjs $harness
+          if ($LASTEXITCODE) { throw 'Installed harness CLI acceptance failed.' }
+          node tests/harness/standalone-live.cjs $harness
+          if ($LASTEXITCODE) { throw 'Relocated harness bundle acceptance failed.' }
+          $tools = "$env:RUNNER_TEMP/blood-tools"
+          node tests/harness/aorta-offline.cjs $harness "$tools/aorta-src/bin/aorta.exe" "$tools/blood/bin/blood.exe"
+          if ($LASTEXITCODE) { throw 'Offline Aorta adapter acceptance failed.' }
+          $sinus = "$env:LOCALAPPDATA/Programs/Sinus/Sinus.exe"
+          $env:BLOOD_CC = "$env:ProgramFiles\LLVM\bin\clang.exe"
+          node tests/harness/provider-companion.cjs $sinus $harness
+          if ($LASTEXITCODE) { throw 'Isolated provider bridge acceptance failed.' }
+          node tests/harness/standalone-reporting.cjs $harness $sinus
+          if ($LASTEXITCODE) { throw 'Scoped dashboard reporting acceptance failed.' }
+          node tests/command-center/installed-mcp.cjs $sinus
+          if ($LASTEXITCODE) { throw 'Installed dashboard MCP acceptance failed.' }
           $guide = & "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" --agent-help worktree | ConvertFrom-Json
           if ($guide.schema -ne 'pulse.help.v1' -or !$guide.topics.Count) { throw 'Agent help smoke failed.' }
           if (!(Test-Path "$env:LOCALAPPDATA\Programs\Sinus\Sinus.exe" -PathType Leaf)) { throw 'Missing installed Sinus.exe.' }
+      # PR builds are diagnostic only. Scan a clean copy of the exact revision
+      # even when compilation, tests or the installed application failed.
+      - name: Restore clean PR sources for the Windows scanner
+        id: restore_scan
+        if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Enforce the Windows scanner gate on the PR
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.restore_scan.outcome == 'success' }}
+        run: ./scripts/scan-blood.ps1
+      - name: Stage the verified scopedfs sources for release packaging
+        if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'
+        run: node vendor/blood-host/build.cjs copy-scoped-source "$env:RUNNER_TEMP/scopedfs-verified"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name == 'workflow_dispatch' && inputs.draft_release && github.repository == 'CoreyRo/Sinus' && github.ref == 'refs/heads/main'
+        with:
+          name: verified-scopedfs-source
+          path: ${{ runner.temp }}/scopedfs-verified
+          include-hidden-files: true
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: github.event_name != 'pull_request'
         with:
           name: sinus-windows
           path: |
@@ -228,6 +267,11 @@ jobs:
           pattern: sinus-*
           merge-multiple: true
           path: dist
+      # package-source rechecks the full tree digest and license before including it.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: verified-scopedfs-source
+          path: vendor/upstream/scopedfs
       - name: Package corresponding source for the tested commit
         shell: pwsh
         run: |

@@ -1,0 +1,94 @@
+namespace pulse
+
+// Run two short, isolated sessions. Proposed drafts must never leak into the
+// editor's live LSP connection, even if a later lookup fails or times out.
+priv struct BloodHit {
+    doc: u64, line: u64, column: u64, offset: u64, declaration: bool
+}
+
+priv fn blood_frame(body: str) -> str { "Content-Length: ${body.len()}\r\n\r\n$body" }
+
+priv fn blood_definitions(cmd: LspCommand, basis: Vec<BloodInput>, hits: Vec<BloodHit>, name: str) -> Vec<u64>
+    needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
+    let .Some(launch) = lsp_server(cmd.compiler, cmd.file, cmd.root) else { return [] }
+    let frames = blood_frame(lsp_initialize(cmd.root))
+    frames.push(blood_frame(r#"{"jsonrpc":"2.0","method":"initialized","params":{}}"#))
+    for doc in basis {
+        if doc.text.len() > 4194304 - frames.len() { return [] }
+        frames.push(blood_frame(lsp_open_version(doc.file, doc.text, 1)))
+        if frames.len() > 4194304 { return [] }
+    }
+    for i in 0..hits.len() {
+        let hit = hits[i]
+        let uri = std.json.encode(lsp_uri(basis[hit.doc].file))
+        let pos = "{\"line\":${hit.line},\"character\":${hit.column}}"
+        frames.push(blood_frame("{\"jsonrpc\":\"2.0\",\"id\":${i+10},\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":$uri},\"position\":$pos}}"))
+    }
+    frames.push(blood_frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown","params":null}"#))
+    frames.push(blood_frame(r#"{"jsonrpc":"2.0","method":"exit"}"#))
+    if frames.len() > 4194304 { return [] }
+    let .Ok(temp) = try std.r#test.TempDir.with_prefix("sinus-symbols") else { return [] }
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let dir = temp.path()
+    let env = isolated_child_env()
+    env.push("TEMP=$dir")
+    env.push("TMP=$dir")
+    env.push("TMPDIR=$dir")
+    env.push("BLOOD_OFFLINE=1")
+    env.push("BLOOD_TOOLCHAIN=local")
+    env.push("BLOOD_TOOLCHAIN_AUTO=0")
+    for key in ["HOME", "USERPROFILE", "LOCALAPPDATA", "XDG_CACHE_HOME", "BLOOD_HOME", "BLOOD_CACHE_DIR", "BLOOD_PKG_CACHE", "BLOOD_STD_STORE"] {
+        if std.sys.Env.var_non_empty(key) is .Some(value) { env.push("$key=$value") }
+    }
+    launch.env = .Some(move env)
+    launch.cwd = cmd.root.clone()
+    launch.timeout_ns = 3500000000
+    let .Ok(child) = try std.sys.spawn_stdin(launch) else { return [] }
+    if (try child.write_all(frames)).is_err() { child.abort(); return [] }
+    let .Ok(reply) = try child.close() else { return [] }
+    if reply.timed_out || reply.status != (std.sys.Exit.Code { code: 0 }) || reply.stdout.len() > 4194304 { return [] }
+    blood_decode(reply.stdout, basis, hits, name)
+}
+
+// A compiler location must cover the complete identifier of a scanned
+// declaration. Blood 0.0.30 returns null at the declaration itself.
+priv fn blood_decode(output: str, basis: Vec<BloodInput>, hits: Vec<BloodHit>, name: str) -> Vec<u64> {
+    let pending = std.bytes.Bytes.new()
+    pending.push_str(output)
+    let targets: Vec<u64> = []
+    for _ in 0..hits.len() { targets.push(std.u64.MAX) }
+    let ready = false
+    while pending.len() > 0 {
+        let .Ok(frame) = try rpc_take(mut pending) else { return [] }
+        let .Some(body) = frame else { return [] }
+        let msg = std.json.Cursor.new(body)
+        if (try msg.field("method")).is_ok() { continue }
+        let id = msg.u64_or("id", 0) ?? 0
+        if id == 1 { ready = (try lsp_check_initialization(body)).is_ok(); continue }
+        if id == 2 { continue }
+        if id < 10 || id-10 >= hits.len() || targets[id-10] != std.u64.MAX { return [] }
+        let .Ok(result) = try msg.field("result") else { return [] }
+        let .Ok(kind) = try result.kind() else { return [] }
+        if kind == .Null {
+            if !hits[id-10].declaration { return [] }
+            targets[id-10] = id-10
+            continue
+        }
+        let .Some(path) = lsp_file_path(vscode_field(result, "uri")) else { return [] }
+        let .Ok(range) = try result.field("range") else { return [] }
+        let .Ok(first) = try range.field("start") else { return [] }
+        let .Ok(last) = try range.field("end") else { return [] }
+        let .Some(a) = semantic_position(first) else { return [] }
+        let .Some(b) = semantic_position(last) else { return [] }
+        if a.line != b.line || b.column != a.column + name.len() { return [] }
+        for i in 0..hits.len() {
+            let hit = hits[i]
+            if hit.declaration && hit.line == a.line && hit.column == a.column && semantic_same_file(path, basis[hit.doc].file) {
+                targets[id-10] = i
+                break
+            }
+        }
+    }
+    if !ready || targets.contains(std.u64.MAX) { return [] }
+    move targets
+}

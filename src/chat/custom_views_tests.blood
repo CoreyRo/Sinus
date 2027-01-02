@@ -68,3 +68,53 @@ test "custom view filters intersect and keep original thread indices as status c
     view_update(mut s, .Project(.Some("")))
     assert view_indices(s).is_empty()
 }
+
+priv fn view_filter_test_event(mut s: State, move event: Event, move cmds: ui.Cmds<Event>) -> ui.Cmds<Event> {
+    if move event is .CustomView(action) { view_update(mut s, move action) }
+    move cmds
+}
+
+test "custom view picker anchors all filters and selects options at both widths" {
+    let s = layout_fixture()
+    s.panel = "Custom"
+    s.studio.open = false
+    s.side.hidden = true
+    s.side.open = false
+    let filters = ui.key("workspace").child("screen").child("panel").child("custom-views").child("filters")
+    let pickers = filters.child("pickers")
+    for width in [480.0f32, 1100.0f32] {
+        for key in ["Status", "Project", "Agent"] {
+            s.view_editor = ViewEditor {}
+            let scene = layout_scene(s, width)
+            let trigger = pickers.child("triggers").child(key)
+            let assert .Some(t) = scene.rect_of(trigger)
+            let assert .Some(closed_search) = scene.rect_of(filters.child("view-search"))
+            scene.input_with(mut s, .Down { x: t.x + 12.0, y: t.y + 12.0 }, draw, view_filter_test_event)
+            scene.input_with(mut s, .Up { x: t.x + 12.0, y: t.y + 12.0 }, draw, view_filter_test_event)
+            assert s.view_editor.picker == key
+            let scene = layout_scene(s, width)
+            let menu = pickers.child("anchor").child("options")
+            let assert .Some(r) = scene.rect_of(menu)
+            let assert .Some(open_search) = scene.rect_of(filters.child("view-search"))
+            assert open_search.y == closed_search.y
+            assert r.x == t.x && r.y >= t.y + t.h && r.y <= t.y + t.h + 5.0
+            assert scene.a11y.speak(menu.child("any")).contains(", checked")
+            let row = menu.child("item-0")
+            let assert .Some(b) = scene.rect_of(row)
+            let assert .Some(c) = scene.control(row)
+            let x = b.x + b.w / 2.0
+            let y = b.y + b.h / 2.0
+            assert scene.pick(.Control, x, y) == .Some(c)
+            scene.input_with(mut s, .Down { x, y }, draw, view_filter_test_event)
+            scene.input_with(mut s, .Up { x, y }, draw, view_filter_test_event)
+            assert s.view_editor.picker.is_empty()
+            if key == "Status" { assert s.view_editor.draft.status == "Pinned" }
+            else if key == "Project" { assert (s.view_editor.draft.project ?? "") == "C:/project" }
+            else { assert !s.view_editor.draft.agent.is_empty() }
+            view_update(mut s, .Picker(key.clone()))
+            let reopened = layout_scene(s, width)
+            assert reopened.a11y.speak(row).contains(", checked")
+            assert !reopened.a11y.speak(menu.child("any")).contains(", checked")
+        }
+    }
+}

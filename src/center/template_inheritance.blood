@@ -1,0 +1,98 @@
+namespace pulse
+
+// Each saved child keeps the last inherited layout in its private document.
+// Equality against that snapshot identifies fields the owner left inherited.
+priv fn center_inherit_widget(mut local: CenterWidget, prior: CenterWidget, parent: CenterWidget) {
+    if local.package_id == prior.package_id { local.package_id = parent.package_id.clone() }
+    if local.package_version == prior.package_version { local.package_version = parent.package_version.clone() }
+    if local.alias == prior.alias { local.alias = parent.alias.clone() }
+    if local.title == prior.title { local.title = parent.title.clone() }
+    if local.kind == prior.kind { local.kind = parent.kind.clone() }
+    if local.parent == prior.parent { local.parent = parent.parent.clone() }
+    if local.x == prior.x { local.x = parent.x }
+    if local.y == prior.y { local.y = parent.y }
+    if local.w == prior.w { local.w = parent.w }
+    if local.h == prior.h { local.h = parent.h }
+    if local.source == prior.source { local.source = parent.source.clone() }
+    if local.formula == prior.formula { local.formula = parent.formula.clone() }
+    if local.available == prior.available { local.available = parent.available }
+    if local.value == prior.value { local.value = parent.value }
+    if local.maximum == prior.maximum { local.maximum = parent.maximum }
+    if local.content == prior.content { local.content = parent.content.clone() }
+    if std.json.encode(local.lanes) == std.json.encode(prior.lanes) { local.lanes = parent.lanes.clone() }
+    if std.json.encode(local.cards) == std.json.encode(prior.cards) { local.cards = parent.cards.clone() }
+    if std.json.encode(local.points) == std.json.encode(prior.points) { local.points = parent.points.clone() }
+    if std.json.encode(local.visualization) == std.json.encode(prior.visualization) { local.visualization = parent.visualization.clone() }
+}
+
+priv fn center_inherit_layout(child: Center, prior: Center, parent: Center) -> Option<Center> {
+    let merged = child.clone()
+    if child.id == prior.id && child.title == prior.title { merged.title = parent.title.clone() }
+    merged.widgets.clear()
+    for widget in child.widgets {
+        let local = widget.clone()
+        if center_widget_index(prior, widget.id) is .Some(old) && prior.widgets[old].id == widget.id {
+            if center_widget_index(parent, widget.id) is .Some(next) && parent.widgets[next].id == widget.id {
+                center_inherit_widget(mut local, prior.widgets[old], parent.widgets[next])
+            } else if std.json.encode(widget) == std.json.encode(prior.widgets[old]) { continue }
+        }
+        merged.widgets.push(move local)
+    }
+    for widget in parent.widgets {
+        if center_widget_index(prior, widget.id).is_none() && center_widget_index(child, widget.id).is_none() {
+            merged.widgets.push(widget.clone())
+        }
+    }
+    if !center_valid(merged) || center_template_export(merged).is_none() { return .None }
+    .Some(move merged)
+}
+
+priv fn center_template_parent(base: str, project: str, child: Center) -> Option<Center> needs { std.sys.Fs } {
+    let scope = center_store_scope(base, project)
+    if scope.is_empty() { return .None }
+    let .Some(doc) = center_document_load(center_store_path(scope, child.id)) else { return .None }
+    if doc.deleted || doc.center.revision != child.revision || doc.parent_layout.is_empty() { return .None }
+    center_template_import(doc.parent_layout)
+}
+
+// The resolver projects current global fields onto the saved project layout.
+// Persist that projection before linking a workspace to it. Otherwise removing
+// a global template would expose the project's original, obsolete layout.
+priv fn center_template_checkpoint(base: str, project: str, layout: Center) -> str needs { std.sys.Fs, std.sys.Clock } {
+    if project.is_empty() || layout.revision == 0 { return "" }
+    let library = std.path.join(base, "templates")
+    let .Some(prior) = center_template_parent(library, project, layout) else { return "" }
+    let .Some(global) = center_template_resolve(base, "", prior.id) else { return "" }
+    let .Some(raw) = center_template_export(global) else { return "Cannot save the inherited layout." }
+    if (center_template_export(prior) ?? "") == raw { return "" }
+    let result = center_store_transaction(library, project, layout.id, layout.revision,
+        CenterStoreRequest { kind: "save", actor: "user", replacement: .Some(layout.clone()) }, raw)
+    if !result.ok { return result.error.clone() }
+    ""
+}
+
+// Refresh through the normal optimistic save path, retaining the last good
+// revision if the template disappears, the merge conflicts or the owner edits.
+priv fn center_template_sync(mut s: State, mut records: Vec<Center>) needs { std.sys.Fs, std.sys.Clock } {
+    let base = s.center.base
+    let project = s.center.project
+    for i in 0..records.len() {
+        let c = records[i]
+        if c.locked || !c.proposals.is_empty() || c.revision == 0 { continue }
+        let .Some(prior) = center_template_parent(base, project, c) else { continue }
+        let .Some(parent) = center_template_resolve(base, project, prior.id) else { continue }
+        let error = center_template_checkpoint(base, project, parent)
+        if !error.is_empty() { s.center.status = move error; continue }
+        if c.point_limit < 512 { center_trim_points(mut parent, 0) }
+        let .Some(raw) = center_template_export(parent) else { continue }
+        if (center_template_export(prior) ?? "") == raw { continue }
+        let .Some(merged) = center_inherit_layout(c, prior, parent) else {
+            s.center.status = "Template conflicts with local changes in ${c.title}."
+            continue
+        }
+        let result = center_store_transaction(base, project, c.id, c.revision,
+            CenterStoreRequest { kind: "save", actor: "user", replacement: .Some(move merged) }, raw)
+        if !result.ok { s.center.status = result.error.clone(); continue }
+        if (try std.json.decode<Center>(result.data)) is .Ok(saved) { records[i] = move saved }
+    }
+}

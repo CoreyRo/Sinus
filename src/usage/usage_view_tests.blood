@@ -130,3 +130,90 @@ test "usage view rejects impossible stored token totals without overflowing" {
         usage: TokenUsage { reported: true, input: std.u64.MAX, output: 1 } }] }
     assert thread_usage(room, "Codex") == "Token totals unavailable"
 }
+
+test "provider accounting excludes forked replies across parent edits restart retries and resume" {
+    provide { std.sys.Random.Fixed } {
+        let s = layout_fixture()
+        let parent = Room {id:42, log:[Entry {author:"Claude",session:"parent",target:"",text:"original",demo:false,
+            usage:TokenUsage {reported:true,input:90,output:15}}]}
+        s.history.rooms=[parent.clone()]
+        s.history.next=43
+        fork_thread(mut s,0)
+        assert s.history.rooms[1].fork_prefix == .Some(1)
+        s.history.rooms[0].log.clear()
+        let child:Room=std.json.decode(std.json.encode(s.history.rooms[1]))?
+        let inherited=center_inherited_entries(s.history,child)
+        assert inherited==1 && thread_usage(child,"Claude",inherited)=="No live replies in this thread"
+        let response=Entry {author:"Claude",session:"child",target:"",text:"retry",demo:false,usage:TokenUsage {reported:true,input:5,output:2}}
+        child.log.push(response.clone())
+        response.usage.input=11
+        child.log.push(response.clone())
+        child.log.push(response.clone())
+        assert thread_usage(child,"Claude",inherited)=="Latest session report · 11 in · 2 out"
+        child.fork_prefix=.None
+        s.history.rooms[0]=parent.clone()
+        assert center_inherited_entries(s.history,child)==1
+    }
+}
+
+test "provider accounting hides invalid quota percentages and unverified reset windows" {
+    let window=QuotaWindow {label:"Weekly",used:75,resets:100}
+    assert quota_status(window,0)=="Weekly · Current usage unavailable"
+    assert quota_status(window,100).contains("Reset passed")
+    window.used=101
+    window.resets=0
+    assert quota_status(window,100)=="Weekly · Current usage unavailable"
+    window.used=0
+    assert quota_status(window,100)=="Weekly · 0% used"
+}
+
+test "integrated usage receipts survive fork interruption restart replay and a separately billed retry" {
+    provide { std.sys.MemFs, std.sys.Random.Fixed } {
+        let s = load("usage.json")
+        let parent = s.history.rooms[0].id
+        let raw = r#"{"id":"response-1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Ready"}]}],"usage":{"input_tokens":24,"output_tokens":4,"total_tokens":28}}"#
+        let turn = grok_fixture_turn()
+        let legacy = raw.replace("\"response-1\"", "null")
+        let untracked = grok_api_response(turn, "$legacy\n200")
+        assert !untracked.failed && untracked.usage.reported && untracked.usage_response_id.is_empty()
+        let first = grok_api_response(turn, "$raw\n200")
+        accept(mut s, ResultMessage { id: parent, entry: first.clone() })
+        fork_thread(mut s, 0)
+        let child_id = s.history.rooms[1].id
+        s.history.rooms[1].waiting = ["Grok"]
+        save(mut s)
+        let again = load("usage.json")
+        assert again.history.rooms[1].log[1].failed && again.history.rooms[1].waiting.is_empty()
+        accept(mut again, ResultMessage { id: child_id, entry: first.clone() })
+        let distinct = raw.replace("response-1","response-2")
+        let retry = grok_api_response(turn, "$distinct\n200")
+        accept(mut again, ResultMessage { id: child_id, entry: retry.clone() })
+        accept(mut again, ResultMessage { id: child_id, entry: retry.clone() })
+        save(mut again)
+        let final = load("usage.json")
+        let child = final.history.rooms[1]
+        assert thread_usage(child,"Grok",center_inherited_entries(final.history,child)) == "1 of 2 replies · 24 in · 4 out"
+        let data = center_observe(final,"",true)
+        assert data.usage_valid && data.tokens.input == 48 && data.tokens.output == 8
+        let clash = retry.clone()
+        clash.usage.input = 27
+        accept(mut final, ResultMessage { id: child_id, entry: move clash })
+        assert thread_usage(final.history.rooms[1],"Grok",1) == "Token totals unavailable"
+        let ambiguous = center_observe(final,"",true)
+        assert !ambiguous.usage_valid && !ambiguous.cost_valid
+    }
+}
+
+test "integrated usage treats malformed subscription resets as unknown and retains the next verified zero" {
+    let raw = r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0.93,"resetsAt":"unknown"}}"#
+    let quota = claude_quota(raw)
+    assert quota.windows.is_empty()
+    let codex = codex_quota_parse(r#"{"result":{"rateLimits":{"primary":{"usedPercent":93,"resetsAt":"unknown"},"secondary":{"usedPercent":0,"resetsAt":2100}}}}"#)
+    assert codex.windows.len() == 1 && codex.windows[0].label == "secondary" && codex.windows[0].used == 0
+    assert center_quota(codex,2000).is_some() && center_quota(codex,2100).is_none()
+    let next = r#"{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","utilization":0,"resetsAt":2100}}"#
+    let fresh = claude_quota("$raw\n$next")
+    assert fresh.windows.len() == 1 && center_quota(fresh,2000).is_some()
+    assert quota_status(fresh.windows[0],2000).contains("0% used")
+    assert center_quota(fresh,2100).is_none() && quota_status(fresh.windows[0],2100).contains("Reset passed")
+}

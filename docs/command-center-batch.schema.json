@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Sinus Command Center batch.apply arguments",
-  "description": "A batch for one dashboard. Widget capabilities, lane membership, grants and revision are checked against live state.",
+  "description": "A batch for one dashboard. Each supplied change revision must equal the batch revision. Sinus checks this equality, widget capabilities, lane membership, grants and the current revision.",
   "type": "object",
   "required": ["expected_revision", "request_id", "changes"],
   "additionalProperties": false,
@@ -34,12 +34,14 @@
         "value": { "type": "number", "minimum": -1000000000000, "maximum": 1000000000000 },
         "label": { "type": "string", "description": "Up to 256 UTF-8 bytes." }
       },
-      "allOf": [
-        { "if": { "properties": { "op": { "const": "upsert_card" } } }, "then": { "required": ["id"], "description": "A new card also requires a title. An omitted lane on a new card uses the board’s first lane." } },
-        { "if": { "properties": { "op": { "const": "move_card" } } }, "then": { "required": ["id", "lane"] } },
-        { "if": { "properties": { "op": { "const": "remove_card" } } }, "then": { "required": ["id"] } },
-        { "if": { "properties": { "op": { "enum": ["set_value", "append_point"] } } }, "then": { "required": ["value"] } },
-        { "if": { "properties": { "op": { "const": "set_content" } } }, "then": { "required": ["content"] } }
+      "oneOf": [
+        { "properties": { "op": { "const": "upsert_card" } }, "required": ["id", "title"], "propertyNames": { "enum": ["op", "widget_id", "expected_revision", "id", "title", "lane", "content"] } },
+        { "properties": { "op": { "const": "move_card" } }, "required": ["id", "lane"], "propertyNames": { "enum": ["op", "widget_id", "expected_revision", "id", "lane"] } },
+        { "properties": { "op": { "const": "remove_card" } }, "required": ["id"], "propertyNames": { "enum": ["op", "widget_id", "expected_revision", "id"] } },
+        { "properties": { "op": { "const": "set_value" } }, "required": ["value"], "propertyNames": { "enum": ["op", "widget_id", "expected_revision", "value"] } },
+        { "properties": { "op": { "const": "append_point" } }, "required": ["value"], "propertyNames": { "enum": ["op", "widget_id", "expected_revision", "value", "label"] } },
+        { "properties": { "op": { "const": "set_content" } }, "required": ["content"], "propertyNames": { "enum": ["op", "widget_id", "expected_revision", "content"] } },
+        { "properties": { "op": { "const": "clear" } }, "propertyNames": { "enum": ["op", "widget_id", "expected_revision"] } }
       ]
     }
   }

@@ -1,0 +1,344 @@
+namespace pulse
+
+priv struct StudioTemplateBody {
+    document: ui.SharedDocument
+    pane: ui.authority.Owner
+}
+
+priv fn studio_template_body(node: str, template: str) -> Option<StudioTemplateBody> {
+    let document = ui.SharedDocument.new(ui.key("template-$node"), template.clone(), ui.doc.HistoryLimit {}, 1)?
+    // Harness Studio lives in the main window, which the desktop shell opens first.
+    let pane = document.mount(ui.key("template-pane"), 1)?
+    .Some(StudioTemplateBody { document: move document, pane })
+}
+
+priv struct StudioToolEditor {
+    owner: str = ""
+    editing: str = ""
+    draft: harness.HarnessTool = harness.HarnessTool { id: "", kind: "markdown.lookup", binding: "", description: "" }
+    choosing: bool = false
+    kinds: bool = false
+    formats: bool = false
+    sample: str = "Release A"
+    body: Option<StudioTemplateBody> = .None
+    removing: bool = false
+}
+
+priv enum StudioToolOp {
+    Browse, New, Edit, Cancel, Kinds, Kind(str), Field(str, str), Template(ui.EditorChange),
+    Formats, Format(str), Use(str), Apply, Remove
+}
+priv struct StudioToolAction { node: str, op: StudioToolOp }
+
+priv fn studio_tool_name(kind: str) -> str {
+    match kind {
+        "markdown.lookup" => "Markdown lookup"
+        "sqlite.query" => "SQLite query"
+        "vector.search" => "Vector search"
+        "rag.retrieve" => "RAG retrieval"
+        "mcp.call" => "MCP server"
+        "custom.call" => "Custom tool"
+        "text.template" => "Text template"
+        _ => kind.clone()
+    }
+}
+
+priv fn studio_tool_hint(kind: str) -> str {
+    match kind {
+        "markdown.lookup" => "Look up a topic in a local Markdown file."
+        "sqlite.query" => "Run a host-defined read-only database query."
+        "vector.search" => "Find similar passages in a local vector index."
+        "rag.retrieve" => "Retrieve context for the next prompt."
+        "mcp.call" => "Call a tool on a locally configured MCP server."
+        "custom.call" => "Call a custom adapter registered by the host."
+        "text.template" => "Format text inside the graph. Include {input} exactly once."
+        _ => ""
+    }
+}
+
+// All nodes that use one ID share the same declaration. Host grants remain local.
+priv fn studio_tool_commit(mut hs: StudioGraph, move cap: str) {
+    for node in mut hs.graph.nodes {
+        if node.id == hs.selected && node.kind == "tool" { node.capability = cap.clone(); break }
+    }
+    if !hs.graph.permissions.allow.contains(cap) { hs.graph.permissions.allow.push(cap.clone()) }
+    hs.tools_editor = StudioToolEditor {}
+    studio_changed(mut hs)
+    hs.note = "Requested $cap. Execution still needs host permission and approval."
+}
+
+priv fn studio_tool_apply(mut hs: StudioGraph) {
+    let editor = hs.tools_editor
+    let candidate = hs.graph.tools.clone()
+    if editor.editing.is_empty() {
+        candidate.push(editor.draft.clone())
+    } else {
+        let .Some(i) = candidate.find_index(|tool| tool.id == editor.editing) else { return }
+        if editor.draft.id != editor.editing { return }
+        candidate[i] = editor.draft.clone()
+    }
+    let issue = harness.harness_catalog_error(candidate)
+    if !issue.is_empty() { hs.error = issue.clone(); return }
+    let cap = "tool.${editor.draft.id}"
+    hs.graph.tools = move candidate
+    if hs.graph.version == "0.1" { hs.graph.version = "0.2" }
+    studio_tool_commit(mut hs, move cap)
+}
+
+priv fn studio_tool_update(mut hs: StudioGraph, move action: StudioToolAction) {
+    if action.node != hs.selected { return }
+    let .Some(index) = hs.graph.nodes.find_index(|n| n.id == action.node && n.kind == "tool") else { return }
+    let cap = hs.graph.nodes[index].capability.clone()
+    let owner = action.node.clone()
+    let local = hs.tools_editor.owner == owner
+    match move action.op {
+        .Browse => hs.tools_editor = StudioToolEditor { owner, choosing: true }
+        .New => hs.tools_editor = StudioToolEditor { owner }
+        .Cancel => hs.tools_editor = StudioToolEditor {}
+        .Use(value) => {
+            if !local || !hs.tools_editor.choosing { return }
+            if harness.harness_tool_find(hs.graph.tools, value).is_none() &&
+                !(hs.graph.permissions.allow.contains(value) && (value == "workspace.read" || value == "workspace.propose_edit" || value == "test.run")) { return }
+            studio_tool_commit(mut hs, move value)
+        }
+        .Edit => {
+            let .Some(tool) = harness.harness_tool_find(hs.graph.tools, cap) else { return }
+            let body: Option<StudioTemplateBody> = if tool.kind == "text.template" { studio_template_body(owner, tool.template) } else { .None }
+            hs.tools_editor = StudioToolEditor { owner, editing: tool.id.clone(), body, draft: move tool }
+        }
+        .Remove => {
+            if !local || hs.tools_editor.editing.is_empty() || cap != "tool.${hs.tools_editor.editing}" { return }
+            if hs.graph.nodes.any(|n| n.id != owner && n.capability == cap) {
+                hs.error = "Other nodes still use this tool. Choose another tool for them first."
+                return
+            }
+            if !hs.tools_editor.removing { hs.tools_editor.removing = true; return }
+            hs.graph.tools.retain(|tool| "tool.${tool.id}" != cap)
+            hs.graph.permissions.allow.retain(|name| name != cap)
+            hs.graph.nodes[index].capability = ""
+            hs.tools_editor = StudioToolEditor {}
+            studio_changed(mut hs)
+            hs.note = "Choose a tool for this node."
+        }
+        other => {
+            if !local || hs.tools_editor.choosing { return }
+            hs.tools_editor.removing = false
+            match move other {
+                .Kinds => { hs.tools_editor.kinds = !hs.tools_editor.kinds; hs.tools_editor.formats = false }
+                .Kind(kind) => {
+                    if !harness.harness_tool_kinds().contains(kind) { return }
+                    if kind != hs.tools_editor.draft.kind {
+                        if kind == "text.template" {
+                            hs.tools_editor.draft.binding = ""
+                            hs.tools_editor.draft.template = "Result: {input}"
+                            hs.tools_editor.body = studio_template_body(owner, hs.tools_editor.draft.template)
+                        } else {
+                            hs.tools_editor.body = .None
+                            hs.tools_editor.draft.template = ""
+                            hs.tools_editor.draft.transform = ""
+                        }
+                    }
+                    hs.tools_editor.draft.kind = move kind
+                    hs.tools_editor.kinds = false
+                    hs.tools_editor.formats = false
+                }
+                .Template(change) => {
+                    if hs.tools_editor.draft.kind != "text.template" { return }
+                    let pending = move hs.tools_editor.body
+                    if move pending is .Some(body) {
+                        if body.document.apply_change(change).is_some() {
+                            hs.tools_editor.draft.template = body.document.text().to_owned()
+                        }
+                        hs.tools_editor.body = .Some(move body)
+                    } else {
+                        hs.tools_editor.body = .None
+                    }
+                }
+                .Formats => {
+                    if hs.tools_editor.draft.kind != "text.template" { return }
+                    hs.tools_editor.formats = !hs.tools_editor.formats
+                    hs.tools_editor.kinds = false
+                }
+                .Format(format) => {
+                    if hs.tools_editor.draft.kind != "text.template" || !studio_tool_formats().contains(format) { return }
+                    hs.tools_editor.draft.transform = move format
+                    hs.tools_editor.formats = false
+                }
+                .Field(key, value) => match key {
+                    "id" => if hs.tools_editor.editing.is_empty() { hs.tools_editor.draft.id = move value }
+                    "binding" => if hs.tools_editor.draft.kind != "text.template" { hs.tools_editor.draft.binding = move value }
+                    "sample" => if hs.tools_editor.draft.kind == "text.template" { hs.tools_editor.sample = move value }
+                    "description" => hs.tools_editor.draft.description = move value
+                    _ => ()
+                }
+                .Apply => studio_tool_apply(mut hs)
+                _ => ()
+            }
+        }
+    }
+}
+
+priv fn studio_tool_field(pa: Palette, mut v: ui.View<Event>, node: str, key: str, title: str, hint: str, value: str) {
+    caption(pa, mut v, "$key-label", title, 13.0, pa.text)
+    let style = studio_input_style(pa, mut v)
+    v.field(key, hint, value, ui.FieldSpec { style, h: .Fixed { pt: 36.0 } },
+        { move text => Event.StudioGraph(.Tool(StudioToolAction { node: node.clone(), op: .Field(key.clone(), move text) })) })
+    v.describe_label(title)
+}
+
+priv fn studio_tool_formats() -> Vec<str> { ["raw", "trim", "upper", "lower", "json"] }
+
+priv fn studio_format_name(format: str) -> str {
+    match format {
+        "trim" => "Trim whitespace"
+        "upper" => "Uppercase (ASCII)"
+        "lower" => "Lowercase (ASCII)"
+        "json" => "JSON escape"
+        _ => "As entered"
+    }
+}
+
+priv fn studio_tool_template(pa: Palette, edit: StudioToolEditor, event: StudioToolAction, mut v: ui.View<Event>) {
+    caption(pa, mut v, "template-label", "Template", 13.0, pa.text)
+    let style = studio_input_style(pa, mut v)
+    let .Some(body) = edit.body else { return }
+    v.editor("template", "Template", body.document, body.pane, ui.EditorSpec { style, h: .Fixed { pt: 74.0 } },
+        { move change => Event.StudioGraph(.Tool(StudioToolAction { node: event.node.clone(), op: .Template(move change) })) })
+    v.describe_label("Template")
+    caption(pa, mut v, "format-label", "Input format", 13.0, pa.text)
+    let selected = if edit.draft.transform.is_empty() { "raw" } else { edit.draft.transform.clone() }
+    studio_button(pa, mut v, "choose", studio_format_name(selected), .Tool(StudioToolAction { op: .Formats, ..event.clone() }), edit.formats)
+    if edit.formats {
+        v.col("formats", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            for format in studio_tool_formats() {
+                settings_option(pa, mut v, format, studio_format_name(format), format == selected,
+                    .StudioGraph(.Tool(StudioToolAction { op: .Format(format.clone()), ..event.clone() })))
+            }
+        }
+    }
+}
+
+priv fn studio_tool_preview(pa: Palette, edit: StudioToolEditor, node: str, mut v: ui.View<Event>) {
+    let inset = panel(pa, mut v, mix(pa.surface, pa.title, 0.065), 8.0)
+    v.col("local", ui.Box { w: .Fill, style: inset, gap: 8.0, pad: ui.Insets.all(12.0) }) { mut v =>
+        caption(pa, mut v, "heading", "Local preview", 15.0, pa.title)
+        studio_tool_field(pa, mut v, node, "sample", "Sample input", "Try some text", edit.sample)
+        caption(pa, mut v, "output", "Output", 13.0, pa.muted)
+        studio_tool_output(pa, edit, mut v)
+    }
+}
+
+priv fn studio_tool_output(pa: Palette, edit: StudioToolEditor, mut v: ui.View<Event>) {
+    // The preview stays local and works before an ID or description has been entered.
+    let example = harness.HarnessTool { id: "preview", description: "Preview", ..edit.draft.clone() }
+    if harness.harness_template_render(example, edit.sample, 65536) is .Some(text) {
+        let end = text.floor_char_boundary(std.num.min(192u64, text.len()))
+        let suffix = if end < text.len() { "…" } else { "" }
+        caption(pa, mut v, "preview", if text.is_empty() { "Empty output" } else { "${text[0..end]}$suffix" }, 14.0, pa.title)
+    } else {
+        caption(pa, mut v, "preview", "Use {input} once. Limit the template to 8,192 bytes and the preview to 64 KiB.", 13.0, pa.muted)
+    }
+}
+
+priv fn studio_tool_summary(tool: harness.HarnessTool) -> str {
+    if tool.kind == "text.template" { "Portable  ·  ${studio_format_name(tool.transform)}" }
+    else { "Host binding  ·  ${tool.binding}" }
+}
+
+priv fn studio_tool_form(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    let edit = hs.tools_editor
+    let card = edit.draft
+    let event = StudioToolAction { node: node.id.clone(), op: .Cancel }
+    studio_rule(pa, mut v, "editor-rule")
+    studio_heading(pa, mut v, "editor-heading", if edit.editing.is_empty() { "New tool" } else { "Edit tool" })
+    caption(pa, mut v, "kind-title", "Tool type", 13.0, pa.text)
+    let kind = studio_tool_name(card.kind)
+    studio_button(pa, mut v, "kind", kind, .Tool(StudioToolAction { op: .Kinds, ..event.clone() }), edit.kinds)
+    if edit.kinds {
+        let kinds = harness.harness_tool_kinds()
+        v.col("kinds", ui.Box { w: .Fill, gap: 1.0 }) { mut v =>
+            for item in kinds {
+                settings_option(pa, mut v, item, studio_tool_name(item), card.kind == item,
+                    .StudioGraph(.Tool(StudioToolAction { op: .Kind(item.clone()), ..event.clone() })))
+            }
+        }
+    }
+    caption(pa, mut v, "hint", studio_tool_hint(card.kind), 13.0, pa.muted)
+    if edit.editing.is_empty() {
+        studio_tool_field(pa, mut v, node.id, "id", "Tool ID", "e.g. project_notes", card.id)
+    } else {
+        let count: u64 = 0
+        for item in hs.graph.nodes { if item.capability == node.capability { count += 1 } }
+        let usage = if count == 1 { "Used by 1 node" } else { "Shared by $count nodes" }
+        caption(pa, mut v, "shared", "${card.id}  ·  $usage", 14.0, pa.title)
+    }
+    studio_tool_field(pa, mut v, node.id, "description", "Description", "What this tool does", card.description)
+    if card.kind == "text.template" {
+        studio_tool_template(pa, edit, event, mut v)
+        studio_tool_preview(pa, edit, node.id, mut v)
+    } else {
+        studio_tool_field(pa, mut v, node.id, "binding", "Local binding ID", "e.g. local_docs", card.binding)
+        caption(pa, mut v, "privacy", "Keep paths, commands and secrets on the host.", 13.0, pa.muted)
+    }
+    let scope = if card.kind == "text.template" { "The graph saves the template. Sample input stays local. Runs require permission and approval." }
+        else { "Saving requests tool.${card.id}. Runs require host permission and approval." }
+    caption(pa, mut v, "scope", scope, 13.0, pa.muted)
+    v.row("controls", ui.Box.row(8.0)) { mut v =>
+        studio_button(pa, mut v, "save", "Save tool", .Tool(StudioToolAction { op: .Apply, ..event.clone() }))
+        studio_button(pa, mut v, "cancel", "Cancel", .Tool(event.clone()))
+    }
+    if !edit.editing.is_empty() {
+        studio_rule(pa, mut v, "removal-rule")
+        v.col("removal", ui.Box { w: .Fill, gap: 8.0 }) { mut v =>
+            caption(pa, mut v, "target", "Remove ${card.id} from this graph", 14.0, pa.title)
+            studio_button(pa, mut v, "delete", if edit.removing { "Confirm removal" } else { "Remove tool" },
+                .Tool(StudioToolAction { op: .Remove, ..event.clone() }))
+        }
+    }
+}
+
+priv fn studio_tool_inspector(pa: Palette, hs: StudioGraph, node: harness.HarnessNode, mut v: ui.View<Event>) {
+    let draft = hs.tools_editor
+    let target = StudioToolAction { node: node.id.clone(), op: .Cancel }
+    v.col("tool", ui.Box { w: .Fill, gap: 9.0 }) { mut v =>
+        if draft.owner == node.id && !draft.choosing {
+            studio_tool_form(pa, hs, node, mut v)
+            return
+        }
+        if draft.owner == node.id && draft.choosing {
+            caption(pa, mut v, "heading", "Choose a tool for this node", 14.0, pa.title)
+            for item in hs.graph.tools {
+                let cap = "tool.${item.id}"
+                settings_option(pa, mut v, "use-${item.id}", item.id, node.capability == cap,
+                    .StudioGraph(.Tool(StudioToolAction { op: .Use(cap.clone()), ..target.clone() })))
+                let detail = if item.kind == "text.template" { studio_format_name(item.transform) } else { item.binding.clone() }
+                caption(pa, mut v, "type-${item.id}", "${studio_tool_name(item.kind)}  ·  $detail", 13.0, pa.muted)
+            }
+            for cap in ["workspace.read", "workspace.propose_edit", "test.run"] {
+                if hs.graph.permissions.allow.contains(cap) {
+                    settings_option(pa, mut v, "builtin-$cap", cap, node.capability == cap,
+                        .StudioGraph(.Tool(StudioToolAction { op: .Use(cap.clone()), ..target.clone() })))
+                }
+            }
+            studio_button(pa, mut v, "cancel", "Cancel", .Tool(target.clone()))
+            return
+        }
+        if harness.harness_tool_find(hs.graph.tools, node.capability) is .Some(tool) {
+            caption(pa, mut v, "type", studio_tool_name(tool.kind), 14.0, pa.title)
+            caption(pa, mut v, "summary", tool.description, 13.0, pa.text)
+            caption(pa, mut v, "bound", studio_tool_summary(tool), 13.0, pa.muted)
+            settings_checkbox(pa, mut v, "request", node.capability, hs.graph.permissions.allow.contains(node.capability),
+                .StudioGraph(.Allow(node.capability.clone())))
+            studio_button(pa, mut v, "edit", "Edit tool", .Tool(StudioToolAction { op: .Edit, ..target.clone() }))
+        } else {
+            caption(pa, mut v, "current", if node.capability.is_empty() { "Choose or create a tool." } else { node.capability.clone() }, 13.0, pa.text)
+        }
+        v.row("actions", ui.Box.row(6.0)) { mut v =>
+            if !hs.graph.tools.is_empty() || !hs.graph.permissions.allow.is_empty() {
+                studio_button(pa, mut v, "choose", "Choose", .Tool(StudioToolAction { op: .Browse, ..target.clone() }))
+            }
+            studio_button(pa, mut v, "new", "New tool", .Tool(StudioToolAction { op: .New, ..target.clone() }))
+        }
+        caption(pa, mut v, "approval", "Wire both text and approved from the same approval node.", 13.0, pa.muted)
+    }
+}

@@ -78,7 +78,7 @@ priv fn resource_parse(ed: Studio, doc: std.json.Cursor, mut ops: Vec<SemanticRe
 
 // Text edits in a mixed batch are staged as drafts. Reject dependent paths until
 // ordered edit/create/rename chains can be reviewed against intermediate states.
-priv fn resource_preview(mut s: State, raw: str, opened: Vec<CompatDocument>, title: str) -> bool needs { std.sys.Fs } {
+priv fn resource_preview(mut s: State, raw: str, opened: Vec<CompatDocument>, title: str, symbol_rename: bool = false) -> bool needs { std.sys.Fs } {
     if raw.len() > RPC_BODY_LIMIT { return false }
     let stream = std.json.Cursor.new(raw)
     let .Some(edit) = stream.next_doc() ?? .None else { return false }
@@ -107,7 +107,7 @@ priv fn resource_preview(mut s: State, raw: str, opened: Vec<CompatDocument>, ti
     if !issue.is_empty() { s.refactor.message = move issue; return true }
     if !texts.is_empty() {
         let changes: Vec<WorkspaceChange> = []
-        let problem = semantic_plan(s.studio, "{\"documentChanges\":[$texts]}", opened, mut changes)
+        let problem = semantic_plan(s.studio, "{\"documentChanges\":[$texts]}", opened, mut changes, symbol_rename)
         if !problem.is_empty() { s.refactor.message = move problem; return true }
         for change in changes {
             for op in ops {
@@ -130,8 +130,8 @@ priv fn resource_view(pa: Palette, s: State, mut v: ui.View<Event>) {
     caption(pa, mut v, "heading", s.refactor.title, 21.0, pa.title)
     caption(pa, mut v, "warning", "Approval changes the files on disk immediately.", 14.0, pa.warning)
     v.row("actions", ui.Box.row(6.0)) { mut v =>
-        button(pa, mut v, "approve", "Approve file operations", pa.selected, pa.title, .Refactor(.ApproveResources))
-        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources))
+        button(pa, mut v, "approve", "Approve file operations", pa.selected, pa.title, .Refactor(.ApproveResources), .Hug)
+        button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .Refactor(.CancelResources), .Hug)
     }
     v.scroll("operations", ui.Box { h: if s.refactor.plan.is_empty() { .Fill } else { .Fixed { pt: 100.0 } }, gap: 6.0 }) { mut v =>
         for i in 0..s.refactor.resources.len() {

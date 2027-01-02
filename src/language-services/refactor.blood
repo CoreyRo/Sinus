@@ -1,11 +1,12 @@
 namespace pulse
 
-priv enum RefactorAction { Open, Source(str), Target(str), Preview, Apply, Page(u64), Semantic, Accept, ApproveResources, CancelResources, FindRecovery, RecoverResources, Undo, ReviewFile(u64), ReviewPage(u64) }
+priv enum RefactorAction { Open, Source(str), Target(str), Preview, Apply, Page(u64), WorkspaceMatches, WorkspacePreview, Semantic, Accept, ApproveResources, CancelResources, FindRecovery, RecoverResources, Undo, ReviewFile(u64), ReviewPage(u64) }
 
 priv struct RenameLine { tab: u64, row: u64, first: u64, before: str, after: str }
 priv struct RenameSnapshot { path: str, text: str }
 
 priv struct RefactorState {
+    blood_basis: Vec<BloodInput> = []
     recovery_dir: str = ""
     recovery_text: str = ""
     recovery_items: Vec<ResourceRecord> = []
@@ -99,6 +100,7 @@ priv fn rename_offsets(line: str, language: str, name: str, mut lex: RenameLex) 
 }
 
 priv fn rename_clear(mut r: RefactorState) {
+    r.blood_basis.clear()
     r.recovery_dir = ""
     r.recovery_text = ""
     r.recovery_items.clear()
@@ -264,24 +266,30 @@ priv fn refactor_view(pa: Palette, s: State, mut v: ui.View<Event>) {
         return
     }
     caption(pa, mut v, "heading", "Rename symbol", 23.0, pa.title)
-    caption(pa, mut v, "scope", "The language server renames the symbol at the caret. The spelling fallback matches identifiers across supported open files, including unrelated scopes.", 14.0, pa.muted)
+    caption(pa, mut v, "scope", "The language server uses the symbol at the caret. Spelling matches can include unrelated scopes.", 14.0, pa.muted)
     v.field("new", "New name", r.target, spec, { move t => Event.Refactor(.Target(move t)) })
-    button(pa, mut v, "semantic", "Preview symbol rename", pa.selected, pa.title, .Refactor(.Semantic))
-    v.field("old", "Spelling to match in open files", r.source, spec, { move t => Event.Refactor(.Source(move t)) })
-    v.row("actions", ui.Box.row(6.0)) { mut v =>
-        button(pa, mut v, "preview", "Preview spelling matches", pa.control, pa.text, .Refactor(.Preview))
-        if !r.changes.is_empty() { button(pa, mut v, "apply", "Apply rename", pa.selected, pa.title, .Refactor(.Apply)) }
-        button(pa, mut v, "close", "Close", pa.control, pa.text, .Panel(""))
+    let primary = button_style(pa, mut v, pa.selected, pa.title)
+    v.button_box("semantic", "Preview symbol rename", .Hug, .Fixed { pt: 32.0 }, primary, .Refactor(.Semantic))
+    hover_help(mut v, help_text("semantic", "Preview symbol rename"), false)
+    v.field("old", "Identifier spelling", r.source, spec, { move t => Event.Refactor(.Source(move t)) })
+    v.row("workspace", ui.Box { gap: 6.0 }) { mut v =>
+        v.button_box("find", "Find project matches", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.WorkspaceMatches))
+        v.button_box("preview", "Preview project rename", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.WorkspacePreview))
     }
-    button(pa, mut v, "recover", "Find interrupted file operations", pa.control, pa.text, .Refactor(.FindRecovery))
+    v.row("actions", ui.Box.row(6.0)) { mut v =>
+        v.button_box("preview", "Preview open files", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.Preview))
+        if !r.changes.is_empty() { v.button_box("apply", "Apply rename", .Hug, .Fixed { pt: 32.0 }, primary, .Refactor(.Apply)) }
+        v.button_box("close", "Close", .Hug, .Fixed { pt: 32.0 }, style, .Panel(""))
+    }
+    v.button_box("recover", "Find interrupted file operations", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.FindRecovery))
     if !r.undo.is_empty() && r.undo_root == s.studio.root {
-        button(pa, mut v, "undo", "Undo last workspace edit", pa.control, pa.text, .Refactor(.Undo))
+        v.button_box("undo", "Undo last workspace edit", .Hug, .Fixed { pt: 32.0 }, style, .Refactor(.Undo))
     }
     if !r.message.is_empty() { caption(pa, mut v, "result", r.message, 14.0, pa.accent) }
     if r.changes.is_empty() { return }
     v.row("pages", ui.Box.row(6.0)) { mut v =>
-        if r.page > 0 { button(pa, mut v, "prev", "Previous", pa.control, pa.text, .Refactor(.Page(r.page-1))) }
-        if (r.page+1)*20 < r.changes.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .Refactor(.Page(r.page+1))) }
+        if r.page > 0 { button(pa, mut v, "prev", "Previous", pa.control, pa.text, .Refactor(.Page(r.page-1)), .Hug) }
+        if (r.page+1)*20 < r.changes.len() { button(pa, mut v, "next", "Next", pa.control, pa.text, .Refactor(.Page(r.page+1)), .Hug) }
     }
     v.scroll("review-${r.page}", ui.Box { h: .Fill, gap: 4.0 }) { mut v =>
         for i in r.page*20..std.num.min((r.page+1)*20, r.changes.len()) {

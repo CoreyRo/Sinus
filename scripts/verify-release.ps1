@@ -67,7 +67,7 @@ function Test-License($Lines, $Archive) {
 }
 
 $common = @(
-    'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses/blood/LICENSE', 'docs/help.md', 'assets/Orbit.svg',
+    'LICENSE', 'TRADEMARKS.md', 'THIRD_PARTY_NOTICES.md', 'licenses/blood/LICENSE', 'licenses/scopedfs/LICENSE', 'docs/help.md', 'assets/Orbit.svg',
     'assets/Aorta-Icon-coral-64x64.png', 'assets/Aorta-Logo-coral-860x256.png',
     'assets/compat/host.cjs', 'assets/compat/api.cjs', 'assets/compat/types.cjs',
     'fonts/google/Montserrat/Regular.ttf', 'fonts/google/Montserrat/SemiBold.ttf', 'fonts/google/Montserrat/Bold.ttf', 'fonts/google/Montserrat/OFL.txt',
@@ -80,11 +80,14 @@ $lock = (Get-Content -LiteralPath "$PSScriptRoot/../package.lock" -Raw).Replace(
 $serumLock = (Get-Content -LiteralPath "$PSScriptRoot/serum-core.lock.json" -Raw).Replace("`r`n", "`n")
 $serumFiles = ($serumLock | ConvertFrom-Json -AsHashtable).files
 $harnessFiles = Get-Content -LiteralPath "$PSScriptRoot/harness-source.txt"
+$common += $harnessFiles | Where-Object { $_.StartsWith("docs/harness-studio/", [StringComparison]::Ordinal) }
 function Test-Zip($Archive, $Prefix, $Required, $LockName) {
     $zipFile = [IO.Compression.ZipFile]::OpenRead("$Dist/$Archive")
     try {
         $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
         $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+        $scoped = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
+        $scopedPrefix = $Prefix + 'vendor/upstream/scopedfs/'
         foreach ($entry in $zipFile.Entries) {
             Test-EntryPath $entry.FullName $Prefix
             if ($entry.FullName -match '/(vcruntime|msvcp|concrt|vcomp)[^/]*\.dll$') {
@@ -94,11 +97,20 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                 throw "ZIP link: $($entry.FullName)"
             }
             if (!$seen.Add($entry.FullName.TrimEnd('/'))) { throw "Duplicate ZIP path: $($entry.FullName)" }
+            if ($Archive -ceq $source -and $entry.Name -and $entry.FullName.StartsWith($scopedPrefix, [StringComparison]::Ordinal)) {
+                $stream = $entry.Open()
+                try {
+                    $scoped.Add($entry.FullName.Substring($scopedPrefix.Length), [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)).ToLowerInvariant())
+                } finally { $stream.Dispose() }
+            }
             if (!$entry.Name -or !$entry.Length) { continue }
             [void]$files.Add($entry.FullName)
             $stream = $entry.Open()
             try {
-                if ($LockName -and $entry.FullName -ceq $Prefix + $LockName) {
+                if ($entry.FullName -ceq $Prefix + 'licenses/scopedfs/LICENSE') {
+                    $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath "$PSScriptRoot/../licenses/scopedfs/LICENSE").Hash
+                    if ([Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream)) -cne $expected) { throw "Scopedfs license mismatch in $Archive" }
+                } elseif ($LockName -and $entry.FullName -ceq $Prefix + $LockName) {
                     $reader = [IO.StreamReader]::new($stream)
                     try {
                         if ($reader.ReadToEnd().Replace("`r`n", "`n") -cne $lock) { throw "Lockfile mismatch in $Archive" }
@@ -108,6 +120,12 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                     $entry.FullName.Substring($Prefix.Length) -cin $harnessFiles -or
                     $entry.FullName.Substring($Prefix.Length) -cin @('package.blood', 'workspace.blood'))) {
                     $relative = $entry.FullName.Substring($Prefix.Length)
+                    if ($relative.EndsWith('.png', [StringComparison]::Ordinal)) {
+                        $expected = (Get-FileHash -Algorithm SHA256 -LiteralPath "$PSScriptRoot/../$relative").Hash
+                        $actual = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($stream))
+                        if ($actual -cne $expected) { throw "Packaged image differs: $relative" }
+                        continue
+                    }
                     $expected = Get-Content -LiteralPath "$PSScriptRoot/../$relative" -Raw -Encoding utf8
                     $reader = [IO.StreamReader]::new($stream, [Text.UTF8Encoding]::new($false, $true), $false)
                     try { $actual = $reader.ReadToEnd() } finally { $reader.Dispose() }
@@ -132,11 +150,18 @@ function Test-Zip($Archive, $Prefix, $Required, $LockName) {
                 }
             } finally { $stream.Dispose() }
         }
+        if ($Archive -ceq $source) {
+            $inventory = [Text.StringBuilder]::new()
+            foreach ($file in $scoped.GetEnumerator()) { [void]$inventory.Append($file.Key).Append([char]0).Append($file.Value).Append([char]10) }
+            $digest = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($inventory.ToString())))
+            $pin = $overlay.packages | Where-Object name -eq scopedfs
+            if ($digest -ne $pin.sha256) { throw "Scopedfs source tree differs in $Archive" }
+        }
         Test-RequiredFiles $files ($Required | ForEach-Object { "$Prefix$_" }) $Archive
     } finally { $zipFile.Dispose() }
 }
 
-Test-Zip $zip 'Sinus/' ($common + @('Sinus.exe', 'sinus-webview.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'assets/Sinus.ico'))
+Test-Zip $zip 'Sinus/' ($common + @('Sinus.exe', 'sinus-webview.exe', 'sinus-harness.exe', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'assets/Sinus.ico'))
 $sourceFiles = $common + @(
     'package.blood', 'package.lock', 'main.blood', 'Build-Linux.sh', 'Build-Windows.ps1', 'install.ps1', 'install.sh',
     'scripts/package-windows.ps1', 'scripts/package-linux.sh', 'scripts/package-inno.ps1', 'scripts/package-deb.sh',
@@ -145,7 +170,7 @@ $sourceFiles = $common + @(
     'vendor/sinus-webview/src/attr.blood', 'vendor/sinus-webview/src/panel.blood', 'vendor/sinus-webview/src/panel_tests.blood',
     'vendor/sinus-webview/src/worker.blood', 'vendor/sinus-webview/src/worker_tests.blood',
     'vendor/sinus-webview/refresh.ps1', 'vendor/sinus-webview/LICENSE', 'vendor/sinus-webview/PROVENANCE.md',
-    'scripts/package-source.ps1', 'scripts/package-blood-source.ps1', 'scripts/package-wgpu-source.sh', 'scripts/verify-release.ps1',
+    'scripts/package-source.ps1', 'scripts/add-scoped-source.ps1', 'scripts/stage-desktop.cjs', 'scripts/desktop-files.txt', 'scripts/package-blood-source.ps1', 'scripts/package-wgpu-source.sh', 'scripts/verify-release.ps1',
     'scripts/scan-blood.ps1', 'scripts/scan-blood.sh', 'scripts/test-scan-blood.ps1', 'scripts/test-scan-blood.sh',
     'workspace.blood', 'blood-resource.json', 'scripts/serum-core.lock.json', 'scripts/sync-serum-core.ps1', 'docs/serum-core.md'
 )
@@ -219,7 +244,7 @@ function Test-TarListing($Listing, $Prefix, $Required, $Archive) {
         if (!$seen.Add($path.TrimEnd('/'))) { throw "Duplicate $Archive entry: $path" }
         if ($mode.StartsWith('d') -or !$size) { continue }
         [void]$files.Add($path)
-        if ($path -cin @('Sinus/sinus', 'Sinus/sinus-webview', 'usr/lib/sinus/sinus-webview', 'Sinus/install.sh', 'usr/bin/sinus', 'usr/lib/sinus/sinus') -and $mode[3] -ne 'x') {
+        if ($path -cin @('Sinus/sinus', 'Sinus/sinus-webview', 'Sinus/sinus-harness', 'usr/lib/sinus/sinus-harness', 'usr/lib/sinus/sinus-webview', 'Sinus/install.sh', 'usr/bin/sinus', 'usr/lib/sinus/sinus') -and $mode[3] -ne 'x') {
             throw "Missing execute permission for $path"
         }
     }
@@ -227,7 +252,7 @@ function Test-TarListing($Listing, $Prefix, $Required, $Archive) {
 }
 
 $shared = $common + @(
-    'sinus', 'sinus-webview', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'lib/libwgpu_native.so', 'lib/libsinus-atspi.so', 'assets/Sinus.svg', 'licenses/wgpu-native/LICENSE.MIT',
+    'sinus', 'sinus-webview', 'sinus-harness', 'licenses/sinus-webview/LICENSE', 'licenses/sinus-webview/PROVENANCE.md', 'lib/libwgpu_native.so', 'lib/libsinus-atspi.so', 'assets/Sinus.svg', 'licenses/wgpu-native/LICENSE.MIT',
     'licenses/wgpu-native/LICENSE.APACHE', 'licenses/wgpu-deps/NOTICE.txt'
 )
 $portable = $shared + @('sinus.desktop', 'install.sh')

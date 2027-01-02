@@ -171,7 +171,7 @@ priv fn lsp_cancel(mut child: std.sys.IoChild, id: u64) fails { std.sys.IoError 
 }
 
 priv fn lsp_control(mut s: LspConnection, mut child: std.sys.IoChild, cmd: LspCommand, updates: std.sync.Channel<LspUpdate>)
-    needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     if cmd.action == "cancel" {
         for i in 0..s.requests.len() {
             if s.requests[i].update.request == cmd.request {
@@ -206,6 +206,18 @@ priv fn lsp_control(mut s: LspConnection, mut child: std.sys.IoChild, cmd: LspCo
     }
     if cmd.action == "close" || cmd.action == "save" || cmd.action == "sync" { return }
     if !lsp_provider_available(s.init, cmd.action) {
+        if blood_fallback(s.init, cmd) {
+            let update = lsp_ticket(cmd)
+            update.proof = blood_prove(s.documents, cmd)
+            if update.proof.basis.is_empty() {
+                update.text = "Blood could not verify these references. Choose a project function with a resolved call or use Find project matches."
+                if cmd.action == "rename" {
+                    update.text = "Blood could not verify this rename. Check the function, project sources and new name, then request a new preview."
+                }
+            }
+            let _ = updates.try_send(move update)
+            return
+        }
         lsp_notice(cmd, "This language server does not provide ${cmd.action}.", updates)
         return
     }
@@ -243,7 +255,7 @@ priv fn lsp_next_command(mut s: LspConnection, commands: std.sync.Channel<LspCom
 
 priv fn lsp_exchange(mut s: LspConnection, mut child: std.sys.IoChild, mut bytes: std.bytes.Bytes, first: LspCommand,
     commands: std.sync.Channel<LspCommand>, updates: std.sync.Channel<LspUpdate>) -> LspCommand
-    needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     s.deferred.push(first.clone())
     rpc_send(mut child, lsp_initialize(s.root))?
     let deadline = std.sys.Clock.now() + 10000000000

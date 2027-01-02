@@ -17,6 +17,8 @@ pub struct CenterPoint {
 @derive(std.Json)
 pub struct CenterWidget {
     id: str = ""
+    package_id: str = ""
+    package_version: str = ""
     alias: str = ""
     title: str = ""
     kind: str = ""
@@ -34,6 +36,7 @@ pub struct CenterWidget {
     lanes: Vec<str> = []
     cards: Vec<CenterCard> = []
     points: Vec<CenterPoint> = []
+    visualization: CenterVisualization = CenterVisualization {}
 }
 
 @derive(std.Json)
@@ -42,6 +45,9 @@ pub struct Center {
     title: str = ""
     revision: u64 = 0
     locked: bool = false
+    history_limit: u64 = 8
+    audit_limit: u64 = 128
+    point_limit: u64 = 512
     widgets: Vec<CenterWidget> = []
     rules: Vec<CenterRule> = []
     proposals: Vec<CenterProposal> = []
@@ -85,7 +91,7 @@ pub fn center_manifest() -> Vec<CenterKind> {
     for (kind, title) in [("kanban", "Kanban"), ("meter", "Meter"), ("progress", "Progress"), ("line", "Line"),
         ("bar", "Bar"), ("burndown", "Burndown"), ("card", "Card"), ("list", "List"), ("panel", "Panel"),
         ("accordion", "Accordion"), ("control", "Control"), ("table", "Table"), ("text", "Text"),
-        ("custom", "Custom"), ("html", "HTML")] {
+        ("custom", "Custom"), ("html", "HTML"), ("code_review", "Code review")] {
         let operations: Vec<str> = match kind {
             "kanban" | "list" | "table" => ["upsert_card", "move_card", "remove_card", "clear"],
             "meter" | "progress" => ["set_value", "clear"],

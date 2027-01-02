@@ -20,13 +20,42 @@ test "shared controls center labels and glyphs across button geometries" {
         let style = scene.slab.v.decl.style_of(i.to_u64())
         assert style.font.align is .Center
         if name == "text" || name == "send" {
-            assert style.border_w == 0.0 && style.border is .None && style.pressed_border is .None
+            assert style.radius == 7.0
+            assert style.border_w == 1.0 && style.border == .Some(ui.Color.clear())
+            assert style.pressed_border == .Some(ink(palette(theme, false).title))
             assert style.bg != style.hover_bg && style.hover_bg != style.pressed_bg && style.pressed_bg is .Some(_)
         }
         assert style.text_trim is .Cap
         assert style.pad.left == style.pad.right && style.pad.top == style.pad.bottom
         let .Some(bounds) = scene.rect_of(id) else { assert false; return }
         assert bounds.h == (if name == "text" { 32.0 } else if name == "send" { 42.0 } else { 30.0 })
+    }
+}
+
+test "shared controls preserve toolbar selection on hover and press" {
+    let scene = ui.Scene.open<Event>(128, 160.0, 100.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    for theme in [material_dark_plus(), blood_theme(), one_dark()] {
+        scene.invalidate()
+        let _ = scene.step_with(theme, mut window, ui.OutlineText {}, { t, mut v =>
+            let pa = palette(t, false)
+            v.row("tools", ui.Box {}) { mut v =>
+                toolbar_icon(pa, mut v, "pin", "pin", "Pin", true, .Cancel)
+                toolbar_icon(pa, mut v, "side", "side", "Side tabs", false, .Cancel)
+                toolbar_icon(pa, mut v, "back", "nav-back", "Back", false, .LeaveHint, false)
+            }
+        })
+        let tools = ui.key("tools")
+        let pin = serum_scene_style(scene, tools.child("pin"))
+        let side = serum_scene_style(scene, tools.child("side"))
+        let back = serum_scene_style(scene, tools.child("back"))
+        assert pin.bg != side.bg && pin.hover_bg != side.hover_bg && pin.pressed_bg != side.pressed_bg
+        for style in [pin, side] {
+            assert style.bg != style.hover_bg && style.hover_bg != style.pressed_bg && style.pressed_bg is .Some(_)
+            assert style.border == .Some(ui.Color.clear()) && style.pressed_border == .Some(ink(palette(theme, false).title))
+        }
+        assert back.hover_bg is .None && back.pressed_bg is .None && back.pressed_border is .None
     }
 }
 

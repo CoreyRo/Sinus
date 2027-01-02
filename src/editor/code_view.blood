@@ -23,8 +23,32 @@ priv fn code_metrics(p: Preferences) -> (f32, f32, f32, f32) {
     (size, pad, size + 5.0 + pad * 2.0, (size - 2.0) * 4.0)
 }
 
-priv fn code_gutter(pa: Palette, ed: Studio, b: Buffer, i: u64, p: Preferences, mut v: ui.View<Event>, side: Option<bool> = .None, same_peer: bool = false) {
-    let (size, _, height, width) = code_metrics(p)
+priv fn document_fill(pa: Palette) -> u32 {
+    // The native dark gutter uses ui.Theme.dark().bg. Imported palettes own their editor background.
+    if pa.blood || pa.bg == 0x1e1e1e { 0x111113 } else { pa.bg }
+}
+
+priv fn gutter_width(p: Preferences) -> f32 {
+    let (_, _, _, width) = code_metrics(p)
+    if p.numbers { width + 14.0 } else { 24.0 }
+}
+
+priv fn gutter_edge(pa: Palette, mut v: ui.View<Event>) {
+    let rule = panel(pa, mut v, if pa.blood || pa.bg == 0x1e1e1e { 0x737373 } else { pa.line }, 0.0)
+    v.rect("gutter-edge", ui.Box { w: .Fixed { pt: 1.0 }, h: .Fill, style: rule })
+}
+
+// A fill row consumes only unused viewport height, even when earlier lines wrap.
+priv fn gutter_tail(pa: Palette, ed: Studio, p: Preferences, gap: f32, mut v: ui.View<Event>) {
+    let width = gutter_width(p) + if ed.diagnostics.is_empty() { 0.0 } else { 14.0 + gap }
+    v.row("gutter-tail", ui.Box { h: .Fill }) { mut v =>
+        v.spacer("margin", .Fixed { pt: width }, .Fill)
+        gutter_edge(pa, mut v)
+    }
+}
+
+priv fn code_gutter(pa: Palette, ed: Studio, b: Buffer, i: u64, p: Preferences, mut v: ui.View<Event>, side: Option<bool> = .None, same_peer: bool = false, gap: f32 = 0.0) {
+    let (size, _, height, _) = code_metrics(p)
     let number = i + 1
     let stopped = ed.debug_line == number && project_path(ed.debug_path) == project_path(b.path)
     let marked = dap_lines(ed.breakpoints, b.path).contains(number)
@@ -40,14 +64,17 @@ priv fn code_gutter(pa: Palette, ed: Studio, b: Buffer, i: u64, p: Preferences, 
     } else if !ed.diagnostics.is_empty() {
         v.spacer("no-diagnostic", .Fixed { pt: 14.0 }, .Fixed { pt: height })
     }
+    if gap > 0.0 && !ed.diagnostics.is_empty() { v.spacer("diagnostic-gap", .Fixed { pt: gap }, .Fill) }
     let current = p.highlight && i == (if same_peer { ed.split_view.caret } else { b.caret })
     let color = if stopped { pa.yellow } else if marked { pa.warning } else if current { pa.accent } else { pa.muted }
-    let style = v.style(ui.Style { color: .Some(ink(color)), hover_bg: .Some(ink(pa.hover)), font: ui.Font.aligned(size - 2.0, 18, .Right) })
+    let style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ink(color)), hover_bg: .Some(ink(pa.hover)), font: ui.Font.aligned(size - 2.0, 18, .Right) })
     let mark = if stopped && marked { "▶●" } else if stopped { "▶" } else if marked { "●" } else { "" }
     let label = if p.numbers { "$mark $number" } else if mark.is_empty() { "·" } else { mark.clone() }
     let click = if side is .Some(right) { Event.PaneBreakpoint(right, number) } else { Event.Breakpoint(number) }
-    v.button_box("breakpoint", label, .Fixed { pt: if p.numbers { width + 14.0 } else { 24.0 } }, .Fixed { pt: height }, style, move click)
+    v.button_box("breakpoint", label, .Fixed { pt: gutter_width(p) }, .Fixed { pt: height }, style, move click)
     v.describe_click_label(if marked { "Remove breakpoint on line $number" } else { "Add breakpoint on line $number" })
+    gutter_edge(pa, mut v)
+    if gap > 1.0 { v.spacer("gutter-gap", .Fixed { pt: gap - 1.0 }, .Fill) }
 }
 
 priv fn code_view(pa: Palette, b: Buffer, ed: Studio, p: Preferences, width: f32, mut v: ui.View<Event>, side: Option<bool> = .None) {
@@ -68,7 +95,8 @@ priv fn code_view(pa: Palette, b: Buffer, ed: Studio, p: Preferences, width: f32
             }
         }
     }
-    v.row("source-area", ui.Box { h: .Fill, gap: 3.0 }) { mut v =>
+    let surface = panel(pa, mut v, document_fill(pa), 0.0)
+    v.row("source-area", ui.Box { h: .Fill, gap: 3.0, style: surface }) { mut v =>
         if !inactive && ed.preview { syntax_view(pa, b, p, ed, true, mut v) }
         else { editable_source(pa, b, ed, p, first, end, side, same_peer, plan, snapshot, width - 51.0, mut v) }
         minimap(pa, ed, b, mut v, side)
@@ -97,9 +125,10 @@ priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, firs
     let finding = ed.tool == "Find" && (ed.last_source_focus == search.child("search") ||
         ed.last_source_focus == search.child("replacement"))
     let active_bg = syntax_active_bg(pa)
-    let field_bg = if p.highlight { active_bg } else { pa.bg }
+    let base = document_fill(pa)
+    let field_bg = if p.highlight { active_bg } else { base }
     let clear_style = v.style(ui.Style { bg: .Some(ui.Color.clear()), color: .Some(ui.Color.clear()),
-        caret_ink: .Some(ink(syntax_field_ink(pa.bg, pa.bg))), font: ui.Font.sized(size, 18), pad: ui.Insets.xy(4.0, pad) })
+        caret_ink: .Some(ink(syntax_field_ink(base, base))), font: ui.Font.sized(size, 18), pad: ui.Insets.xy(4.0, pad) })
     let selected = v.style(ui.Style { bg: .Some(ink(active_bg)) })
     let clipped = v.style(ui.Style { clip_children: true })
     let indent = editor_indent(p, b.path)
@@ -114,14 +143,15 @@ priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, firs
             }
             let current = i == (if same_peer { ed.split_view.caret } else { b.caret })
             let line_height: ui.Sizing = if p.soft_wrap { .Hug } else { .Fixed { pt: height } }
-            let row = ui.Box { h: line_height, gap: 6.0 }
-            let row_bg = if current { field_bg } else { pa.bg }
+            let row = ui.Box { h: line_height }
+            let row_bg = if current { field_bg } else { base }
             if p.highlight && current { row.style = selected }
             while h < plan.hunks.len() && plan.hunks[h].end_line < i { h += 1 }
             if h < plan.hunks.len() && i >= plan.hunks[h].start_line {
                 let hunk = plan.hunks[h]
                 if i == std.num.max(first, hunk.start_line) {
-                    inline_merge_actions(pa, b.path, h, snapshot, width, mut v)
+                    let margin = gutter_width(p) + if ed.diagnostics.is_empty() { 0.0 } else { 20.0 }
+                    inline_merge_actions(pa, b.path, h, snapshot, width, margin, mut v)
                 }
                 let base = hunk.has_base && i >= hunk.base_line && i < hunk.divider_line
                 let color = if base { pa.yellow } else if i < hunk.divider_line { pa.green } else { pa.blue }
@@ -129,7 +159,7 @@ priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, firs
                 row.style = v.style(ui.Style { bg: .Some(ink(row_bg)) })
             }
             v.row("row-$i", row) { mut v =>
-                code_gutter(pa, ed, b, i, p, mut v, side, same_peer)
+                code_gutter(pa, ed, b, i, p, mut v, side, same_peer, 6.0)
                 v.stack("line", ui.Box { h: if p.soft_wrap { .Hug } else { .Fill }, style: clipped }) { mut v =>
                     // A focused native field owns its caret, scroll, composition and selection.
                     // Reuse the syntax row only after focus has moved to a known Find field.
@@ -173,5 +203,6 @@ priv fn editable_source(pa: Palette, b: Buffer, ed: Studio, p: Preferences, firs
                 }
             }
         }
+        gutter_tail(pa, ed, p, 6.0, mut v)
     }
 }

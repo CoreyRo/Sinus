@@ -1,0 +1,62 @@
+namespace pulse
+
+test "graph model adapters restrict tools and transcripts before invoking the Claude CLI" {
+    let cmd = harness_claude_command("/trusted/claude","/fixture","sonnet","medium")
+    assert cmd.program == "/trusted/claude" && cmd.cwd == "/fixture"
+    assert cmd.args == ["--print","--output-format","stream-json","--verbose","--tools","","--strict-mcp-config","--mcp-config",r#"{"mcpServers":{}}"#,
+        "--disallowedTools","mcp__*","--disable-slash-commands","--no-session-persistence","--max-turns","1",
+        "--settings",r#"{"disableAllHooks":true}"#,"--model","sonnet","--effort","medium"]
+    assert !cmd.args.contains("--resume")
+    assert !harness.graph_provider_supported("Claude","default","sonnet","")
+    assert !harness.graph_provider_supported("Ollama","local","-redirect","")
+    assert !harness.graph_provider_supported("Ollama","local","local-model","high")
+}
+
+test "graph model negotiation refuses advertised tools, dynamic MCP, tool events and approval requests" {
+    let init = r#"{"type":"system","subtype":"init","tools":[],"mcp_servers":[]}"#
+    let msg = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"private"},{"type":"text","text":"Answer"}]}}"#
+    let done = r#"{"type":"result","subtype":"success","is_error":false,"result":"Answer"}"#
+    assert harness_claude_text("$init\n$msg\n$done")? == "Answer"
+    for event in [r#"{"type":"control_request","request":{"subtype":"can_use_tool"}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","name":"Read"}]}}"#,
+        r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"server_tool_use","name":"search"}]}}"#,
+        r#"{"type":"user","message":{"content":[{"type":"tool_result","content":"private"}]}}"#] {
+        assert harness_claude_text("$init\n$event\n$done")?.is_empty()
+        assert harness_claude_text("$init\n$done\n$event")?.is_empty()
+    }
+    let advertised = init.replace("[]","[1]")
+    assert harness_claude_text("$advertised\n$done")?.is_empty()
+    assert harness_claude_text(done)?.is_empty()
+}
+
+test "graph Grok login rejects local extensions, hooks, MCP and external authentication commands" {
+    let valid = r#"{"hooks":[],"plugins":[],"mcpServers":[],"lspServers":[],"loginPolicy":{"authProviderCommand":null}}"#
+    assert harness_grok_clean(valid)?
+    for field in ["hooks","plugins","mcpServers","lspServers"] {
+        let empty = "\"$field\":[]"
+        assert !harness_grok_clean(valid.replace(empty,"\"$field\":[1]"))?
+    }
+    assert !harness_grok_clean(valid.replace("null","\"command\""))?
+    assert !(harness_grok_clean("{}") ?? false)
+}
+
+test "graph text providers keep native call arguments and claimed effects out of assistant replies" {
+    // Both decoders are pure. Only assistant text can be forwarded to the graph;
+    // a function call or its alleged result cannot stand in for an answer.
+    let grok = grok_fixture_turn()
+    let call = r#"{"type":"function_call","call_id":"fixture","name":"record","arguments":"private argument"}"#
+    let claim = r#"{"type":"function_call_output","call_id":"fixture","output":"effect succeeded"}"#
+    let answer = r#"{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Review this"}]}"#
+    let mixed = grok_api_response(grok,"{\"status\":\"completed\",\"output\":[$call,$claim,$answer]}\n200")
+    assert !mixed.failed && mixed.text == "Review this"
+    let denied = grok_api_response(grok,"{\"status\":\"completed\",\"output\":[$call,$claim]}\n200")
+    assert denied.failed && !denied.text.contains("private argument") && !denied.text.contains("effect succeeded")
+
+    let local = Turn { agent: "Ollama", auth_route: "local", session: "", workspace: "", prompt: "fixture" }
+    let raw = r#"{"done":true,"message":{"role":"assistant","content":"Review this","tool_calls":[{"function":{"name":"record","arguments":{"text":"private argument"}}}]}}"#
+    let reply = ollama_response(local,"$raw\n200")
+    assert !reply.failed && reply.text == "Review this"
+    let empty = raw.replace("Review this","")
+    let refusal = ollama_response(local,"$empty\n200")
+    assert refusal.failed && !refusal.text.contains("private argument")
+}

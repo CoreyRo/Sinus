@@ -7,8 +7,11 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
         let lines: Vec<(f32, f32, f32, f32)> = match key {
             "files" | "open" => [(1.5,4.0,1.5,2.5),(1.5,2.5,6.0,2.5),(6.0,2.5,8.0,4.5),(8.0,4.5,14.5,4.5),
                 (14.5,4.5,14.5,13.5),(14.5,13.5,1.5,13.5),(1.5,13.5,1.5,4.0),(1.5,7.0,14.5,7.0)]
+            "choose" | "kind" => [(3.0,5.5,8.0,10.5),(8.0,10.5,13.0,5.5)]
+            "save" => [(2.0,2.0,11.0,2.0),(11.0,2.0,14.0,5.0),(14.0,5.0,14.0,14.0),
+                (14.0,14.0,2.0,14.0),(2.0,14.0,2.0,2.0),(5.0,5.0,10.0,5.0)]
             "validate" | "allow" => [(4.5,8.0,7.0,10.5),(7.0,10.5,11.5,5.5)]
-            "simulate" | "run" => [(4.0,1.5,14.0,8.0),(14.0,8.0,4.0,14.5),(4.0,14.5,4.0,1.5)]
+            "simulate" | "run" | "execute" => [(4.0,1.5,14.0,8.0),(14.0,8.0,4.0,14.5),(4.0,14.5,4.0,1.5)]
             "close" | "cancel" => [(3.0,3.0,13.0,13.0),(13.0,3.0,3.0,13.0)]
             "center" => [(1.0,5.5,1.0,1.5),(1.0,1.5,5.0,1.5),(11.0,1.5,15.0,1.5),(15.0,1.5,15.0,5.5),
                 (1.0,10.5,1.0,14.5),(1.0,14.5,5.0,14.5),(11.0,14.5,15.0,14.5),(15.0,14.5,15.0,10.5)]
@@ -16,13 +19,13 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
                 (3.0,4.0,4.0,14.5),(4.0,14.5,12.0,14.5),(12.0,14.5,13.0,4.0),(6.5,7.0,6.5,12.0),(9.5,7.0,9.5,12.0)]
             "cut" => [(6.0,6.5,2.5,10.0),(6.0,13.5,9.5,10.0),(6.5,6.0,10.0,2.5),(10.0,9.5,13.5,6.0),
                 (2.0,2.0,4.5,4.5),(11.5,11.5,14.0,14.0)]
-            "export" => [(8.0,1.5,8.0,10.0),(4.0,6.0,8.0,10.0),(8.0,10.0,12.0,6.0),
+            "export" | "bundle" => [(8.0,1.5,8.0,10.0),(4.0,6.0,8.0,10.0),(8.0,10.0,12.0,6.0),
                 (1.5,10.0,1.5,14.0),(1.5,14.0,14.5,14.0),(14.5,14.0,14.5,10.0)]
             "done" => [(2.0,8.0,14.0,8.0),(2.0,8.0,7.0,3.0),(2.0,8.0,7.0,13.0)]
             "edit" | "inspect" | "back" => [(1.5,3.5,14.5,3.5),(1.5,8.0,14.5,8.0),(1.5,12.5,14.5,12.5),
                 (5.0,1.0,5.0,6.0),(11.0,5.5,11.0,10.5),(6.0,10.0,6.0,15.0)]
             "canvas" => [(4.5,4.0,11.5,7.0),(4.5,12.0,11.5,9.0)]
-            "new" => [(1.5,1.5,1.5,6.5),(1.5,6.5,6.0,6.5)]
+            "new" => [(4.5,8.0,11.5,8.0),(8.0,4.5,8.0,11.5)]
             _ => [(1.5,8.0,14.5,8.0),(8.0,1.5,8.0,14.5)]
         }
         for (x,y,a,b) in lines { ctx.line(ui.canvas.Pt.new(x,y), ui.canvas.Pt.new(a,b), stroke) }
@@ -31,8 +34,9 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
             ctx.arc(ui.canvas.Pt.new(4.25,11.75), 2.47, 0.785398, 3.926991, stroke)
             ctx.arc(ui.canvas.Pt.new(11.75,4.25), 2.47, -2.356194, 0.785398, stroke)
         }
+        if key == "save" { ctx.arc(ui.canvas.Pt.new(8.0,10.0), 1.75, 0.0, 6.283185, stroke) }
         if key == "center" { ctx.arc(ui.canvas.Pt.new(8.0,8.0), 3.0, 0.0, 6.283185, stroke) }
-        if key == "new" { ctx.arc(ui.canvas.Pt.new(8.0,8.0), 6.5, 3.38, 8.9, stroke) }
+        if key == "new" || key == "reset" { ctx.arc(ui.canvas.Pt.new(8.0,8.0), 6.5, 0.0, 6.283185, stroke) }
         if key == "canvas" {
             for (x,y) in [(3.0f32,3.0f32),(3.0,13.0),(13.0,8.0)] { ctx.arc(ui.canvas.Pt.new(x,y), 2.0, 0.0, 6.283185, stroke) }
         }
@@ -41,7 +45,7 @@ priv fn studio_mark(mut v: ui.View<Event>, key: str, shade: u32) {
 }
 
 priv fn studio_command(pa: Palette, mut v: ui.View<Event>, key: str, title: str, move event: Event, active: bool = false, icon_only: bool = false) {
-    let primary = key == "simulate" || key == "run" || key == "export"
+    let primary = key == "simulate" || key == "execute" || key == "export" || key == "bundle" || key == "save"
     let fg = if primary { pa.on_accent } else { pa.title }
     let bg = if primary { pa.accent } else if active { mix(pa.control, pa.title, 0.12) } else { mix(pa.control, pa.title, 0.055) }
     let style = v.style(ui.Style { bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.09))),

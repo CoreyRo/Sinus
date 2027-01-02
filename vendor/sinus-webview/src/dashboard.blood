@@ -1,0 +1,82 @@
+namespace cyclops.html
+
+@derive(std.Json)
+struct DashboardDocument { html: str, css: str = "", js: str = "" }
+
+// One inherited CSS property. An unknown declaration invalidates the whole sheet.
+fn dashboard_font(css: str) -> Option<u64> {
+    if css.trim().is_empty() { return .Some(0) }
+    let sheet = css.trim()
+    let .Ok(open) = try sheet.find("{") else { return .None }
+    if sheet[0..open].trim() != ":root" || !sheet.ends_with("}") { return .None }
+    let decl = sheet[open + 1..sheet.len() - 1].trim()
+    let .Ok(colon) = try decl.find(":") else { return .None }
+    if decl[0..colon].trim() != "font-size" { return .None }
+    let val = decl[colon + 1..decl.len()].trim()
+    if val.ends_with(";") { val = val[0..val.len()-1].trim() }
+    if !val.ends_with("px") { return .None }
+    let digits = val[0..val.len()-2]
+    let size = std.num.parse_u64(digits) ?? 0
+    if size < 10 || size > 28 || std.text.show(size) != digits { return .None }
+    .Some(size)
+}
+
+// Raw widget content uses optional leading CSS and trailing JavaScript.
+fn dashboard_document(source: str) -> Option<DashboardDocument> {
+    let body = source.trim()
+    if !body.starts_with("<") { return (try std.json.decode<DashboardDocument>(source)).ok() }
+    let doc = DashboardDocument { html: "" }
+    if body.starts_with("<style>") {
+        let .Ok(close) = try body.find("</style>") else { return .None }
+        doc.css = body[7..close].clone()
+        body = body[close+8..body.len()].trim()
+    }
+    if (try body.find("<script>")) is .Ok(start) {
+        let content = body[start+8..body.len()]
+        let .Ok(end) = try content.find("</script>") else { return .None }
+        if !content[end+9..content.len()].trim().is_empty() { return .None }
+        doc.js = content[0..end].clone()
+        body = body[0..start].trim()
+    }
+    doc.html = move body
+    .Some(move doc)
+}
+
+// A document's own declarations shadow the optional snapshot bindings.
+fn dashboard_binding(mut scope: JsScope, declarations: Vec<JsBinding>, name: str, text: str, number: bool = false) {
+    for d in declarations { if d.name == name { return } }
+    scope.values.insert(name.clone(), JsValue { text: text.clone(), number })
+}
+
+fn dashboard_project(input: Request) -> Option<Vec<Node>> {
+    if !input.command.is_empty() || input.entry != "widget.json" { return .None }
+    if input.widget_title.len() > 256 || input.value_text.len() > 64 || input.maximum_text.len() > 64 ||
+        !panel_text(input.widget_title) || !panel_text(input.value_text) || !panel_text(input.maximum_text) { return .None }
+    let .Some(doc) = dashboard_document(input.source) else { return .None }
+    let .Some(nodes) = project(doc.html, input.events) else { return .None }
+    let .Some(size) = dashboard_font(doc.css) else { return .None }
+    if !doc.js.trim().is_empty() {
+        let .Some(reader) = js_lex(doc.js) else { return .None }
+        let .Some(bindings) = reader.declarations("document") else { return .None }
+        let scope = JsScope {}
+        let last = if input.events.is_empty() { "" } else { input.events[input.events.len()-1].clone() }
+        dashboard_binding(mut scope, bindings, "widgetTitle", input.widget_title)
+        dashboard_binding(mut scope, bindings, "valueText", input.value_text)
+        dashboard_binding(mut scope, bindings, "maximumText", input.maximum_text)
+        dashboard_binding(mut scope, bindings, "eventId", last)
+        dashboard_binding(mut scope, bindings, "eventCount", std.text.show(input.events.len()), true)
+        if !js_bind(mut scope, bindings) || !reader.eat(["document", ".", "body", ".", "append", "("]) { return .None }
+        let .Some(expression) = reader.expression() else { return .None }
+        if !reader.take(")") { return .None }
+        let _ = reader.take(";")
+        if reader.at != reader.tokens.len() { return .None }
+        let .Some(value) = js_evaluate(scope, expression) else { return .None }
+        if !panel_text(value.text) || nodes.len() >= 128 { return .None }
+        let total = value.text.len()
+        for node in nodes { total += node.text.len() }
+        if total > 8192 { return .None }
+        nodes.push(Node { tag: "text", text: value.text.clone() })
+    }
+    for i in 0..nodes.len() { nodes[i].font_size = size }
+    .Some(move nodes)
+}

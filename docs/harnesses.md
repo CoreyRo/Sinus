@@ -1,5 +1,7 @@
 # Add a local CLI to Sinus
 
+Looking for **View → Harness Studio**? Use the [workflow guide](harness-studio/guide.md) to validate a graph, configure live bindings and share a bundle over MCP. The instructions here register a command that prints one answer and exits. An MCP server stays open for protocol messages.
+
 Use a manual harness when you have a trusted local executable that can take one prompt as an argument, print its answer as plain text, and exit. Complete the CLI's normal sign-in first. Each send starts a process in the project folder and passes recent chat context with your message. Sinus does not resume a CLI session for manual harnesses.
 
 ## Use the Aorta tab

@@ -1,0 +1,56 @@
+namespace pulse
+
+priv struct ReleasedReport { widget: u64, card: u64, path: str }
+
+priv fn center_released_reports(c: Center, base: str, project: str) -> Vec<ReleasedReport> needs { std.sys.Fs } {
+    let released: Vec<ReleasedReport> = []
+    for grant in c.grants {
+        let .Some(index) = center_widget_index(c,grant.widget_id) else { continue }
+        let w = c.widgets[index]
+        if w.id != grant.widget_id || w.kind != "kanban" || !w.source.is_empty() || !w.lanes.contains("needs_attention") { continue }
+        for i in 0..w.cards.len() {
+            let card = w.cards[i]
+            if card.lane != "in_flight" || card.title != "Standalone harness" || !card.id.starts_with("run-lease-") ||
+                card.content != "Running · 0 traced steps" { continue }
+            let path = harness.report_lease_path(base,project,c.id,w.id,card.id,grant.digest)
+            if !harness.report_lease_released(path) { continue }
+            released.push(ReleasedReport { widget: index, card: i, path: move path })
+        }
+    }
+    move released
+}
+
+priv fn center_mark_released_reports(mut c: Center, released: Vec<ReleasedReport>) {
+    let message = "Stale · runner lease ended without a final report"
+    for entry in released {
+        let widget_id = c.widgets[entry.widget].id.clone()
+        let card_id = c.widgets[entry.widget].cards[entry.card].id.clone()
+        c.widgets[entry.widget].cards[entry.card].lane = "needs_attention"
+        c.widgets[entry.widget].cards[entry.card].content = message.clone()
+        if c.proposals.is_empty() { continue }
+        // Preserve owner changes to the layout or card. Carry this observation
+        // only where the reviewed snapshot still displays the old status.
+        for widget in mut c.proposals[0].widgets {
+            if widget.id != widget_id || !widget.source.is_empty() { continue }
+            let .Some(i) = center_card_index(widget,card_id) else { break }
+            if widget.cards[i].lane == "in_flight" && widget.cards[i].content == "Running · 0 traced steps" {
+                if widget.lanes.is_empty() || widget.lanes.contains("needs_attention") { widget.cards[i].lane = "needs_attention" }
+                widget.cards[i].content = message.clone()
+            }
+            break
+        }
+    }
+    if !c.proposals.is_empty() {
+        let revision = c.revision
+        center_rebase_review(mut c,revision)
+    }
+}
+
+priv fn center_reconcile_leases(mut c: Center, base: str, project: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    if c.grants.is_empty() { return false }
+    if center_released_reports(c,base,project).is_empty() { return false }
+    let committed = center_store_transaction(base,project,c.id,c.revision,CenterStoreRequest { kind: "report_stale", actor: "monitor" })
+    let result = if committed.ok { committed.clone() } else { center_store_get(base,project,c.id) }
+    if result.ok && (try std.json.decode<Center>(result.data)) is .Ok(latest) { c = latest.clone(); return true }
+    false
+}

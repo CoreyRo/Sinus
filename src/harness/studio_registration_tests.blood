@@ -1,0 +1,98 @@
+namespace pulse
+
+test "Studio registered agents persist pinned snapshots and reject duplicate names" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("studio-registration")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let s = layout_fixture()
+        s.gallery.folder = temp.path().clone()
+        s.gallery.bundled = temp.path().clone()
+        let bin = temp.join(if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" })?
+        std.sys.Fs.write_atomic(bin,"test binary marker")?
+        studio_graph_open(mut s.harness)
+        s.harness.registration.name = "Local Reviewer"
+        // Even a plausible helper in the artwork fallback must never be used.
+        for unavailable in ["", "Sinus.exe", "local/Sinus"] {
+            s.studio_executable = unavailable.clone()
+            studio_register_agent(mut s)
+            assert !s.harness.error.is_empty() && s.custom.is_empty()
+        }
+        s.studio_executable = temp.join(if pulse_windows() { "Sinus.exe" } else { "Sinus" })?
+        studio_register_agent(mut s)
+        assert s.harness.error.is_empty()
+        let saved = s.custom[s.custom.len()-1].clone()
+        assert saved.name == "Local Reviewer" && saved.args[0] == "agent-run" && saved.args[2] == "--sha256"
+        let raw = std.sys.Fs.read_text(saved.args[1])?
+        assert harness.harness_parse(raw).ok && saved.args[3] == std.enc.hex_32(std.crypto.sha256(raw))
+        assert saved.executable == std.path.join(temp.path(), if pulse_windows() { "sinus-harness.exe" } else { "sinus-harness" }) && saved.args.len() == 5 && saved.args[4] == "--input-stdin"
+        let turn = Turn { agent: saved.name.clone(), workspace: temp.path().clone(), session: "",
+            prompt: "--private\r\n雪\n".repeat(12000), custom: .Some(saved.clone()) }
+        assert custom_turn_issue(saved, turn).is_empty()
+        let cmd = custom_command(saved, turn)
+        assert cmd.args == saved.args && custom_stdin(turn) == turn.prompt
+        turn.prompt = "x".repeat(1048577)
+        assert !custom_turn_issue(saved, turn).is_empty()
+        let count = s.custom.len()
+        s.harness.registration.name = "local reviewer"
+        studio_register_agent(mut s)
+        assert !s.harness.error.is_empty() && s.custom.len() == count
+        s.custom.clear()
+        let exe = s.studio_executable.clone()
+        s.studio_executable = ""
+        studio_load_agents(mut s)
+        assert s.custom.is_empty()
+        s.studio_executable = move exe
+        studio_load_agents(mut s)
+        assert s.custom.len() == 1 && s.custom[0].name == "Local Reviewer"
+        std.sys.Fs.write_atomic(saved.args[1], "tampered")?
+        s.custom.clear()
+        studio_load_agents(mut s)
+        assert s.custom.is_empty()
+    }
+}
+
+test "Studio reviewed graph proposals reject stale drafts and use reviewed bytes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("studio-proposal")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let hs = StudioGraph {}
+        studio_graph_open(mut hs)
+        let base = studio_graph_json(hs.graph)
+        let graph = hs.graph.clone()
+        graph.title = "Reviewed change"
+        let candidate = studio_graph_json(graph)
+        let path = temp.join("draft.json")?
+        std.sys.Fs.write_atomic(path,harness.graph_proposal(base,candidate))?
+        hs.registration.path = path.clone()
+        studio_review_proposal(mut hs)
+        assert hs.error.is_empty() && hs.graph.title != graph.title && !hs.registration.reviewed.is_empty()
+        hs.graph.title = "Concurrent change"
+        studio_apply_proposal(mut hs)
+        assert hs.graph.title == "Concurrent change" && !hs.error.is_empty()
+        hs.graph = harness.harness_parse(base).graph.clone()
+        studio_review_proposal(mut hs)
+        std.sys.Fs.write_atomic(path,"replacement")?
+        studio_apply_proposal(mut hs)
+        assert hs.graph.title == "Reviewed change" && hs.dirty && hs.registration.candidate.is_empty()
+        assert std.sys.Fs.read_text(path)? == "replacement"
+    }
+}
+
+
+test "Studio reviewed graph proposals expose owner review controls" {
+    let s = layout_fixture()
+    studio_graph_open(mut s.harness)
+    s.harness.registration.reviewed = "reviewed"
+    s.harness.registration.candidate = studio_graph_json(s.harness.graph)
+    let scene = ui.Scene.open<Event>(1024, 512.0, 1200.0)
+    scene.prefer(.Instant)
+    let window = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s, mut window, ui.OutlineText {}, { state, mut v =>
+        v.col("review", ui.Box {}) { mut v => studio_registration_view(palette(blood_theme(),false),state.harness,mut v) }
+    })
+    for key in ["agent-name","register-agent","review-proposal","apply-proposal","discard-proposal"] {
+        assert scene.control(ui.key("review").child(key)).is_some()
+    }
+    assert scene.control(ui.key("review").child("versions").child("before")).is_some()
+    assert scene.control(ui.key("review").child("pages").child("next-page")).is_some()
+}

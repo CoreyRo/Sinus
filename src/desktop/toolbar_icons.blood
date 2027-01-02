@@ -2,8 +2,10 @@ namespace pulse
 
 priv fn toolbar_icon(pa: Palette, mut v: ui.View<Event>, key: str, mark: str, label: str, active: bool, move event: Event, enabled: bool = true) {
     let color = if !enabled { mix(pa.muted, pa.bg, 0.42) } else if active { readable(pa.selected, pa.accent, pa.title) } else { pa.text }
+    let hover = if active { mix(pa.selected, pa.title, 0.07) } else { pa.hover }
     let style = v.style(ui.Style { bg: .Some(if active { ink(pa.selected) } else { ui.Color.clear() }),
-        hover_bg: if enabled { .Some(ink(pa.hover)) } else { .None }, radius: 2.0,
+        hover_bg: if enabled { .Some(ink(hover)) } else { .None },
+        pressed_bg: if enabled { .Some(ink(mix(hover, pa.title, 0.08))) } else { .None }, radius: 2.0,
         border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: if enabled { .Some(ink(pa.title)) } else { .None } })
     v.row(key, ui.Box { style, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 }, align: .Center, justify: .Center }) { mut v =>
         v.canvas("icon", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>

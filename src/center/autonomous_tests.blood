@@ -1,0 +1,75 @@
+namespace pulse
+
+test "Command Center agent proposes a release dashboard and publishes a coordinated update after owner review" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("center-release")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let base = temp.join("centers")?
+        let proposal = std.sys.Fs.read_text("examples/command-center/propose-release.json")?
+        let submitted = center_command_at(base, "workspace.propose_create", proposal, "")
+        assert submitted.ok
+        let target = r#"{"dashboard":"release-watch"}"#
+        assert !center_command_at(base, "workspace.inspect", target, "").ok
+        assert !center_command_at(base, "workspace.list", "{}", "").data.contains("release-watch")
+
+        let pending = center_store_get(base, "", "release-watch")
+        assert pending.ok
+        let draft = std.json.decode<Center>(pending.data)?
+        assert draft.proposals.len() == 1 && draft.proposals[0].creation
+        let approved = center_store_transaction(base, "", "release-watch", pending.revision, CenterStoreRequest {
+            kind: "review", actor: "user", proposal_id: draft.proposals[0].id.clone(), enable: true })
+        assert approved.ok
+        let replay = center_command_at(base, "workspace.propose_create", proposal, "")
+        assert replay.ok && replay.revision == submitted.revision && replay.data == submitted.data
+        assert center_store_get(base, "", "release-watch").revision == approved.revision
+        let board = "00000000-0000-4000-8000-000000000011"
+        let meter = "00000000-0000-4000-8000-000000000012"
+        let first = center_store_transaction(base, "", "release-watch", approved.revision, CenterStoreRequest {
+            kind: "grant", actor: "user", enable: true, credential: board.clone(), widget_id: "checks" })
+        assert first.ok
+        let second = center_store_transaction(base, "", "release-watch", first.revision, CenterStoreRequest {
+            kind: "grant", actor: "user", enable: true, credential: meter.clone(), widget_id: "passed" })
+        assert second.ok
+
+        let raw = std.sys.Fs.read_text("examples/command-center/update-release.json")?
+        let update = raw.replace("\"expected_revision\": 0", "\"expected_revision\": ${second.revision}")
+        assert !center_command_at(base, "batch.apply", update, board).ok
+        let before = center_command_at(base, "workspace.inspect", target, "")
+        assert before.ok && before.revision == second.revision && !before.data.contains("check-42")
+        let tokens = "$board,$meter"
+        let applied = center_command_at(base, "batch.apply", update, tokens)
+        assert applied.ok && applied.revision == second.revision + 1
+        let retried = center_command_at(base, "batch.apply", update, tokens)
+        assert retried.ok && retried.revision == applied.revision
+        let latest = center_command_at(base, "workspace.inspect", target, "")
+        assert latest.ok && !latest.data.contains(board) && !latest.data.contains(meter)
+        let release = std.json.decode<Center>(latest.data)?
+        assert release.widgets[0].cards.len() == 1 && release.widgets[0].cards[0].lane == "review"
+        assert release.widgets[1].value == 7.0
+
+        // Run the editor graph against a local model fixture, then read the
+        // monitor's persisted observations through the agent interface.
+        let state = State { path: "", history: History {}, now: 1700000000 }
+        state.center.base = base.clone()
+        state.center.workspaces = [move release]
+        studio_graph_open(mut state.harness)
+        let report = center_harness_start(mut state, "/release")
+        assert report > 0 && center_monitor_sync(mut state)
+        let query = r#"{"dashboard":"release-watch","widget":"runs"}"#
+        let running = center_command_at(base, "widget.read", query, "")
+        assert running.ok && std.json.decode<CenterWidget>(running.data)?.cards[0].lane == "in_flight"
+        let run = harness.simulate_fixture(state.harness.graph, "private release input", [],
+            [harness.HarnessFixture { node: "draft", output: "private model answer" }], [])
+        assert run.ok && run.output == "private model answer"
+        center_harness_finish(mut state, report, run)
+        state.now += 1
+        assert center_monitor_sync(mut state)
+        let completed = center_command_at(base, "widget.read", query, "")
+        assert completed.ok && !completed.data.contains("private release input") && !completed.data.contains("private model answer")
+        let runs = std.json.decode<CenterWidget>(completed.data)?
+        assert runs.cards.len() == 1 && runs.cards[0].lane == "done"
+        assert runs.cards[0].content.contains("Completed")
+        let final_state = std.json.decode<Center>(center_command_at(base, "workspace.inspect", target, "").data)?
+        assert final_state.widgets[0].cards[0].id == "check-42" && final_state.widgets[1].value == 7.0
+    }
+}

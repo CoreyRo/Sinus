@@ -1,0 +1,23 @@
+{
+  "dashboard": "release-watch",
+  "expected_revision": 0,
+  "request_id": "release-watch-create-1",
+  "layout": {
+    "id": "release-watch",
+    "title": "Release watch",
+    "widgets": [
+      {
+        "id": "checks", "kind": "kanban", "title": "Release checks",
+        "w": 8, "h": 5, "lanes": ["queued", "review", "done"]
+      },
+      {
+        "id": "passed", "kind": "meter", "title": "Checks passed",
+        "x": 8, "w": 4, "h": 5, "maximum": 10
+      },
+      {
+        "id": "runs", "kind": "kanban", "title": "Harness runs",
+        "y": 5, "h": 6, "source": "harness-runs"
+      }
+    ]
+  }
+}

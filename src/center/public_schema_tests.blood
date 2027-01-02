@@ -1,0 +1,32 @@
+namespace pulse
+
+test "public widget package schema rejects extra manifest fields and malformed visualization declarations" {
+    let good = r#"{"schema":1,"id":"score","version":"1.0.0","title":"Score","permissions":["display"],"visualization":{"id":"score","components":[{"kind":"text","text":"Ready"}]},"content":"{}"}"#
+    assert widget_package_decode(good).is_some()
+    for bad in [
+        good.replace("\"schema\":1", "\"schema\":1,\"extra\":true"),
+        good.replace("\"components\":", "\"unknown\":true,\"components\":"),
+        good.replace("\"kind\":\"text\"", "\"kind\":\"text\",\"secret\":\"ignored\""),
+        good.replace("\"components\":", "\"fields\":[{\"name\":\"n\",\"kind\":\"number\",\"unknown\":true}],\"components\":")
+    ] { assert widget_package_decode(bad).is_none() }
+    let sandbox = r#"{"schema":1,"id":"box","version":"1.0.0","title":"Sandbox","permissions":["display","sandbox"],"content":"{\"html\":\"<p>ok</p>\"}"}"#
+    assert widget_package_decode(sandbox).is_some()
+    assert widget_package_decode(sandbox.replace("\"schema\":1", "\"schema\":1,\"visualization\":{}")).is_none()
+}
+
+test "public dashboard schemas match native layout envelopes and batch operation fields" {
+    let layout = r#"{"format":"sinus-command-center-layout","version":1,"id":"schema","title":"Schema","widgets":[]}"#
+    assert center_template_import(layout).is_some()
+    assert center_template_import(layout.replace("\"version\":1", "\"version\":1,\"unexpected\":true")).is_none()
+    let prefix = r#"{"changes":[{"widget_id":"w","#
+    for valid in [
+        r#""op":"clear""#, r#""op":"move_card","id":"c","lane":"next""#,
+        r#""op":"upsert_card","title":"Card","id":"c","content":"text""#, r#""op":"remove_card","id":"c""#,
+        r#""op":"set_value","value":1"#, r#""op":"append_point","value":1,"label":"sample""#,
+        r#""op":"set_content","content":"text","expected_revision":4"#
+    ] { assert center_batch_shape("${prefix}${valid}}]}", 4) }
+    for invalid in [
+        r#""op":"clear","content":"extra""#, r#""op":"upsert_card","id":"c""#,
+        r#""op":"set_value","value":1,"label":"extra""#, r#""op":"clear","expected_revision":5"#
+    ] { assert !center_batch_shape("${prefix}${invalid}}]}", 4) }
+}

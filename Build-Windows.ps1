@@ -17,7 +17,9 @@ try {
     & "$PSScriptRoot/Set-SinusIcon.ps1" -Exe $output
     node "$PSScriptRoot/scripts/build-webview.cjs"
     if ($LASTEXITCODE) { throw 'Webview helper compilation failed.' }
-    # Replace the old build only after both packaging steps succeed.
+    # Keep the standalone stdio server in the console subsystem.
+    node "$PSScriptRoot/vendor/blood-host/build.cjs" build harness_cli.main -o "$PSScriptRoot/sinus-harness.exe"
+    if ($LASTEXITCODE) { throw 'Harness runtime compilation failed.' }
     [IO.File]::Copy($output, (Join-Path $PSScriptRoot 'Sinus.exe'), $true)
     Remove-Item -LiteralPath $output
     Write-Output 'Built Sinus.exe with Orbit icons.'

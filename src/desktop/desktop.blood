@@ -22,14 +22,15 @@ priv fn caption(pa: Palette, mut v: ui.View<Event>, key: str, text: str, size: f
 priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32) -> ui.StyleId {
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 4.0), text_trim: .Cap,
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
         bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
-        color: .Some(ink(if fg == pa.accent && bg != pa.accent { link_ink(pa) } else { fg })), radius: 2.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center)
+        color: .Some(ink(if fg == pa.accent && bg != pa.accent { link_ink(pa) } else { fg })), radius: 7.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center)
     })
 }
 
-priv fn button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, fg: u32, move event: Event) {
+priv fn button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, fg: u32, move event: Event, width: ui.Sizing = .Fill) {
     let style = button_style(pa, mut v, bg, fg)
-    v.button_box(key, label.trim(), .Fill, .Fixed { pt: 32.0 }, style, move event)
+    v.button_box(key, label.trim(), width, .Fixed { pt: 32.0 }, style, move event)
     hover_help(mut v, help_text(key, label), key == "blood")
 }
 
@@ -60,9 +61,10 @@ priv fn locked(room: Room) -> bool {
 
 priv fn icon_button(pa: Palette, mut v: ui.View<Event>, key: str, glyph: str, bg: u32, fg: u32, move event: Event) {
     let style = v.style(ui.Style {
+        border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
         bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
         color: .Some(ink(fg)), font: ui.Font.aligned(17.0, 17, .Center),
-        radius: 3.0, pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap
+        radius: 7.0, pad: ui.Insets.xy(0.0, 0.0), text_trim: .Cap
     })
     v.button_box(key, icon_text(glyph, pulse_windows()), .Fixed { pt: 44.0 }, .Fixed { pt: 42.0 }, style, move event)
     v.describe_label(if key == "add" { "Manage agents" } else { "Send message" })

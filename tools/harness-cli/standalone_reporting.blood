@@ -1,0 +1,150 @@
+namespace harness_cli
+
+// Only the launcher's explicit --report-to profile can select this destination.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct StandaloneReportTarget {
+    sha256: str, program: str, project: str, dashboard: str, widget: str, lease: bool = false
+}
+
+priv fn report_target(path: str, raw: str) -> Option<StandaloneReportTarget> needs { std.sys.Fs } {
+    if !catalog_local_path(path) { return .None }
+    let .Some(json) = read_utf8(path, 16384) else { return .None }
+    let .Ok(target) = try std.json.decode<StandaloneReportTarget>(json) else { return .None }
+    if target.sha256 != std.enc.hex_32(std.crypto.sha256(raw)) || !catalog_local_path(target.program) ||
+        (!target.project.is_empty() && !catalog_local_path(target.project)) ||
+        target.dashboard.trim().is_empty() || target.dashboard.len() > 64 || target.widget.trim().is_empty() || target.widget.len() > 64 { return .None }
+    .Some(move target)
+}
+
+priv fn report_environment(credential: str = "") -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for name in ["SINUS_CENTER_TOKEN", "USERPROFILE", "LOCALAPPDATA", "HOME", "XDG_DATA_HOME"] {
+        if name == "SINUS_CENTER_TOKEN" && !credential.is_empty() { env.push("$name=$credential"); continue }
+        if std.sys.Env.var_non_empty(name) is .Some(value) { env.push("$name=$value") }
+    }
+    move env
+}
+
+priv fn report_call(target: StandaloneReportTarget, operation: str, body: str, env: Vec<str>) -> Option<str>
+    needs { std.sys.Env, std.sys.Process } {
+    let cwd = std.path.parent_in(std.path.host_flavor(), target.program) ?? ""
+    let .Some(command) = live_command(target.program, ["--command-center", operation.clone(), body.clone()], cwd, 2000, env) else { return .None }
+    let .Ok(reply) = try std.sys.Process.run_status(command) else { return .None }
+    if reply.timed_out || reply.status != (std.sys.Exit.Code { code: 0 }) || reply.stdout.len() > 1048576 { return .None }
+    .Some(move reply.stdout)
+}
+
+priv fn standalone_publish(target: StandaloneReportTarget, id: str, status: str, steps: u64, credential: str) -> bool
+    needs { std.sys.Env, std.sys.Process } {
+    let env = report_environment(credential)
+    let context = "\"project\":${std.json.encode(target.project)},\"dashboard\":${std.json.encode(target.dashboard)}"
+    let read = "{${context},\"widget\":${std.json.encode(target.widget)}}"
+    let lane = match status { "Running" => "in_flight", "Completed" => "done", _ => "needs_attention" }
+    let content = "$status · $steps traced steps"
+    for attempt in 0..2 {
+        let .Some(info) = report_call(target,"widget.read",read,env) else { return false }
+        let root = std.json.Cursor.new(info)
+        let .Ok(revision) = try root.field("revision") else { return false }
+        let .Ok(rev) = try revision.as_u64() else { return false }
+        let .Ok(widget) = try root.field("data") else { return false }
+        if (widget.str_or("id","") ?? "") != target.widget || (widget.str_or("kind","") ?? "") != "kanban" ||
+            !(widget.str_or("source","") ?? "invalid").is_empty() { return false }
+        // Replay after a lost reply is safe. The same card and phase request ID
+        // also survive an unrelated revision change between the read and write.
+        if (try widget.field("cards")) is .Ok(rows) {
+            let cards = rows
+            loop {
+                let .Some(card) = cards.next_elem() ?? .None else { break }
+                if (card.str_or("id","") ?? "") != id { continue }
+                let prior = card.str_or("content","") ?? ""
+                let prior_lane = card.str_or("lane","") ?? ""
+                if (card.str_or("title","") ?? "") != "Standalone harness" { return false }
+                if prior == content && prior_lane == lane { return true }
+                if status == "Running" || prior != "Running · 0 traced steps" || prior_lane != "in_flight" { return false }
+                break
+            }
+        }
+        let change = "{\"op\":\"upsert_card\",\"widget_id\":${std.json.encode(target.widget)},\"id\":${std.json.encode(id)},\"title\":\"Standalone harness\",\"lane\":${std.json.encode(lane)},\"content\":${std.json.encode(content)}}"
+        let body = "{${context},\"expected_revision\":$rev,\"request_id\":${std.json.encode("$id-$status")},\"changes\":[$change]}"
+        if report_call(target,"batch.apply",body,env) is .Some(result) &&
+            (std.json.Cursor.new(result).bool_or("ok",false) ?? false) { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+priv struct ReportBoard { id: str, kind: str, source: str = "", lanes: Vec<str> = [] }
+@derive(std.Json)
+priv struct ReportDescription { widget: ReportBoard, credential_slot: u64 = 0 }
+@derive(std.Json)
+priv struct ReportDiscovery { data: ReportDescription }
+
+priv fn standalone_grant(target: StandaloneReportTarget) -> str needs { std.sys.Env, std.sys.Process } {
+    let query = "{\"project\":${std.json.encode(target.project)},\"dashboard\":${std.json.encode(target.dashboard)},\"widget\":${std.json.encode(target.widget)}}"
+    let .Some(raw) = report_call(target,"widget.describe",query,report_environment()) else { return "" }
+    let .Ok(reply) = try std.json.decode<ReportDiscovery>(raw) else { return "" }
+    let board = reply.data.widget
+    if board.id != target.widget || board.kind != "kanban" || !board.source.is_empty() ||
+        !board.lanes.contains("in_flight") || !board.lanes.contains("done") || !board.lanes.contains("needs_attention") { return "" }
+    let tokens = (std.sys.Env.var_non_empty("SINUS_CENTER_TOKEN") ?? "").split(",")
+    let slot = reply.data.credential_slot
+    if slot == 0 || slot > tokens.len() { return "" }
+    tokens[slot-1].clone()
+}
+
+priv linear struct StandaloneReport {
+    id: str, path: str, credential: str, file: Option<std.os.Fd>
+}
+
+priv fn standalone_lease(path: str) -> Option<std.os.Fd> needs { std.sys.Fs } {
+    let folder = std.path.parent_in(std.path.host_flavor(),path) ?? ""
+    if folder.is_empty() { return .None }
+    let _ = try std.sys.Fs.create_dir_mode(folder,448)
+    let .Ok(dir) = try std.sys.Fs.lstat(folder) else { return .None }
+    if dir.kind != .Dir { return .None }
+    let .Ok(fd) = try std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path),.CreateNew,384) else { return .None }
+    if (try std.sys.Fs.lock(fd,.ExclusiveNonBlocking)).is_ok() && (try std.sys.Fs.stat_fd(fd)) is .Ok(info) {
+        let marker = harness.report_lease_marker(path,info)
+        if !marker.is_empty() && (try std.sys.Fs.write_all(fd,marker)).is_ok() { return .Some(move fd) }
+    }
+    std.sys.Fs.close_quiet(move fd)
+    let _ = try std.sys.Fs.remove(path)
+    .None
+}
+
+priv fn standalone_start(target: Option<StandaloneReportTarget>) -> StandaloneReport
+    needs { std.sys.Random, std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let .Some(destination) = target else { return StandaloneReport { id: "", path: "", credential: "", file: .None } }
+    let .Ok(uuid) = try std.Uuid.v4() else {
+        std.sys.Stdio.eprintln("Dashboard report ID unavailable.")
+        return StandaloneReport { id: "", path: "", credential: "", file: .None }
+    }
+    let id = if destination.lease { "run-lease-${uuid.text()}" } else { "run-${uuid.text()}" }
+    let credential = if destination.lease { standalone_grant(destination) } else { "" }
+    let path = if credential.is_empty() { "" } else {
+        harness.report_lease_path(harness.report_store_root(),destination.project,destination.dashboard,destination.widget,id,std.enc.hex_str(std.hash.blake3(credential)))
+    }
+    let file: Option<std.os.Fd> = if destination.lease { standalone_lease(path) } else { .None }
+    if destination.lease && file.is_none() { std.sys.Stdio.eprintln("Dashboard run lease unavailable.") }
+    else if !standalone_publish(destination,id,"Running",0,credential) { std.sys.Stdio.eprintln("Dashboard start report was not acknowledged.") }
+    StandaloneReport { id: move id, path: move path, credential: move credential, file: move file }
+}
+
+priv fn standalone_finish(target: Option<StandaloneReportTarget>, move report: StandaloneReport, run: harness.HarnessRun)
+    needs { std.sys.Env, std.sys.Process, std.sys.Fs, std.sys.Stdio } {
+    let StandaloneReport { id, path, credential, file } = move report
+    let status = harness.report_label(harness.report_phase(run))
+    let acknowledged = false
+    if !id.is_empty() && target is .Some(destination) && (!destination.lease || file.is_some()) {
+        acknowledged = standalone_publish(destination,id,status,run.steps.len(),credential)
+        if !acknowledged { std.sys.Stdio.eprintln("Dashboard outcome report was not acknowledged.") }
+    }
+    match move file {
+        .Some(fd) => {
+            std.sys.Fs.close_quiet(move fd)
+            if acknowledged { let _ = try std.sys.Fs.remove(path) }
+        }
+        .None => ()
+    }
+}

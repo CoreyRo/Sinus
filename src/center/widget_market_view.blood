@@ -1,0 +1,296 @@
+namespace pulse
+
+priv struct WidgetMarketState {
+    open: bool = false
+    raw: str = ""
+    files: Vec<str> = []
+    origin: str = ""
+    review: Option<CenterWidget> = .None
+    remove: bool = false
+    target: CenterScope = CenterScope { project: "", workspace: "", revision: 0 }
+}
+
+priv enum WidgetMarketAction { Open, Input(str), Browse, Choose(str), Review(str), Remove(str), Confirm(str), Cancel }
+
+priv fn widget_market_folder(input: str) -> str needs { std.sys.Fs } {
+    let root = project_path(input.trim())
+    if !std.path.OsPath.from_str(root).is_absolute() || !project_allowed(root, root, true) { return "" }
+    root
+}
+
+priv fn widget_market_read(path: str) -> Option<str> needs { std.sys.Fs } {
+    if !std.text.ascii_lower_str(path).ends_with(".json") { return .None }
+    let root = widget_market_folder(std.path.parent(path) ?? "")
+    if root.is_empty() || !project_allowed(root, path, false) { return .None }
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded_nofollow(path, 65536) else { return .None }
+    let .Ok(text) = try bytes.to_str() else { return .None }
+    .Some(move text)
+}
+
+priv fn widget_market_review_key(m: WidgetMarketState) -> str {
+    let .Some(w) = m.review else { return "" }
+    std.enc.hex_str(std.hash.blake3("${m.target.project}\n${m.target.workspace}\n${m.target.revision}\n${m.remove}\n${std.json.encode(w)}"))
+}
+
+priv fn widget_market_update(mut s: State, action: WidgetMarketAction) needs { std.sys.Fs, std.sys.Clock } {
+    if s.panel != "Marketplace" || s.scanning.contains("Marketplace") { return }
+    if action is .Open {
+        s.market = MarketState { widgets: WidgetMarketState { open: true } }
+        center_reload(mut s)
+        return
+    }
+    if !s.market.widgets.open { return }
+    s.market.status = ""
+    if action is .Cancel {
+        s.market.widgets.review = .None
+        return
+    }
+    if action is .Input(raw) {
+        s.market.widgets.raw = raw.clone()
+        s.market.widgets.files.clear()
+        s.market.widgets.review = .None
+        return
+    }
+    if action is .Browse {
+        s.market.widgets.review = .None
+        s.market.widgets.files.clear()
+        let root = widget_market_folder(s.market.widgets.raw)
+        if root.is_empty() {
+            s.market.status = "Enter the full path to a local folder without links."
+            return
+        }
+        for entry in project_list(root, root) {
+            if entry.dir || !std.text.ascii_lower_str(entry.name).ends_with(".json") { continue }
+            if s.market.widgets.files.len() == 32 {
+                s.market.status = "Showing the first 32 JSON files. Enter a full file path to review another."
+                break
+            }
+            s.market.widgets.files.push(entry.path.clone())
+        }
+        if s.market.widgets.files.is_empty() { s.market.status = "No JSON files found in that folder." }
+        return
+    }
+    let request = action.clone()
+    let origin = ""
+    if action is .Choose(path) {
+        s.market.widgets.review = .None
+        if !s.market.widgets.files.contains(path) && path != project_path(s.market.widgets.raw.trim()) { return }
+        let .Some(text) = widget_market_read(path) else {
+            s.market.status = "Choose a readable local UTF-8 JSON file up to 64 KiB without links."
+            return
+        }
+        request = .Review(move text)
+        origin = path.clone()
+    }
+    if !designer_writable(s) || s.center.base.is_empty() {
+        s.market.status = "Select an unlocked dashboard and close any layout preview first."
+        return
+    }
+    let c = s.center.workspaces[s.center.selected]
+    match request {
+        .Review(raw) => {
+            s.market.widgets.origin = move origin
+            s.market.widgets.review = .None
+            let .Some(w) = widget_package_decode(raw) else {
+                s.market.status = "Invalid widget package, data or permissions."
+                return
+            }
+            if widget_package_plan(c, w).is_none() {
+                s.market.status = "Check the widget ID, version, dashboard capacity and compatibility with existing data."
+                return
+            }
+            s.market.widgets.review = .Some(move w)
+            s.market.widgets.remove = false
+            s.market.widgets.target = center_scope(s)
+        }
+        .Remove(id) => {
+            let .Some(i) = center_widget_index(c, id) else { return }
+            if c.widgets[i].package_id != id || id.is_empty() { return }
+            s.market.widgets.review = .Some(c.widgets[i].clone())
+            s.market.widgets.remove = true
+            s.market.widgets.target = center_scope(s)
+        }
+        .Confirm(key) => {
+            let m = s.market.widgets.clone()
+            let .Some(w) = m.review else { return }
+            if key != widget_market_review_key(m) || !center_action_matches(s, m.target) {
+                s.market.status = "Dashboard or package changed. Review again."
+                s.market.widgets.review = .None
+                return
+            }
+            let next = c.clone()
+            if m.remove {
+                center_remove(mut next, w.id)
+                if next.revision == c.revision {
+                    s.market.status = "Could not remove this widget. Check dashboard references."
+                    return
+                }
+            } else {
+                let .Some(plan) = widget_package_plan(c, w) else { return }
+                next = move plan
+            }
+            let saved = center_store_save(s.center.base, s.center.project, next, c.revision, "user")
+            s.market.widgets.review = .None
+            center_reload(mut s)
+            if !saved.ok { s.market.status = saved.error.clone(); return }
+            designer_reset(mut s)
+            s.market.widgets.raw = ""
+            s.market.widgets.files.clear()
+            s.market.widgets.origin = ""
+            s.market.status = if m.remove { "Removed ${w.title}." } else { "Installed ${w.title} v${w.package_version}." }
+        }
+        _ => return
+    }
+}
+
+priv fn widget_market_metadata(pa: Palette, mut v: ui.View<Event>, key: str, label: str, value: str, color: u32) {
+    v.row(key, ui.Box { gap: 12.0 }) { mut v =>
+        v.row("heading", ui.Box { w: .Fixed { pt: 126.0 * pa.ui_scale }, align: .Center, gap: 8.0 }) { mut v =>
+            v.canvas("symbol", ui.Size { w: 16.0, h: 16.0 }) { mut ctx, _ =>
+                let pen = ui.canvas.StrokeStyle { width: 1.35, ink: ink(pa.muted) }
+                match key {
+                    "permissions" => {
+                        settings_path(mut ctx, pen, [(8.0,1.0),(14.0,3.5),(13.5,9.0),(11.5,12.5),(8.0,15.0),
+                            (4.5,12.5),(2.5,9.0),(2.0,3.5),(8.0,1.0)])
+                        settings_path(mut ctx, pen, [(5.0,7.5),(7.0,9.5),(11.0,5.5)])
+                    }
+                    "fields" => {
+                        settings_path(mut ctx, pen, [(1.5,2.0),(14.5,2.0),(14.5,14.0),(1.5,14.0),(1.5,2.0)])
+                        settings_path(mut ctx, pen, [(1.5,6.0),(14.5,6.0)])
+                        settings_path(mut ctx, pen, [(1.5,10.0),(14.5,10.0)])
+                        settings_path(mut ctx, pen, [(6.0,2.0),(6.0,14.0)])
+                    }
+                    "origin" => {
+                        settings_path(mut ctx, pen, [(3.0,1.0),(9.0,1.0),(13.0,5.0),(13.0,15.0),(3.0,15.0),(3.0,1.0)])
+                        settings_path(mut ctx, pen, [(9.0,1.0),(9.0,5.0),(13.0,5.0)])
+                    }
+                    _ => {
+                        settings_path(mut ctx, pen, [(8.0,1.0),(14.0,4.5),(14.0,11.5),(8.0,15.0),(2.0,11.5),(2.0,4.5),(8.0,1.0)])
+                        settings_path(mut ctx, pen, [(2.0,4.5),(8.0,8.0),(14.0,4.5)])
+                        settings_path(mut ctx, pen, [(8.0,8.0),(8.0,15.0)])
+                    }
+                }
+            }
+            center_heading(pa, mut v, "label", label, 14.0, .Fill)
+        }
+        caption(pa, mut v, "value", value, 14.0, color)
+    }
+}
+
+priv fn widget_market_preview(pa: Palette, w: CenterWidget, mut v: ui.View<Event>) {
+    let surface = v.style(ui.Style { bg: .Some(ink(mix(pa.surface, pa.title, 0.035))), radius: 8.0,
+        shadow_blur: 9.0, shadow_dy: 3.0, shadow_alpha: 0.20, border_w: 1.0,
+        border: .Some(ink(mix(pa.surface, pa.title, 0.16))) })
+    v.col("preview", ui.Box { style: surface, gap: 12.0, pad: ui.Insets.xy(20.0, 16.0) }) { mut v =>
+        center_heading(pa, mut v, "title", "Widget preview", 15.0, .Fill)
+        if w.available && w.visualization.components.len() == 1 {
+            let part = w.visualization.components[0]
+            if part.kind == "metric" && (try std.json.Value.parse(w.content)) is .Ok(data) &&
+                data.get_view(part.field) is .Some(value) && value.as_f64() is .Some(number) {
+                let label = if part.text.is_empty() { part.field.clone() } else { part.text.clone() }
+                v.col("metric", ui.Box { gap: 3.0 }) { mut v =>
+                    caption(pa, mut v, "label", label, 14.0, pa.muted)
+                    center_heading(pa, mut v, "value", center_chart_number(number), 34.0, .Fill)
+                }
+                return
+            }
+        }
+        center_render_visualization(pa, w, mut v)
+    }
+}
+
+priv fn widget_market_details(pa: Palette, m: WidgetMarketState, c: Center, w: CenterWidget, mut v: ui.View<Event>) {
+    v.row("identity", ui.Box { align: .Center, gap: 10.0 }) { mut v =>
+        center_heading(pa, mut v, "package", w.title, 18.0, .Hug)
+        let version = v.style(ui.Style { bg: .Some(ink(mix(pa.control, pa.accent, 0.20))), radius: 6.0,
+            font: ui.Font.sized(13.0, settings_semibold(pa)), color: .Some(ink(pa.title)), pad: ui.Insets.xy(8.0, 3.0) })
+        v.text_box("version", "v${w.package_version}", .Hug, .Hug, version)
+    }
+    v.col("metadata", ui.Box { gap: 9.0 }) { mut v =>
+        widget_market_metadata(pa, mut v, "identifier", "Package ID", w.package_id, pa.text)
+        let source = if m.remove { "Installed on this dashboard" } else if m.origin.is_empty() { "Bundled or pasted package" }
+            else { std.path.file_name(m.origin) ?? m.origin.clone() }
+        widget_market_metadata(pa, mut v, "origin", "Source", source, pa.muted)
+    }
+    if m.remove {
+        caption(pa, mut v, "loss", "Remove this widget, its data and its agent grants from this dashboard?", 14.0, pa.warning)
+    } else {
+        if center_widget_index(c, w.id) is .Some(i) {
+            caption(pa, mut v, "prior", "Replaces v${c.widgets[i].package_version} in the same position.", 14.0, pa.text)
+        }
+        studio_rule(pa, mut v, "access-rule")
+        let info = if w.kind == "html" { "Run HTML, CSS and JavaScript in the sandbox. No agent access." }
+            else { "Display only. No agent access." }
+        widget_market_metadata(pa, mut v, "permissions", "Permissions", info,
+            if w.kind == "html" { pa.warning } else { pa.text })
+        if w.kind == "custom" {
+            let fields: Vec<str> = []
+            for f in w.visualization.fields {
+                let optional = if f.required { "" } else { ", optional" }
+                fields.push("${f.name} (${f.kind}$optional)")
+            }
+            if !fields.is_empty() {
+                widget_market_metadata(pa, mut v, "fields", "Fields", std.text.join(fields, ", "), pa.text)
+            }
+        }
+    }
+}
+
+priv fn widget_market_display(pa: Palette, m: WidgetMarketState, c: Center, w: CenterWidget, mut v: ui.View<Event>) {
+    let secondary = center_control_style(pa, mut v, false)
+    let primary = market_primary_style(pa, mut v)
+    let label = if m.remove { "Confirm removal" } else if center_widget_index(c, w.id).is_some() { "Update" } else { "Install" }
+    if !m.remove {
+        if w.kind == "custom" {
+            let preview = w.clone()
+            if center_widget_index(c, w.id) is .Some(i) {
+                preview.content = c.widgets[i].content.clone()
+                preview.available = c.widgets[i].available
+            }
+            widget_market_preview(pa, preview, mut v)
+        } else if (try std.json.decode<WidgetSandboxDocument>(w.content)) is .Ok(doc) {
+            caption(pa, mut v, "data", "Sandbox files · HTML ${doc.html.len()} bytes · CSS ${doc.css.len()} bytes · JavaScript ${doc.js.len()} bytes", 14.0, pa.text)
+        } else {
+            caption(pa, mut v, "data", "Sandbox HTML document · ${w.content.len()} bytes", 14.0, pa.text)
+        }
+    }
+    studio_rule(pa, mut v, "footer-rule")
+    v.row("decision", ui.Box { gap: 8.0, justify: .End }) { mut v =>
+        v.button_box("back", "Cancel", .Hug, .Fixed { pt: 32.0 }, secondary, .Market(.Widgets(.Cancel)))
+        v.button_box("confirm", label, .Hug, .Fixed { pt: 32.0 }, primary, .Market(.Widgets(.Confirm(widget_market_review_key(m)))))
+    }
+}
+
+priv fn widget_market_view(pa: Palette, s: State, viewport: f32, mut v: ui.View<Event>) {
+    let m = s.market.widgets
+    v.scroll("widgets", ui.Box { h: .Fill, gap: 14.0, pad: ui.Insets { top: 4.0, bottom: 16.0 } }) { mut v =>
+        if s.center.selected >= s.center.workspaces.len() {
+            caption(pa, mut v, "empty", "Open a dashboard to install widgets.", 15.0, pa.muted)
+            return
+        }
+        let c = s.center.workspaces[s.center.selected]
+        v.col("context", ui.Box { gap: 4.0 }) { mut v =>
+            let heading = if m.remove && m.review.is_some() { "Remove widget" } else if m.review.is_some() { "Review widget" } else { "Dashboard widgets" }
+            center_heading(pa, mut v, "heading", heading, 21.0, .Fill)
+            caption(pa, mut v, "workspace", "Dashboard · ${c.title}", 14.0, pa.muted)
+        }
+        let width = market_content_width(s, viewport)
+        if m.review is .Some(w) {
+            if width >= 840.0 * pa.ui_scale {
+                v.grid("review-grid", ui.Box { w: .Fill, gap: 28.0 }, [ui.GridTrack.fr(1.0), ui.GridTrack.fr(1.0)]) { mut v =>
+                    v.col("details", ui.Box { gap: 14.0 }) { mut v =>
+                        widget_market_details(pa, m, c, w, mut v)
+                    }
+                    v.col("display", ui.Box { gap: 14.0 }) { mut v =>
+                        widget_market_display(pa, m, c, w, mut v)
+                    }
+                }
+            } else {
+                widget_market_details(pa, m, c, w, mut v)
+                widget_market_display(pa, m, c, w, mut v)
+            }
+        } else {
+            widget_catalog(pa, s, c, mut v, width)
+        }
+    }
+}

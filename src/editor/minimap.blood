@@ -68,8 +68,7 @@ priv fn minimap(pa: Palette, ed: Studio, b: Buffer, mut v: ui.View<Event>, side:
     let rows = std.num.min(count, 96)
     let lang = language_for(b.path)
     let rules = syntax_rules(lang.name, lang.comment)
-    let rail = v.style(ui.Style { bg: .Some(ink(pa.rail)), clip_children: true })
-    let viewport = v.style(ui.Style { bg: .Some(ink(pa.selected)) })
+    let rail = v.style(ui.Style { bg: .Some(ink(document_fill(pa))), clip_children: true })
     v.col("minimap", ui.Box { w: .Fixed { pt: 48.0 }, h: .Fill, style: rail }) { mut v =>
         for n in 0..rows {
             let first = n * count / rows
@@ -79,9 +78,13 @@ priv fn minimap(pa: Palette, ed: Studio, b: Buffer, mut v: ui.View<Event>, side:
             let state = SyntaxState {}
             let runs = syntax_scan(line[0..limit], rules, mut state, true)
             let inside = first < bottom && end > top
-            let band = ui.Box { h: .Fill, justify: .Center, style: if inside { viewport } else { rail } }
+            let band = ui.Box { h: .Fill, justify: .Center, style: rail }
             v.col("band-$n", band) { mut v =>
                 v.canvas("ink", ui.Size { w: 48.0, h: 2.0 }) { mut ctx, _ =>
+                    if inside && (top > 0 || bottom < count) {
+                        let marker = ui.canvas.StrokeStyle.plain(ink(pa.line))
+                        ctx.line(ui.canvas.Pt.new(0.5, 0.0), ui.canvas.Pt.new(0.5, 2.0), marker)
+                    }
                     let x: f32 = 2.0
                     for run in runs {
                         let style = ui.canvas.StrokeStyle.plain(ink(syntax_color(pa, run.kind)))

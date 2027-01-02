@@ -116,3 +116,45 @@ process.stdout.write('{"status":"completed","output":[{"type":"message","role":"
         assert grok_api_response(turn, out.stdout).text == "Fixture received" && replies.try_recv().is_err()
     }
 }
+
+test "desktop authentication dispatch keeps Grok API turns separate from both CLI routes without fallback" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed } {
+        let stops = std.sync.Channel.unbounded<StopRun>()
+        defer std.sync.Channel.release(move stops)
+        let replies = std.sync.Channel.unbounded<ResultMessage>()
+        defer std.sync.Channel.release(move replies)
+        let limits = AccountQuota {}
+        let room = Room { id: 2, workspace: "/fixture", log: [
+            Entry { author: "Grok", auth_route: "default", text: "Earlier answer", session: "default-session", target: "", demo: false },
+            Entry { author: "Grok", auth_route: "login-unverified", text: "Signed-in reply", session: "login-session", target: "", demo: false },
+            Entry { author: "You", target: "Grok", text: "synthetic-private", demo: false }] }
+        let state = State { path: "", history: History {} }
+        assert request(room, "Grok").session == "default-session"
+        assert !direct_grok_selected(state, room, "Grok")
+        assert set_agent_auth_route(mut room, "Grok", "api")
+        let restored = std.json.decode<Room>(std.json.encode(room))?
+        let api = request(restored, "Grok")
+        assert direct_grok_selected(state, restored, "Grok")
+        assert api.auth_route == "api" && api.session.is_empty() && api.prompt.ends_with("synthetic-private")
+        assert api.prompt.contains("Earlier answer") && !api.prompt.contains("login-session")
+        for key in ["", " ", "invalid credential"] {
+            std.sys.Env.Test.set("XAI_API_KEY", key)
+            let result = respond(api, mut limits, 1, 1, stops, replies)
+            assert result.failed && !result.demo && result.session.is_empty() && result.text.contains("XAI_API_KEY")
+            assert !result.text.contains("synthetic-private") && !result.text.contains("invalid credential")
+        }
+        // A valid synthetic key reaches direct transport selection. The empty
+        // in-memory filesystem guarantees there is no system curl to launch.
+        std.sys.Env.Test.set("XAI_API_KEY", "xai-synthetic-secret")
+        let unavailable = respond(api, mut limits, 1, 1, stops, replies)
+        assert unavailable.failed && unavailable.text.contains("System curl") && !unavailable.text.contains("synthetic-secret")
+        assert set_agent_auth_route(mut room, "Grok", "login-unverified")
+        let login = request(room, "Grok")
+        assert login.session == "login-session" && !direct_grok_selected(state, room, "Grok")
+        let denied = respond(login, mut limits, 1, 1, stops, replies)
+        assert denied.failed && denied.text.contains("installed CLI") && !denied.text.contains("synthetic-secret")
+        assert set_agent_auth_route(mut room, "Grok", "default")
+        assert request(room, "Grok").session == "default-session" && !direct_grok_selected(state, room, "Grok")
+        assert replies.try_recv().is_err()
+    }
+}

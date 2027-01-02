@@ -1,0 +1,105 @@
+namespace pulse
+
+priv fn codex_fixture_turn() -> Turn {
+    Turn { agent: "Codex", auth_route: "login", model: "synthetic-model", effort: "low",
+        session: "", workspace: "", prompt: "private fixture\nquote: \"ok\"" }
+}
+
+priv fn codex_fixture_confirm() -> str {
+    r#"{"id":3,"result":{"isolatedDynamicTools":true,"model":"synthetic-model","modelProvider":"openai","instructionSources":[],"thread":{"id":"t-1","ephemeral":true,"status":{"type":"idle"},"turns":[],"environments":[],"path":null,"parentThreadId":null,"forkedFromId":null}}}"#
+}
+
+test "graph codex requires exact fresh isolation before prompt and never accepts tool requests" {
+    let turn = codex_fixture_turn()
+    let state = HarnessCodex { expected: 3 }
+    for line in [
+        r#"{"id":2,"result":{"account":{"type":"apiKey"}}}"#,
+        r#"{"id":2,"result":{"account":null}}"#,
+        r#"{"id":2,"result":{"account":{"type":"chatgpt","type":"apiKey"}}}"#,
+        r#"{"id":2,"result":{"account":{"type":"chatgptAuthTokens"}}}"#,
+        r#"{"id":200,"result":{"account":{"type":"chatgpt"}}}"#
+    ] {
+        state = HarnessCodex { expected: 2 }
+        assert (harness_codex_step(mut state,turn,line) ?? .None).is_none()
+    }
+    for line in [
+        r#"{"id":3,"result":{"thread":{"id":"legacy"}}}"#,
+        r#"{"id":3,"result":{"isolatedDynamicTools":false,"thread":{"id":"t-1"}}}"#,
+        r#"{"id":3,"error":{"message":"PRIVATE"}}"#,
+        r#"{"id":3,"method":"item/tool/call","params":{}}"#,
+        r#"{"id":3,"result":{}} {"id":3}"#
+    ] {
+        state = HarnessCodex { expected: 3 }
+        assert (harness_codex_step(mut state,turn,line) ?? .None).is_none()
+    }
+    let valid = codex_fixture_confirm()
+    for (part, changed) in [
+        ("\"isolatedDynamicTools\":true","\"isolatedDynamicTools\":true,\"isolatedDynamicTools\":false"),
+        ("isolatedDynamicTools","unknownFlag"),("instructionSources","sources"),
+        ("synthetic-model","substituted"),("openai","other"),("idle","active"),
+        ("\"turns\":[]","\"turns\":[{}]"),("\"environments\":[]","\"environments\":[{}]"),
+        ("\"instructionSources\":[]","\"instructionSources\":[\"untrusted\"]"),("\"ephemeral\":true","\"ephemeral\":false"),
+        ("\"path\":null","\"path\":\"disk\""),("\"parentThreadId\":null","\"parentThreadId\":\"old\"")
+    ] {
+        state = HarnessCodex { expected: 3 }
+        let invalid = valid.replace(part,changed)
+        assert (harness_codex_step(mut state,turn,invalid) ?? .None).is_none()
+    }
+    state = HarnessCodex { expected: 3 }
+    let .Some(request) = harness_codex_step(mut state,turn,valid) ?? .None else { assert false; return }
+    assert request.contains("turn/start") && request.contains("t-1") && request.contains(std.json.encode(turn.prompt))
+    for line in [
+        r#"{"method":"item/tool/call","id":20,"params":{"name":"shell"}}"#,
+        r#"{"method":"item/commandExecution/requestApproval","id":21,"params":{}}"#,
+        r#"{"method":"item/completed","params":{"threadId":"t-1","turnId":"u","item":{"type":"commandExecution"}}}"#,
+        r#"{"method":"turn/completed","params":{"threadId":"other","turn":{"id":"u","status":"completed"}}}"#,
+        r#"{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"u","status":"failed"}}}"#,
+        r#"{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"wrong","status":"completed"}}}"#
+    ] {
+        state = HarnessCodex { expected: 5, thread: "t-1", turn: "u", output: "partial" }
+        assert (harness_codex_step(mut state,turn,line) ?? .None).is_none()
+        assert !state.finished
+    }
+}
+
+test "graph codex synthetic stdio handshake withholds prompt until verified and returns final answer only" {
+    provide { std.sys.Host } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let turn = codex_fixture_turn()
+        // Exercise companion preflight with a synthetic binary only. These
+        // invalid routes must be rejected before a process is launched.
+        turn.auth_route = "api"
+        assert harness_codex_login(node, turn).is_empty()
+        turn.auth_route = "login"
+        turn.session = "resume-disabled"
+        assert harness_codex_login(node, turn).is_empty()
+        turn.session = ""
+        let cmd = std.sys.command(node)
+        cmd.timeout_ns = 5000000000
+        cmd.args = ["-e", r#"
+            const send = x => console.log(JSON.stringify(x))
+            let n = 0
+            require('readline').createInterface({input:process.stdin}).on('line',line=>{
+              const req=JSON.parse(line), p=req.params
+              if(req.method!==['initialize','initialized','account/read','thread/start','turn/start'][n++])process.exit(2)
+              if(n<5 && line.includes('private fixture'))process.exit(3)
+              if(n===1 && p.capabilities.experimentalApi)send({id:1,result:{userAgent:'fixture'}})
+              if(n===3 && p.refreshToken===false)send({id:2,result:{account:{type:'chatgpt'}}})
+              if(n===4 && p.isolatedDynamicTools && p.ephemeral && p.environments.length===0 && p.dynamicTools.length===0 &&
+                 p.model==='synthetic-model' && p.baseInstructions && p.developerInstructions){
+                process.stdout.write('{"id":3,')
+                setTimeout(()=>console.log('"result":{"isolatedDynamicTools":true,"modelProvider":"openai","model":"synthetic-model","instructionSources":[],"thread":{"id":"t-1","ephemeral":true,"turns":[],"environments":[],"status":{"type":"idle"}}}}'),5)
+              }
+              if(n===5 && p.threadId==='t-1' && p.input[0].text==='private fixture\nquote: "ok"' && p.effort==='low'){
+                send({id:4,result:{turn:{id:'u',status:'inProgress'}}})
+                for (const [phase,text] of [['commentary','PRIVATE'],['final_answer','Synthetic reply']])
+                  send({method:'item/completed',params:{threadId:'t-1',turnId:'u',item:{type:'agentMessage',phase,text}}})
+                send({method:'turn/completed',params:{threadId:'t-1',turn:{id:'u',status:'completed',error:null}}})
+              }
+            })
+        "#]
+        let child = rpc_start(cmd)?
+        defer child.abort()
+        assert harness_codex_exchange(mut child, turn, std.sys.Clock.now() + cmd.timeout_ns)? == "Synthetic reply"
+    }
+}

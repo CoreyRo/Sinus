@@ -1,0 +1,78 @@
+namespace pulse
+
+priv fn widget_layout_fixture() -> State {
+    let s = layout_fixture()
+    s.panel = "Marketplace"
+    s.center.workspaces = [center_new("review", "Release readiness")]
+    s.market.widgets.open = true
+    s.market.widgets.origin = "D:/examples/Build report.json"
+    s.market.widgets.review = widget_package_decode(widget_package_samples()[0])
+    s
+}
+
+test "organized widget review separates navigation metadata preview and decisions across responsive widths" {
+    let s = widget_layout_fixture()
+    let root = ui.key("workspace").child("screen").child("panel").child("marketplace")
+    let area = root.child("widgets")
+    for width in [480.0f32,800.0,1600.0] {
+        let height = if width == 480.0 { 680.0f32 } else { 950.0f32 }
+        let scene = ui.Scene.open<Event>(1536,width,height)
+        scene.prefer(.Instant)
+        let win = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s,mut win,ui.OutlineText {},draw)
+        let assert .Some(title) = scene.rect_of(root.child("title-row").child("title"))
+        let assert .Some(tabs) = scene.rect_of(root.child("header"))
+        let assert .Some(tab) = scene.rect_of(root.child("header").child("widgets"))
+        assert title.y + title.h <= tabs.y && tab.x + tab.w <= width
+        let assert .Some(scroll) = scene.rect_of(area)
+        assert tabs.y + tabs.h <= scroll.y && tabs.x == scroll.x && tabs.w == scroll.w
+        assert tabs.x < 40.0
+        let wide = width >= 900.0
+        let split = area.child("review-grid")
+        let details = if wide { split.child("details") } else { area }
+        let display = if wide { split.child("display") } else { area }
+        let assert .Some(context) = scene.rect_of(area.child("context"))
+        let bottom = context.y + context.h
+        for section in ["identity","metadata","permissions","fields"] {
+            let assert .Some(r) = scene.rect_of(details.child(section))
+            assert r.y >= bottom && r.h > 0.0 && r.x == scroll.x && r.x + r.w <= scroll.x + scroll.w
+            bottom = r.y + r.h
+        }
+        if wide {
+            let assert .Some(left) = scene.rect_of(details)
+            let assert .Some(right) = scene.rect_of(display)
+            assert left.x == tabs.x && right.x > left.x + left.w && left.y == right.y
+            bottom = context.y + context.h
+        }
+        for section in ["preview","footer-rule","decision"] {
+            let assert .Some(r) = scene.rect_of(display.child(section))
+            assert r.y >= bottom && r.h > 0.0 && r.x + r.w == tabs.x + tabs.w
+            bottom = r.y + r.h
+        }
+        let assert .Some(cancel) = scene.rect_of(display.child("decision").child("back"))
+        let assert .Some(confirm) = scene.rect_of(display.child("decision").child("confirm"))
+        assert cancel.h >= 32.0 && confirm.h >= 32.0 && cancel.x + cancel.w < confirm.x
+    }
+}
+
+test "organized widget review footer remains clickable after wheel scrolling in a short window" {
+    let s = widget_layout_fixture()
+    let scene = ui.Scene.open<Event>(1536,480.0,400.0)
+    scene.prefer(.Instant)
+    let win = ui.Window.headless(.Dark)
+    let _ = scene.step_with(s,mut win,ui.OutlineText {},draw)
+    let area = ui.key("workspace").child("screen").child("panel").child("marketplace").child("widgets")
+    let assert .Some(view) = scene.rect_of(area)
+    let assert .Some(range) = scene.scroll_range_of(area)
+    assert range.most > 0.0
+    scene.input_with(mut s,.Wheel { x:view.x+view.w/2.0,y:view.y+view.h/2.0,dy:range.most },draw,studio_test_event)
+    let _ = scene.step_with(s,mut win,ui.OutlineText {},draw)
+    assert scene.scroll_of(area) > 0.0
+    for name in ["back","confirm"] {
+        let id = area.child("decision").child(name)
+        let assert .Some(rect) = scene.rect_of(id)
+        let assert .Some(control) = scene.control(id)
+        assert rect.y >= view.y && rect.y + rect.h <= view.y + view.h
+        assert scene.pick(.Control,rect.x+rect.w/2.0,rect.y+rect.h/2.0) == .Some(control)
+    }
+}

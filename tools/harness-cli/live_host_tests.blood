@@ -1,0 +1,126 @@
+namespace harness_cli
+
+test "harness host policy requires exact approved operation and text" {
+    let policy = LivePolicy { graph: "review", sha256: "",
+        approvals: [LiveApproval { node: "gate", tool: "read", capability: "workspace.read", text: "exact\ntext" }] }
+    let call = harness.HarnessCall { node: "gate", tool_node: "read", capability: "workspace.read",
+        text: "exact\ntext", message: "This prompt must not authorize anything", remaining_tokens: 400, remaining_ms: 50 }
+    assert live_consent(policy, call)
+    call.text = "exact\ntext "
+    assert !live_consent(policy, call)
+    call.text = "exact\ntext"
+    call.capability = "test.run"
+    assert !live_consent(policy, call)
+    call.capability = "workspace.read"
+    call.tool_node = "different"
+    assert !live_consent(policy, call)
+    call.tool_node = "read"
+    call.node = "other-review"
+    assert !live_consent(policy, call)
+}
+
+test "harness host role checks context features credential and ambiguous assignments before invocation" {
+    let role = harness.HarnessModelRequirement { id: "writer", min_context_tokens: 128,
+        capabilities: ["text-generation"], credential_ref: "personal" }
+    let root = if std.os.target() is .Windows { "C:/fixture" } else { "/fixture" }
+    let model = LiveModel { role: "writer", executable: "$root/binary", cwd: root.clone(), capabilities: ["text-generation"],
+        context: 128, credential: "personal" }
+    let policy = LivePolicy { graph: "review", sha256: "", models: [model.clone()] }
+    assert live_role(role, policy).is_some()
+    policy.models.push(model.clone())
+    assert live_role(role, policy).is_none()
+    policy.models = [model.clone()]
+    policy.models[0].context = 127
+    assert live_role(role, policy).is_none()
+    policy.models[0].context = 128
+    policy.models[0].credential = "wrong"
+    assert live_role(role, policy).is_none()
+    policy.models[0].credential = "personal"
+    policy.models[0].capabilities = []
+    assert live_role(role, policy).is_none()
+    policy.models[0].capabilities = ["text-generation"]
+    policy.models[0].executable = "untrusted-on-path"
+    assert live_role(role, policy).is_none()
+}
+
+test "harness host accepts exact document identity and rejects unknown policy keys" {
+    let doc = cli_test_graph()
+    let hash = std.enc.hex_32(std.crypto.sha256(doc))
+    let raw = "{\"graph\":\"test\",\"sha256\":\"$hash\"}"
+    let .Ok(policy) = try std.json.decode<LivePolicy>(raw) else { assert false; return }
+    assert policy.sha256 != std.enc.hex_32(std.crypto.sha256("$doc\n"))
+    assert policy.approvals.is_empty() && policy.tools.capabilities.is_empty() && policy.models.is_empty()
+    assert (try std.json.decode<LivePolicy>(r#"{"graph":"test","sha256":"x","approve":true}"#)).is_err()
+    assert (try std.json.decode<LivePolicy>(r#"{"graph":"test","sha256":"x","models":[{"role":"writer","executable":"fake","cwd":".","apiKey":"private"}]}"#)).is_err()
+}
+
+test "harness host executes a local synthetic role on actual prompt bytes and strips process errors" {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+        let assert .Some(node) = std.sys.which("node", .BinaryOnly)
+        let temp = std.r#test.TempDir.with_prefix("sinus-synthetic-role")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let raw = r#"{
+            "format":"sinus.harness","version":"0.1","id":"local","title":"Self-contained test",
+            "limits":{"maxSteps":4,"maxTokens":1024,"timeoutSeconds":6},
+            "modelRequirements":[{"id":"writer","capabilities":["text-generation"],"minContextTokens":4096}],
+            "nodes":[{"id":"result","type":"output"},{"id":"draft","type":"model","requirement":"writer"},
+                     {"id":"brief","type":"prompt","template":"Review this."},{"id":"note","type":"input"}],
+            "edges":[
+                {"id":"one","from":{"node":"note","port":"text"},"to":{"node":"brief","port":"text"}},
+                {"id":"two","from":{"node":"brief","port":"text"},"to":{"node":"draft","port":"prompt"}},
+                {"id":"three","from":{"node":"draft","port":"text"},"to":{"node":"result","port":"text"}}
+            ]}"#
+        let parsed = harness.harness_parse(raw)
+        assert parsed.ok
+        let plan: Vec<u64> = []
+        assert harness.execute_plan(parsed.graph, mut plan).is_empty()
+        let model = LiveModel { role: "writer", cwd: temp.path().clone(), executable: node.clone(),
+            args: ["-e", "process.stdout.write('local:' + require('fs').readFileSync(0,'utf8'))"],
+            capabilities: ["text-generation"], context: 4096 }
+        let policy = LivePolicy { graph: "local", sha256: std.enc.hex_32(std.crypto.sha256(raw)), models: [move model] }
+        assert live_validate(parsed.graph, policy).is_empty()
+        let sent = "fixture | quoted 'arg'   ✓"
+        let run = live_drive(parsed.graph, sent, policy, plan, LiveCheckpoint {}, "")
+        assert run.ok && run.output == "local:Review this.\n$sent"
+        assert run.steps.len() == 4 && run.tokens == run.output.len() * 2 - 6
+        assert !std.json.encode(run.steps).contains(sent)
+        policy.models[0].args = ["-e", "process.stderr.write('PRIVATE');process.stdout.write('PRIVATE');process.exitCode=3"]
+        let failed = live_drive(parsed.graph, sent, policy, plan, LiveCheckpoint {}, "")
+        assert !failed.ok && failed.error == "adapter failed: draft" && failed.output.is_empty()
+        assert !std.json.encode(failed).contains("PRIVATE") && !std.json.encode(failed).contains(sent)
+        policy.cancel_file = temp.join("stop")?
+        std.sys.Fs.write_atomic(policy.cancel_file, "cancel")?
+        let stopped = live_drive(parsed.graph, sent, policy, plan, LiveCheckpoint {}, "")
+        assert !stopped.ok && stopped.error == "cancelled: note" && stopped.steps.len() == 1
+    }
+}
+
+// First the scheduler starts, then it checks the budget before claiming the
+// next checkpoint. Only the clock read after that claim crosses the deadline.
+priv layer ClaimClock: std.sys.Clock {
+    let calls: std.sync.Shared<std.sync.Mutex<u64>> = std.sync.Shared.new_mutex(0u64)
+
+    fn now() -> u64 {
+        calls.with_mutex { mut count =>
+            count += 1
+            if count < 3 { 0u64 } else { 5000000000u64 }
+        }
+    }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: 0 } }
+    fn zone_offset(_time: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_duration: std.time.Duration) {}
+}
+
+test "harness host rechecks the deadline after claiming a checkpoint before dispatch" {
+    provide { HarnessHost, std.tasks.PoolTasks, scopedfs.Bootstrap, scopedfs.ReadOps, scopedfs.IndexAdmin, scopedfs.IndexOps, scopedfs.CheckpointOps } {
+        let graph = harness.harness_parse(cli_test_graph()).graph
+        let order: Vec<u64> = []
+        assert harness.execute_plan(graph, mut order).is_empty()
+        let policy = LivePolicy { graph: graph.id.clone(), sha256: "" }
+        provide { ClaimClock } {
+            let run = live_drive(graph, "fixture", policy, order, LiveCheckpoint {}, "")
+            assert !run.ok && run.error == "timeout: in"
+            assert run.steps.len() == 1 && run.steps[0].status == "error" && run.tokens == 0
+        }
+    }
+}

@@ -276,7 +276,9 @@ On Windows, use an absolute executable path such as `C:\\Tools\\reviewer.exe` in
 
 </details>
 
-**Build a portable agent workflow.** Open **View → Harness Studio** to edit a `.harness.json` graph. The standalone `sinus-harness` CLI validates, simulates and exports graphs offline. Try the approval example to see the same request stop before a tool call and complete once approved. [Harness Studio guide](docs/harness-studio/guide.md#run-the-examples-offline)
+**Build a portable agent workflow.** In **View → Harness Studio**, connect a prompt, a model and an approval step. Try the [offline walkthrough](docs/harness-studio/guide.md#run-the-examples-offline), then use `sinus-harness` to [run a Markdown lookup with local permission](docs/harness-studio/guide.md#run-a-live-graph) or [share a standalone MCP server](docs/harness-studio/guide.md#export-a-standalone-bundle).
+
+![Harness Studio showing an input connected through approval to a Markdown lookup tool and output, with the tool binding open in the inspector](docs/harness-studio/inspector.png)
 
 ## Pick a model
 
@@ -296,6 +298,15 @@ Run `gh auth login`, then `gh auth status`. Open **View → GitHub** to review i
 
 Choose **Extensions → Installed → Skills** for local instructions. In Serum, review [Open VSX](docs/help.md#browse-open-vsx) packages and inspect the [VS Code compatibility matrix](docs/vscode-compatibility.md) before importing an extension. A reviewed sequence of up to eight JavaScript commands shares one Node.js activation for up to 30 seconds. It requires Node.js 22.5 or newer and can access open tabs, including unsaved edits. A command can propose a local panel with buttons that show or hide text. Review the markup in Serum before opening it. A [browser-only command](docs/vscode-compatibility.md#browser-only-commands) has a separate source review and can display a message or a simple panel. [Write a Plasma extension](docs/plasma-extensions.md) · [Starter manifest](examples/plasma-starter/plasma.json)
 
+The marketplace screenshots use demo extensions and widgets. Browse the available collection, manage installed extensions, or review a widget's permissions and preview before installing it.
+
+![Extension marketplace Browse tab showing a responsive grid of demo extensions](docs/marketplace-browse.png)
+
+<p>
+  <a href="docs/marketplace-installed.png"><img src="docs/marketplace-installed.png" width="49%" alt="Installed tab showing extension management actions"></a>
+  <a href="docs/marketplace-widget-review.png"><img src="docs/marketplace-widget-review.png" width="49%" alt="Widget review showing package details, display-only permissions, preview and install controls"></a>
+</p>
+
 Under **Extensions → Fonts**, choose an available static face. Switch back to Montserrat before removing a private download from the cache. **Edit → Preferences** controls editor size, indentation, visible whitespace and ligatures. [Appearance guide](docs/help.md#extensions-and-appearance)
 
 ## Offline CLI
@@ -312,6 +323,8 @@ Run these commands from the folder containing the executable. They work without 
 [Guide JSON](docs/agent-help.json) · [Log fields and filters](docs/diagnostics.md)
 
 Use the [Command Center agent guide](docs/command-center.md) to discover dashboards, update cards and metrics, and give a thread standing instructions.
+
+![Command Center with the Development board, global templates, layout import and workspace history options](docs/command-center-templates.png)
 
 ### Ask a coding agent to inspect a project
 
@@ -334,7 +347,7 @@ GitHub Actions builds and tests Sinus on GitHub-hosted [Windows](.github/workflo
 
 [main.blood](main.blood) starts Sinus. The [feature folders](src/) share the `pulse` namespace and keep each implementation beside its `*_tests.blood` files. Add new application code under `src/<feature>/` so the native host includes it on both platforms. The [Serum core](docs/serum-core.md) remains a separate package.
 
-Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. Skip `blood pkg fetch` below when using that source. [Host overlay sources and checksums](vendor/blood-host/README.md) [Blood 0.0.30 migration and platform checks](docs/blood-compatibility.md)
+Start in a trusted [source checkout](#source-checkout) or the extracted Sinus source folder. Use [Blood 0.0.30](https://github.com/anomalyco/blood/releases/tag/v0.0.30) with [package.lock](package.lock). [Build setup](docs/runners.md) lists the pinned archives and checksums. Node.js 20 or newer and Git stage the native Blood host locally for both platforms. For an offline build, extract the matching Blood source archive and set `SINUS_BLOOD_SOURCE` to its root. The extracted Sinus source ZIP includes the pinned scoped filesystem library, so it can skip `blood pkg fetch` when used with the matching Blood source archive. A fresh Git checkout must first run `blood pkg fetch --frozen` to populate the dependency cache. [Host overlay sources and checksums](vendor/blood-host/README.md) [Blood 0.0.30 migration and platform checks](docs/blood-compatibility.md)
 
 ### Build on Windows
 

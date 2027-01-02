@@ -1,0 +1,52 @@
+namespace harness_cli
+
+priv struct RetrievalCorpus {
+    chunks: Vec<RetrievalPassage> = []
+    generation: str = ""
+}
+
+// Only the trusted binding supplies names. Do not enumerate the directory or
+// interpret query strings, document contents or cached names as read grants.
+priv fn corpus_selection_valid(binding: ToolBinding) -> bool {
+    if !binding.path.is_empty() || binding.index_root.is_empty() || binding.documents.is_empty() ||
+        binding.documents.len() > 16 || (binding.kind != "vector.search" && binding.kind != "rag.retrieve") { return false }
+    let seen = Set.new<str>()
+    for name in binding.documents {
+        let lower = std.text.ascii_lower_str(name)
+        if name.len() > 256 || !catalog_relative_input(name) || !(lower.ends_with(".md") || lower.ends_with(".txt")) ||
+            !seen.insert(retrieval_directory_key(name)) { return false }
+        for component in name.split("/") { if component.starts_with(".") { return false } }
+    }
+    true
+}
+
+priv fn retrieval_corpus(binding: ToolBinding, source_key: str, reads: PolicyReads) -> Option<RetrievalCorpus> needs { scopedfs.ReadOps } {
+    let corpus = RetrievalCorpus {}
+    let config: Vec<str> = ["sinus-vector-corpus-v2",source_key.clone(),binding.embedding.clone(),
+        binding.embedding_program.clone(),std.json.encode(binding.embedding_args),binding.embedding_cwd.clone()]
+    if binding.documents.is_empty() {
+        let raw = retrieval_file(binding.root,binding.path,reads) ?? return .None
+        if raw.contains("\0") { return .None }
+        corpus.chunks = retrieval_passages(binding.path,raw)
+        // Retain existing single-file generations and cache entries byte-for-byte.
+        config = ["sinus-vector-index-v1",source_key.clone(),binding.path.clone(),binding.embedding.clone(),
+            binding.embedding_program.clone(),std.json.encode(binding.embedding_args),binding.embedding_cwd.clone(),retrieval_digest(raw)]
+    } else {
+        if !corpus_selection_valid(binding) { return .None }
+        let total: u64 = 0
+        for name in binding.documents {
+            let bytes = policy_read_bytes(reads,binding.root,name,65536) ?? return .None
+            let raw = std.text.from_utf8_slice(bytes) ?? return .None
+            total += raw.len()
+            if total > 262144 || raw.contains("\0") { return .None }
+            config.push(name.clone())
+            config.push(retrieval_digest(raw))
+            let passages = retrieval_passages(name,raw)
+            if corpus.chunks.len() + passages.len() > 256 { return .None }
+            for passage in passages { corpus.chunks.push(passage.clone()) }
+        }
+    }
+    if corpus.chunks.len() > 256 { return .None }
+    corpus.generation = retrieval_digest(std.json.encode(config))
+    .Some(move corpus)
+}

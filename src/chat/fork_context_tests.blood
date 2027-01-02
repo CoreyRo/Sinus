@@ -13,7 +13,8 @@ test "fork retarget after restart scopes the reviewed role and shared history to
         let registered = Harness { name: "MyHarness", executable: "/fixture", args: ["{prompt}"] }
         for name in names {
             let peer = if name == "Codex" { "Claude" } else { "Codex" }
-            let room = Room { id: 1, workspace: folder.clone(), enabled: [peer.clone(), name.clone()], target: peer.clone(),
+            let model = if name == "OpenCode" || name == "Pi" { "fixture/model" } else { "" }
+            let room = Room { id: 1, choices: [Choice { agent: name.clone(), model: model.clone() }], workspace: folder.clone(), enabled: [peer.clone(), name.clone()], target: peer.clone(),
                 skill: skill.clone(), local_skill: ThreadSkill { root: project_path(folder), path: skill.clone(),
                     body: "Private reviewer instructions", agents: [name.clone()] },
                 context: RoomContext { instructions: "Check the branch", linked_root: "/external" },
@@ -21,7 +22,7 @@ test "fork retarget after restart scopes the reviewed role and shared history to
                     Entry { author: "You", target: "All agents", audience: [peer.clone()], text: "Prior broadcast", demo: false },
                     Entry { author: "You", target: "All agents", audience: [peer.clone(), name.clone()], text: "Both received", demo: false },
                     Entry { author: "You", target: name.clone(), audience: [peer.clone(), name.clone()], text: "My question", demo: false },
-                    Entry { author: name.clone(), target: "", text: "My answer", demo: false, session: "parent-session" },
+                    Entry { author: name.clone(), target: "", text: "My answer", demo: false, session: "parent-session", requested_model: model.clone() },
                     Entry { author: "You", target: peer.clone(), audience: [name.clone()], text: "Other question", demo: false },
                     Entry { author: peer.clone(), target: "", text: "Other answer", demo: false, session: "peer-session" }
                 ] }
@@ -53,7 +54,7 @@ test "fork retarget after restart scopes the reviewed role and shared history to
             assert first.turn.custom.is_some() == (name == "MyHarness")
             let stateless = name == "Devin" || name == "MyHarness"
             let session = if stateless { "" } else { "child-session" }
-            accept(mut reopened, ResultMessage { id: 2, entry: Entry { author: name.clone(), target: "", text: "Child answer", session: session.clone(), demo: false } })
+            accept(mut reopened, ResultMessage { id: 2, entry: Entry { author: name.clone(), target: "", text: "Child answer", session: session.clone(), requested_model: first.turn.model.clone(), demo: false } })
             reopened.history.rooms[1].draft = "@$peer Other follow up"
             submit_context(mut reopened, jobs)
             let other = jobs.try_recv()?
@@ -114,13 +115,16 @@ test "fork restores only the addressed transcript for every fresh CLI session af
         let names = agents()
         names.push("MyHarness")
         let source = s.history.rooms[0].clone()
+        source.choices.push(Choice { agent: "Pi", model: "fixture/pi" })
+        source.choices.push(Choice { agent: "OpenCode", model: "fixture/opencode" })
         source.workspace = "/project"
         source.tree = "original"
         source.context = RoomContext { instructions: "Check assumptions", pins: ["/project/a.txt"], pin_root: "/project" }
         source.log.push(Entry { author: "You", target: "All agents", audience: names.clone(), text: "Shared plan", demo: false })
         for name in names {
             source.log.push(Entry { author: "You", target: name.clone(), audience: names.clone(), text: "Private for $name.", demo: false })
-            source.log.push(Entry { author: name.clone(), target: "", text: "Answer by $name.", session: "original-$name", demo: false })
+            let model = choice(source, name).model
+            source.log.push(Entry { author: name.clone(), target: "", text: "Answer by $name.", session: "original-$name", requested_model: model.clone(), demo: false })
         }
         source.log.push(Entry { author: "You", target: "All agents", audience: [], text: "Before joining", demo: false })
         source.log.push(Entry { author: "Codex", target: "", text: "Failure", demo: false, failed: true })
@@ -194,5 +198,31 @@ test "fork inherits explicit instructions and pins while new side chat starts wi
         assert s.history.rooms[2].tree.is_empty() && s.history.rooms[2].context.instructions == "Private"
         s.history.rooms[2].context.pins.clear()
         assert s.history.rooms[0].context.pins.len() == 1
+    }
+}
+
+test "multi-provider sessions replay visible history after backend switches and ambiguous legacy choices" {
+    for agent in ["Pi", "OpenCode"] {
+        let room = Room { id: 1, choices: [Choice { agent: agent.clone(), model: "first/new" }], log: [
+            Entry { author: agent.clone(), target: "", text: "Prior answer", demo: false, session: "first-id", requested_model: "first/old" },
+            Entry { author: "You", target: "Other", text: "Hidden question", demo: false },
+            Entry { author: "You", target: agent.clone(), text: "Continue", demo: false }
+        ] }
+        assert request(room, agent).session == "first-id"
+        room.choices[0].model = "second/new"
+        let restored: Room = std.json.decode(std.json.encode(room))?
+        let fresh = request(restored, agent)
+        assert fresh.session.is_empty() && fresh.prompt.contains("Prior answer") && !fresh.prompt.contains("Hidden question")
+        room.log.push(Entry { author: agent.clone(), target: "", text: "Second answer", demo: false, session: "second-id", requested_model: "second/new" })
+        room.log.push(Entry { author: "You", target: agent.clone(), text: "Again", demo: false })
+        assert request(room, agent).session == "second-id"
+        room.choices[0].model = "first/new"
+        let back = request(room, agent)
+        assert back.session.is_empty() && back.prompt.contains("Second answer")
+        for legacy in ["", "alias"] {
+            room.log[3].requested_model = legacy.clone()
+            room.choices[0].model = legacy.clone()
+            assert request(room, agent).session.is_empty()
+        }
     }
 }

@@ -1,0 +1,102 @@
+namespace harness
+
+pub fn flow_budget_steps(graph: HarnessGraph, run: HarnessRun) -> u64 {
+    // Reserve one step for completion of the enclosing orchestrate node.
+    if run.steps.len() + 1 >= graph.limits.max_steps { 0 } else { graph.limits.max_steps - run.steps.len() - 1 }
+}
+
+pub fn flow_prepare(graph: HarnessGraph, outer: HarnessCall, batch: Vec<FlowTask>, ms: u64, mut run: HarnessRun) -> Vec<HarnessCall> {
+    let calls: Vec<HarnessCall> = []
+    let agents: u64 = 0
+    for task in batch {
+        let call = HarnessCall { node: "${outer.node}.${task.step}", text: task.input.clone(), remaining_tokens: 0, remaining_ms: ms }
+        if !task.role.is_empty() {
+            for m in graph.model_requirements { if m.id == task.requirement { call.role = .Some(m.clone()); break } }
+            if call.role.is_none() { run.error = "Unbound orchestration role."; return [] }
+            call.text = "Role: ${task.role}\nResponsibility: ${task.responsibility}\n\n${task.input}"
+            if call.text.len() > 1048576 || call.text.len() > graph.limits.max_tokens - run.tokens {
+                run.error = "Orchestration token limit exceeded."
+                return []
+            }
+            run.tokens += call.text.len()
+            agents += 1
+        }
+        calls.push(move call)
+    }
+    // Concurrent requests cannot each claim the entire remaining output budget.
+    if agents > 0 {
+        let share = (graph.limits.max_tokens - run.tokens) / agents
+        if share == 0 { run.error = "Orchestration token limit exceeded."; return [] }
+        for i in 0..calls.len() { if calls[i].role.is_some() { calls[i].remaining_tokens = share } }
+    }
+    calls
+}
+
+pub fn flow_record(mut state: FlowState, task: FlowTask, call: HarnessCall, reply: HarnessReply, mut run: HarnessRun) -> bool {
+    if call.role.is_some() && reply.ok {
+        if reply.output.len() > call.remaining_tokens { run.error = "Orchestration token limit exceeded."; return false }
+        run.tokens += reply.output.len()
+    }
+    let status = if reply.ok { "ok" } else { "failed" }
+    run.steps.push(HarnessStep { node: call.node.clone(), kind: if call.role.is_some() { "agent" } else { "aggregate" },
+        status: "${status} · iteration ${task.iteration} attempt ${task.attempt}" })
+    if !flow_complete(mut state, task, reply.ok, reply.output) {
+        run.error = if state.error.is_empty() { "Invalid orchestration completion." } else { state.error.clone() }
+        return false
+    }
+    true
+}
+
+priv fn flow_host_wave(batch: Vec<FlowTask>, calls: Vec<HarnessCall>, start: u64, budget: u64,
+    host: HarnessAdapters, clock: || -> u64, model: |HarnessCall| -> HarnessReply,
+    mut state: FlowState, mut run: HarnessRun) -> bool {
+    for i in 0..calls.len() {
+        let child = calls[i].clone()
+        let stop = host.cancelled
+        if stop() { run.error = "Orchestration cancelled."; return false }
+        let before = clock()
+        if before < start || before - start >= budget { run.error = "Orchestration timeout."; return false }
+        child.remaining_ms = budget - (before - start)
+        let reply = HarnessReply { ok: true, output: child.text.clone() }
+        if child.role is .Some(role) {
+            if !host.roles.contains(role.id) { run.error = "Unbound orchestration host role."; return false }
+            reply = model(child)
+            let after = clock()
+            if after < before || after - start >= budget { run.error = "Orchestration timeout."; return false }
+        }
+        if !flow_record(mut state, batch[i], child, reply, mut run) { return false }
+    }
+    true
+}
+priv fn flow_bound_wave(batch: Vec<FlowTask>, calls: Vec<HarnessCall>, start: u64, budget: u64,
+    host: HarnessAdapters, mut state: FlowState, mut run: HarnessRun) -> bool {
+    let clock = host.now_ms
+    let model = host.model
+    flow_host_wave(batch, calls, start, budget, host, || { clock() }, |c| { model(c).clone() }, mut state, mut run)
+}
+pub fn flow_replay(graph: HarnessGraph, call: HarnessCall, mut run: HarnessRun, adapters: Option<HarnessAdapters>) -> HarnessReply {
+    let .Some(plan) = graph.flow else { return HarnessReply {} }
+    let state = flow_start(plan, call.text, flow_budget_steps(graph, run))
+    let start = if adapters is .Some(host) { let clock = host.now_ms; clock() } else { 0u64 }
+    let waves: u64 = 0
+    while !state.done {
+        let batch = flow_ready(mut state)
+        if state.done { break }
+        let elapsed = if adapters.is_some() { 0u64 } else { waves * 1000 }
+        if elapsed >= call.remaining_ms { run.error = "Orchestration timeout."; return HarnessReply {} }
+        let calls = flow_prepare(graph, call, batch, call.remaining_ms - elapsed, mut run)
+        if !run.error.is_empty() { return HarnessReply {} }
+        if adapters is .Some(host) {
+            if !flow_bound_wave(batch, calls, start, call.remaining_ms, host, mut state, mut run) { return HarnessReply {} }
+        } else {
+            for i in 0..batch.len() {
+                let child = calls[i]
+                let output = if child.role.is_some() { "[simulation] ${child.text}" } else { child.text.clone() }
+                if !flow_record(mut state, batch[i], child, HarnessReply { ok: true, output: move output }, mut run) { return HarnessReply {} }
+            }
+        }
+        waves += 1
+    }
+    if state.failed { run.error = state.error.clone(); return HarnessReply {} }
+    HarnessReply { ok: true, output: state.output.clone() }
+}

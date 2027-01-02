@@ -19,6 +19,7 @@ if [[ $(LC_ALL=C file -b "$app/sinus") != "ELF 64-bit LSB "*"executable, x86-64"
     exit 1
 fi
 test -x "$app/sinus-webview"
+test -x "$app/sinus-harness"
 test -s "$app/lib/libwgpu_native.so"
 test -s "$app/lib/libsinus-atspi.so"
 install -Dm644 "$app/sinus.desktop" "$root/usr/share/applications/sinus.desktop"
@@ -35,7 +36,7 @@ exec /usr/lib/sinus/sinus "$@"
 EOF
 find "$app" -type d -exec chmod 755 {} +
 find "$app" -type f -exec chmod 644 {} +
-chmod 755 "$app/sinus" "$app/sinus-webview" "$root/usr/bin/sinus"
+chmod 755 "$app/sinus" "$app/sinus-webview" "$app/sinus-harness" "$root/usr/bin/sinus"
 
 # Only the local Pulse 0.2.0 build predates the rename. Let dpkg retire
 # its package-owned files without touching per-user workspaces.
