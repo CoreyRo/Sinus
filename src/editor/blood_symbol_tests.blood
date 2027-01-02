@@ -112,3 +112,51 @@ pub fn describe() -> str { "$toy" }
         assert blood_prove(docs, cmd).changes.is_empty()
     }
 }
+
+test "Blood binding rename preserves unrelated declarations and uses across UTF16 column shifts" {
+    provide { std.sys.Host } {
+        let assert .Some(compiler) = std.sys.which(pulse_program("blood"), .BinaryOnly)
+        let dir = std.r#test.TempDir.with_prefix("pulse-homonyms")?
+        defer dir.close_quiet()
+        let root = project_path(dir.path())
+        let api = "$root/library.blood"
+        let other = "$root/other.blood"
+        let caller = "$root/main.blood"
+        let decl = "namespace fixture\npub fn toy() -> u64 { 3 }\n"
+        let peer = "namespace other\npub fn toy() -> u64 { 2 }\npub fn run() -> u64 { toy() }\n"
+        let disk = "namespace fixture\npub fn main() -> u64 { toy() }\n"
+        let draft = "namespace fixture\npriv fn combine(tag: str, n: u64) -> u64 { n }\npub fn main() -> u64 { combine(\"😀\", toy()+other.toy()+toy()) }\n"
+        std.sys.Fs.write_atomic("$root/package.blood", "Package { name: \"fixture\" }")?
+        std.sys.Fs.write_atomic(api, decl)?
+        std.sys.Fs.write_atomic(other, peer)?
+        std.sys.Fs.write_atomic(caller, disk)?
+        let docs: Vec<LspDocument> = [LspDocument { file: caller.clone(), uri: lsp_uri(caller), text: draft.clone(), version: 2 }]
+        let cmd = LspCommand { action: "rename", compiler, root: root.clone(), file: caller.clone(), text: draft.clone(), offset: draft.find("toy")? }
+        for target in ["expanded_name", "q"] {
+            cmd.argument = target.clone()
+            let result = blood_prove(docs, cmd)
+            assert result.locations.len() == 3 && result.changes.len() == 2
+            for edit in result.changes {
+                if edit.file == caller {
+                    let expected = draft.replace("toy()+other.toy()+toy()", "$target()+other.toy()+$target()")
+                    assert edit.edit.original == draft && edit.edit.content == expected
+                } else { assert edit.file == api && edit.edit.content == decl.replace("toy", target) }
+            }
+        }
+        // Choose the qualified use instead. Its declaration and second use
+        // belong to the other namespace; the adjacent unqualified calls stay.
+        cmd.offset = draft.find("other.toy")? + 6
+        let proof = blood_prove(docs, cmd)
+        assert proof.changes.len() == 2 && proof.locations.len() == 3
+        for change in proof.changes {
+            if change.file == caller {
+                assert change.edit.content == draft.replace("other.toy()", "other.q()")
+            } else { assert change.file == other && change.edit.content == peer.replace("toy", "q") }
+        }
+        // A declaration alone produces a null definition in the pinned
+        // compiler. A third homonym without a verified use stays ambiguous.
+        std.sys.Fs.write_atomic("$root/unconfirmed.blood", "namespace detached\npub fn toy() -> u64 { 8 }\n")?
+        assert blood_prove(docs, cmd).changes.is_empty()
+        assert std.sys.Fs.read_text(api)? == decl && std.sys.Fs.read_text(other)? == peer && std.sys.Fs.read_text(caller)? == disk
+    }
+}
