@@ -63,17 +63,27 @@ test "Aorta chat binds input and edit decisions to a fresh visible prompt" {
         artery_action(mut s, .Input(edit, "y"), requests, replies)
         artery_action(mut s, .Send(edit), requests, replies)
         assert edit != first && s.artery.ready && requests.len() == 0
+        artery_action(mut s, .Decide(edit, true), requests, replies)
+        assert requests.len() == 0 && s.artery.ready
         artery_action(mut s, .Decide(edit, false), requests, replies)
         let decline = requests.try_recv()?
         assert decline.input == "n" && decline.prompt == "edit"
-        assert replies.try_send(ShellUpdate { id: 7, prompt: "edit", text: "Edit second\nApply edit? [y/N]" }).is_ok()
+        assert replies.try_send(ShellUpdate { id: 7, prompt: "edit", text: "Edit second.blood:4\n- old\n+ new\nApply edit? [y/N]" }).is_ok()
         artery_action(mut s, .Poll, requests, replies)
         artery_action(mut s, .Decide(edit, true), requests, replies)
+        assert requests.len() == 0
+        let previous = s.artery.generation
+        assert replies.try_send(ShellUpdate { id: 7, prompt: "edit", text: s.artery.terminal.transcript.clone(), review_epoch: 9 }).is_ok()
+        artery_action(mut s, .Poll, requests, replies)
+        artery_action(mut s, .Decide(previous, true), requests, replies)
         assert requests.len() == 0
         let second = s.artery.generation
         artery_action(mut s, .Decide(second, true), requests, replies)
         artery_action(mut s, .Decide(second, true), requests, replies)
         let approval = requests.try_recv()?
+        assert approval.review_epoch == 9
+        assert approval.review == artery_edit_preview(s.artery.terminal.transcript)
+        assert approval.review != artery_edit_preview("Edit second.blood:4\n- old\n+ other\nApply edit? [y/N]")
         assert approval.input == "y" && approval.prompt == "edit" && requests.len() == 0
     }
 }

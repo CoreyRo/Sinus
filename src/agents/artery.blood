@@ -1,6 +1,6 @@
 namespace pulse
 
-// Interactive approvals have their own PTY and never enter the broadcast job queue.
+// Interactive approvals have their own process and never enter the broadcast job queue.
 pub struct ArterySession {
     installed: bool = false
     selected: bool = false
@@ -29,12 +29,13 @@ priv fn artery_action(mut s: State, action: ArteryAction, requests: std.sync.Cha
         if replies.len() == 0 { return }
         let screen = s.artery.terminal.transcript.clone()
         let prompt = s.artery.terminal.prompt.clone()
+        let epoch = s.artery.terminal.review_epoch
         poll_terminal(mut s.artery.terminal, replies)
         let term = s.artery.terminal
         if !term.active || (term.prompt != "chat" && term.prompt != "edit") {
             s.artery.ready = false
             s.artery.terminal.input = ""
-        } else if term.prompt != prompt || term.transcript != screen {
+        } else if term.prompt != prompt || term.transcript != screen || term.review_epoch != epoch {
             s.artery.generation += 1
             s.artery.ready = true
             s.artery.terminal.input = ""
@@ -68,6 +69,10 @@ priv fn artery_action(mut s: State, action: ArteryAction, requests: std.sync.Cha
         .Send(generation) => {
             let term = s.artery.terminal
             if term.prompt != "chat" || term.input.trim().is_empty() { return }
+            if term.input == "y" {
+                s.artery.terminal.status = "Use Apply edit to approve a reviewed change."
+                return
+            }
             for i in 0..term.input.len() { if term.input.byte(i) < 32 || term.input.byte(i) == 127 { return } }
             let line = term.input.clone()
             artery_submit(mut s.artery, generation, room.workspace.trim(), line, requests)
@@ -90,12 +95,48 @@ priv fn artery_action(mut s: State, action: ArteryAction, requests: std.sync.Cha
     }
 }
 
+// Only the diff immediately preceding the live Aorta prompt is reviewable.
+// A missing header (including one evicted from scrollback) fails closed.
+priv fn artery_edit_preview(screen: str) -> str {
+    let rows = screen.split("\n")
+    if rows.len() < 3 || rows[rows.len()-1].trim() != "Apply edit? [y/N]" { return "" }
+    let end = rows.len()-1
+    let first = end
+    while first > 0 {
+        let row = rows[first-1]
+        // Terminal formatting strips a trailing space from a blank changed line.
+        if row == "-" || row == "+" || row.starts_with("- ") || row.starts_with("+ ") { first -= 1 }
+        else { break }
+    }
+    if first == end || first == 0 { return "" }
+    let header = rows[first-1]
+    if !header.starts_with("Edit ") { return "" }
+    let colon = header.len()
+    while colon > 5 && header.byte(colon-1) != 58 { colon -= 1 }
+    if colon <= 6 || header[5..colon-1].trim().is_empty() || (std.num.parse_u64(header[colon..]) ?? 0) == 0 { return "" }
+    std.text.join(rows.slice(first-1,end),"\n")
+}
+
+priv fn artery_review_text(review: str) -> str {
+    let lines: Vec<str> = []
+    for row in review.split("\n") {
+        let end = row.len()
+        while end > 2 && row.byte(end-1) == 32 { end -= 1 }
+        if end < row.len() {
+            let core = row[0..end]
+            lines.push("$core  [trailing spaces: ${row.len()-end}]")
+        } else { lines.push(row.clone()) }
+    }
+    std.text.join(lines,"\n")
+}
 priv fn artery_submit(mut session: ArterySession, generation: u64, folder: str, line: str,
     requests: std.sync.Channel<ShellRequest>) {
     let term = session.terminal
     if !session.ready || generation != session.generation || !shell_can_run(term) || term.offset != 0
         || term.preference != "Aorta" || term.folder != folder { return }
-    if requests.try_send(ShellRequest { id: term.id, action: "line", input: line.clone(), prompt: term.prompt.clone() }).is_ok() {
+    let review = if term.prompt == "edit" && line == "y" { artery_edit_preview(term.transcript) } else { "" }
+    if term.prompt == "edit" && line == "y" && review.is_empty() { return }
+    if requests.try_send(ShellRequest { id: term.id, action: "line", input: line.clone(), prompt: term.prompt.clone(), review, review_epoch: term.review_epoch }).is_ok() {
         session.ready = false
         shell_record(mut session.terminal)
     } else { session.terminal.status = "Could not send. Try again." }
@@ -121,14 +162,21 @@ priv fn artery_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             } else { button(pa, mut v, "start", "Start chat", pa.accent, pa.on_accent, .Artery(.Start), .Hug) }
         }
         let text = v.style(ui.Style { font: ui.Font.sized(14.0, 18), color: .Some(ink(pa.text)) })
-        v.scroll("output", ui.Box { h: .Fill }) { mut v =>
-            v.text_box("screen", shell_page(term.transcript, term.offset), .Fill, .Hug, text)
+        let deciding = term.active && s.artery.ready && term.offset == 0 && term.prompt == "edit"
+        let review = if deciding { artery_edit_preview(term.transcript) } else { "" }
+        let review_limit = if deciding { v.height() * 0.38 } else { 0.0 }
+        v.scroll("output", ui.Box { h: if deciding { .Hug } else { .Fill }, max_h: review_limit }) { mut v =>
+            if deciding && review.is_empty() {
+                caption(pa, mut v, "missing-preview", "The complete edit preview is unavailable. Decline this edit to continue.", 14.0, pa.warning)
+            } else {
+                v.text_box("screen", if deciding { artery_review_text(review) } else { shell_page(term.transcript, term.offset) }, .Fill, .Hug, text)
+            }
         }
         let generation = s.artery.generation
-        if term.active && s.artery.ready && term.offset == 0 && term.prompt == "edit" {
+        if deciding {
             v.row("decision-$generation", ui.Box { gap: 8.0 }) { mut v =>
                 button(pa, mut v, "decline", "Decline edit", pa.control, pa.text, .Artery(.Decide(generation, false)), .Hug)
-                button(pa, mut v, "apply", "Apply edit", pa.accent, pa.on_accent, .Artery(.Decide(generation, true)), .Hug)
+                if !review.is_empty() { button(pa, mut v, "apply", "Apply edit", pa.accent, pa.on_accent, .Artery(.Decide(generation, true)), .Hug) }
             }
         }
         if term.active && s.artery.ready && term.offset == 0 && term.prompt == "chat" {

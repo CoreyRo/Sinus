@@ -122,6 +122,7 @@ priv fn poll_terminal(mut shell: ShellState, replies: std.sync.Channel<ShellUpda
 priv fn shell_receive(mut shell: ShellState, reply: ShellUpdate) {
     if reply.id != shell.id { return }
     if !reply.warning.is_empty() { shell.status = reply.warning.clone(); return }
+    shell.review_epoch = reply.review_epoch
     shell.prompt = if reply.closed { "" } else { reply.prompt.clone() }
     if reply.closed {
         shell.active = false

@@ -1,6 +1,8 @@
 namespace pulse
 
 priv struct ShellRequest {
+    review: str = ""
+    review_epoch: u64 = 0
     prompt: str = ""
     id: u64
     action: str
@@ -12,6 +14,7 @@ priv struct ShellRequest {
 }
 
 priv struct ShellUpdate {
+    review_epoch: u64 = 0
     prompt: str = ""
     id: u64
     text: str = ""
@@ -89,26 +92,13 @@ priv fn shell_closed(replies: std.sync.Channel<ShellUpdate>, id: u64, message: s
     let _ = replies.try_send(move update)
 }
 
-// Ignore prompt-like strings printed on completed lines by a model or a tool.
-priv fn artery_cursor_prompt(term: vt.Terminal) -> str {
-    let cursor = term.cursor()
-    for label in ["aorta> ", "Apply edit? [y/N] "] {
-        if cursor.col != label.len() { continue }
-        let matches = for i in 0..label.len() {
-            if term.cell(cursor.row, i).codepoint() != label.byte(i).to_u32() { break false }
-        } else { true }
-        if matches { return if label == "aorta> " { "chat" } else { "edit" } }
-    }
-    ""
-}
-
 priv fn shell_screen(term: vt.Terminal) -> str {
     std.text.trim_end(term.format_plain(72))
 }
 
-priv fn shell_session(move child: pty.Pty, opening: ShellRequest, artery: bool, requests: std.sync.Channel<ShellRequest>,
+priv fn shell_session(move child: pty.Pty, opening: ShellRequest, requests: std.sync.Channel<ShellRequest>,
     replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { pty.PtySys } {
-    let next = shell_exchange(mut child, opening, artery, requests, replies)
+    let next = shell_exchange(mut child, opening, requests, replies)
     if child.is_eof() {
         // The master can hang up before waitpid sees the exit. Drain first, then
         // use the PTY service's bounded graceful reap on this worker.
@@ -121,13 +111,13 @@ priv fn shell_session(move child: pty.Pty, opening: ShellRequest, artery: bool, 
     next
 }
 
-priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, artery: bool, requests: std.sync.Channel<ShellRequest>,
+priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, requests: std.sync.Channel<ShellRequest>,
     replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { pty.PtySys } {
     let id = opening.id
     let term = vt.Terminal.with_config(vt.Config { size: vt.GridSize.new(opening.rows, opening.cols), scrollback: .Lines(72) })
     let buf = std.bytes.Bytes.new()
     let dirty = true
-    let submitted = false
+
     while !requests.is_closed() && !replies.is_closed() {
         if requests.try_recv() is .Ok(request) {
             if request.action == "open" || request.action == "shutdown" { return .Some(move request) }
@@ -156,13 +146,7 @@ priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, artery: bool, 
                 }
             }
             if request.action == "line" || request.action == "bytes" {
-                if artery {
-                    if submitted || request.prompt.is_empty() || request.prompt != artery_cursor_prompt(term) { continue }
-                    if request.prompt == "edit" && request.input != "y" && request.input != "n" { continue }
-                    if request.action != "line" || request.input.contains("\n") || request.input.contains("\r") { continue }
-                    submitted = true
-                }
-                let ending = if artery { "\r" } else if pulse_windows() { "\r\n" } else { "\n" }
+                let ending = if pulse_windows() { "\r\n" } else { "\n" }
                 let input = if request.action == "line" { "${request.input}${ending}" } else { request.input.clone() }
                 if (try child.write_all(std.bytes.of_str(input))).is_err() {
                     shell_closed(replies, id, "Shell input closed.")
@@ -173,8 +157,8 @@ priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, artery: bool, 
         // Leave the latest screen pending while the UI catches up. Exit messages
         // on the shared side-tab channel can still be delivered immediately.
         if dirty && replies.len() < 128 {
-            let prompt = if artery && !submitted { artery_cursor_prompt(term) } else { "" }
-            dirty = replies.try_send(ShellUpdate { id, prompt, text: shell_screen(term) }).is_err()
+
+            dirty = replies.try_send(ShellUpdate { id, text: shell_screen(term) }).is_err()
         }
         buf.clear()
         let n = child.read_within(mut buf, std.time.millis(30)) catch {
@@ -186,11 +170,11 @@ priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, artery: bool, 
         }
         if n == 0 { return .None }
         term.feed(buf.view_of())
-        if artery { submitted = false }
+
         let events: Vec<vt.Event> = []
         term.drain_events(mut events)
         for event in events {
-            if artery { continue }
+
             if event is .Reply(bytes) {
                 if (try child.write_all(bytes.view_of())).is_err() {
                     shell_closed(replies, id, "Shell input closed.")
@@ -203,7 +187,7 @@ priv fn shell_exchange(mut child: pty.Pty, opening: ShellRequest, artery: bool, 
     .None
 }
 
-priv fn shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs, std.sys.Env, pty.PtySys } {
+priv fn shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync.Channel<ShellUpdate>) needs { std.sys.Fs, std.sys.Env, std.sys.Process, pty.PtySys } {
     let next: Option<ShellRequest> = .None
     while !requests.is_closed() && !replies.is_closed() {
         let request = if next is .Some(pending) { pending.clone() } else {
@@ -224,13 +208,22 @@ priv fn shell_worker(requests: std.sync.Channel<ShellRequest>, replies: std.sync
             shell_closed(replies, request.id, if artery { "Could not find an installed Aorta executable." } else { "The selected shell is unavailable. Choose another in Preferences." })
             continue
         }
-        let options = pty.SpawnOptions { cwd: request.folder.clone(), size: pty.WinSize.new(request.rows.to_u16(), request.cols.to_u16()) }
-        if artery { options.env = .Overlay { set: [("AORTA_NO_UPDATE_CHECK", "1")] } }
-        else if !pulse_windows() { options.env = .Overlay { set: [("TERM", "xterm-256color")] } }
-        let .Ok(child) = try pty.Pty.spawn(program, shell_arguments(program), options) else {
-            shell_closed(replies, request.id, if artery { "Could not start Aorta chat." } else { "Could not start the project shell." })
+        if artery {
+            let cmd = std.sys.command(program)
+            cmd.args = ["chat"]
+            cmd.cwd = request.folder.clone()
+            let env: Vec<str> = ["AORTA_NO_UPDATE_CHECK=1"]
+            append_inherited_env(mut env,["aorta_no_update_check"],false)
+            cmd.env = .Some(move env)
+            next = artery_pipe_session(cmd,request,requests,replies)
             continue
         }
-        next = shell_session(move child, request, artery, requests, replies)
+        let options = pty.SpawnOptions { cwd: request.folder.clone(), size: pty.WinSize.new(request.rows.to_u16(), request.cols.to_u16()) }
+        if !pulse_windows() { options.env = .Overlay { set: [("TERM", "xterm-256color")] } }
+        let .Ok(child) = try pty.Pty.spawn(program, shell_arguments(program), options) else {
+            shell_closed(replies, request.id, "Could not start the project shell.")
+            continue
+        }
+        next = shell_session(move child, request, requests, replies)
     }
 }
