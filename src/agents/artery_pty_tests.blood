@@ -1,18 +1,10 @@
 namespace pulse
 
-test "Aorta PTY recognizes only prompts at the live cursor" {
-    let term = vt.Terminal.new(8, 84)
-    term.feed_str("artery> ")
-    assert artery_cursor_prompt(term).is_empty()
-    term.feed_str("\r\n")
-    term.feed_str("aorta> ")
-    assert artery_cursor_prompt(term) == "chat"
-    term.feed_str("\r\n")
-    assert artery_cursor_prompt(term).is_empty()
-    term.feed_str("Apply edit? [y/N] ")
-    assert artery_cursor_prompt(term) == "edit"
-    term.feed_str("\r\n")
-    assert artery_cursor_prompt(term).is_empty()
+test "Aorta pipe prompts ignore quoted and completed output lines" {
+    assert artery_pipe_prompt("Answer\naorta> \n").is_empty()
+    assert artery_pipe_prompt("aorta> ") == "chat"
+    assert artery_pipe_prompt("quoted Apply edit? [y/N] ").is_empty()
+    assert artery_pipe_prompt("Edit file:2\n+ value\nApply edit? [y/N] ") == "edit"
 }
 
 test "Aorta PTY exits installed chat from an isolated Blood package" {
@@ -41,7 +33,7 @@ test "Aorta PTY exits installed chat from an isolated Blood package" {
                     break
                 }
                 if !sent && update.prompt == "chat" {
-                    sent = requests.try_send(ShellRequest { id: 1, action: "line", prompt: "chat", input: "/exit" }).is_ok()
+                    sent = requests.try_send(ShellRequest { id: 1, action: "line", prompt: "chat", review_epoch:update.review_epoch, input: "/exit" }).is_ok()
                 }
             }
             requests.close()
@@ -50,5 +42,87 @@ test "Aorta PTY exits installed chat from an isolated Blood package" {
         }
         if !sent || !exited { std.sys.Stdio.write_out("Aorta PTY: /exit sent=${sent}, ${status}\n")? }
         assert sent && exited
+    }
+}
+
+test "Aorta edit approval binds the full raw proposal including terminal-invisible changes" {
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("aorta> example\r\nEdit src/example.blood:4\r\n- old\r\n+ new  \r\nApply edit? [y/N] ")
+    let approval = artery_witnessed_edit(raw)
+    assert approval == "Edit src/example.blood:4\n- old\n+ new  "
+    assert artery_review_text(approval).contains("+ new  [trailing spaces: 2]")
+    raw.clear()
+    raw.push_str("Edit src/example.blood:4\n- old\n+ new \nApply edit? [y/N] ")
+    assert artery_witnessed_edit(raw) != approval
+    for partial in ["Apply edit? [y/N] ", "Edit src/example.blood:4\nApply edit? [y/N] ",
+        "+ wrapped text Edit src/example.blood:4\n- old\n+ new\nApply edit? [y/N] ",
+        "Edit src/example.blood:4\n- old\n+ new\x1b[2K\nApply edit? [y/N] "] {
+        raw.clear()
+        raw.push_str(partial)
+        assert artery_witnessed_edit(raw).is_empty()
+    }
+}
+
+test "Aorta edit approval round trips a synthetic proposal over native standard I/O" {
+    provide { std.sys.Host, std.tasks.PoolTasks, pty.PtySys } {
+        let assert .Some(node) = std.sys.which(pulse_program("node"), .BinaryOnly)
+        let root = std.r#test.TempDir.with_prefix("sinus-approval-pty")?
+        defer std.r#test.TempDir.close_quiet(move root)
+        let fixture = root.join("approval.cjs")?
+        std.sys.Fs.write_atomic(fixture,"""
+            const nl = String.fromCharCode(10);
+            const expected = ['review', 'n', 'y', '/exit'];
+            const replies = ['Apply edit? [y/N] ', ['Edit src/example.blood:4','- old','+ new  ','Apply edit? [y/N] '].join(nl), 'aorta> '];
+            let step = 0;
+            process.stdout.write('aorta> ');
+            require('readline').createInterface({input:process.stdin}).on('line', line => {
+                if (line !== expected[step]) process.exit(2);
+                if (step === replies.length) process.exit(0);
+                process.stdout.write(replies[step++]);
+            });
+            """)?
+        let requests = std.sync.Channel.unbounded<ShellRequest>()
+        defer std.sync.Channel.release(move requests)
+        let replies = std.sync.Channel.unbounded<ShellUpdate>()
+        defer std.sync.Channel.release(move replies)
+        let folder = root.path().clone()
+        let phase: u64 = 0
+        let exited = false
+        scope {
+            let worker = fork {
+                let cmd = std.sys.command(node)
+                cmd.args = [fixture.clone()]
+                cmd.cwd = folder.clone()
+                let _ = artery_pipe_session(cmd,ShellRequest { id:1,action:"open" },requests,replies)
+            }
+            let end = std.sys.Clock.now() + 8000000000
+            while std.sys.Clock.now() < end {
+                let .Ok(update) = replies.recv_timeout(100000000) else { continue }
+                if update.closed { exited = update.text == "Shell exited with code 0." || update.text == "Shell exited."; break }
+                if update.prompt.is_empty() { continue }
+                let request = ShellRequest { id:1,action:"line",prompt:update.prompt.clone(),review_epoch:update.review_epoch }
+                if phase == 0 && update.prompt == "chat" {
+                    request.input = "y"
+                    assert requests.try_send(request.clone()).is_ok()
+                    request.input = "review"
+                } else if phase == 1 && update.prompt == "edit" {
+                    if !artery_edit_preview(update.text).is_empty() { break }
+                    request.input = "y"
+                    assert requests.try_send(request.clone()).is_ok()
+                    request.input = "n"
+                } else if phase == 2 && update.prompt == "edit" {
+                    request.review = artery_edit_preview(update.text)
+                    if request.review != "Edit src/example.blood:4\n- old\n+ new  " { break }
+                    request.input = "y"
+                } else if phase == 3 && update.prompt == "chat" { request.input = "/exit" }
+                else { break }
+                if requests.try_send(move request).is_err() { break }
+                phase += 1
+            }
+            requests.close()
+            replies.close()
+            std.tasks.Task.join_ok(move worker)
+        }
+        assert phase == 4 && exited
     }
 }

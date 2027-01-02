@@ -12,6 +12,7 @@ priv fn chat_action_fixture(mode: str) -> State {
         s.artery.ready = true
         s.artery.terminal.active = mode == "edit"
         s.artery.terminal.prompt = "edit"
+        if mode == "edit" { s.artery.terminal.transcript = "Edit src/greeting.blood:4\n-     return \"Hello\"\n+     return \"Hello, world!\"\nApply edit? [y/N]" }
     } else if mode == "refresh" || mode == "loading" {
         s.picker = "Pi"
         s.available = ["Pi"]
@@ -58,7 +59,23 @@ test "native chat actions fit their labels and keep content rows available at tw
                 let assert .Some(output) = scene.rect_of(artery.child("output"))
                 let assert .Some(panel) = scene.rect_of(artery)
                 assert output.w >= panel.w - 33.0
+                if mode == "edit" {
+                    let assert .Some(apply) = scene.rect_of(artery.child("decision-0").child("apply"))
+                    assert output.h > 35.0 && apply.y - output.y < 125.0
+                }
             }
         }
+    }
+}
+
+test "native Aorta edit without a complete preview offers only decline" {
+    let state = chat_action_fixture("edit")
+    state.artery.terminal.transcript = "Apply edit? [y/N]"
+    let panel = ui.key("workspace").child("screen").child("root").child("chat").child("artery")
+    for width in [480.0f32,1600.0f32] {
+        let scene = layout_scene(state,width)
+        assert scene.control(panel.child("decision-0").child("apply")).is_none()
+        assert scene.control(panel.child("decision-0").child("decline")).is_some()
+        assert inside_frame(scene,panel.child("output").child("missing-preview"),width)
     }
 }

@@ -1,0 +1,103 @@
+namespace pulse
+
+// Aorta emits newline-delimited text over stdio. Windows ConPTY discards
+// trailing whitespace, so its screen cannot authorize an exact file change.
+priv fn artery_pipe_prompt(text: str) -> str {
+    for (prompt,kind) in [("aorta> ","chat"),("Apply edit? [y/N] ","edit")] {
+        if text == prompt || text.ends_with("\n$prompt") { return kind.clone() }
+    }
+    ""
+}
+
+priv fn artery_witnessed_edit(raw: std.bytes.Bytes) -> str {
+    let text = (raw.to_str() ?? "").replace("\r\n","\n")
+    if artery_pipe_prompt(text) != "edit" { return "" }
+    let review = artery_edit_preview(text)
+    if review.is_empty() { return "" }
+    let rows = review.split("\n")
+    for i in 0..rows.len() {
+        if i > 0 && !rows[i].starts_with("+ ") && !rows[i].starts_with("- ") { return "" }
+        for j in 0..rows[i].len() { if rows[i].byte(j) < 32 || rows[i].byte(j) == 127 { return "" } }
+    }
+    review
+}
+
+priv fn artery_pipe_session(cmd: std.sys.Command, opening: ShellRequest, requests: std.sync.Channel<ShellRequest>,
+    replies: std.sync.Channel<ShellUpdate>) -> Option<ShellRequest> needs { std.sys.Process } {
+    let id = opening.id
+    let options = std.sys.SpawnOptions { stdin:.Pipe,stdout:.Capture,stderr:.Null,own_group:true,reset_sigpipe:true }
+    let .Ok(child) = try std.sys.spawn_io(cmd,options) else { shell_closed(replies,id,"Could not start Aorta chat."); return .None }
+    defer child.abort()
+    let history = ""
+    let bytes = std.bytes.Bytes.new()
+    let oversized = false
+    let epoch: u64 = 1
+    let prompt = ""
+    let review = ""
+    let screen = ""
+    let pending = false
+    let dirty = false
+    while !requests.is_closed() && !replies.is_closed() {
+        while requests.try_recv() is .Ok(request) {
+            if request.action == "shutdown" || request.action == "open" { return .Some(move request) }
+            if request.id != id { continue }
+            if request.action == "close" { shell_closed(replies,id,"Shell closed."); return .None }
+            if request.action != "line" || prompt.is_empty() || request.prompt != prompt || request.review_epoch != epoch ||
+                request.input.contains("\r") || request.input.contains("\n") { continue }
+            if prompt == "chat" && request.input == "y" { continue }
+            if prompt == "edit" {
+                if request.input != "y" && request.input != "n" { continue }
+                if request.input == "y" && (review.is_empty() || request.review != review || request.review_epoch != epoch) { continue }
+            }
+            if (try child.write_all("${request.input}\n")).is_err() { shell_closed(replies,id,"Shell input closed."); return .None }
+            let turn_text = bytes.to_str() ?? ""
+            history.push("$turn_text${request.input}\n")
+            if history.len() > 32768 { history = history[history.floor_char_boundary(history.len()-32768)..].clone() }
+            bytes.clear()
+            oversized = false
+            epoch += 1
+            prompt = ""
+            pending = false
+            review = ""
+            dirty = true
+        }
+        if dirty && replies.len() < 128 {
+            dirty = replies.try_send(ShellUpdate { id,text:screen.clone(),prompt:prompt.clone(),review_epoch:epoch }).is_err()
+        }
+        match try child.read_stdout_within(mut bytes,30000000) {
+            .Err(error) => {
+                if error.kind == .TimedOut {
+                    if pending {
+                        let text = bytes.to_str() ?? ""
+                        prompt = artery_pipe_prompt(text)
+                        review = if prompt == "edit" && !oversized { artery_witnessed_edit(bytes) } else { "" }
+                        screen = if prompt == "edit" { if review.is_empty() { "Apply edit? [y/N]" } else { "$review\nApply edit? [y/N]" } }
+                            else { "$history$text" }
+                        dirty = true
+                        pending = false
+                    }
+                    continue
+                }
+                shell_closed(replies,id,"Could not read from Aorta."); return .None
+            }
+            .Ok(0) => {
+                let status = try child.wait_within(1000000000)
+                let message = if status is .Ok(.Some(.Code { code })) { "Shell exited with code $code." } else { "Shell exited." }
+                shell_closed(replies,id,message); return .None
+            }
+            .Ok(_) => ()
+        }
+        if bytes.len() > 131072 {
+            oversized = true
+            let start = bytes.len()-32768
+            while start < bytes.len() && (bytes.byte(start) & 192) == 128 { start += 1 }
+            bytes.consume(start)
+        }
+        // A completed display line can contain prompt-like text. Wait until the
+        // pipe drains before offering input or authorizing a decision.
+        prompt = ""
+        review = ""
+        pending = true
+    }
+    .None
+}

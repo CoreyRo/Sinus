@@ -125,6 +125,7 @@ test "launch layout Aorta tab focus and input stay isolated from ordinary chat a
     s.artery.generation = 5
     s.artery.ready = true
     s.artery.terminal.prompt = "edit"
+    s.artery.terminal.transcript = "Edit greeting.blood:4\n- old\n+ new\nApply edit? [y/N]"
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     let decisions = harness.child("decision-5")
@@ -156,6 +157,7 @@ test "launch layout Aorta keeps a named tab without artwork and hides input on h
     assert scene.control(harness.child("reply-4").child("line")).is_none()
     assert scene.a11y.speak(harness.child("controls").child("newer")).contains("Later")
     s.artery.terminal.prompt = "edit"
+    s.artery.terminal.transcript = "Edit greeting.blood:4\n- old\n+ new\nApply edit? [y/N]"
     scene.invalidate()
     let _ = scene.step_with(s, mut shell, ui.OutlineText {}, draw)
     assert scene.rect_of(harness.child("decision-4").child("apply")).is_none()
