@@ -128,7 +128,7 @@ priv fn harness_codex_exchange(mut child: std.sys.IoChild, turn: Turn, deadline:
     let pending = std.bytes.Bytes.new()
     let total: u64 = 0
     let offset: u64 = 0
-    let hello = r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"sinus","title":"Sinus","version":"0.2.0"},"capabilities":{"experimentalApi":true}}}"#
+    let hello = r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"sinus","title":"Sinus","version":"0.3.0"},"capabilities":{"experimentalApi":true}}}"#
     child.write_all("$hello\n")?
     while !state.finished {
         let now = std.sys.Clock.now()

@@ -6,7 +6,7 @@
 
 **Written in the [Blood programming language](https://github.com/anomalyco/blood).** Sinus brings local agent CLIs and the [**Serum IDE**](#serum-ide) into one desktop app for Windows and Linux. Ask several agents the same question, open the code behind their answers and test the change yourself.
 
-> **Coming in the next update** · We’re giving the Sinus interface a visual refresh.
+> The 0.3.0 candidate introduces Harness Studio, Command Center dashboards and the Blood theme.
 
 <p align="center">
   <a href="https://blood-lang.org/"><img alt="Blood 0.0.30" src="https://img.shields.io/badge/Blood-0.0.30-ff6156?style=flat-square"></a>
@@ -20,7 +20,7 @@
 
 [Get Sinus](#install-sinus) · [Build a dashboard](#build-an-operations-dashboard-in-command-center) · [Build a harness](#build-an-agent-harness-in-harness-studio) · [Try the demo](#start) · [Connect a CLI](#install-agents) · [Run a local model](#pick-a-model) · [Explore Serum](#serum-ide) · [Build from source](#build-and-verify)
 
-> **Sinus v0.2.0** · [Release downloads](https://github.com/CoreyRo/Sinus/releases) · [Build on Windows](#build-on-windows) · [Build on Linux](#build-on-linux)
+> **Sinus v0.3.0** source candidate · [Published v0.2.0 downloads](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0) · [Build on Windows](#build-on-windows) · [Build on Linux](#build-on-linux)
 
 ## Build an operations dashboard in Command Center
 
@@ -156,7 +156,7 @@ cd Sinus
 
 ### Release packages
 
-Download the matching v0.2.0 files from [GitHub Releases](https://github.com/CoreyRo/Sinus/releases). Start in an empty directory. If you receive the files directly, place the script, archive and `SHA256SUMS.txt` in that folder and skip the download command.
+The 0.3.0 Windows setup is prepared unsigned. Windows may display a SmartScreen warning. Compare its SHA-256 with the independently approved release digest before running setup. The following installation examples use the [published v0.2.0 files](https://github.com/CoreyRo/Sinus/releases/tag/v0.2.0). Start in an empty directory. If you receive the files directly, place the script, archive and `SHA256SUMS.txt` in that folder and skip the download command.
 
 | Platform | Desktop installation | Files for the user install |
 | :--- | :--- | :--- |
@@ -431,7 +431,7 @@ Package a verified build from the repository root. The scripts write their outpu
 
 ~~~powershell
 ./scripts/package-windows.ps1 -SkipBuild
-./scripts/package-inno.ps1 -Version 0.2.0
+./scripts/package-inno.ps1 -Version 0.3.0
 ~~~
 
 ~~~bash

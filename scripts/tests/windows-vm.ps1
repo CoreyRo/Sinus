@@ -21,7 +21,7 @@
 param(
     [Parameter(Mandatory)] [string] $Dist,
     [ValidateSet('Candidate','MissingRuntime','Installed','Removed')] [string] $Phase = 'Candidate',
-    [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = '0.2.0',
+    [ValidatePattern('^\d+\.\d+\.\d+$')] [string] $Version = '0.3.0',
     [string] $App = "$env:LOCALAPPDATA/Programs/Sinus Desktop",
     [string] $ProfileHash
 )
