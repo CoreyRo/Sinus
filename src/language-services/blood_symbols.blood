@@ -35,7 +35,7 @@ priv fn blood_candidates(basis: Vec<BloodInput>, name: str, target: str) -> Vec<
                 if hits.len() == 256 { return [] }
                 let prefix = line[0..at].clone()
                 let declaration = prefix.trim() == "fn" || prefix.trim() == "pub fn" || prefix.trim() == "priv fn"
-                hits.push(BloodHit { doc: i, line: row, column: std.utf16.utf8_to_utf16(prefix).len(), offset: base+at, declaration })
+                hits.push(BloodHit { doc: i, line: row, column: std.utf16.utf8_to_utf16(prefix).len(), offset: base+at, width: name.len(), declaration })
             }
             base += line.len()+1
         }
@@ -43,23 +43,29 @@ priv fn blood_candidates(basis: Vec<BloodInput>, name: str, target: str) -> Vec<
     move hits
 }
 
-priv fn blood_stage(mut proof: BloodProof, hits: Vec<BloodHit>, source: str, target: str) -> Vec<BloodHit> {
-    let proposed: Vec<BloodHit> = []
+// Keep original hit indices as binding IDs across both compiler requests.
+// Only earlier edits on the same line shift a UTF-16 position. Byte offsets
+// into the draft also include edits on previous lines.
+priv fn blood_stage(mut proof: BloodProof, hits: Vec<BloodHit>, bindings: Vec<u64>, symbol: u64, target: str) -> Vec<BloodHit> {
+    let proposed = hits.clone()
     for i in 0..proof.basis.len() {
         let doc = proof.basis[i]
         let text = ""
         let consumed: u64 = 0
         let line: u64 = 0
         let prior: u64 = 0
-        for hit in hits {
+        for n in 0..hits.len() {
+            let hit = hits[n]
             if hit.doc != i { continue }
             if hit.line != line { line = hit.line; prior = 0 }
+            proposed[n].column = hit.column - prior*hit.width + prior*target.len()
+            proposed[n].offset = text.len() + (hit.offset - consumed)
+            if bindings[n] != symbol { continue }
             text.push(doc.text[consumed..hit.offset])
-            let column = hit.column - prior*source.len() + prior*target.len()
-            proposed.push(BloodHit { doc: i, line, column, offset: text.len(), declaration: hit.declaration })
+            proposed[n].width = target.len()
             text.push(target)
             prior += 1
-            consumed = hit.offset + source.len()
+            consumed = hit.offset + hit.width
         }
         if consumed == 0 { continue }
         text.push(doc.text[consumed..doc.text.len()])
@@ -93,34 +99,41 @@ priv fn blood_prove(docs: Vec<LspDocument>, cmd: LspCommand) -> BloodProof needs
         }
     }
     if anchor == hits.len() { return BloodProof {} }
-    let targets = blood_definitions(cmd, basis, hits, name)
+    let targets = blood_definitions(cmd, basis, hits)
     if targets.len() != hits.len() { return BloodProof {} }
     let symbol = targets[anchor]
     let proof = BloodProof { basis: move basis }
-    let selected: Vec<BloodHit> = []
-    let declaration = hits.len()
+    let confirmed = false
     for i in 0..hits.len() {
         if targets[i] != symbol { continue }
         let hit = hits[i]
-        if i == symbol { declaration = selected.len() }
-        selected.push(hit.clone())
+        if i != symbol && !hit.declaration { confirmed = true }
         proof.locations.push(IntelLocation { file: proof.basis[hit.doc].file.clone(), line: hit.line, character: hit.column, name: name.clone() })
     }
     // Require at least one compiler-confirmed use. A lone lexical declaration
     // with a null definition is never sufficient evidence for a rename.
-    if selected.len() < 2 || declaration >= selected.len() { return BloodProof {} }
+    if !confirmed || targets[symbol] != symbol { return BloodProof {} }
     if !rename { return move proof }
-    if selected.len() != hits.len() { return BloodProof {} }
-    let proposed = blood_stage(mut proof, selected, name, target)
-    if proposed.len() != selected.len() { return BloodProof {} }
+    // A same-spelling declaration in another namespace must also have
+    // a resolved use. Unverified homonyms could otherwise hide a conflict.
+    for i in 0..hits.len() {
+        if !hits[i].declaration { continue }
+        if targets[i] != i { return BloodProof {} }
+        for j in 0..hits.len() {
+            if !hits[j].declaration && targets[j] == i { break }
+        } else { return BloodProof {} }
+    }
+    let proposed = blood_stage(mut proof, hits, targets, symbol, target)
+    if proposed.len() != hits.len() { return BloodProof {} }
     let after = proof.basis.clone()
     for change in proof.changes {
         for i in 0..after.len() {
             if after[i].file == change.file { after[i].text = change.edit.content.clone(); break }
         }
     }
-    let checked = blood_definitions(cmd, after, proposed, target)
-    if checked.len() != proposed.len() { return BloodProof {} }
-    for id in checked { if id != declaration { return BloodProof {} } }
+    // Confirm the edited and untouched uses still resolve to the same
+    // declarations. An unresolved result or a changed target voids the plan.
+    let checked = blood_definitions(cmd, after, proposed)
+    if checked != targets { return BloodProof {} }
     move proof
 }

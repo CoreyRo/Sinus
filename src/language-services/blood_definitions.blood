@@ -3,12 +3,12 @@ namespace pulse
 // Run two short, isolated sessions. Proposed drafts must never leak into the
 // editor's live LSP connection, even if a later lookup fails or times out.
 priv struct BloodHit {
-    doc: u64, line: u64, column: u64, offset: u64, declaration: bool
+    doc: u64, line: u64, column: u64, offset: u64, width: u64, declaration: bool
 }
 
 priv fn blood_frame(body: str) -> str { "Content-Length: ${body.len()}\r\n\r\n$body" }
 
-priv fn blood_definitions(cmd: LspCommand, basis: Vec<BloodInput>, hits: Vec<BloodHit>, name: str) -> Vec<u64>
+priv fn blood_definitions(cmd: LspCommand, basis: Vec<BloodInput>, hits: Vec<BloodHit>) -> Vec<u64>
     needs { std.sys.Process, std.sys.Env, std.sys.Fs } {
     let .Some(launch) = lsp_server(cmd.compiler, cmd.file, cmd.root) else { return [] }
     let frames = blood_frame(lsp_initialize(cmd.root))
@@ -47,12 +47,12 @@ priv fn blood_definitions(cmd: LspCommand, basis: Vec<BloodInput>, hits: Vec<Blo
     if (try child.write_all(frames)).is_err() { child.abort(); return [] }
     let .Ok(reply) = try child.close() else { return [] }
     if reply.timed_out || reply.status != (std.sys.Exit.Code { code: 0 }) || reply.stdout.len() > 4194304 { return [] }
-    blood_decode(reply.stdout, basis, hits, name)
+    blood_decode(reply.stdout, basis, hits)
 }
 
 // A compiler location must cover the complete identifier of a scanned
 // declaration. Blood 0.0.30 returns null at the declaration itself.
-priv fn blood_decode(output: str, basis: Vec<BloodInput>, hits: Vec<BloodHit>, name: str) -> Vec<u64> {
+priv fn blood_decode(output: str, basis: Vec<BloodInput>, hits: Vec<BloodHit>) -> Vec<u64> {
     let pending = std.bytes.Bytes.new()
     pending.push_str(output)
     let targets: Vec<u64> = []
@@ -80,10 +80,11 @@ priv fn blood_decode(output: str, basis: Vec<BloodInput>, hits: Vec<BloodHit>, n
         let .Ok(last) = try range.field("end") else { return [] }
         let .Some(a) = semantic_position(first) else { return [] }
         let .Some(b) = semantic_position(last) else { return [] }
-        if a.line != b.line || b.column != a.column + name.len() { return [] }
+        if a.line != b.line || b.column != a.column + hits[id-10].width { return [] }
         for i in 0..hits.len() {
             let hit = hits[i]
-            if hit.declaration && hit.line == a.line && hit.column == a.column && semantic_same_file(path, basis[hit.doc].file) {
+            if hit.declaration && hit.line == a.line && hit.column == a.column && hit.width == hits[id-10].width &&
+                semantic_same_file(path, basis[hit.doc].file) {
                 targets[id-10] = i
                 break
             }
