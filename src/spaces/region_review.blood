@@ -331,7 +331,7 @@ priv fn review_panel(pa: Palette, s: State, page: u64, mut v: ui.View<Event>) {
             let active = r.thread == .Some(n)
             let status = if t.resolved { "Resolved" } else { "Open" }
             let summary = outline_preview(t.comments[0], "")
-            button(pa, mut v, "thread-$n", "$status · $summary", if active { pa.selected } else { pa.control }, pa.text, .Review(.Open(id, page, n)))
+            row_button(pa, mut v, "thread-$n", "$status · $summary", if active { pa.selected } else { pa.control }, pa.text, .Review(.Open(id, page, n)))
         }
         if r.thread is .Some(n) {
             if item.threads.get_view(n) is .Some(t) {
@@ -340,36 +340,36 @@ priv fn review_panel(pa: Palette, s: State, page: u64, mut v: ui.View<Event>) {
                     caption(pa, mut v, "message-$j", t.comments[j], 14.0, pa.title)
                 }
                 v.row("status", ui.Box.row(5.0)) { mut v =>
-                    button(pa, mut v, "resolve", if t.resolved { "Reopen" } else { "Resolve" }, pa.control, pa.text, .Review(.Resolve(id, page, n)))
-                    button(pa, mut v, "new", "New comment", pa.control, pa.text, .Review(.New(id, page)))
+                    button(pa, mut v, "resolve", if t.resolved { "Reopen" } else { "Resolve" }, pa.control, pa.text, .Review(.Resolve(id, page, n)), .Hug)
+                    button(pa, mut v, "new", "New comment", pa.control, pa.text, .Review(.New(id, page)), .Hug)
                 }
                 let agent = if r.agent.is_empty() { "Choose agent" } else { r.agent.clone() }
-                button(pa, mut v, "agents", agent, pa.control, pa.text, .Review(.Agents(id, page)))
+                button(pa, mut v, "agents", agent, pa.control, pa.text, .Review(.Agents(id, page)), .Hug)
                 if r.choosing {
                     for name in s.history.rooms[s.current].enabled {
-                        button(pa, mut v, "agent-$name", name, pa.control, tint(pa, name), .Review(.Agent(id, page, name.clone())))
+                        row_button(pa, mut v, "agent-$name", name, pa.control, tint(pa, name), .Review(.Agent(id, page, name.clone())))
                     }
                 }
                 if s.history.rooms[s.current].enabled.contains(r.agent) {
-                    button(pa, mut v, "prepare", "Open in composer", pa.selected, pa.accent, .Review(.Prepare(id, page, n)))
+                    button(pa, mut v, "prepare", "Open in composer", pa.selected, pa.accent, .Review(.Prepare(id, page, n)), .Hug)
                     if r.agent == "Codex" && space_doc_image_source(s, item) is .Some((_, path)) {
                         if t.area is .Some(area) && !area.text_area {
                             caption(pa, mut v, "scope", "Send will share only the selected pixels with Codex.", 13.0, pa.muted)
-                            button(pa, mut v, "crop", "Attach selection only", pa.selected, pa.accent, .Review(.Crop(id, page, n)))
+                            button(pa, mut v, "crop", "Attach selection only", pa.selected, pa.accent, .Review(.Crop(id, page, n)), .Hug)
                         }
                         caption(pa, mut v, "consent", "Send will share the entire PNG with Codex, including areas outside the selection. $path", 13.0, pa.muted)
-                        button(pa, mut v, "attach", "Attach entire PNG", pa.control, pa.text, .Review(.Attach(id, page, n)))
+                        button(pa, mut v, "attach", "Attach entire PNG", pa.control, pa.text, .Review(.Attach(id, page, n)), .Hug)
                     }
                 }
                 if t.resolved { return }
             }
         } else {
             caption(pa, mut v, "location", review_location(r.area), 12.0, pa.muted)
-            if r.area.is_some() { button(pa, mut v, "clear", "Clear area", pa.control, pa.text, .Review(.New(id, page))) }
+            if r.area.is_some() { button(pa, mut v, "clear", "Clear area", pa.control, pa.text, .Review(.New(id, page)), .Hug) }
         }
         let style = v.style(ui.Style { bg: .Some(ink(pa.control)), color: .Some(ink(pa.title)), radius: 7.0, pad: ui.Insets.xy(8.0, 6.0), font: ui.Font.sized(14.0, pa.face) })
         let label = if r.thread.is_some() { "Reply" } else { "Comment" }
         v.field("review-draft", label, r.draft, ui.FieldSpec { style, h: .Fixed { pt: 38.0 } }, { move value => Event.Review(.Draft(id, page, move value)) })
-        button(pa, mut v, "post", "Post $label", pa.selected, pa.accent, .Review(.Post(id, page)))
+        button(pa, mut v, "post", "Post $label", pa.selected, pa.accent, .Review(.Post(id, page)), .Hug)
     }
 }

@@ -1195,6 +1195,7 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
         .Skills => { s.picker = ""; s.skills_open = !s.skills_open; s.settings = false }
         .Skill(name) => { s.history.rooms[index].local_skill = ThreadSkill {}; s.history.rooms[index].skill = move name; s.skills_open = false }
         .Settings => {
+            s.settings_dropdown = ""
             if s.panel == "Preferences" {
                 s.panel = ""
                 s.settings = true
@@ -1237,6 +1238,7 @@ priv fn dispatch(mut s: State, move event: Event, mut cmds: ui.Cmds<Event>,
             s.search = ""
         }
         .AgentAuthRoute(agent, route) => {
+            s.settings_dropdown = ""
             if s.pending.contains(s.history.rooms[index].id) || !s.history.rooms[index].enabled.contains(agent) { return }
             if set_agent_auth_route(mut s.history.rooms[index], agent, route) { save(mut s) }
             return

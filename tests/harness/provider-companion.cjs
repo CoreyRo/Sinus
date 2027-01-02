@@ -34,6 +34,8 @@ const env = { HOME:dir, USERPROFILE:dir, TEMP:dir, TMP:dir, SINUS_HARNESS_POLICY
 if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot;
 const transcript = path.join(dir, 'fixture-unexpected-tool');
 const receipt = path.join(dir, 'host-actions');
+const keyReceipt = path.join(dir, 'provider-key-versions');
+const fixtureKeys = ['synthetic-api-fixture', 'synthetic-api-rotated'];
 const input = 'Fixture prompt: $() | "π"';
 function invoke(success, expected = input) {
   fs.writeFileSync(policyPath, JSON.stringify(policy));
@@ -43,8 +45,10 @@ function invoke(success, expected = input) {
   assert.equal(res.status,success ? 0 : 1,JSON.stringify(reply));
   assert.equal(reply.ok,success);
   assert.equal(reply.output,success ? expected : '');
-  for (const marker of ['synthetic-api-fixture', 'private diagnostic', 'private tool argument']) {
+  for (const marker of [...fixtureKeys, 'private diagnostic', 'private tool argument']) {
     assert.ok(!res.stdout.includes(marker) && !res.stderr.includes(marker));
+    assert.ok(!fs.readFileSync(policyPath, 'utf8').includes(marker));
+    assert.ok(!fs.readFileSync(graphPath, 'utf8').includes(marker));
   }
   return reply;
 }
@@ -123,6 +127,13 @@ int main(int n,char **a) {
     int c; while((c=fgetc(f))!=EOF) putchar(c); fclose(f); return 0;
   }
   if (!no_tools||!deny_mcp||!no_resume||!model||!effort) return 7;
+  if (api) {
+    const char *key=getenv("ANTHROPIC_API_KEY");
+    int version=!strcmp(key,"${fixtureKeys[0]}")?1:!strcmp(key,"${fixtureKeys[1]}")?2:0;
+    if (!version || getenv("XAI_API_KEY")) return 23;
+    FILE *log=fopen(${JSON.stringify(keyReceipt)},"ab"); if (!log) return 24;
+    fputc('0'+version,log); fclose(log);
+  }
   puts("{\\"type\\":\\"system\\",\\"subtype\\":\\"init\\",\\"tools\\":[],\\"mcp_servers\\":[]}");
   emit_request();
   fputs("{\\"type\\":\\"result\\",\\"subtype\\":\\"success\\",\\"is_error\\":false,\\"result\\":\\"",stdout);
@@ -142,6 +153,46 @@ int main(int n,char **a) {
   invoke(true);
   delete env.ANTHROPIC_API_KEY;
   invoke(false);
+
+  // The trusted launcher resolves one synthetic profile for each invocation.
+  // The graph and policy carry only the opaque reference. No provider or OS
+  // credential store is queried by this disposable fixture.
+  const profile = 'fixture-writer';
+  const scoped = JSON.stringify({...graph, version:'0.2',
+    credentialRefs:[{id:profile,source:'host.secret'}],
+    modelRequirements:[{...graph.modelRequirements[0],credentialRef:profile}]});
+  fs.writeFileSync(graphPath, scoped);
+  policy.sha256 = createHash('sha256').update(scoped).digest('hex');
+  const store = new Map([['neighbor','synthetic-neighbor']]);
+  function runProfile(success, versions) {
+    const value = store.get(profile);
+    if (value) env.ANTHROPIC_API_KEY = value;
+    try {
+      invoke(success);
+      assert.equal(fs.readFileSync(keyReceipt,'utf8'),versions);
+    } finally {
+      delete env.ANTHROPIC_API_KEY;
+    }
+  }
+  binding.credential = profile;
+  runProfile(false,'1');
+  store.set(profile,fixtureKeys[0]);
+  runProfile(true,'11');
+  store.set(profile,fixtureKeys[1]);
+  runProfile(true,'112');
+  binding.credential = 'neighbor';
+  runProfile(false,'112');
+  delete binding.credential;
+  runProfile(false,'112');
+  binding.credential = profile;
+  store.delete(profile);
+  runProfile(false,'112');
+  assert.equal(store.get('neighbor'),'synthetic-neighbor');
+  assert.deepEqual(JSON.parse(fs.readFileSync(graphPath,'utf8')),JSON.parse(scoped));
+  delete binding.credential;
+  fs.writeFileSync(graphPath,raw);
+  policy.sha256 = createHash('sha256').update(raw).digest('hex');
+  console.log('Offline host.secret binding: missing, create, rotate, mismatch, unlink and revoke passed; two scoped provider calls.');
   binding.context = 511;
   binding.route = 'login';
   invoke(false);

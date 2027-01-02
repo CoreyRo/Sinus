@@ -1,18 +1,76 @@
 namespace harness_cli
 
+// Keep this oracle independent of the capability list consumed by both Studio
+// and the policy checker. New named routes need their own tool isolation review.
+priv fn reviewed_role_routes(provider: str) -> Vec<str> {
+    match provider {
+        "Codex" => ["login"],
+        "Claude" => ["login","api"],
+        "Grok" => ["api","login-unverified"],
+        "Ollama" => ["local"],
+        _ => []
+    }
+}
+
 test "provider role bindings reject every unsupported named route and ambiguous legacy choice" {
-    let m = LiveModel { role: "writer", executable: "/not-used", cwd: "/not-used", model: "fixture", context: 4096, capabilities: ["text-generation"] }
+    let fixture = if std.os.target() is .Windows { "C:/fixture" } else { "/fixture" }
+    let binary = "$fixture/cli"
+    let call = harness.HarnessCall { node: "write", text: "private prompt", remaining_ms: 5000, remaining_tokens: 128 }
+    let m = LiveModel { role: "writer", executable: "$fixture/companion", cwd: fixture.clone(), model: "fixture", context: 4096, capabilities: ["text-generation"] }
     assert !provider_binding_valid(m)
+    let accepted: u32 = 0
     for entry in harness.provider_capabilities() {
+        let allowed = reviewed_role_routes(entry.name)
+        assert entry.graph_routes.len() == allowed.len()
+        for route in allowed { assert entry.graph_routes.contains(route) }
         m.provider = entry.name.clone()
-        let binary = if std.os.target() is .Windows { "C:/fixture/claude.exe" } else { "/fixture/claude" }
         for route in ["default","login","api","local","login-unverified","api-unverified","unknown"] {
-            m.args = if entry.name == "Claude" || (entry.name == "Codex" && route == "login") || (entry.name == "Grok" && route == "login-unverified") { [binary.clone()] } else { [] }
-            m.route = route.clone()
-            assert provider_binding_valid(m) == entry.graph_routes.contains(route)
+            provide { std.sys.Env.Test } {
+                m.route = route.clone()
+                let cli = entry.name == "Claude" || entry.name == "Codex" || (entry.name == "Grok" && route == "login-unverified")
+                m.args = if cli { [binary.clone()] } else { [] }
+                let supported = allowed.contains(route)
+                assert harness.graph_provider_supported(entry.name,route,"fixture","") == supported
+                assert provider_binding_valid(m) == supported
+                if !supported {
+                    assert provider_live_command(m,call).is_none()
+                    continue
+                }
+                assert entry.routes.contains(route)
+                if route == "api" {
+                    assert provider_live_command(m,call).is_none()
+                    std.sys.Env.Test.set(if entry.name == "Claude" { "ANTHROPIC_API_KEY" } else { "XAI_API_KEY" },"dummy")
+                }
+                let .Some(cmd) = provider_live_command(m,call) else { assert false; return }
+                let expected: Vec<str> = ["--harness-provider",entry.name.clone(),route.clone(),"fixture",""]
+                if cli { expected.push(binary.clone()) }
+                assert cmd.program == m.executable && cmd.args == expected
+                accepted += 1
+                m.args.push("--resume")
+                assert provider_live_command(m,call).is_none()
+            }
         }
     }
-    m.provider = "Ollama"; m.route = "local"; m.args = []
-    m.capabilities.push("tool-use")
-    assert !provider_binding_valid(m)
+    assert accepted == 6
+}
+
+test "provider role bindings deny desktop tool access even with a local CLI path" {
+    provide { std.sys.Env.Test } {
+        let fixture = if std.os.target() is .Windows { "C:/fixture" } else { "/fixture" }
+        let call = harness.HarnessCall { node: "write", text: "fixture", remaining_ms: 5000, remaining_tokens: 128 }
+        let m = LiveModel { role: "writer", executable: "$fixture/companion", cwd: fixture.clone(), model: "fixture", context: 4096, capabilities: ["text-generation"] }
+        for name in ["Cursor","Copilot","Devin","OpenCode","Pi","Unknown"] {
+            m.provider = name.clone()
+            for route in ["default","login","api-unverified"] {
+                m.route = route.clone()
+                m.args = ["$fixture/cli"]
+                assert !provider_binding_valid(m)
+                assert provider_live_command(m,call).is_none()
+            }
+        }
+        m.provider = "Ollama"; m.route = "local"; m.args = []
+        m.capabilities.push("tool-use")
+        assert !provider_binding_valid(m)
+        assert provider_live_command(m,call).is_none()
+    }
 }

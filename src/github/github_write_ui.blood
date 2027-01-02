@@ -149,8 +149,6 @@ priv fn github_write_form(pa: Palette, s: State, mut v: ui.View<Event>) {
         if github_review_action(r.action) || r.action == "Merge" { caption(pa, mut v, "reviewed", "Reviewed head ${r.head}", 14.0, pa.text) }
         if r.action == "Inline comment" { caption(pa, mut v, "inline-target", "${r.path} · right-side line ${r.line}", 14.0, pa.text) }
         if github_write_body(r.action) && !r.body.is_empty() { caption(pa, mut v, "preview-body", r.body, 15.0, pa.text) }
-        button(pa, mut v, "confirm-write", "Confirm and send to GitHub", pa.selected, pa.accent, .GitHubWrite(.Confirm))
-        button(pa, mut v, "edit-write", "Back to editing", pa.control, pa.text, .GitHubWrite(.Edit))
     } else {
         let kind = match r.kind { "issue" => "issue", "run" => "workflow run", _ => "pull request" }
         caption(pa, mut v, "operation", "${r.action} · $kind", 18.0, pa.title)
@@ -174,9 +172,34 @@ priv fn github_write_form(pa: Palette, s: State, mut v: ui.View<Event>) {
             for i in 0..lines.len() {
                 v.field("body-$i", "Body line ${i + 1}", lines[i], ui.FieldSpec { style, h: .Fixed { pt: 36.0 } }, { move t => Event.GitHubWrite(.BodyLine(i, move t)) })
             }
-            button(pa, mut v, "body-new-line", "Add a line", pa.control, pa.text, .GitHubWrite(.AddLine))
+            button(pa, mut v, "body-new-line", "Add a line", pa.control, pa.text, .GitHubWrite(.AddLine), .Hug)
         }
-        button(pa, mut v, "preview-write", "Preview change", pa.selected, pa.accent, .GitHubWrite(.Preview))
     }
-    button(pa, mut v, "cancel-write", "Cancel", pa.control, pa.text, .GitHubWrite(.Cancel))
+    let primary = if w.preview { "Confirm and send to GitHub" } else { "Preview change" }
+    let labels: Vec<str> = if w.preview { [primary.clone(), "Back to editing", "Cancel"] } else { [primary.clone(), "Cancel"] }
+    let pane = if s.center.open { v.width() - center_visible_width(s, v.width()) - 5.0 } else { v.width() }
+    let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+    let first = 0u64
+    while first < labels.len() {
+        let end = first + 1
+        let used = v.measure_text(labels[first], font) + 22.0
+        while end < labels.len() {
+            let extra = v.measure_text(labels[end], font) + 28.0
+            if used + extra > pane - 56.0 { break }
+            used += extra
+            end += 1
+        }
+        v.row("actions-$first", ui.Box.row(6.0)) { mut v =>
+            for i in first..end {
+                if i == 0 {
+                    let key = if w.preview { "confirm-write" } else { "preview-write" }
+                    button(pa, mut v, key, primary, pa.accent, pa.on_accent,
+                        .GitHubWrite(if w.preview { .Confirm } else { .Preview }), .Hug)
+                } else if i + 1 == labels.len() {
+                    button(pa, mut v, "cancel-write", "Cancel", pa.control, pa.text, .GitHubWrite(.Cancel), .Hug)
+                } else { button(pa, mut v, "edit-write", "Back to editing", pa.control, pa.text, .GitHubWrite(.Edit), .Hug) }
+            }
+        }
+        first = end
+    }
 }

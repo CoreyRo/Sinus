@@ -48,3 +48,39 @@ test "debug panel exposes controls for the current adapter phase" {
     for key in ["dap-next", "dap-in", "dap-out"] { assert inside_frame(stopped, dap.child("steps").child(key), 960.0) }
     for key in ["dap-source", "dap-frame-1", "local-0"] { assert inside_frame(stopped, dap.child(key), 960.0) }
 }
+
+test "ordinary debug actions fit labels while stack and local rows span the panel" {
+    let s = layout_fixture()
+    s.panel = "Debug"
+    s.studio.debug_file = "main.py"
+    s.studio.tabs[s.studio.active] = source_buffer("main.py","pass")
+    let target = ui.key("workspace").child("screen").child("panel").child("debug").child("target-main.py")
+    let dap = target.child("dap")
+    for width in [480.0f32,1600.0] {
+        s.dap = DapUpdate { session: 1,phase: "idle" }
+        let idle = layout_scene(s,width)
+        for key in [dap.child("dap-start"),dap.child("dap-breakpoint"),target.child("setup").child("launch-debug")] {
+            let assert .Some(rect) = idle.rect_of(key)
+            assert rect.w > 48.0 && rect.w < 230.0
+        }
+        s.dap = DapUpdate { session: 1,phase: "stopped",file: "main.py",line: 1,frames: ["handle_request","main"],variables: [DapVariable { key: "1",label: "request",reference: 1,expanded: true },DapVariable { key: "2",label: "headers",reference: 2,depth: 1 },DapVariable { key: "3",label: "status = 200",depth: 1 }] }
+        let stopped = layout_scene(s,width)
+        for key in [dap.child("dap-source"),dap.child("evaluate"),dap.child("controls").child("dap-continue"),dap.child("steps").child("dap-next")] {
+            let assert .Some(rect) = stopped.rect_of(key)
+            assert rect.w > 48.0 && rect.w < 160.0
+        }
+        let assert .Some(card) = stopped.rect_of(dap)
+        for id in ["dap-frame-0","local-0"] {
+            let assert .Some(row) = stopped.rect_of(dap.child(id))
+            let assert .Some(index) = stopped.slab.v.decl.find(dap.child(id))
+            assert stopped.slab.v.decl.style_of(index.to_u64()).font.align is .Left
+            assert row.w == card.w - 28.0
+        }
+        let assert .Some(parent) = stopped.slab.v.decl.find(dap.child("local-0"))
+        let assert .Some(child) = stopped.slab.v.decl.find(dap.child("local-1"))
+        assert stopped.slab.v.decl.style_of(child.to_u64()).pad.left == stopped.slab.v.decl.style_of(parent.to_u64()).pad.left + 16.0
+        let assert .Some(field) = stopped.slab.v.decl.find(dap.child("watch"))
+        let input = stopped.slab.v.decl.style_of(field.to_u64())
+        assert input.font.align is .Left && input.border_w == 1.0
+    }
+}

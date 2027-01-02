@@ -98,9 +98,9 @@ test "worktree owner review displays native Git revisions and returns feedback t
         let _ = scene.step_with(s, mut win, ui.OutlineText {}, { state, mut v =>
             v.col("review", ui.Box {}) { mut v => tree_review_controls(palette(blood_theme(), false), state, 2, "Codex", true, mut v) }
         })
-        assert scene.control(ui.key("review").child("return-findings")).is_some()
-        assert scene.control(ui.key("review").child("approve-tree")).is_some()
-        assert scene.control(ui.key("review").child("merge-tree")).is_none()
+        assert scene.control(ui.key("review").child("tree-actions-2-Codex").child("return-findings")).is_some()
+        assert scene.control(ui.key("review").child("tree-actions-2-Codex").child("approve-tree")).is_some()
+        assert scene.control(ui.key("review").child("tree-actions-2-Codex").child("merge-tree")).is_none()
         tree_review_update(mut s, .Return(request.serial, report.head.clone()), jobs)
         assert s.history.children[0].status == "Changes requested"
         child_update(mut s, .Start(2, 1), jobs)

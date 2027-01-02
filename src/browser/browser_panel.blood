@@ -170,7 +170,7 @@ priv fn browser_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                 caption(pa, mut v, "heading", "Browser commands", 18.0, pa.title)
                 for i in 0..ext.commands.len() {
                     let command = ext.commands[i]
-                    button(pa, mut v, "review-$i", "Review $command", pa.control, pa.text, .Browser(.Review(serial, command.clone())))
+                    row_button(pa, mut v, "review-$i", "Review $command", pa.control, pa.text, .Browser(.Review(serial, command.clone())))
                 }
             }
         }
@@ -188,16 +188,16 @@ priv fn browser_view(pa: Palette, s: State, mut v: ui.View<Event>) {
             caption(pa, mut v, "source", proposal.html, 13.0, pa.muted)
             if !s.browser.busy {
                 let label = if s.browser.entry.is_some() { "Run this browser command once" } else { "Open this panel once" }
-                button(pa, mut v, "open", label, pa.selected, pa.accent, .Browser(.Open(serial)))
+                button(pa, mut v, "open", label, pa.selected, pa.accent, .Browser(.Open(serial)), .Hug)
             }
         } else {
             for i in 0..s.browser.nodes.len() {
                 let node = s.browser.nodes[i]
                 if node.tag == "button" && !s.browser.busy && s.browser.events.len() < 32 {
-                    button(pa, mut v, "control-$i", node.text, pa.control, pa.text, .Browser(.Click(serial, node.action.clone())))
+                    row_button(pa, mut v, "control-$i", node.text, pa.control, pa.text, .Browser(.Click(serial, node.action.clone())))
                 } else { caption(pa, mut v, "text-$i", node.text, if node.tag == "heading" { 18.0 } else { 14.0 }, pa.text) }
             }
         }
-        button(pa, mut v, "close", if s.browser.entry.is_some() { "Dismiss browser command" } else { "Dismiss panel" }, pa.control, pa.text, .Browser(.Close(serial)))
+        button(pa, mut v, "close", if s.browser.entry.is_some() { "Dismiss browser command" } else { "Dismiss panel" }, pa.control, pa.text, .Browser(.Close(serial)), .Hug)
     }
 }

@@ -106,7 +106,7 @@ priv fn center_native_widget(pa: Palette, s: State, widget: CenterWidget, mut v:
     match widget.kind {
         "accordion" => {
             let folded = s.center.native.folded.contains("${c.id}:${widget.id}")
-            button(pa, mut v, "fold", if folded { "Expand section" } else { "Collapse section" }, pa.control, pa.text, .CenterNative(.Fold(t.clone())))
+            button(pa, mut v, "fold", if folded { "Expand section" } else { "Collapse section" }, pa.control, pa.text, .CenterNative(.Fold(t.clone())), .Hug)
             if !folded && !widget.content.is_empty() { caption(pa, mut v, "content", widget.content, 14.0, pa.text) }
         }
         "control" => {
@@ -115,7 +115,7 @@ priv fn center_native_widget(pa: Palette, s: State, widget: CenterWidget, mut v:
             if widget.source == "toggle" {
                 let checked = widget.content == "true"
                 button(pa, mut v, "toggle", if checked { "On" } else { "Off" }, if checked { pa.selected } else { pa.control }, pa.text,
-                    .CenterNative(.Choose(t.clone(), if checked { "false" } else { "true" })))
+                    .CenterNative(.Choose(t.clone(), if checked { "false" } else { "true" })), .Hug)
                 v.describe_switch(checked)
             } else if widget.source == "select" {
                 for option in widget.lanes {
@@ -124,7 +124,7 @@ priv fn center_native_widget(pa: Palette, s: State, widget: CenterWidget, mut v:
             } else if widget.source == "" || widget.source == "text" || widget.source == "number" {
                 let value = if s.center.native.target == t { s.center.native.draft.clone() } else { widget.content.clone() }
                 center_native_field(pa, mut v, "value", if widget.source == "number" { "Number" } else { "Value" }, value, { move text => .CenterNative(.Draft(t.clone(), move text)) })
-                if value != widget.content { button(pa, mut v, "apply", "Apply", pa.selected, pa.accent, .CenterNative(.Save(t.clone()))) }
+                if value != widget.content { button(pa, mut v, "apply", "Apply", pa.selected, pa.accent, .CenterNative(.Save(t.clone())), .Hug) }
             } else { caption(pa, mut v, "value", widget.content, 14.0, pa.text) }
         }
         "list" | "table" => {

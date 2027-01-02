@@ -1,0 +1,85 @@
+namespace pulse
+
+priv fn short_action_state(view: str) -> State {
+    let s = layout_fixture()
+    s.history.rooms[0].title = "Release review"
+    s.side.hidden = true
+    match view {
+        "save" => { s.close_error = "Could not save this workspace. Check that the folder is writable." }
+        "attachment" => { s.review_image.room = 1; s.review_image.path = "review.png" }
+        _ => {
+            let tab = match view { "files" => "Files", "terminal" => "Terminal", _ => "New tab" }
+            s.side = SidePanel { open: true, tabs: [SideTab { title: tab, query: "https://example.org", terminal_room: 1, terminal_number: 1 }] }
+        }
+    }
+    s
+}
+
+priv fn short_action_keys(view: str, width: f32) -> Vec<ui.Id> {
+    let top = ui.key("workspace")
+    let screen = top.child("screen")
+    let panel = if width < 785.0 { screen.child("side-panel") } else { screen.child("root").child("side-panel") }
+    match view {
+        "save" => {
+            let row = top.child("save-failure").child("options")
+            [row.child("return"), row.child("discard"), row.child("retry")]
+        }
+        "attachment" => {
+            let row = screen.child("root").child("chat").child("center").child("composer").child("attachment")
+            [row.child("open-image"), row.child("remove-image")]
+        }
+        "files" => [panel.child("files-pane").child("file-results").child("load-files"), panel.child("files-pane").child("open-browser")]
+        "terminal" => [panel.child("stopped").child("start")]
+        _ => [panel.child("launcher").child("open-url"), panel.child("launcher").child("agents")]
+    }
+}
+
+test "workspace save actions reflow with the chosen text size" {
+    let s = short_action_state("save")
+    s.history.preferences.ui_size = 21
+    for width in [480.0f32, 1600.0] {
+        let scene = layout_scene(s, width)
+        let keys = short_action_keys("save", width)
+        let assert .Some(first) = scene.rect_of(keys[0])
+        let assert .Some(second) = scene.rect_of(keys[1])
+        let assert .Some(last) = scene.rect_of(keys[2])
+        if width == 480.0 {
+            assert first.y + first.h < second.y && second.y + second.h < last.y
+        } else {
+            assert first.y == second.y && second.y == last.y
+        }
+        for key in keys {
+            let assert .Some(rect) = scene.rect_of(key)
+            let assert .Some(control) = scene.control(key)
+            assert rect.x >= 28.0 && rect.x + rect.w <= width - 28.0
+            assert scene.pick(.Control, rect.x + rect.w / 2.0, rect.y + rect.h / 2.0) == .Some(control)
+        }
+    }
+}
+
+test "workspace save attachment and inspector actions fit their labels and remain reachable" {
+    for width in [360.0f32,480.0,1600.0] {
+        for view in ["save","attachment","launcher","files","terminal"] {
+            let scene = layout_scene(short_action_state(view), width)
+            if view == "files" {
+                let screen = ui.key("workspace").child("screen")
+                let panel = if width < 785.0 { screen.child("side-panel") } else { screen.child("root").child("side-panel") }
+                let pane = panel.child("files-pane")
+                let assert .Some(bounds) = scene.rect_of(pane)
+                let assert .Some(search) = scene.rect_of(pane.child("file-search").child("path"))
+                let assert .Some(web) = scene.rect_of(pane.child("web-address"))
+                let assert .Some(open) = scene.rect_of(pane.child("open-browser"))
+                assert search.x == bounds.x + 14.0 && web.x == search.x && open.x == search.x
+                assert search.y >= bounds.y + 12.0 && open.y >= web.y + web.h + 10.0
+                assert open.y + open.h <= bounds.y + bounds.h - 12.0
+            }
+            for key in short_action_keys(view, width) {
+                let assert .Some(rect) = scene.rect_of(key)
+                let assert .Some(control) = scene.control(key)
+                assert rect.w > 40.0 && rect.w < 165.0 && rect.h == 32.0
+                assert rect.x >= 0.0 && rect.x + rect.w <= width
+                assert scene.pick(.Control,rect.x + rect.w / 2.0,rect.y + rect.h / 2.0) == .Some(control)
+            }
+        }
+    }
+}

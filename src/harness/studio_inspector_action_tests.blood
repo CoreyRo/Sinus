@@ -1,0 +1,70 @@
+namespace pulse
+
+priv fn assert_inspector_command(scene: ui.Scene<Event>, panel: ui.Id, id: ui.Id) needs { std.test.Asserts } {
+    let assert .Some(pane) = scene.rect_of(panel)
+    let assert .Some(button) = scene.rect_of(id)
+    let assert .Some(icon) = scene.rect_of(id.child("icon"))
+    let assert .Some(label) = scene.rect_of(id.child("label"))
+    assert button.x >= pane.x + 17.0 && button.x + button.w <= pane.x + pane.w - 17.0
+    assert icon.x > button.x && icon.x + icon.w < label.x && label.x + label.w < button.x + button.w
+    assert icon.x - button.x <= 28.0 && button.x + button.w - label.x - label.w <= 28.0
+}
+
+test "Harness Studio inspector commands fit the narrow dock and stay compact on wider panels" {
+    let pane = ui.key("workspace").child("screen").child("harness-studio").child("workbench").child("inspector")
+    for width in [480.0f32, 960.0, 1600.0] {
+        let s = layout_fixture()
+        s.panel = "Harness Studio"
+        studio_graph_open(mut s.harness)
+        s.harness.page = "Files"
+        s.harness.registration.reviewed = "reviewed"
+        s.harness.registration.candidate = studio_graph_json(s.harness.graph)
+        let files = layout_scene(s, width)
+        let assert .Some(area) = files.rect_of(pane)
+        let assert .Some(field) = files.rect_of(pane.child("proposal-path"))
+        assert field.x >= area.x + 17.0 && field.x + field.w >= area.x + area.w - 19.0
+        for key in ["register-agent","review-proposal","apply-proposal","discard-proposal"] {
+            assert_inspector_command(files, pane, pane.child(key))
+        }
+        let views = pane.child("versions")
+        assert_inspector_command(files, pane, views.child("before"))
+        assert_inspector_command(files, pane, views.child("after"))
+        let assert .Some(before) = files.rect_of(views.child("before"))
+        let assert .Some(after) = files.rect_of(views.child("after"))
+        assert before.x + before.w < after.x
+
+        provide { std.sys.MemFs } {
+            studio_graph_update(mut s.harness, .Add("orchestrate"))
+            studio_graph_update(mut s.harness, .Flow(.Focus("role-author")))
+            let flow = pane.child("selected-${s.harness.selected}")
+            let roles = layout_scene(s, width)
+            assert_inspector_command(roles, pane, flow.child("add-role"))
+            assert_inspector_command(roles, pane, flow.child("role-author").child("remove-role"))
+            studio_graph_update(mut s.harness, .Flow(.Focus("step-draft")))
+            studio_graph_update(mut s.harness, .Flow(.Repeat("draft", 2)))
+            let steps = layout_scene(s, width)
+            assert_inspector_command(steps, pane, flow.child("step-draft").child("remove-step"))
+            assert_inspector_command(steps, pane, flow.child("step-draft").child("stop"))
+            assert_inspector_command(steps, pane, flow.child("add-step"))
+
+            studio_graph_update(mut s.harness, .Add("tool"))
+            let tool = pane.child("selected-${s.harness.selected}").child("tool")
+            tool_test_draft(mut s.harness, "markdown.lookup", "notes", "local-docs")
+            tool_test_step(mut s.harness, .Apply)
+            let actions = layout_scene(s, width)
+            assert_inspector_command(actions, pane, tool.child("edit"))
+            assert_inspector_command(actions, pane, tool.child("actions").child("choose"))
+            assert_inspector_command(actions, pane, tool.child("actions").child("new"))
+            tool_test_step(mut s.harness, .Browse)
+            let picker = layout_scene(s, width)
+            assert_inspector_command(picker, pane, tool.child("cancel"))
+            tool_test_step(mut s.harness, .Cancel)
+            tool_test_step(mut s.harness, .Edit)
+            tool_test_step(mut s.harness, .Remove)
+            let edit = layout_scene(s, width)
+            assert_inspector_command(edit, pane, tool.child("controls").child("save"))
+            assert_inspector_command(edit, pane, tool.child("controls").child("cancel"))
+            assert_inspector_command(edit, pane, tool.child("removal").child("delete"))
+        }
+    }
+}

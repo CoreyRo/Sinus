@@ -31,7 +31,7 @@ priv fn import_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                     caption(pa, mut v, "report", s.import_data.report, 14.0, pa.text)
                     if s.import_data.package_data is .Some(pkg) {
                         caption(pa, mut v, "package", "${pkg.name}  ·  ${pkg.version}", 14.0, pa.muted)
-                        button(pa, mut v, "import-install", "Install converted themes and snippets", pa.selected, pa.accent, .ImportInstall)
+                        button(pa, mut v, "import-install", "Install converted themes and snippets", pa.selected, pa.accent, .ImportInstall, .Hug)
                     }
                 }
             }
@@ -58,7 +58,7 @@ priv fn import_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                                     v.button_box("choose", "Review…", .Hug, .Fixed { pt: 32.0 }, style, .ImportChoose(command.id.clone()))
                                 }
                                 if !s.import_confirm.is_empty() && s.import_review.followups.len() < COMPAT_COMMAND_LIMIT - 2 && s.studio.open && !s.studio.tabs.is_empty() {
-                                    button(pa, mut v, "append", "Add next", pa.control, pa.text, .ImportFollowup(s.import_review.revision, command.id.clone()))
+                                    button(pa, mut v, "append", "Add next", pa.control, pa.text, .ImportFollowup(s.import_review.revision, command.id.clone()), .Hug)
                                 }
                             }
                             caption(pa, mut v, "id", command.id, 13.0, pa.muted)
@@ -76,30 +76,30 @@ priv fn import_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                                 v.field("peer-input", "Optional local dependency folder", s.import_review.peer_draft,
                                     ui.FieldSpec { style: path_style, h: .Fixed { pt: 34.0 } }, { move t => Event.ImportPeerInput(move t) })
                                 if !s.import_review.peer_draft.is_empty() && s.import_review.peer_folder.is_empty() {
-                                    button(pa, mut v, "review-peer", "Review dependency folder", pa.control, pa.text, .ImportPeerReview(s.import_review.revision))
+                                    button(pa, mut v, "review-peer", "Review dependency folder", pa.control, pa.text, .ImportPeerReview(s.import_review.revision), .Hug)
                                 }
                                 if !s.import_review.peer_folder.is_empty() {
                                     caption(pa, mut v, "reviewed-peer", "Also activate ${s.import_review.peer_id} from ${s.import_review.peer_folder} with your full user permissions.", 14.0, pa.warning)
                                 }
                                 v.row("capabilities", ui.Box.row(8.0)) { mut v =>
                                     button(pa, mut v, "allow-outline", if s.import_review.request_outline { "Remove outline access" } else { "Include provider outline" },
-                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Outline))
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Outline), .Hug)
                                     button(pa, mut v, "allow-terminal", if s.import_review.request_terminal { "Remove terminal access" } else { "Allow one empty terminal" },
-                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Terminal))
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Terminal), .Hug)
                                 }
                                 v.row("provider-permissions", ui.Box.row(8.0)) { mut v =>
                                     button(pa, mut v, "allow-diagnostics", if s.import_review.request_diagnostics { "Remove diagnostics" } else { "Show file diagnostics" },
-                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Diagnostics))
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Diagnostics), .Hug)
                                     button(pa, mut v, "allow-hover", if s.import_review.request_hover { "Remove hover" } else { "Show hover at caret" },
-                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Hover))
+                                        pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Hover), .Hug)
                                 }
                                 if s.import_review.request_diagnostics || s.import_review.request_hover {
                                     caption(pa, mut v, "provider-destination", "View the reviewed hover in Intelligence and file diagnostics in Problems.", 13.0, pa.muted)
                                 }
                                 button(pa, mut v, "allow-panel-proposal", if s.import_review.request_browser_panel { "Remove interactive panel proposal access" } else { "Allow an interactive panel proposal" },
-                                    pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .BrowserPanel))
+                                    pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .BrowserPanel), .Hug)
                                 button(pa, mut v, "allow-preview", if s.import_review.request_preview { "Remove static panel access" } else { "Allow static text panel" },
-                                    pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Preview))
+                                    pa.control, pa.text, .ImportPrivilege(s.import_review.revision, .Preview), .Hug)
                                 if !s.import_review.followup.is_empty() {
                                     caption(pa, mut v, "sequence", "Run in order in one session", 14.0, pa.warning)
                                     caption(pa, mut v, "step-1", "1. ${command.id}", 14.0, pa.text)
@@ -107,14 +107,14 @@ priv fn import_view(pa: Palette, s: State, mut v: ui.View<Event>) {
                                     for j in 0..s.import_review.followups.len() {
                                         caption(pa, mut v, "step-${j+3}", "${j+3}. ${s.import_review.followups[j]}", 14.0, pa.text)
                                     }
-                                    button(pa, mut v, "remove-last", "Remove last", pa.control, pa.text, .ImportFollowup(s.import_review.revision, ""))
+                                    button(pa, mut v, "remove-last", "Remove last", pa.control, pa.text, .ImportFollowup(s.import_review.revision, ""), .Hug)
                                 }
                                 v.row("confirm", ui.Box.row(8.0)) { mut v =>
-                                    button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .ImportChoose(""))
+                                    button(pa, mut v, "cancel", "Cancel", pa.control, pa.text, .ImportChoose(""), .Hug)
                                     if s.import_review.followup.is_empty() {
-                                        button(pa, mut v, "run", "Trust and run once", pa.selected, pa.warning, .ImportRun(s.import_review.revision))
+                                        button(pa, mut v, "run", "Trust and run once", pa.selected, pa.warning, .ImportRun(s.import_review.revision), .Hug)
                                     } else {
-                                        button(pa, mut v, "run", "Trust and run ${s.import_review.followups.len() + 2} commands", pa.selected, pa.warning, .ImportRun(s.import_review.revision))
+                                        button(pa, mut v, "run", "Trust and run ${s.import_review.followups.len() + 2} commands", pa.selected, pa.warning, .ImportRun(s.import_review.revision), .Hug)
                                     }
                                 }
                             }

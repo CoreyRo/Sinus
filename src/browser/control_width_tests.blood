@@ -1,0 +1,32 @@
+namespace pulse
+
+priv fn control_width_draw(s: State, mut v: ui.View<Event>) {
+    let pa = workspace_palette(s)
+    v.col("sample", ui.Box { w: .Fill, h: .Fill, gap: 12.0, pad: ui.Insets.all(16.0) }) { mut v =>
+        if s.settings { settings(pa, s, s.history.rooms[s.current], mut v) }
+        else { browser_view(pa, s, mut v) }
+    }
+}
+
+test "browser and agent actions retain content width at desktop and compact sizes" {
+    for width in [1600.0f32, 480.0f32] {
+        for agents in [true, false] {
+            let s = layout_fixture()
+            s.settings = agents
+            s.browser = BrowserReview { serial: 1, proposal: .Some(BrowserProposal { title: "Signal details", html: "<p>Ready</p>" }) }
+            let scene = ui.Scene.open<Event>(1024, width, 800.0)
+            scene.prefer(.Instant)
+            let shell = ui.FakeShell {}
+            let _ = scene.step_with(s, mut shell, ui.OutlineText {}, control_width_draw)
+            let key = ui.key("sample")
+            let target = if agents { key.child("catalog").child("harness-help") } else { key.child("browser-panel").child("close") }
+            let assert .Some(rect) = scene.rect_of(target)
+            assert rect.w > 70.0 && rect.w < 220.0
+            assert rect.x >= 0.0 && rect.x + rect.w <= width
+            if !agents {
+                let assert .Some(open) = scene.rect_of(key.child("browser-panel").child("open"))
+                assert open.w > 70.0 && open.w < 240.0
+            }
+        }
+    }
+}

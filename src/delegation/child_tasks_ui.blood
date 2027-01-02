@@ -1,5 +1,16 @@
 namespace pulse
 
+// The dock is 328 pt wide even on a large desktop. Activity and an
+// expanded dock have room to place related actions on a single line.
+priv fn delegation_actions(pa: Palette, s: State, mut v: ui.View<Event>, key: str, needed: f32) -> ui.Group {
+    let viewport = v.width()
+    let available = if !s.center.open && side_visible(s.side, viewport) && !s.side.expanded && viewport >= 785.0 {
+        328.0
+    } else if s.center.open { viewport - center_visible_width(s, viewport) - 5.0 } else { viewport }
+    let box = ui.Box { w: .Fill, gap: 6.0 }
+    if available >= needed * pa.ui_scale + 80.0 { v.open_row(key, box) } else { v.open_col(key, box) }
+}
+
 priv fn child_card(pa: Palette, s: State, task: ChildTask, mut v: ui.View<Event>) {
     let id = task.room
     let run = task.run_id
@@ -21,17 +32,19 @@ priv fn child_card(pa: Palette, s: State, task: ChildTask, mut v: ui.View<Event>
         }
         if !task.detail.is_empty() { caption(pa, mut v, "detail", task.detail, 12.0, pa.warning) }
         if s.history.rooms[s.current].id != id {
-            button(pa, mut v, "child-conversation", "Open child conversation", pa.control, pa.text, .Child(.Open(id)))
+            button(pa, mut v, "child-conversation", "Open child conversation", pa.control, pa.text, .Child(.Open(id)), .Hug)
         }
         if task.status == "Running" {
             if s.child_editor.cancel_room == id && s.child_editor.cancel_run == run {
-                button(pa, mut v, "confirm-$run", "Confirm stop run #$run", pa.control, pa.warning, .StopChild(id, run))
-                button(pa, mut v, "keep", "Keep running", pa.control, pa.text, .Child(.AskStop(0, 0)))
+                let actions = delegation_actions(pa, s, mut v, "stop-actions", 290.0)
+                button(pa, mut v, "confirm-$run", "Confirm stop run #$run", pa.control, pa.warning, .StopChild(id, run), .Hug)
+                button(pa, mut v, "keep", "Keep running", pa.control, pa.text, .Child(.AskStop(0, 0)), .Hug)
+                v.end(move actions)
             } else {
-                button(pa, mut v, "stop-$run", "Stop run #$run", pa.control, pa.warning, .Child(.AskStop(id, run)))
+                button(pa, mut v, "stop-$run", "Stop run #$run", pa.control, pa.warning, .Child(.AskStop(id, run)), .Hug)
             }
         } else if task.status != "Completed" && child_ready(s.history, task) {
-            button(pa, mut v, "start-$run", if run == 0 { "Start assignment" } else { "Retry after run #$run" }, pa.selected, pa.accent, .Child(.Retry(id, run, task.status.clone())))
+            button(pa, mut v, "start-$run", if run == 0 { "Start assignment" } else { "Retry after run #$run" }, pa.selected, pa.accent, .Child(.Retry(id, run, task.status.clone())), .Hug)
         }
     }
 }
@@ -63,7 +76,7 @@ priv fn child_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
         caption(pa, mut v, "thread", "Assignments · ${room.title}", 14.0, pa.title)
         if child_index(s.history, parent) is .Some(i) {
             let task = s.history.children[i]
-            button(pa, mut v, "parent", "Parent thread #${task.parent} · turn #${task.parent_turn}", pa.control, pa.accent, .Child(.Open(task.parent)))
+            button(pa, mut v, "parent", "Parent thread #${task.parent} · turn #${task.parent_turn}", pa.control, pa.accent, .Child(.Open(task.parent)), .Hug)
             child_card(pa, s, task, mut v)
         }
         for task in s.history.children {
@@ -76,7 +89,7 @@ priv fn child_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
             for name in room.enabled {
                 if agent_auth_available(s, room, name) {
                     let selected = editor.owner == name
-                    button(pa, mut v, "owner-$name", if selected { "●   $name" } else { "○   $name" }, if selected { pa.selected } else { pa.control }, pa.text, .Child(.Owner(parent, name.clone())))
+                    row_button(pa, mut v, "owner-$name", if selected { "●   $name" } else { "○   $name" }, if selected { pa.selected } else { pa.control }, pa.text, .Child(.Owner(parent, name.clone())))
                     v.describe_label(name)
                     v.describe_radio(selected)
                 }
@@ -91,18 +104,20 @@ priv fn child_panel(pa: Palette, s: State, mut v: ui.View<Event>) {
                 if task.parent != parent { continue }
                 let selected = editor.dependencies.contains(task.room)
                 let key = "dep-${task.room}"
-                button(pa, mut v, key, if selected { "✓  Selected · #${task.room}" } else { "Select dependency #${task.room}" },
+                row_button(pa, mut v, key, if selected { "✓  Selected · #${task.room}" } else { "Select dependency #${task.room}" },
                     if selected { pa.selected } else { pa.control }, pa.text, .Child(.Dependency(parent, task.room)))
                 v.describe_switch(selected)
                 caption(pa, mut v, "$key-status", child_dependency_label(s.history, task.room), 12.0, pa.muted)
             }
             if !editor.dependencies.is_empty() {
-                button(pa, mut v, "auto-start", if editor.auto_start { "Start on final approval · enabled" } else { "Start on final approval · off" },
+                row_button(pa, mut v, "auto-start", if editor.auto_start { "Start on final approval · enabled" } else { "Start on final approval · off" },
                     if editor.auto_start { pa.selected } else { pa.control }, pa.text, .Child(.AutoStart(parent)))
             }
             if !editor.notice.is_empty() { caption(pa, mut v, "notice", editor.notice, 12.0, pa.warning) }
-            button(pa, mut v, "assign", "Assign task", pa.selected, pa.accent, .Child(.Assign(parent, editor.turn, s.history.next)))
-            button(pa, mut v, "close", "Cancel assignment", pa.control, pa.text, .Child(.Close))
+            let actions = delegation_actions(pa, s, mut v, "assignment-actions", 225.0)
+            button(pa, mut v, "assign", "Assign task", pa.selected, pa.accent, .Child(.Assign(parent, editor.turn, s.history.next)), .Hug)
+            button(pa, mut v, "close", "Cancel assignment", pa.control, pa.text, .Child(.Close), .Hug)
+            v.end(move actions)
         }
     }
 }
@@ -154,26 +169,28 @@ priv fn child_report_controls(pa: Palette, s: State, task: ChildTask, mut v: ui.
     v.describe_label("Review evidence. Ctrl+Enter confirms completion. Ctrl+Shift+Enter returns findings.")
     caption(pa, mut v, "review-keys", "From evidence: Ctrl+Enter to complete · Ctrl+Shift+Enter to return", 12.0, pa.muted)
     if note.len() <= 4000 && editing && (task.draft_run != run || note != task.draft_note || check != task.draft_check) {
-        button(pa, mut v, "save-review", "Save review draft", pa.control, pa.text, .Child(.SaveReview(id, run)))
+        button(pa, mut v, "save-review", "Save review draft", pa.control, pa.text, .Child(.SaveReview(id, run)), .Hug)
     } else if task.draft_run == run { caption(pa, mut v, "saved", "Saved review draft", 12.0, pa.muted) }
     if !cue.is_empty() { caption(pa, mut v, "review-cue", cue, 12.0, pa.warning) }
     else {
         if check == "Failed" { caption(pa, mut v, "check-cue", "Return findings for a failed check.", 12.0, pa.warning) }
         if !can_return { caption(pa, mut v, "return-cue", "Shorten the findings to fit the next assignment.", 12.0, pa.warning) }
     }
+    let actions = delegation_actions(pa, s, mut v, "decisions", 490.0)
     child_review_button(pa, mut v, "approve-report", if task.status == "Completed" { "Approve run #$run" } else { "Mark complete manually" },
         cue.is_empty() && check != "Failed", pa.selected, pa.accent, .Child(.Decide(id, run, true)))
-    if can_return && task.status != "Partial" { button(pa, mut v, "partial", "Record partial progress", pa.control, pa.text, .Child(.Partial(id, run))) }
+    if can_return && task.status != "Partial" { button(pa, mut v, "partial", "Record partial progress", pa.control, pa.text, .Child(.Partial(id, run)), .Hug) }
     child_review_button(pa, mut v, "return-report", "Return findings", can_return, pa.control, pa.text, .Child(.Decide(id, run, false)))
+    v.end(move actions)
 }
 
 priv fn child_review_button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, enabled: bool, bg: u32, fg: u32, move event: Event) {
     if enabled {
-        button(pa, mut v, key, label, bg, fg, move event)
+        button(pa, mut v, key, label, bg, fg, move event, .Hug)
     } else {
         let style = v.style(ui.Style { font: ui.Font.aligned(13.0, pa.face, .Center), color: .Some(ink(pa.muted)),
             bg: .Some(ink(pa.surface)), radius: 2.0, pad: ui.Insets.xy(8.0, 7.0) })
-        v.button_box(key, label, .Fill, .Fixed { pt: 32.0 }, style, .LeaveHint)
+        v.button_box(key, label, .Hug, .Fixed { pt: 32.0 }, style, .LeaveHint)
         v.describe(ui.DISABLED, "")
     }
 }

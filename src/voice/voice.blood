@@ -151,16 +151,16 @@ priv fn voice_notice(pa: Palette, s: State, id: u64, mut v: ui.View<Event>) {
     if s.voice.running != 0 {
         v.row("listening", ui.Box { gap: 8.0, align: .Center }) { mut v =>
             caption(pa, mut v, "status", if s.voice.discard { "Cancelling dictation…" } else { "Recording or transcribing…" }, 13.0, pa.text)
-            if !s.voice.discard { button(pa, mut v, "discard", "Cancel dictation", pa.surface, pa.text, .Voice(.Stop(s.voice.running, s.voice.serial))) }
+            if !s.voice.discard { button(pa, mut v, "discard", "Cancel dictation", pa.surface, pa.text, .Voice(.Stop(s.voice.running, s.voice.serial)), .Hug) }
         }
     } else if s.voice.prompt == id {
         let provider = voice_provider(s)
         caption(pa, mut v, "local-info", if pulse_windows() { "On device · Windows Speech · one phrase" } else { "On device · whisper.cpp · 6 seconds" }, 13.0, pa.text)
         caption(pa, mut v, "api-info", voice_disclosure(s.voice.prompt_target, provider), 13.0, pa.text)
         v.row("record", ui.Box { gap: 6.0 }) { mut v =>
-            button(pa, mut v, "local", "Record locally", pa.accent, pa.on_accent, .Voice(.Choose(id, s.voice.serial, "local")))
-            if !provider.is_empty() { button(pa, mut v, "api", "Use $provider", pa.surface, pa.title, .Voice(.Choose(id, s.voice.serial, provider.clone()))) }
-            button(pa, mut v, "cancel", "Cancel", pa.surface, pa.text, .Voice(.Choose(id, s.voice.serial, "")))
+            button(pa, mut v, "local", "Record locally", pa.accent, pa.on_accent, .Voice(.Choose(id, s.voice.serial, "local")), .Hug)
+            if !provider.is_empty() { button(pa, mut v, "api", "Use $provider", pa.surface, pa.title, .Voice(.Choose(id, s.voice.serial, provider.clone())), .Hug) }
+            button(pa, mut v, "cancel", "Cancel", pa.surface, pa.text, .Voice(.Choose(id, s.voice.serial, "")), .Hug)
         }
     } else if s.voice.error_room == id && !s.voice.error.is_empty() { caption(pa, mut v, "voice-error", s.voice.error, 13.0, pa.text) }
 }

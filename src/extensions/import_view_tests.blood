@@ -1,5 +1,55 @@
 namespace pulse
 
+priv fn import_control_fixture(review: bool) -> State {
+    let s = layout_fixture()
+    s.panel = "Import"
+    s.studio.open = true
+    s.import_folder = "C:/extensions/example"
+    s.import_commands = [CompatCommand { id: "example.run", title: "Run example" }]
+    s.import_data = ImportPreview { report: "One theme and four snippets ready for installation.",
+        package_data: .Some(PlasmaPackage { name: "Example tools", version: "1.0.0" }) }
+    if review {
+        s.import_confirm = "example.run"
+        s.import_review.peer_draft = "C:/extensions/formatter"
+        s.import_review.followup = "example.run"
+    }
+    move s
+}
+
+test "extension import actions fit their labels and keep privilege decisions reachable at both widths" {
+    let area = ui.key("workspace").child("screen").child("panel").child("import").child("import-content")
+    let command = area.child("commands").child("command-0")
+    for width in [480.0f32, 1600.0f32] {
+        let preview = layout_scene(import_control_fixture(false), width)
+        let assert .Some(install) = preview.rect_of(area.child("conversion").child("import-install"))
+        let assert .Some(source) = preview.rect_of(area.child("source").child("import-preview"))
+        assert install.w < 340.0 && source.w < 150.0 && install.x + install.w <= width - 28.0
+        let s = import_control_fixture(true)
+        for enabled in [false, true] {
+            s.import_review.request_outline = enabled
+            s.import_review.request_terminal = enabled
+            s.import_review.request_browser_panel = enabled
+            s.import_review.request_preview = enabled
+            let review = ui.Scene.open<Event>(1024, width, 1800.0)
+            review.prefer(.Instant)
+            let window = ui.Window.headless(.Dark)
+            let _ = review.step_with(s, mut window, ui.OutlineText {}, draw)
+            for id in [command.child("action").child("append"), command.child("review-peer"), command.child("allow-panel-proposal"),
+                command.child("allow-preview"), command.child("remove-last"), command.child("capabilities").child("allow-outline"),
+                command.child("capabilities").child("allow-terminal"), command.child("provider-permissions").child("allow-diagnostics"),
+                command.child("provider-permissions").child("allow-hover"), command.child("confirm").child("cancel"), command.child("confirm").child("run")] {
+                let assert .Some(bounds) = review.rect_of(id)
+                assert bounds.w >= 42.0 && bounds.w < 340.0 && bounds.x >= 28.0 && bounds.x + bounds.w <= width - 28.0
+                let assert .Some(control) = review.control(id)
+                assert review.pick(.Control, bounds.x + bounds.w / 2.0, bounds.y + bounds.h / 2.0) == .Some(control)
+            }
+            let assert .Some(cancel) = review.rect_of(command.child("confirm").child("cancel"))
+            let assert .Some(run) = review.rect_of(command.child("confirm").child("run"))
+            assert cancel.x + cancel.w < run.x && run.w < 260.0
+        }
+    }
+}
+
 test "extension trust review displays bundled helper and privilege disclosures before confirmation" {
     let s = layout_fixture()
     s.panel = "Import"

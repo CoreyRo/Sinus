@@ -19,12 +19,12 @@ priv fn caption(pa: Palette, mut v: ui.View<Event>, key: str, text: str, size: f
     v.text_box(key, text, .Fill, .Hug, style)
 }
 
-priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32) -> ui.StyleId {
+priv fn button_style(pa: Palette, mut v: ui.View<Event>, bg: u32, fg: u32, align: ui.TextAlign = .Center) -> ui.StyleId {
     v.style(ui.Style {
         pad: ui.Insets.xy(10.0, 4.0), text_trim: .Cap,
         border_w: 1.0, border: .Some(ui.Color.clear()), pressed_border: .Some(ink(pa.title)),
         bg: .Some(ink(bg)), hover_bg: .Some(ink(mix(bg, fg, 0.08))), pressed_bg: .Some(ink(mix(bg, fg, 0.15))),
-        color: .Some(ink(if fg == pa.accent && bg != pa.accent { link_ink(pa) } else { fg })), radius: 7.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Center)
+        color: .Some(ink(if fg == pa.accent && bg != pa.accent { link_ink(pa) } else { fg })), radius: 7.0, font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, align)
     })
 }
 
@@ -32,6 +32,12 @@ priv fn button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32
     let style = button_style(pa, mut v, bg, fg)
     v.button_box(key, label.trim(), width, .Fixed { pt: 32.0 }, style, move event)
     hover_help(mut v, help_text(key, label), key == "blood")
+}
+
+priv fn row_button(pa: Palette, mut v: ui.View<Event>, key: str, label: str, bg: u32, fg: u32, move event: Event) {
+    let style = button_style(pa, mut v, bg, fg, .Left)
+    v.button_box(key, label.trim(), .Fill, .Fixed { pt: 32.0 }, style, move event)
+    hover_help(mut v, label, false)
 }
 
 priv fn panel(pa: Palette, mut v: ui.View<Event>, bg: u32, radius: f32) -> ui.StyleId {
@@ -175,6 +181,16 @@ priv fn visible(item: Entry, target: str) -> bool {
         (item.author == "You" && (item.target == target || (item.target == "All agents" && item.audience.contains(target))))
 }
 
+priv const SAVE_KEEP_LABEL: str = "Keep working"
+priv const SAVE_DISCARD_LABEL: str = "Exit without saving"
+priv const SAVE_RETRY_LABEL: str = "Retry and exit"
+
+priv fn save_failure_actions(pa: Palette, mut v: ui.View<Event>) {
+    button(pa, mut v, "return", SAVE_KEEP_LABEL, pa.control, pa.title, .KeepOpen, .Hug)
+    button(pa, mut v, "discard", SAVE_DISCARD_LABEL, pa.control, pa.warning, .DiscardExit, .Hug)
+    button(pa, mut v, "retry", SAVE_RETRY_LABEL, pa.accent, pa.on_accent, .Quit, .Hug)
+}
+
 priv fn draw(s: State, mut v: ui.View<Event>) {
     let pa = workspace_palette(s)
     v.stack("workspace", ui.Box.fill()) { mut v =>
@@ -183,10 +199,14 @@ priv fn draw(s: State, mut v: ui.View<Event>) {
             v.col("save-failure", ui.Box { h: .Fill, w: .Fill, style: bg, gap: 16.0, pad: ui.Insets.all(28.0) }) { mut v =>
                 caption(pa, mut v, "heading", "Some changes could not be saved", 22.0, pa.title)
                 caption(pa, mut v, "reason", s.close_error, 15.0, pa.text)
-                v.row("options", ui.Box.row(10.0)) { mut v =>
-                    button(pa, mut v, "return", "Keep working", pa.control, pa.title, .KeepOpen)
-                    button(pa, mut v, "discard", "Exit without saving", pa.control, pa.warning, .DiscardExit)
-                    button(pa, mut v, "retry", "Retry and exit", pa.accent, pa.on_accent, .Quit)
+                let font = ui.Font.sized(13.0 * pa.ui_scale, pa.face)
+                let labels = v.measure_text(SAVE_KEEP_LABEL, font) + v.measure_text(SAVE_DISCARD_LABEL, font) +
+                    v.measure_text(SAVE_RETRY_LABEL, font)
+                // Reserve pane padding, two gaps and the three button insets including borders.
+                if v.width() < labels + 56.0 + 20.0 + 3.0 * 22.0 {
+                    v.col("options", ui.Box { gap: 8.0 }) { mut v => save_failure_actions(pa, mut v) }
+                } else {
+                    v.row("options", ui.Box.row(10.0)) { mut v => save_failure_actions(pa, mut v) }
                 }
             }
             return
@@ -299,8 +319,8 @@ priv fn workspace(pa: Palette, s: State, mut v: ui.View<Event>) {
                     v.col("composer", ui.Box { style, pad: ui.Insets.all(10.0), gap: 6.0 }) { mut v =>
                         if s.review_image.room == room.id && !s.review_image.path.is_empty() {
                             v.row("attachment", ui.Box { gap: 6.0 }) { mut v =>
-                                button(pa, mut v, "open-image", if s.review_image.area.is_some() { "Open PNG selection" } else { "Open attached PNG" }, pa.surface, pa.text, .SpaceImage(.OpenAttached))
-                                button(pa, mut v, "remove-image", "Remove", pa.surface, pa.text, .RemoveImage)
+                                button(pa, mut v, "open-image", if s.review_image.area.is_some() { "Open PNG selection" } else { "Open attached PNG" }, pa.surface, pa.text, .SpaceImage(.OpenAttached), .Hug)
+                                button(pa, mut v, "remove-image", "Remove", pa.surface, pa.text, .RemoveImage, .Hug)
                             }
                         }
                         if !room.image_points.is_empty() { image_point_links(pa, room.image_points, true, mut v) }

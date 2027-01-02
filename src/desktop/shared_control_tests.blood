@@ -32,6 +32,29 @@ test "shared controls center labels and glyphs across button geometries" {
     }
 }
 
+test "shared controls keep long list labels left aligned and the whole row clickable" {
+    for width in [148.0f32, 540.0] {
+        let scene = ui.Scene.open<Event>(128, width, 90.0)
+        scene.prefer(.Instant)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(blood_theme(), mut window, ui.OutlineText {}, { t, mut v =>
+            let pa = palette(t, false)
+            v.col("list", ui.Box { w: .Fill }) { mut v =>
+                row_button(pa, mut v, "file", "src/extensions/extension_manager.blood", pa.control, pa.text, .Cancel)
+            }
+        })
+        let id = ui.key("list").child("file")
+        let assert .Some(bounds) = scene.rect_of(id)
+        let assert .Some(control) = scene.control(id)
+        let style = serum_scene_style(scene, id)
+        assert style.font.align is .Left && style.pad.left == 10.0 && style.pad.right == 10.0
+        assert bounds.w == width && bounds.h == 32.0
+        for x in [bounds.x + 2.0, bounds.x + bounds.w - 2.0] {
+            assert scene.pick(.Control, x, bounds.y + bounds.h / 2.0) == .Some(control)
+        }
+    }
+}
+
 test "shared controls preserve toolbar selection on hover and press" {
     let scene = ui.Scene.open<Event>(128, 160.0, 100.0)
     scene.prefer(.Instant)

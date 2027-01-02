@@ -58,9 +58,9 @@ priv fn side_chat(pa: Palette, s: State, mut v: ui.View<Event>) {
     v.col("side-chat", ui.Box { h: .Fill, gap: 8.0, pad: ui.Insets.all(10.0) }) { mut v =>
         v.row("threads", ui.Box.row(6.0)) { mut v =>
             if index.is_some() {
-                button(pa, mut v, "choose-side", if choosing { "Back" } else { "Switch thread" }, pa.control, pa.text, .SideChat(.Choose))
+                button(pa, mut v, "choose-side", if choosing { "Back" } else { "Switch thread" }, pa.control, pa.text, .SideChat(.Choose), .Hug)
             }
-            button(pa, mut v, "new-side", "New side chat", pa.selected, pa.accent, .SideChat(.New))
+            button(pa, mut v, "new-side", "New side chat", pa.selected, pa.accent, .SideChat(.New), .Hug)
         }
         if choosing {
             if s.history.rooms.len() == 1 {
@@ -71,7 +71,7 @@ priv fn side_chat(pa: Palette, s: State, mut v: ui.View<Event>) {
                     if i == s.current { continue }
                     let room = s.history.rooms[i]
                     let mark = if s.pending.contains(room.id) { "○ " } else if room.unread { "● " } else { "" }
-                    button(pa, mut v, "side-${room.id}", "$mark${room.title} · ${room.target}", pa.control, pa.text, .SideChat(.Open(room.id)))
+                    row_button(pa, mut v, "side-${room.id}", "$mark${room.title} · ${room.target}", pa.control, pa.text, .SideChat(.Open(room.id)))
                 }
             }
         } else if index is .Some(i) {

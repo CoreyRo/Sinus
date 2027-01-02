@@ -1,5 +1,60 @@
 namespace pulse
 
+test "Window actions keep label widths inside full-size cards" {
+    let s = layout_fixture()
+    s.panel = "Window"
+    s.studio.open = true
+    s.shell.main_width = 1280.0
+    s.shell.main_height = 840.0
+    let page = ui.key("workspace").child("screen").child("panel").child("window-controls")
+    for width in [480.0f32, 1600.0] {
+        let scene = ui.Scene.open<Event>(512, width, 960.0)
+        let window = ui.Window.headless(.Dark)
+        let _ = scene.step_with(s, mut window, ui.OutlineText {}, draw)
+        let dimensions = page.child("dimensions")
+        let presets = if width < 800.0 { dimensions } else { dimensions.child("presets") }
+        let assert .Some(origin) = scene.rect_of(presets.child("Compact"))
+        let assert .Some(first_label) = scene.rect_of(presets.child("Compact").child("label"))
+        let assert .Some(first_size) = scene.rect_of(presets.child("Compact").child("detail"))
+        for name in ["Compact", "Standard", "Wide"] {
+            let id = presets.child(name)
+            let assert .Some(row) = scene.rect_of(id)
+            let assert .Some(label) = scene.rect_of(id.child("label"))
+            let assert .Some(size) = scene.rect_of(id.child("detail"))
+            let assert .Some(control) = scene.control(id)
+            assert row.w < 265.0 && label.x + label.w <= size.x && size.x + size.w <= row.x + row.w
+            assert scene.pick(.Control, size.x + size.w / 2.0, size.y + size.h / 2.0) == .Some(control)
+            if width < 800.0 {
+                assert label.x == first_label.x && size.x == first_size.x && row.y >= origin.y
+            } else { assert row.y == origin.y }
+        }
+        let options = if width >= 880.0 { page.child("options") } else { page }
+        let assert .Some(display) = scene.rect_of(options.child("display"))
+        let assert .Some(workspace) = scene.rect_of(options.child("workspace"))
+        if width >= 880.0 {
+            let axes = dimensions.child("axes")
+            let assert .Some(first) = scene.rect_of(axes.child("width"))
+            let assert .Some(last) = scene.rect_of(axes.child("height"))
+            assert first.y == last.y && first.x + first.w <= last.x && first.w < 400.0 && last.w < 400.0
+            assert display.y == workspace.y && display.x + display.w < workspace.x && display.w == workspace.w
+            let assert .Some(card) = scene.rect_of(dimensions)
+            assert display.x == card.x && workspace.x + workspace.w == card.x + card.w
+        } else { assert workspace.y >= display.y + display.h }
+        for (group, action) in [("dimensions","remember"), ("display","fullscreen"), ("display","always-on-top"),
+            ("workspace","sidebar"), ("workspace","plasma-chat")] {
+            let section = if group == "dimensions" { dimensions } else { options.child(group) }
+            let id = section.child(action)
+            let assert .Some(area) = scene.rect_of(section)
+            let assert .Some(box) = scene.rect_of(id)
+            assert area.w >= (if group == "dimensions" || width < 880.0 { width - 120.0 } else { width / 2.0 - 70.0 })
+            assert box.x == area.x + 14.0 && box.x + box.w <= area.x + area.w - 14.0
+            assert box.w > 90.0 && box.w < 275.0 && box.h == 32.0
+            let assert .Some(hit) = scene.control(id)
+            assert scene.pick(.Control, box.x + box.w / 2.0, box.y + box.h / 2.0) == .Some(hit)
+        }
+    }
+}
+
 test "layout Window keeps both sets of step controls visible at compact size" {
     let state = layout_fixture()
     state.panel = "Window"

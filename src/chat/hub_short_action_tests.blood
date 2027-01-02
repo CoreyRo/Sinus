@@ -1,0 +1,84 @@
+namespace pulse
+
+priv fn hub_action_fixture(page: str) -> State {
+    let s = layout_fixture()
+    s.panel = if page == "scheduled" { "Scheduled" } else { "Context" }
+    let root = s.history.rooms[0].workspace.clone()
+    s.history.schedule.entries.push(ScheduledPrompt { room: 1, id: 1, due: 1800000000,
+        title: "Project review", project: root.clone(), tree: "", agent: "Codex", model: "", effort: "", adapter: "", prompt: "Review changes" })
+    let path = std.path.join(root,"notes.txt")
+    s.context_browser = ContextBrowser { room: 1, root: root.clone(), folder: root.clone(), linked: std.path.join(std.path.parent(root) ?? root.clone(),"reference"),
+        input: if page == "access" { std.path.join(std.path.parent(root) ?? root.clone(),"external-fixture") } else { path.clone() }, selected: path.clone(),
+        preview: "Review notes", rows: [ContextRow { file: serum.ProjectFile { name: "notes.txt", path, dir: false }, modified: 1 }] }
+    if page == "pin" {
+        for i in 0u64..50u64 {
+            let name = "reference-$i.txt"
+            s.context_browser.rows.push(ContextRow { file: serum.ProjectFile { name: name.clone(), path: std.path.join(root,name), dir: false }, modified: 1 })
+        }
+    }
+    if page == "custom" || page == "delete" {
+        s.panel = "Custom"
+        view_update(mut s,.Name("Project review"))
+        view_update(mut s,.Save)
+        s.view_editor.deleting = page == "delete"
+    }
+    if page == "side" {
+        s.panel = ""
+        s.studio.open = false
+        s.side = SidePanel { open: true, expanded: true, tabs: [SideTab { title: "Side chat" }] }
+        s.side_chat = SideChat { id: 2, choosing: true }
+        s.history.rooms.push(Room { id: 2, title: "Review notes" })
+    }
+    s
+}
+
+test "Context and Scheduled short actions hug their labels at compact and wide sizes" {
+    let panel = ui.key("workspace").child("screen").child("panel")
+    for width in [480.0f32,1200.0] {
+        for page in ["scheduled","pin","access"] {
+            let scene = layout_scene(hub_action_fixture(page),width)
+            let group = if page == "scheduled" { panel.child("scheduled").child("editor") } else { panel.child("thread-context-1") }
+            if page == "access" || page == "pin" {
+                assert scene.rect_of(group.child("empty")).is_none()
+                assert scene.rect_of(group.child("more")).is_some() == (page == "pin")
+            }
+            let keys: Vec<str> = if page == "scheduled" { ["new"] } else if page == "access" { ["approve"] }
+                else { ["unlink","switch-root","pin-path-button","pin"] }
+            for key in keys {
+                let owner = if key == "approve" { group.child("requested-grant") } else if key == "unlink" || key == "switch-root" { group.child("active-grant").child("actions") } else { group }
+                let assert .Some(r) = scene.rect_of(owner.child(key))
+                assert r.w > 45.0 && r.w < 220.0 && r.h == 32.0 && scene.control(owner.child(key)).is_some()
+            }
+        }
+    }
+}
+
+test "Hub tonal action rows preserve compact pointer targets on wide and narrow panes" {
+    let screen = ui.key("workspace").child("screen")
+    let panel = screen.child("panel")
+    for width in [480.0f32,1200.0] {
+        for page in ["scheduled","pin","custom","delete","side"] {
+            let scene = layout_scene(hub_action_fixture(page),width)
+            let group = match page {
+                "scheduled" => panel.child("scheduled").child("scheduled-1").child("actions")
+                "pin" => panel.child("thread-context-1").child("nav")
+                "side" => screen.child("side-panel").child("side-chat").child("threads")
+                _ => panel.child("custom-views").child("filters")
+            }
+            let keys: Vec<str> = match page {
+                "scheduled" => ["pause","remove"]
+                "pin" => ["reload","by-name","by-date"]
+                "custom" => ["delete-view"]
+                "delete" => ["confirm-delete","keep"]
+                _ => ["choose-side","new-side"]
+            }
+            for key in keys {
+                let id = group.child(key)
+                let assert .Some(r) = scene.rect_of(id)
+                let assert .Some(control) = scene.control(id)
+                assert r.w > 38.0 && r.w < 185.0 && r.h == 32.0
+                assert scene.pick(.Control,r.x + r.w / 2.0,r.y + r.h / 2.0) == .Some(control)
+            }
+        }
+    }
+}

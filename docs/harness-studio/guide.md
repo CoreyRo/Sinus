@@ -426,7 +426,7 @@ sinus-harness accept-graph starter.harness.json review.json REVIEW_SHA256 accept
 sinus-harness validate accepted.harness.json
 ```
 
-In **Files → Graph proposal**, supply the local proposal path and choose **Review proposal**. Compare **Current graph** and **Proposed graph**. Choose **Discard proposal** or **Replace draft with reviewed graph**. Export the new draft and review its digest separately before permitting any live call.
+In **Files → Graph proposal**, supply the local proposal path and choose **Review proposal**. Compare **Current** and **Proposed**. Choose **Discard proposal** to keep your draft or **Replace draft** to use the reviewed graph. Export the new draft and review its digest separately before permitting any live call.
 
 ## Make your first graph
 

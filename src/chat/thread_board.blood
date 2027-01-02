@@ -229,22 +229,22 @@ priv fn thread_row(pa: Palette, s: State, index: u64, mut v: ui.View<Event>) {
                 v.on_key(.Enter, ui.Mods {}, .Board(.SaveName(id)))
                 v.on_key(.Escape, ui.Mods {}, .Board(.Actions(id)))
             }
-            button(pa, mut v, "save-name", "Save", pa.selected, pa.title, .Board(.SaveName(id)))
-            button(pa, mut v, "cancel-name", "Cancel", pa.control, pa.text, .Board(.Actions(id)))
+            button(pa, mut v, "save-name", "Save", pa.selected, pa.title, .Board(.SaveName(id)), .Hug)
+            button(pa, mut v, "cancel-name", "Cancel", pa.control, pa.text, .Board(.Actions(id)), .Hug)
         } else {
-            button(pa, mut v, "rename", "Rename", pa.control, pa.text, .Board(.Rename(id)))
-            button(pa, mut v, "fork", "Fork", pa.control, pa.text, .Board(.Fork(id)))
+            button(pa, mut v, "rename", "Rename", pa.control, pa.text, .Board(.Rename(id)), .Hug)
+            button(pa, mut v, "fork", "Fork", pa.control, pa.text, .Board(.Fork(id)), .Hug)
             if room.parent_id != 0 {
                 let parent = activity_room(s.history, room.parent_id)
                 if parent is .Some(i) {
-                    button(pa, mut v, "parent", "Parent", pa.control, pa.accent, .Open(i))
+                    button(pa, mut v, "parent", "Parent", pa.control, pa.accent, .Open(i), .Hug)
                 }
             }
             let reason = thread_archive_block(s, room)
             if room.archived {
-                button(pa, mut v, "restore", "Restore", pa.control, pa.accent, .Board(.Restore(id)))
+                button(pa, mut v, "restore", "Restore", pa.control, pa.accent, .Board(.Restore(id)), .Hug)
             } else if reason.is_empty() {
-                button(pa, mut v, "archive", "Archive", pa.control, pa.text, .Board(.Archive(id)))
+                button(pa, mut v, "archive", "Archive", pa.control, pa.text, .Board(.Archive(id)), .Hug)
             } else {
                 caption(pa, mut v, "blocked", reason, 12.0, pa.muted)
             }

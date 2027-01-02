@@ -355,7 +355,8 @@ priv fn context_files(pa: Palette, s: State, mut v: ui.View<Event>) {
     let room = s.history.rooms[s.current]
     let browser = s.context_browser
     let root = project_path(room.workspace.trim())
-    let field_style = button_style(pa, mut v, pa.control, pa.title)
+    let field_style = rail_input_style(pa, mut v)
+    let grant_style = panel(pa, mut v, pa.surface, 7.0)
     let spec = ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }
     v.scroll("thread-context-${room.id}", ui.Box { h: .Fill, gap: 9.0, pad: ui.Insets.all(12.0) }) { mut v =>
         caption(pa, mut v, "instructions-label", "Thread instructions", 17.0, pa.title)
@@ -367,7 +368,7 @@ priv fn context_files(pa: Palette, s: State, mut v: ui.View<Event>) {
             let path = room.context.pins[n]
             let relative = context_relative(root, path)
             let label = if relative.is_empty() { "Linked · $path" } else { relative.clone() }
-            button(pa, mut v, "unpin-$n", "Unpin  ·  $label", pa.control, pa.text, .Context(.Remove(path.clone())))
+            row_button(pa, mut v, "unpin-$n", "Unpin  ·  $label", pa.control, pa.text, .Context(.Remove(path.clone())))
             if browser.room == room.id && browser.root == root && n < browser.statuses.len() && !browser.statuses[n].is_empty() {
                 caption(pa, mut v, "status-$n", browser.statuses[n], 13.0, pa.warning)
             }
@@ -377,36 +378,48 @@ priv fn context_files(pa: Palette, s: State, mut v: ui.View<Event>) {
         } else {
             let folder_root = context_folder_root(browser)
             if !browser.linked.is_empty() {
-                caption(pa, mut v, "external", "Linked folder · ${browser.linked}\nAll agents use this copy. Access ends when you switch threads or restart.", 13.0, pa.warning)
-                button(pa, mut v, "unlink", "Revoke folder access", pa.control, pa.text, .Context(.Revoke))
-                let other = if folder_root == root { browser.linked.clone() } else { root.clone() }
-                button(pa, mut v, "switch-root", if folder_root == root { "Browse linked folder" } else { "Browse project" }, pa.control, pa.accent, .Context(.Folder(move other)))
+                v.col("active-grant", ui.Box { style: grant_style, gap: 5.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                    caption(pa, mut v, "heading", "Folder access granted", 15.0, pa.title)
+                    caption(pa, mut v, "path", browser.linked, 14.0, pa.text)
+                    caption(pa, mut v, "scope", "Access ends when you switch threads or restart. All agents use this copy.", 13.0, pa.muted)
+                    let other = if folder_root == root { browser.linked.clone() } else { root.clone() }
+                    v.row("actions", ui.Box.row(6.0)) { mut v =>
+                        button(pa, mut v, "switch-root", if folder_root == root { "Browse linked folder" } else { "Browse project" }, pa.control, pa.accent, .Context(.Folder(move other)), .Hug)
+                        button(pa, mut v, "unlink", "Revoke access", pa.control, pa.text, .Context(.Revoke), .Hug)
+                    }
+                }
             }
             caption(pa, mut v, "folder", if browser.folder.is_empty() { "Project files" } else { browser.folder.clone() }, 15.0, pa.title)
             v.row("nav", ui.Box.row(5.0)) { mut v =>
                 if browser.folder != folder_root {
-                    button(pa, mut v, "parent", "Parent", pa.control, pa.text, .Context(.Folder(project_path(std.path.parent(browser.folder) ?? root.clone()))))
+                    button(pa, mut v, "parent", "Parent", pa.control, pa.text, .Context(.Folder(project_path(std.path.parent(browser.folder) ?? root.clone()))), .Hug)
                 }
-                button(pa, mut v, "reload", "Refresh", pa.control, pa.text, .Context(.Refresh))
-                button(pa, mut v, "by-name", "Name", if !browser.latest { pa.selected } else { pa.control }, pa.text, .Context(.Sort(false)))
-                button(pa, mut v, "by-date", "Modified", if browser.latest { pa.selected } else { pa.control }, pa.text, .Context(.Sort(true)))
+                button(pa, mut v, "reload", "Refresh", pa.control, pa.text, .Context(.Refresh), .Hug)
+                button(pa, mut v, "by-name", "Name", if !browser.latest { pa.selected } else { pa.control }, pa.text, .Context(.Sort(false)), .Hug)
+                button(pa, mut v, "by-date", "Modified", if browser.latest { pa.selected } else { pa.control }, pa.text, .Context(.Sort(true)), .Hug)
             }
             v.field("search", "Filter this folder", browser.query, spec, { move x => Event.Context(.Search(move x)) })
             v.field("pin-path", "Paste a file or folder path", browser.input, spec, { move x => Event.Context(.Input(move x)) })
             if !browser.input.is_empty() {
                 let path = context_input(browser.input)
                 if !context_origin(root, browser.linked, path).is_empty() {
-                    button(pa, mut v, "pin-path-button", "Pin by path", pa.control, pa.accent, .Context(.PinPath(browser.input.clone())))
+                    button(pa, mut v, "pin-path-button", "Pin by path", pa.control, pa.accent, .Context(.PinPath(browser.input.clone())), .Hug)
                 } else if !path.is_empty() {
-                    caption(pa, mut v, "allow-label", "Allow browsing this folder and sending pinned excerpts to this thread’s agents until you switch threads or restart?\n$path", 13.0, pa.warning)
-                    button(pa, mut v, "approve", "Allow folder access", pa.control, pa.accent, .Context(.Approve(path.clone())))
+                    v.col("requested-grant", ui.Box { style: grant_style, gap: 5.0, pad: ui.Insets.all(10.0) }) { mut v =>
+                        caption(pa, mut v, "heading", "Folder access requested", 15.0, pa.title)
+                        caption(pa, mut v, "path", path, 14.0, pa.text)
+                        let guidance = if browser.linked.is_empty() { "Allow browsing and sending pinned excerpts to this thread’s agents until you switch threads or restart." }
+                            else { "Allow this folder in place of the current one. Pinned excerpts can be sent to this thread’s agents until you switch threads or restart." }
+                        caption(pa, mut v, "scope", guidance, 13.0, pa.muted)
+                        button(pa, mut v, "approve", "Allow this folder", pa.selected, pa.accent, .Context(.Approve(path.clone())), .Hug)
+                    }
                 }
             }
             if !browser.notice.is_empty() { caption(pa, mut v, "notice", browser.notice, 13.0, pa.warning) }
             if !browser.selected.is_empty() {
                 caption(pa, mut v, "selection", context_relative(folder_root, browser.selected), 15.0, pa.title)
                 if !room.context.pins.contains(browser.selected) {
-                    button(pa, mut v, "pin", "Pin this file", pa.selected, pa.accent, .Context(.Pin))
+                    button(pa, mut v, "pin", "Pin this file", pa.selected, pa.accent, .Context(.Pin), .Hug)
                 }
                 caption(pa, mut v, "preview", if browser.preview.is_empty() { "(Empty file)" } else { browser.preview.clone() }, 12.0, pa.text)
             }
@@ -417,21 +430,21 @@ priv fn context_files(pa: Palette, s: State, mut v: ui.View<Event>) {
                 let file = row.file
                 if !std.text.ascii_lower_str(file.name).contains(needle) { continue }
                 if count == browser.shown {
-                    button(pa, mut v, "more", "Show more files", pa.control, pa.accent, .Context(.More))
+                    button(pa, mut v, "more", "Show more files", pa.control, pa.accent, .Context(.More), .Hug)
                     break
                 }
                 count += 1
                 let label = if file.dir { "›   ${file.name}" } else { file.name.clone() }
                 let action: ContextAction = if file.dir { .Folder(file.path.clone()) } else { .Preview(file.path.clone()) }
                 v.row("file-$count", ui.Box.row(5.0)) { mut v =>
-                    button(pa, mut v, "row-$count", label, if file.path == browser.selected { pa.selected } else { pa.surface }, if file.dir { pa.accent } else { pa.text }, .Context(move action))
+                    row_button(pa, mut v, "row-$count", label, if file.path == browser.selected { pa.selected } else { pa.surface }, if file.dir { pa.accent } else { pa.text }, .Context(move action))
                     if !file.dir && !room.context.pins.contains(file.path) {
                         v.on_drag { drag =>
                             if context_pin_gesture(drag.kind, drag.dx, drag.dy) {
                                 .Some(Event.Context(.PinPath(file.path.clone())))
                             } else { .None }
                         }
-                        button(pa, mut v, "direct-$count", "Pin", pa.control, pa.accent, .Context(.PinPath(file.path.clone())))
+                        button(pa, mut v, "direct-$count", "Pin", pa.control, pa.accent, .Context(.PinPath(file.path.clone())), .Hug)
                     }
                 }
             }

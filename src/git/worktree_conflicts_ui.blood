@@ -34,9 +34,11 @@ priv fn conflict_publish(snapshot: ConflictSnapshot, replies: std.sync.Channel<R
 
 priv fn conflict_ui(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
     if room.tree.is_empty() || room.workspace.is_empty() { return }
-    v.row("worktree-check", ui.Box { w: .Fill, align: .Center, gap: 6.0 }) { mut v =>
+    let width = pulse_chat_width(s, v.width())
+    let stacked = width < 640.0*pa.ui_scale
+    editor_action_group(mut v, "worktree-check", stacked, 6.0) { mut v =>
         button(pa, mut v, "refresh-conflicts", if s.conflicts.pending { "Checking worktrees…" } else { "Check worktrees" },
-            pa.control, pa.text, .Conflict(.Refresh))
+            pa.control, pa.text, .Conflict(.Refresh), .Hug)
         if s.conflicts.project != room.workspace { return }
         let .Some(r) = s.conflicts.report else { return }
         if r.incomplete { caption(pa, mut v, "incomplete", "Partial scan", 12.0, pa.warning) }
@@ -44,9 +46,11 @@ priv fn conflict_ui(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
         let i = s.conflicts.selected
         if i >= r.overlaps.len() { return }
         let hit = r.overlaps[i]
-        button(pa, mut v, "open-conflict", hit.path, pa.control, pa.warning, .Conflict(.Open(hit.path.clone())))
+        let label = serum_label(hit.path, std.num.min(if stacked { width-26.0 } else { width-350.0 }, 280.0)/pa.ui_scale)
+        button(pa, mut v, "open-conflict", label, pa.control, pa.warning, .Conflict(.Open(hit.path.clone())), .Hug)
+        v.describe_click_label(hit.path)
         if r.overlaps.len() > 1 {
-            button(pa, mut v, "next-conflict", "${i + 1}/${r.overlaps.len()} · Next", pa.control, pa.title, .Conflict(.Next))
+            button(pa, mut v, "next-conflict", "${i + 1}/${r.overlaps.len()} · Next", pa.control, pa.title, .Conflict(.Next), .Hug)
         }
     }
     if s.conflicts.project != room.workspace { return }

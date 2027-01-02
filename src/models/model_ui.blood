@@ -204,8 +204,8 @@ priv fn model_picker(pa: Palette, s: State, room: Room, mut v: ui.View<Event>) {
                 v.field("filter-$agent", "Search models or enter an ID", s.search, ui.FieldSpec { style: field_style, h: .Fixed { pt: 34.0 } }, { move t => Event.Search(move t) })
                 hover_help(mut v, "Filter available models or enter an exact model ID.", false)
                 if !special && cli_catalog(agent) && s.available.contains(agent) && !direct_grok_selected(s, room, agent) {
-                    v.col("refresh", ui.Box { w: .Fixed { pt: 72.0 } }) { mut v =>
-                        button(pa, mut v, "load", if s.scanning.contains(agent) { "Loading…" } else { "Refresh" }, pa.control, pa.text, .Refresh(agent.clone()))
+                    v.col("refresh", ui.Box { w: .Hug }) { mut v =>
+                        button(pa, mut v, "load", if s.scanning.contains(agent) { "Loading…" } else { "Refresh" }, pa.control, pa.text, .Refresh(agent.clone()), .Hug)
                     }
                 }
             }

@@ -20,55 +20,46 @@ priv fn agent_route_note(agent: str, route: str) -> str {
             "Grok" => "Direct xAI chat sends your prompt, conversation history, attached context and selected skill instructions. XAI_API_KEY usage is billed separately. No CLI tools."
             _ => "The API key must match the selected provider. Usage charges may apply."
         }
-        _ => "The CLI chooses credentials from its current configuration. API charges may apply."
+        _ => "CLI uses its configured credentials. API charges may apply."
     }
 }
 
-priv fn agent_route_button_style(pa: Palette, selected: bool, mut v: ui.View<Event>) -> ui.StyleId {
-    let base = if selected { mix(pa.control, pa.blue, 0.30) } else { mix(pa.surface, pa.control, 0.55) }
-    v.style(ui.Style { radius: 6.0, bg: .Some(ink(base)),
-        hover_bg: .Some(ink(mix(base, pa.title, 0.07))), pressed_bg: .Some(ink(mix(base, pa.blue, 0.18))),
-        color: .Some(ink(if selected { pa.title } else { pa.text })),
-        font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Center), text_trim: .Cap, pad: ui.Insets.xy(6.0, 0.0) })
-}
-
-priv fn agent_route_options(pa: Palette, agent: str, route: str, busy: bool, mut v: ui.View<Event>) {
+priv fn agent_route_choices(agent: str) -> Vec<(str, str)> {
     let login = if agent == "Grok" { ("login-unverified", "CLI login · billing unverified") } else { ("login", "CLI login") }
     let api = match agent {
         "Grok" => ("api", "xAI API")
         "Cursor" => ("api-unverified", "API key · billing unverified")
         _ => ("api", "API key")
     }
-    for (id, title) in [("default", "CLI default"), login, api] {
-        let selected = id == route
-        let billing = match id {
-            "default" => "CLI decides billing"
-            "login" => "Plan usage"
-            "api" => "Billed separately"
-            _ => ""
-        }
-        let choice = if selected && !billing.is_empty() { "$title · $billing" } else { title.clone() }
-        let label = if selected { "✓  $choice" } else { choice.clone() }
-        let style = agent_route_button_style(pa, selected, mut v)
-        if busy {
-            v.text_box(id, label, .Fill, .Fixed { pt: 34.0 }, style)
-            v.describe(ui.DISABLED, "")
-        } else {
-            v.button_box(id, label, .Fill, .Fixed { pt: 34.0 }, style, .AgentAuthRoute(agent.clone(), id.clone()))
-        }
-        v.describe_label("$agent · $choice")
-        v.describe_radio(selected)
-    }
+    [("default", "CLI default"), login, api]
 }
 
-priv fn agent_route_picker(pa: Palette, room: Room, agent: str, busy: bool, width: f32, mut v: ui.View<Event>) {
+priv fn agent_route_picker(pa: Palette, s: State, room: Room, agent: str, busy: bool, width: f32, mut v: ui.View<Event>) {
     let route = agent_auth_route(room, agent)
+    let key = "agent-route-$agent"
+    let open = !busy && s.settings_dropdown == key
+    let choices = agent_route_choices(agent)
+    let title = for (id, label) in choices { if id == route { break label.clone() } } else { "Select credentials" }
     v.col("auth-$agent", ui.Box { gap: 6.0, pad: ui.Insets.xy(12.0, 0.0) }) { mut v =>
-        let narrow = if agent == "Grok" || agent == "Cursor" { width < 820.0 } else { width < 430.0 }
-        if narrow {
-            v.col("options", ui.Box.col(5.0)) { mut v => agent_route_options(pa, agent, route, busy, mut v) }
+        let font = ui.Font.sized(14.0 * pa.ui_scale, pa.face)
+        let menu_width = 160.0 * pa.ui_scale
+        for (_, label) in choices { menu_width = std.num.max(menu_width, v.measure_text(label, font) + 46.0) }
+        menu_width = std.num.min(menu_width, std.num.max(100.0, width - 48.0))
+        if busy {
+            caption(pa, mut v, "current", "Credentials · $title", 14.0, pa.muted)
         } else {
-            v.row("options", ui.Box.row(6.0)) { mut v => agent_route_options(pa, agent, route, busy, mut v) }
+            settings_select(pa, mut v, "credentials", title, menu_width, .SettingsDropdown(key.clone()), false, "$agent credentials")
+        }
+        if open {
+            let menu = settings_option_list(pa, mut v, menu_width, choices.len())
+            v.col("options", menu) { mut v =>
+                for (id, label) in choices {
+                    let selected = id == route
+                    let event = if selected { Event.SettingsDropdown(key.clone()) } else { Event.AgentAuthRoute(agent.clone(), id.clone()) }
+                    settings_option(pa, mut v, id, label, selected, move event)
+                }
+            }
+            v.key(.Escape, ui.Mods {}, .SettingsDropdown(key.clone()))
         }
         let caution = route == "invalid" || route.ends_with("-unverified")
         caption(pa, mut v, "billing", agent_route_note(agent, route), 13.0, if caution { pa.warning } else { pa.muted })

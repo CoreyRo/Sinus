@@ -25,35 +25,48 @@ priv fn dap_breakpoint_label(ed: Studio) -> str {
     "Add breakpoint at line $line"
 }
 
+priv fn dap_row_style(pa: Palette, mut v: ui.View<Event>, depth: u64, selected: bool) -> ui.StyleId {
+    v.style(ui.Style {
+        font: ui.Font.aligned(14.0 * pa.ui_scale,pa.face,.Left),text_trim: .Cap,
+        color: .Some(ink(if selected { link_ink(pa) } else { pa.text })),
+        bg: .Some(if selected { ink(mix(pa.surface,pa.accent,0.10)) } else { ui.Color.clear() }),
+        hover_bg: .Some(ink(pa.hover)),pressed_bg: .Some(ink(pa.selected)),
+        pad: ui.Insets { left: 8.0 + depth.to_f32() * 16.0,right: 8.0 }
+    })
+}
+
 priv fn dap_inspect(pa: Palette, d: DapUpdate, expression: str, mut v: ui.View<Event>) {
     if !d.file.is_empty() && d.line > 0 {
         caption(pa, mut v, "location", "${d.file} · line ${d.line}", 14.0, pa.accent)
-        button(pa, mut v, "dap-source", "Show in editor", pa.control, pa.text, .Dap("source"))
+        button(pa, mut v, "dap-source", "Show in editor", pa.control, pa.text, .Dap("source"), .Hug)
     }
     caption(pa, mut v, "stack", "Call stack", 15.0, pa.title)
     for i in 0..d.frames.len() {
         let selected = i == d.frame
-        button(pa, mut v, "dap-frame-$i", d.frames[i], if selected { pa.selected } else { pa.control },
-            if selected { pa.accent } else { pa.text }, .Dap("frame-$i"))
+        let style = dap_row_style(pa,mut v,0,selected)
+        v.button_box("dap-frame-$i",d.frames[i],.Fill,.Fixed { pt: 30.0 },style,.Dap("frame-$i"))
+        if selected { v.describe(ui.SELECTED,"Current frame") }
     }
     caption(pa, mut v, "locals", "Locals", 15.0, pa.title)
     if d.variables.is_empty() { caption(pa, mut v, "empty-locals", "No locals available", 13.0, pa.muted) }
     for i in 0..d.variables.len() {
         let node = d.variables[i]
-        let indent = ""
-        for _ in 0..node.depth { indent.push("    ") }
         if node.reference == 0 {
-            caption(pa, mut v, "local-$i", "$indent${node.label}", 14.0, pa.text)
+            let leaf = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale,pa.face,.Left),
+                color: .Some(ink(pa.text)),pad: ui.Insets { left: 24.0 + node.depth.to_f32() * 16.0 } })
+            v.text_box("local-$i",node.label,.Fill,.Hug,leaf)
         } else {
             let marker = if node.expanded { "▾" } else { "▸" }
-            button(pa, mut v, "local-$i", "$indent$marker ${node.label}", pa.control, pa.text, .Dap("expand-${node.key}"))
+            let style = dap_row_style(pa,mut v,node.depth,false)
+            v.button_box("local-$i","$marker  ${node.label}",.Fill,.Fixed { pt: 30.0 },style,.Dap("expand-${node.key}"))
         }
     }
     if !d.frames.is_empty() {
-        let style = button_style(pa, mut v, pa.control, pa.text)
-        v.field("watch", "Watch expression", expression, ui.FieldSpec { style, h: .Fixed { pt: 34.0 } },
+        caption(pa,mut v,"watch-label","Watch expression",15.0,pa.title)
+        let style = rail_input_style(pa,mut v)
+        v.field("watch", "Enter an expression", expression, ui.FieldSpec { style, h: .Fixed { pt: 34.0 } },
             { move value => Event.Dap("watch-input:$value") })
-        button(pa, mut v, "evaluate", "Evaluate watch", pa.control, pa.text, .Dap("evaluate"))
+        button(pa, mut v, "evaluate", "Evaluate watch", pa.control, pa.text, .Dap("evaluate"), .Hug)
         if !d.watch_result.is_empty() { caption(pa, mut v, "watch-result", d.watch_result, 14.0, pa.text) }
     }
 }
@@ -78,27 +91,27 @@ priv fn dap_view(pa: Palette, s: State, ext: str, mut v: ui.View<Event>) {
     }
     if active {
         v.row("controls", ui.Box.row(8.0)) { mut v =>
-            if d.phase == "stopped" { button(pa, mut v, "dap-continue", "Continue", pa.selected, pa.accent, .Dap("continue")) }
-            if d.phase == "running" { button(pa, mut v, "dap-pause", "Pause", pa.control, pa.text, .Dap("pause")) }
-            button(pa, mut v, "dap-stop", "Stop", pa.control, pa.warning, .Dap("stop"))
+            if d.phase == "stopped" { button(pa, mut v, "dap-continue", "Continue", pa.selected, pa.accent, .Dap("continue"), .Hug) }
+            if d.phase == "running" { button(pa, mut v, "dap-pause", "Pause", pa.control, pa.text, .Dap("pause"), .Hug) }
+            button(pa, mut v, "dap-stop", "Stop", pa.control, pa.warning, .Dap("stop"), .Hug)
         }
         if d.phase == "stopped" {
             v.row("steps", ui.Box.row(8.0)) { mut v =>
-                button(pa, mut v, "dap-next", "Step over", pa.control, pa.text, .Dap("next"))
-                button(pa, mut v, "dap-in", "Step into", pa.control, pa.text, .Dap("stepIn"))
-                button(pa, mut v, "dap-out", "Step out", pa.control, pa.text, .Dap("stepOut"))
+                button(pa, mut v, "dap-next", "Step over", pa.control, pa.text, .Dap("next"), .Hug)
+                button(pa, mut v, "dap-in", "Step into", pa.control, pa.text, .Dap("stepIn"), .Hug)
+                button(pa, mut v, "dap-out", "Step out", pa.control, pa.text, .Dap("stepOut"), .Hug)
             }
             dap_inspect(pa, d, ed.watch_expression, mut v)
         }
     } else if !s.scanning.contains("Project") {
         let toggle = dap_breakpoint_label(ed)
-        if !toggle.is_empty() { button(pa, mut v, "dap-breakpoint", toggle, pa.control, pa.text, .Dap("breakpoint")) }
+        if !toggle.is_empty() { button(pa, mut v, "dap-breakpoint", toggle, pa.control, pa.text, .Dap("breakpoint"), .Hug) }
         for i in 0..ed.breakpoints.len() {
             let group = ed.breakpoints[i]
             let lines: Vec<str> = []
             for line in group.lines { lines.push("$line") }
             caption(pa, mut v, "breakpoints-$i", "${group.file} · ${std.text.join(lines, ", ")}", 14.0, pa.accent)
         }
-        button(pa, mut v, "dap-start", "Start debugging", pa.selected, pa.accent, .Dap("start"))
+        button(pa, mut v, "dap-start", "Start debugging", pa.selected, pa.accent, .Dap("start"), .Hug)
     }
 }

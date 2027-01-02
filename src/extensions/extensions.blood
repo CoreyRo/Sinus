@@ -60,24 +60,36 @@ priv fn extensions_view(pa: Palette, s: State, room: Room, mut v: ui.View<Event>
     let busy = s.scanning.contains("Extensions")
     let themes = lib.kind == "Themes"
     let fonts = lib.kind == "Fonts"
-    v.row("library", ui.Box.row(6.0)) { mut v =>
-        caption(pa, mut v, "heading", "Extensions", 25.0, pa.title)
-        if lib.kind != "Project" {
-            button(pa, mut v, "installed", "Installed", if lib.browse { pa.surface } else { pa.selected }, pa.text, .Browse(false))
-            button(pa, mut v, "browse", "Browse", if lib.browse { pa.selected } else { pa.surface }, pa.text, .Browse(true))
+    let width = pulse_chat_width(s, v.width())
+    let separate = width < 550.0 * pa.ui_scale || lib.kind == "Project"
+    if separate { caption(pa, mut v, "heading", "Extensions", 25.0, pa.title) }
+    if lib.kind != "Project" {
+        v.row("library", ui.Box.row(6.0)) { mut v =>
+            if !separate { caption(pa, mut v, "heading", "Extensions", 25.0, pa.title) }
+            button(pa, mut v, "installed", "Installed", if lib.browse { pa.surface } else { pa.selected }, pa.text, .Browse(false), .Hug)
+            button(pa, mut v, "browse", "Browse", if lib.browse { pa.selected } else { pa.surface }, pa.text, .Browse(true), .Hug)
             if themes && lib.browse {
-                button(pa, mut v, "go", "Search themes", pa.control, pa.accent, .Look(.Search(lib.query.trim(), 1)))
+                button(pa, mut v, "go", "Search themes", pa.control, pa.accent, .Look(.Search(lib.query.trim(), 1)), .Hug)
             } else if fonts || themes {
                 let defaults = Appearance {}
-                button(pa, mut v, "default", "Restore default", pa.control, pa.accent, if themes { .Look(.Install(active_theme(defaults))) } else { .Look(.Font(move defaults.font)) })
+                button(pa, mut v, "default", "Restore default", pa.control, pa.accent, if themes { .Look(.Install(active_theme(defaults))) } else { .Look(.Font(move defaults.font)) }, .Hug)
             } else {
-                button(pa, mut v, "scan", if !lib.browse { "Rescan" } else if busy { "Refreshing…" } else { "Refresh catalogs" }, pa.control, pa.accent, .Refresh(if lib.browse { "Extensions" } else { "Installed" }))
+                button(pa, mut v, "scan", if !lib.browse { "Rescan" } else if busy { "Refreshing…" } else { "Refresh catalogs" }, pa.control, pa.accent, .Refresh(if lib.browse { "Extensions" } else { "Installed" }), .Hug)
             }
         }
     }
-    v.row("filters", ui.Box.row(6.0)) { mut v =>
-        for kind in ["All", "Project", "Plugins", "Skills", "Connectors", "Themes", "Fonts"] {
-            button(pa, mut v, kind, kind, if lib.kind == kind { pa.selected } else { pa.surface }, if lib.kind == kind { pa.accent } else { pa.muted }, .Category(kind.clone()))
+    let categories = ["All", "Project", "Plugins", "Skills", "Connectors", "Themes", "Fonts"]
+    let per_row: u64 = if width < 340.0 * pa.ui_scale { 3 } else if width < 540.0 * pa.ui_scale { 4 } else { categories.len() }
+    let count = (categories.len() + per_row - 1) / per_row
+    for row in 0..count {
+        v.row("filters-$row", ui.Box.row(6.0)) { mut v =>
+            let end = std.num.min((row+1)*per_row, categories.len())
+            for i in row*per_row..end {
+                let kind = categories[i]
+                button(pa, mut v, kind, kind, if lib.kind == kind { pa.selected } else { pa.surface },
+                    if lib.kind == kind { pa.accent } else { pa.muted }, .Category(kind.clone()), .Hug)
+                if lib.kind == kind { v.describe(ui.SELECTED, "") }
+            }
         }
     }
     if lib.kind == "Project" { project_extensions_view(pa, s, room, mut v); return }
@@ -90,52 +102,67 @@ priv fn extensions_view(pa: Palette, s: State, room: Room, mut v: ui.View<Event>
         if themes { theme_rows(pa, s, mut v) } else { font_rows(pa, s, mut v) }
         return
     }
-    if !room.skill.is_empty() { button(pa, mut v, "clear", "✓   ${room.skill}    ·    Remove from thread", pa.selected, pa.accent, .Skill("")) }
+    if !room.skill.is_empty() {
+        v.row("current", ui.Box.row(8.0)) { mut v =>
+            caption(pa, mut v, "skill", "✓   ${room.skill}", 14.0, pa.title)
+            button(pa, mut v, "clear", "Remove from thread", pa.selected, pa.accent, .Skill(""), .Hug)
+        }
+    }
     if lib.browse {
         let status = if lib.status.is_empty() { "Refresh reads public GitHub and MCP listings. No plugins are installed." } else { lib.status.clone() }
         caption(pa, mut v, "status", status, 12.0, pa.muted)
-        extension_rows(pa, lib, lib.remote, mut v)
+        extension_rows(pa, lib, lib.remote, width, mut v)
     } else {
         caption(pa, mut v, "status", "Choose a Sinus skill for this thread. Manage other entries in their own CLI.", 13.0, pa.muted)
-        extension_rows(pa, lib, lib.local, mut v)
+        extension_rows(pa, lib, lib.local, width, mut v)
     }
 }
 
-priv fn extension_rows(pa: Palette, lib: Library, items: Vec<Extension>, mut v: ui.View<Event>) {
+priv fn extension_rows(pa: Palette, lib: Library, items: Vec<Extension>, width: f32, mut v: ui.View<Event>) {
     let hits = matching(items, lib.kind, lib.query)
     let start = lib.page * 20
     let end = std.num.min(start + 20, hits.len())
-    v.scroll("list-${lib.page}-${lib.kind}-${lib.browse}-${lib.query}", ui.Box { h: .Fill, gap: 6.0 }) { mut v =>
+    let tracks = market_grid_tracks(width)
+    let inner = (width - (tracks.len() - 1).to_f32() * 16.0) / tracks.len().to_f32() - 36.0
+    let style = market_card_style(pa, mut v)
+    let primary = market_primary_style(pa, mut v)
+    v.scroll("list-${lib.page}-${lib.kind}-${lib.browse}-${lib.query}", ui.Box { h: .Fill, pad: ui.Insets { bottom: 16.0 } }) { mut v =>
         if hits.is_empty() { caption(pa, mut v, "empty", "No entries. Try another filter or refresh the list.", 15.0, pa.muted) }
-        for n in start..end {
-            let item = items[hits[n]]
-            let key = "entry-$n"
-            let expanded = lib.detail == key
-            let style = panel(pa, mut v, pa.surface, 9.0)
-            v.col(key, ui.Box { style, gap: 6.0, pad: ui.Insets.all(9.0) }) { mut v =>
-                v.row("title", ui.Box.row(10.0)) { mut v =>
-                    button(pa, mut v, "name", item.name, pa.control, pa.title, .Detail(if expanded { "" } else { key.clone() }))
-                    caption(pa, mut v, "type", "${item.agent}   ·   ${item.kind}", 13.0, tint(pa, item.agent))
-                    v.col("action", ui.Box { w: .Fixed { pt: 100.0 } }) { mut v =>
-                        if item.agent == "Sinus" && item.installed {
-                            button(pa, mut v, "use", "Use skill", pa.selected, pa.accent, .Skill(item.name.clone()))
-                        } else {
-                            button(pa, mut v, "show", if expanded { "Close" } else { "Details" }, pa.selected, pa.text, .Detail(if expanded { "" } else { key.clone() }))
+        v.grid("grid", ui.Box { w: .Fill, gap: 16.0 }, tracks) { mut v =>
+            for n in start..end {
+                let item = items[hits[n]]
+                let key = "entry-$n"
+                let expanded = lib.detail == key
+                v.col(key, ui.Box { style, gap: 10.0, pad: ui.Insets.all(16.0) }) { mut v =>
+                    market_card_identity(pa, mut v, item.name, item.name, "${item.agent} · ${item.kind}", inner)
+                    if expanded {
+                        let font = ui.Font.sized(16.0 * pa.ui_scale, settings_semibold(pa))
+                        if v.measure_text(item.name, font) > inner - 60.0 {
+                            caption(pa, mut v, "name-full", item.name, 15.0, pa.title)
                         }
+                        if !item.description.is_empty() { caption(pa, mut v, "desc", item.description, 14.0, pa.text) }
+                        caption(pa, mut v, "access", item.auth, 13.0, pa.accent)
+                        if !item.url.is_empty() { caption(pa, mut v, "source", item.url, 13.0, pa.accent) }
+                    } else {
+                        let summary = if item.description.is_empty() { item.auth.clone() } else { item.description.clone() }
+                        market_card_text(pa, mut v, "summary", summary, inner, 14.0, pa.text, 2)
                     }
-                }
-                if expanded {
-                    caption(pa, mut v, "name-full", item.name, 15.0, pa.title)
-                    if !item.description.is_empty() { caption(pa, mut v, "desc", item.description, 14.0, pa.text) }
-                    caption(pa, mut v, "access", item.auth, 13.0, pa.accent)
-                    if !item.url.is_empty() { caption(pa, mut v, "source", item.url, 12.0, pa.accent) }
+                    studio_rule(pa, mut v, "rule")
+                    v.row("actions", ui.Box.row(8.0)) { mut v =>
+                        let builtin = item.agent == "Sinus" && item.installed
+                        if builtin {
+                            v.button_box("use", "Use skill", .Hug, .Fixed { pt: 32.0 }, primary, .Skill(item.name.clone()))
+                        }
+                        button(pa, mut v, "show", if expanded { "Close" } else { "Details" }, pa.control, pa.title,
+                            .Detail(if expanded { "" } else { key.clone() }), .Hug)
+                    }
                 }
             }
         }
     }
     v.row("pages", ui.Box.row(10.0)) { mut v =>
         caption(pa, mut v, "total", "${hits.len()} results    ·    Page ${lib.page + 1}", 13.0, pa.muted)
-        if start > 0 { button(pa, mut v, "prev", "‹   Previous", pa.control, pa.text, .Page(lib.page - 1)) }
-        if end < hits.len() { button(pa, mut v, "next", "Next   ›", pa.control, pa.text, .Page(lib.page + 1)) }
+        if start > 0 { button(pa, mut v, "prev", "‹   Previous", pa.control, pa.text, .Page(lib.page - 1), .Hug) }
+        if end < hits.len() { button(pa, mut v, "next", "Next   ›", pa.control, pa.text, .Page(lib.page + 1), .Hug) }
     }
 }

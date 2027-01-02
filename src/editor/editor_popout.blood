@@ -17,6 +17,23 @@ priv fn editor_group(pa: Palette, s: State, editor_width: f32, wide: bool, mut v
     } else { editor_content(pa, s, editor_width, wide, "editor", mut v) }
 }
 
+priv fn editor_project_actions(pa: Palette, ed: Studio, width: f32, show_chat: bool, mut v: ui.View<Event>) {
+    serum_action(pa, mut v, "debug", "Debug", width, pa.green, .Debug(""))
+    serum_action(pa, mut v, "check", "Check", width, pa.text, .Project("check"))
+    serum_action(pa, mut v, "test", "Test", width, pa.text, .Project("test"))
+    if show_chat { serum_action(pa, mut v, "chat", "Chat", 54.0, if ed.chat { pa.accent } else { pa.text }, .Edit(.Chat)) }
+}
+
+priv fn editor_buffer_actions(pa: Palette, ed: Studio, allow_comment: bool, mut v: ui.View<Event>) {
+    editor_button(pa, mut v, "changes", if ed.changes { "Edit" } else { "Changes" }, if ed.changes { pa.selected } else { pa.surface }, .Edit(.Changes))
+    if allow_comment { editor_button(pa, mut v, "comment", "Comment", pa.surface, .Edit(.Comment)) }
+}
+
+priv fn editor_language_actions(pa: Palette, mut v: ui.View<Event>) {
+    action_icon(pa, mut v, "lsp-complete", "\u{e8ef}", "Language server completions", false, .Project("lsp-complete"))
+    action_icon(pa, mut v, "lsp-hover", "\u{e946}", "Language server hover at caret", false, .Project("lsp-hover"))
+}
+
 priv fn editor_content(pa: Palette, s: State, editor_width: f32, wide: bool, key: str, mut v: ui.View<Event>) {
     let ed = s.studio
     let prefs = s.history.preferences
@@ -35,11 +52,13 @@ priv fn editor_content(pa: Palette, s: State, editor_width: f32, wide: bool, key
         if !ed.tabs.is_empty() && s.menu.is_empty() && !ed.tab_picker.open {
             v.key(.Char { ch: 101 }, ui.Mods { cmd: true, shift: true }, .Edit(.PickTab(.Open(editor_scope))))
         }
+        let show_chat = wide || prefs.chat_popout
+        let split_actions = content_width < (if prefs.editor_popout { 440.0 } else { 350.0 })*pa.ui_scale
         v.row("actions", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
             let grip = v.style(ui.Style { font: ui.Font.sized(14.0, pa.face), color: .Some(ink(pa.muted)) })
             v.text_box("dock-grip", "⠿", .Fixed { pt: 22.0 }, .Fixed { pt: 24.0 }, grip)
             dock_gesture(mut v, .Editor, prefs.editor_popout)
-            if prefs.editor_popout { button(pa, mut v, "redock-editor", "Redock", pa.surface, pa.title, .Preference(.EditorPopout(false))) }
+            if prefs.editor_popout { button(pa, mut v, "redock-editor", "Redock", pa.surface, pa.title, .Preference(.EditorPopout(false)), .Hug) }
             if !ed.tabs.is_empty() {
                 action_icon(pa, mut v, "save", "\u{e74e}", "Save file", ed.tabs[ed.active].dirty, .Edit(.Save))
                 if ed.discard {
@@ -48,11 +67,16 @@ priv fn editor_content(pa: Palette, s: State, editor_width: f32, wide: bool, key
                     action_icon(pa, mut v, "close-tab", "\u{e711}", "Close tab", false, .Edit(.Close))
                 }
             }
-            let action_width = std.num.clamp((content_width - 166.0) / 3.0, 58.0, 104.0)
-            serum_action(pa, mut v, "debug", "Debug", action_width, pa.green, .Debug(""))
-            serum_action(pa, mut v, "check", "Check", action_width, pa.text, .Project("check"))
-            serum_action(pa, mut v, "test", "Test", action_width, pa.text, .Project("test"))
-            if wide || prefs.chat_popout { serum_action(pa, mut v, "chat", "Chat", 54.0, if ed.chat { pa.accent } else { pa.text }, .Edit(.Chat)) }
+            if !split_actions {
+                let action_width = std.num.clamp((content_width - 166.0) / 3.0, 58.0, 104.0)
+                editor_project_actions(pa, ed, action_width, show_chat, mut v)
+            }
+        }
+        if split_actions {
+            let width = std.num.clamp((content_width - (if show_chat { 69.0 } else { 10.0 }))/3.0, 36.0, 104.0)
+            v.row("project-actions", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
+                editor_project_actions(pa, ed, width, show_chat, mut v)
+            }
         }
         if !ed.status.is_empty() { caption(pa, mut v, "status", ed.status, 14.0, pa.accent) }
         if ed.tabs.is_empty() {
@@ -119,25 +143,32 @@ priv fn editor_content(pa: Palette, s: State, editor_width: f32, wide: bool, key
             caption(pa, mut v, "path", "$breadcrumb    ·    ${language.name}", 13.0, pa.accent)
             v.describe_label("$path · ${language.name}")
             hover_help(mut v, path, false)
+            let narrow_tools = content_width < 310.0*pa.ui_scale
+            let allow_comment = !language.comment.is_empty() && !ed.preview && !ed.changes
             v.row("views", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
                 action_icon(pa, mut v, "Preview", if ed.preview { "\u{e70f}" } else { "\u{e890}" }, if ed.preview { "Edit file" } else { "Preview file" }, ed.preview, .Edit(.Preview))
                 action_icon(pa, mut v, "split-view", "\u{e89f}", if ed.split_peer.is_empty() { "Split editor" } else { "Close split view" }, !ed.split_peer.is_empty(), .Edit(.SplitView))
                 if ed.tabs.len() > 1 && (ed.split_peer.is_empty() || ed.split_peer != b.path) {
                     action_icon(pa, mut v, "split-same", "\u{e8a7}", "Split this file", false, .Edit(.SplitSame))
                 }
-                editor_button(pa, mut v, "changes", if ed.changes { "Edit" } else { "Changes" }, if ed.changes { pa.selected } else { pa.surface }, .Edit(.Changes))
-                if !language.comment.is_empty() && !ed.preview && !ed.changes {
-                    editor_button(pa, mut v, "comment", "Comment", pa.surface, .Edit(.Comment))
-                }
+                if narrow_tools { editor_language_actions(pa, mut v) }
+                else { editor_buffer_actions(pa, ed, allow_comment, mut v) }
+            }
+            if narrow_tools {
+                v.row("editing", ui.Box { align: .Center, gap: 5.0 }) { mut v => editor_buffer_actions(pa, ed, allow_comment, mut v) }
             }
             let tool_width = std.num.clamp((content_width - 80.0) / 3.0, 72.0, 104.0)
+            let font = ui.Font.sized(13.0, pa.face)
+            let suggest_width = if narrow_tools { v.measure_text("Suggest", font)+16.0 } else { tool_width }
+            let symbol_label = if language.name == "Blood" { "Signatures" } else { "Format" }
+            let symbol_width = if narrow_tools { v.measure_text(symbol_label, font)+16.0 } else { tool_width }
+            let lint_width = if narrow_tools { v.measure_text("Lint", font)+16.0 } else { tool_width }
             v.row("tools", ui.Box { align: .Center, gap: 5.0 }) { mut v =>
-                serum_action(pa, mut v, "suggest", "Suggest", tool_width, pa.text, .Suggest)
-                if language.name == "Blood" { serum_action(pa, mut v, "symbols", "Signatures", tool_width, pa.text, .Project("symbols")) }
-                else { serum_action(pa, mut v, "format", "Format", tool_width, pa.text, .Project("format")) }
-                serum_action(pa, mut v, "lint", "Lint", tool_width, pa.text, .Project("lint"))
-                action_icon(pa, mut v, "lsp-complete", "\u{e8ef}", "Language server completions", false, .Project("lsp-complete"))
-                action_icon(pa, mut v, "lsp-hover", "\u{e946}", "Language server hover at caret", false, .Project("lsp-hover"))
+                serum_action(pa, mut v, "suggest", "Suggest", suggest_width, pa.text, .Suggest)
+                if language.name == "Blood" { serum_action(pa, mut v, "symbols", "Signatures", symbol_width, pa.text, .Project("symbols")) }
+                else { serum_action(pa, mut v, "format", "Format", symbol_width, pa.text, .Project("format")) }
+                serum_action(pa, mut v, "lint", "Lint", lint_width, pa.text, .Project("lint"))
+                if !narrow_tools { editor_language_actions(pa, mut v) }
             }
             if !ed.suggestions.is_empty() {
                 let height = std.num.min(3, ed.suggestions.len()).to_f32() * 35.0 - 3.0

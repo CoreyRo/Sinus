@@ -69,3 +69,17 @@ test "native image preview handles two clicks and captured drag, cancellation an
     assert dragged.x == 0 && dragged.y == 2500 && dragged.w == 7500 && dragged.h == 2500
     assert s.space_image.first.is_none() && s.space_image.dragging.is_none()
 }
+
+test "ordinary image reload action fits its label in compact and desktop documents" {
+    let s = layout_fixture()
+    s.history.spaces.items = [SpaceItem { id: 7,kind: "Image",title: "Map",body: "map.png" }]
+    s.panel = "Space"
+    s.space.selected = 7
+    s.space_image = SpaceImageState { item: 7,path: "map.png",error: "Image unavailable" }
+    let detail = ui.key("workspace").child("screen").child("panel").child("space-doc-7").child("document-and-comments").child("detail-0")
+    for width in [480.0f32,1600.0] {
+        let scene = layout_scene(s,width)
+        let assert .Some(rect) = scene.rect_of(detail.child("reload-image"))
+        assert rect.w > 48.0 && rect.w < 160.0 && rect.x + rect.w <= width
+    }
+}

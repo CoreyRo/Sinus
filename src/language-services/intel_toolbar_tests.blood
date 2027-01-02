@@ -4,6 +4,8 @@ test "Intelligence toolbar uses the available pane and keeps each action visible
     for mode in ["wide","compact","docked"] {
         let s = layout_fixture()
         s.panel = "Intelligence"
+        s.intel.action = "codeAction"
+        s.intel.actions = [IntelAction { title: "Organize imports" }]
         s.center.open = mode == "docked"
         s.center.width = 550.0
         let width = if mode == "compact" { 480.0f32 } else { 1200.0f32 }
@@ -11,6 +13,13 @@ test "Intelligence toolbar uses the available pane and keeps each action visible
         let screen = ui.key("workspace").child("screen")
         let panel = if s.center.open { screen.child("center-workspace").child("main-content").child("panel") } else { screen.child("panel") }
         let right = width - (if s.center.open { center_visible_width(s,width) + 5.0 } else { 0.0 })
+        let results = panel.child("results-codeAction")
+        let action = results.child("action-0")
+        let assert .Some(viewport) = scene.rect_of(results)
+        let assert .Some(bounds) = scene.rect_of(action)
+        let assert .Some(index) = scene.slab.v.decl.find(action)
+        assert bounds.x == viewport.x && bounds.w == viewport.w && scene.control(action).is_some()
+        assert scene.slab.v.decl.style_of(index.to_u64()).font.align is .Left
         let last_row: u64 = 0
         let last_right = 0.0f32
         for action in ["definition","references","symbols","signature","codeAction","organizeImports","problems"] {

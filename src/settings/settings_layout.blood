@@ -63,10 +63,11 @@ priv fn settings_option_list(pa: Palette, mut v: ui.View<Event>, width: f32, cou
     ui.Box { style: surface, w: .Fixed { pt: width }, h: .Fixed { pt: height }, gap: 1.0, pad: ui.Insets.all(5.0) }
 }
 
-priv fn settings_option(pa: Palette, mut v: ui.View<Event>, key: str, label: str, selected: bool, move event: Event) {
+priv fn settings_option(pa: Palette, mut v: ui.View<Event>, key: str, label: str, selected: bool, move event: Event, detail: str = "") {
     let style = v.style(ui.Style { radius: 5.0, bg: .Some(ink(if selected { mix(pa.surface, pa.title, 0.055) } else { pa.surface })),
         hover_bg: .Some(ink(mix(pa.surface, pa.title, 0.09))), pressed_bg: .Some(ink(mix(pa.surface, pa.title, 0.14))) })
-    v.row(key, ui.Box { style, h: .Fixed { pt: 31.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
+    let width: ui.Sizing = if detail.is_empty() { .Fill } else { .Hug }
+    v.row(key, ui.Box { style, w: width, h: .Fixed { pt: 31.0 }, align: .Center, gap: 4.0, pad: ui.Insets.xy(5.0, 0.0) }) { mut v =>
         if selected {
             v.canvas("tick", ui.Size { w: 12.0, h: 12.0 }) { mut ctx, _ =>
                 let pen = ui.canvas.StrokeStyle { width: 1.6, ink: ink(pa.accent) }
@@ -79,11 +80,18 @@ priv fn settings_option(pa: Palette, mut v: ui.View<Event>, key: str, label: str
         }
         let text = v.style(ui.Style { font: ui.Font.aligned(14.0 * pa.ui_scale, pa.face, .Left),
             text_trim: .Cap, color: .Some(ink(if selected { pa.title } else { pa.text })) })
-        v.text_box("label", label, .Fill, .Hug, text)
+        let column: ui.Sizing = if detail.is_empty() { .Fill } else { .Fixed { pt: 96.0 * pa.ui_scale } }
+        v.text_box("label", label, column, .Hug, text)
+        if !detail.is_empty() {
+            let muted = v.style(ui.Style { font: ui.Font.aligned(13.0 * pa.ui_scale, pa.face, .Left),
+                text_trim: .Cap, color: .Some(ink(pa.muted)) })
+            v.text_box("detail", detail, .Hug, .Hug, muted)
+        }
     }
     v.on_click(move event)
-    v.describe_label(label)
-    v.describe_click_label(label)
+    let title = if detail.is_empty() { label.clone() } else { "$label  $detail" }
+    v.describe_label(title)
+    v.describe_click_label(title)
     if key != "catalog" { v.describe_radio(selected) }
 }
 

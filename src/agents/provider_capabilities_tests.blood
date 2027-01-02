@@ -36,6 +36,50 @@ test "provider capabilities distinguish route policy from executable and session
     }
 }
 
+test "provider capabilities locate synthetic CLI releases without inferring support from version banners" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let bin = if pulse_windows() { "C:/fixture/bin" } else { "/fixture/bin" }
+        std.sys.Env.Test.set("PATH", bin)
+        std.sys.Fs.make_dir_all(bin)?
+        let expected = harness.provider_capabilities()
+        for i in 0..expected.len() { expected[i].executable = "path-executable-located" }
+        for version in ["0.1.0", "1.2.3", "unsupported-preview"] {
+            for name in ["codex","claude","grok","cursor-agent","copilot","devin","opencode","pi","ollama"] {
+                std.sys.Fs.write_atomic(std.path.join(bin,pulse_program(name)), "$name version $version")?
+            }
+            // The production report can only inspect Env and Fs. No process service is available.
+            assert std.json.encode(desktop_capabilities(Tools {})) == std.json.encode(expected)
+        }
+    }
+}
+
+test "provider capabilities select OpenCode effort by advertised syntax and reject failed or unsupported help" {
+    let old = "OpenCode 0.1.0\n  --variant  model variant"
+    let current = "OpenCode 1.2.3\n  --model, -m  provider/model#variant"
+    let unsupported = "OpenCode unsupported-preview\n  --other  formerly --variant"
+    for help in [old.clone(), current, unsupported.clone()] {
+        let response = std.sys.BytesOutput { status: .Code { code: 0 }, stdout: std.text.into_bytes(help.clone()).into_vec() }
+        let turn = Turn { agent: "OpenCode", workspace: "", prompt: "fixture", session: "",
+            configured: true, model: "fixture/model", effort: "medium" }
+        let pending = turn.clone()
+        let issue = opencode_apply_effort(mut turn, catalog_output(response))
+        if help == unsupported {
+            assert issue.contains("Could not verify") && turn.model == "fixture/model" && turn.effort == "medium"
+        } else {
+            assert issue.is_empty()
+            let args = command(turn, "").args
+            if help == old {
+                assert adapter_pair(args, "--model", "fixture/model") && adapter_pair(args, "--variant", "medium")
+            } else {
+                assert adapter_pair(args, "--model", "fixture/model#medium") && !args.contains("--variant")
+            }
+        }
+        // A failing probe may print plausible flags before exiting.
+        response.status = .Code { code: 1 }
+        assert opencode_apply_effort(mut pending, catalog_output(response)).contains("Could not verify")
+    }
+}
+
 test "provider capabilities preserve listed Pi context and stale evidence without inventing limits" {
     let s = State { history: History {}, path: "", available: ["Pi"], scanning: ["Pi"] }
     receive_models(mut s, message("Pi", "provider model context max thinking images\nacme first 128k 32k yes no\nacme other 32000 8000 no yes\nacme no-limit unknown 8k no no"))
